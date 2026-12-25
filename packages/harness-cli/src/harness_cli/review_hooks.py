@@ -347,84 +347,55 @@ UNHEARD: Final[Mapping[tuple[str, str], str]] = {
     (
         "waiting",
         "AfterStep",
-    ): "what the owner has said and which messages wait for it while it works",
+    ): "what the owner says and which messages wait, while it works",  # fmt: skip
     ("waiting", "PostToolUse"): "why a message that it has sent waits",
     ("scale", "SessionStart"): "after a summary what it was told before",
     ("scale", "UserPromptSubmit"): "which migrations of others concern it",
     ("scale", "PostToolUse"): "that an edit can become slow with much data",
 }
-"""What does not reach an agent without this entry. The one at the end of a session has nothing to say."""
+"""What does not reach an agent without this entry."""
+ENDS: Final = ("radar", "SessionEnd")
+_TRUST: Final = {"trusted": "", "managed": "", "untrusted": "new", "modified": "new"}
 
 
 class _Codex(NamedTuple):
-    """What Codex itself says of its hooks. `rows` is None where it did not answer, and `off` where it runs none at all."""
+    """What Codex itself says of the entries in its file. `rows` is None where nobody knows, and `why` says why it reads none
+    of them."""
 
-    rows: Sequence[Mapping[str, Any]] | None
+    rows: Mapping[str, tuple[str, bool]] | None = None
+    """For each place, such as `post_tool_use:0:0`, whether a person has to approve it, and whether it is switched on."""
     off: bool = False
-
-    def of(self, command: str) -> Mapping[str, Any]:
-        """The one entry with this command in the settings of the user. Nothing if it does not see it."""
-        found = [x for x in self.rows or () if x.get("command") == command]
-        return found[0] if len(found) == 1 else {}
+    why: str = ""
 
 
-def _ask_codex(home: Path) -> _Codex:
-    """Only Codex knows what a person has approved. It is asked, and nothing is written."""
+def _ask_codex(config: paths.HarnessPaths, home: Path) -> _Codex:
+    """Only Codex knows what a person has approved. It is asked about a copy, so nothing there is touched."""
     try:
-        said = codex.listing(home, timeout=ANSWER_S)
-        return _Codex(said["hooks"], bool(said.get("disabled")))
-    except (*PROBLEMS, KeyError, TypeError):
-        return _Codex(None)
+        said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
+        rows = dict[str, tuple[str, bool]]()
+        for row in cast(list[dict[str, Any]], said["hooks"]):
+            place = str(row["key"]).rpartition("hooks.json:")[2]
+            rows[place] = _TRUST[row["trustStatus"]], row["enabled"] is True
+        # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
+        wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
+        wrong += [str(x["message"]) for x in said.get("errors", [])]
+    except (*PROBLEMS, KeyError, TypeError, AttributeError):
+        return _Codex()
+    return _Codex(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
 
 
 def _unheard(family: str, events: Sequence[str]) -> str:
     """What Codex misses without these entries, as a sentence."""
-    said = [what for ev in events if (what := UNHEARD.get((family, ev)))]
-    if said:
-        return f" Without {'it' if len(events) == 1 else 'them'} Codex doesn't hear {', or '.join(said)}."
-    return " Without it what a session has claimed stays claimed after its end."
+    said = [UNHEARD[family, ev] for ev in events if (family, ev) in UNHEARD]
+    out = f" So Codex doesn't hear {', or '.join(said)}." if said else ""
+    if any((family, ev) == ENDS for ev in events):
+        out += " What a session has claimed stays claimed after its end."
+    return out
 
 
-def _approved(
-    name: str, family: str, code: str, entries: Mapping[str, str], says: _Codex
-) -> Check:
-    """All entries stand there as they should. Whether they run is another question, and only a person can change that."""
-
-    def line(state: Literal["ok", "you", "unknown"], text: str, step: str) -> Check:
-        return Check("agents", code, state, f"{name} {text}", step, note=state != "ok")
-
-    if says.rows is None:
-        return line(
-            "unknown",
-            f"{len(entries)} entries are there. Codex didn't say whether they are approved.",
-            "See it in Codex under /hooks.",
-        )
-    if says.off:
-        return line(
-            "you",
-            f"doesn't run: all hooks are switched off in Codex.{_unheard(family, [*entries])}",
-            "Whoever wants them switches them on in Codex.",
-        )
-    seen = {ev: says.of(command) for ev, command in entries.items()}
-    new = [ev for ev, row in seen.items() if not _runs(row)]
-    off = [ev for ev in entries if ev not in new and not seen[ev].get("enabled")]
-    if new:
-        return line(
-            "you",
-            f"is not approved in Codex yet: {', '.join(new)}.{_unheard(family, new)}",
-            "A person approves each one in Codex under /hooks.",
-        )
-    if off:
-        return line(
-            "ok",
-            f"is approved in Codex. A person has switched off {', '.join(off)}, and that stays so.{_unheard(family, off)}",
-            "",
-        )
-    return line("ok", f"{len(entries)} entries verified and approved in Codex.", "")
-
-
-def _runs(row: Mapping[str, Any]) -> bool:
-    return row.get("trustStatus") in ("trusted", "managed")
+def _place(change: settings.Change, wanted: settings.Registration) -> str:
+    event = "".join(f"_{x.lower()}" if x.isupper() else x for x in wanted.event)
+    return f"{event.removeprefix('_')}:{change.slot}:0"
 
 
 def _group(change: settings.Change, wanted: settings.Registration) -> dict[str, Any]:
@@ -455,77 +426,97 @@ def _for_a_person(
     name: str,
     family: str,
     command: str,
-    problems: Mapping[str, tuple[settings.Change, settings.Registration]],
-    count: int,
+    entries: Mapping[str, tuple[settings.Change, settings.Registration]],
     says: _Codex,
 ) -> Check:
-    """What a repair would have changed, for the person who has to approve it, and what Codex misses until then. It can wait
-    only where all that this machine ever had is still there and starts."""
-    gone = [ev for ev, (change, _) in problems.items() if not change.existing]
-    cut = [ev for ev, (change, _) in problems.items() if change.planned_stage]
-    dead = [
-        ev
-        for ev, (change, wanted) in problems.items()
-        if change.existing
-        and change.existing != wanted.entry["hooks"][0]["command"]
-        and not _starts(change.existing, family)
-    ]
-    new = len(gone) == count and not cut
-    said = [
-        f"{ev} {_differs(change, wanted) or 'is written in another way'}"
-        for ev, (change, wanted) in problems.items()
-        if change.existing
-    ]
-    if new:
-        text = (
-            f"{name} is not set up: {', '.join(gone)}.{_unheard(family, [*problems])}"
-        )
+    """All entries of one family where a person has to approve each: what stands there, whether it runs, and what an agent
+    misses if it doesn't. It can wait only for what a person alone can change. What is broken counts."""
+    gone = [ev for ev, (change, _) in entries.items() if not change.existing]
+    there = {ev: pair for ev, pair in entries.items() if ev not in gone}
+    cut = [ev for ev, (change, _) in entries.items() if change.planned_stage]
+    differ = {ev: _differs(*pair) or "is written in another way" for ev, pair in there.items() if pair[0].status != "current" or pair[0].planned_stage}  # fmt: skip
+    dead = [ev for ev, (change, wanted) in there.items() if change.existing != wanted.entry["hooks"][0]["command"] and not _starts(change.existing or "", family)]  # fmt: skip
+    never_there = not there and not cut
+    rows: Mapping[str, tuple[str, bool]] | None = says.rows if there else {}
+    seen = {ev: (rows or {}).get(_place(*pair)) for ev, pair in there.items()}
+    # All that follows is about those that would start.
+    asks = rows is not None and not says.off and not says.why
+    unseen = [ev for ev in there if asks and not seen[ev] and ev not in dead]
+    new = [ev for ev, row in seen.items() if asks and row and row[0] and ev not in dead]
+    off = [ev for ev, row in seen.items() if asks and row and not row[0] and not row[1] and ev not in dead]  # fmt: skip
+    text: list[str] = []
+    if never_there:
+        text.append(f"{name} is not set up: {', '.join(gone)}.")
+    elif differ or gone:
+        said = [f"{ev} {how}" for ev, how in differ.items()] + [f"{ev} is not there" for ev in gone]  # fmt: skip
+        text.append(f"{name} is not what this version would write: {', '.join(said)}.")
     else:
-        said += [f"{ev} is not there" for ev in gone]
-        text = f"{name} is not what this version would write: {', '.join(said)}."
-        if cut:
-            text += " A change was cut off, and until it is finished no other entry of the harness can be changed there."
-        if gone:
-            text += f" Without its entry {', '.join(gone)} never runs.{_unheard(family, gone)}"
-        if dead:
-            text += f" {', '.join(dead)} no longer starts.{_unheard(family, dead)}"
-    fine = new or not (gone or cut or dead)
-    if fine and not new:
-        text += _until_then(family, problems, says)
-    return Check(
-        "agents",
-        code,
-        "you",
-        text,
-        f"Codex asks you to approve each entry, so no repair changes one. To {'finish' if cut else 'change'} them, run "
-        f"{command}, then approve them in Codex under /hooks.",
-        note=fine,
-    )
+        text.append(f"{name} has its {len(there)} entries.")
+    if cut:
+        text.append("A change was cut off, and until it is finished no other entry of the harness can be changed there.")  # fmt: skip
+    if dead:
+        text.append(f"{', '.join(dead)} no longer starts.")
+    silent = [*gone, *dead]
+    if says.why and there:
+        text.append(f"Codex can't read its file and runs none of them: {says.why.split('hooks.json: ')[-1]}.")  # fmt: skip
+    elif says.off and there:
+        text.append("All hooks are switched off in Codex.")
+    elif rows is None:
+        text.append("Codex didn't say whether they are approved.")
+    if (says.why or says.off) and there:
+        silent = [*entries]
+    if unseen:
+        text.append(f"Codex doesn't see {', '.join(unseen)}.")
+    if new:
+        text.append(f"Not approved in Codex yet: {', '.join(new)}.")
+    if off:
+        text.append(f"A person has switched off {', '.join(off)} in Codex, and that stays so.")  # fmt: skip
+    silent += [ev for ev in (*unseen, *new, *off) if ev not in silent]
+    if silent:
+        text[-1] += _unheard(family, [ev for ev in entries if ev in silent])
+    if not cut and asks:
+        text += _until_then({ev: there[ev] for ev in differ if ev not in silent})
+    broken = bool(cut or dead or unseen or (gone and not never_there) or (says.why and there))  # fmt: skip
+    waits = bool(differ or gone or new or (says.off and there))
+    if not broken and not waits:
+        if rows is None:
+            return Check("agents", code, "unknown", " ".join(text), "See it in Codex under /hooks.", note=True)  # fmt: skip
+        if not off:
+            text.append("All of them are approved in Codex.")
+        return Check("agents", code, "ok", " ".join(text))
+    step = "A person approves each one in Codex under /hooks."
+    if says.why and there:
+        step = "Correct hooks.json of Codex, then run harness doctor again."
+    elif differ or gone:
+        step = (
+            f"Codex asks you to approve each entry, so no repair changes one. To {'finish' if cut else 'change'} them, run "
+            f"{command}, then approve them in Codex under /hooks."
+        )
+    elif says.off:
+        step = "Whoever wants them switches hooks on in Codex."
+    elif unseen:
+        step = "See in Codex under /hooks what it says of them."
+    return Check("agents", code, "you", " ".join(text), step, note=not broken)
 
 
 def _until_then(
-    family: str,
-    problems: Mapping[str, tuple[settings.Change, settings.Registration]],
-    says: _Codex,
-) -> str:
-    """What does not work as long as the entries stay as they are, although each of them starts."""
-    unseen = [ev for ev, (change, _) in problems.items() if not _runs(says.of(change.existing or ""))]  # fmt: skip
-    if says.rows is not None and unseen:
-        return f" {', '.join(unseen)} is not approved in Codex either.{_unheard(family, unseen)}"
+    entries: Mapping[str, tuple[settings.Change, settings.Registration]],
+) -> list[str]:
+    """What does not work as long as these stay as they are, although Codex runs each of them."""
     other: list[str] = []
     short: list[str] = []
-    for ev, (change, wanted) in problems.items():
+    for ev, (change, wanted) in entries.items():
         new: dict[str, Any] = wanted.entry["hooks"][0]
         limit = _group(change, wanted)["hooks"][0].get("timeout")
         if change.existing != new["command"]:
             other.append(ev)
         elif limit and limit < new["timeout"]:
             short.append(f"{ev} after {limit} seconds")
-    text = ""
+    text: list[str] = []
     if other:
-        text += f" {', '.join(other)} starts another version than the installed one, so Codex hears nothing of what is new since."
+        text.append(f"{', '.join(other)} starts another version than the installed one, so Codex hears nothing of what is new since.")  # fmt: skip
     if short:
-        text += f" Codex ends {', '.join(short)}, and hears nothing of it if that is too short."
+        text.append(f"Codex ends {', '.join(short)}, and hears nothing of it if that is too short.")  # fmt: skip
     return text
 
 
@@ -588,34 +579,18 @@ def _runtime_check(
             return Check(
                 "agents", code, "you", f"{name} unexpected registration location.", show
             ), False
-        moved = [ev for ev, change in plans.items() if change.status == "moved"]
-        if moved and binary in ASKS_A_PERSON:
-            # Nobody has switched it off. Its approval belongs to the place, so it is written anew only on somebody's word.
-            return Check(
-                "agents",
-                code,
-                "you",
-                f"{name} stands at another place than the harness has noted: {', '.join(moved)}. An entry before it has come or "
-                f"gone.{_unheard(family, moved)}",
-                f"Run {command} remove --agent {binary}, then {fix}, and approve them in Codex under /hooks.",
-            ), False
         if any(c.disabled or c.status == "moved" for c in plans.values()) or (
             family == "compact" and (root / "disabled").exists()
         ):
             return Check(
                 "agents", code, "you", f"{name} disabled or moved.", show
             ), False
+        if binary in ASKS_A_PERSON:
+            entries = {ev: (change, wanted(ev)) for ev, change in plans.items()}
+            return _for_a_person(code, name, family, fix, entries, says()), False
         problems = [
             ev for ev, c in plans.items() if c.status != "current" or c.planned_stage
         ]
-        if problems and binary in ASKS_A_PERSON:
-            differ = {ev: (plans[ev], wanted(ev)) for ev in problems}
-            return _for_a_person(
-                code, name, family, fix, differ, len(events), says()
-            ), False
-        if binary in ASKS_A_PERSON:
-            entries = {ev: change.existing or "" for ev, change in plans.items()}
-            return _approved(name, family, code, entries, says()), False
         if problems and repair:
             with redirect_stdout(io.StringIO()):
                 if family == "compact":
@@ -711,7 +686,7 @@ def inspect_runtime_hooks(
             )
             continue
         # Asked at most once for each home, and only if something of ours stands there.
-        says = cache(partial(_ask_codex, target.path.parent))
+        says = cache(partial(_ask_codex, config, target.path.parent))
         for family in ("radar", "waiting", "scale", "compact"):
             if family == "compact" and target.provider != "claude":
                 continue

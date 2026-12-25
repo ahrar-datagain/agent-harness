@@ -458,10 +458,20 @@ names it, says how it differs and which command changes it, for example
 `/hooks`.
 
 **An entry that stands in the file does not run yet.** So doctor asks Codex once what is
-approved. Where something is not, it says what Codex doesn't hear without it, for example
-what the owner has said. Such a line begins with `[you] (waits for a person)`. It doesn't
-count against whoever runs doctor, because no agent can change it: with only such lines it ends with 0.
-An entry that is missing, cut off, dead or moved still ends with 3. What a person has switched off in Codex stays off.
+approved. It asks in a folder of its own, with a copy of `hooks.json` and of what a person
+has decided about its entries: Codex's own folder, the sign-in and the network are left
+alone. Where an entry does not run, doctor says what Codex doesn't hear without it, for
+example what the owner says.
+
+| Doctor finds | It begins with | It counts |
+| --- | --- | --- |
+| Not approved, older than the installed version, a family that was never set up, or all hooks switched off | `[you] (waits for a person)` | no: no agent can change it |
+| One entry that a person has switched off | `[ok]` | no: it stays off |
+| Codex gives no answer, or one that doctor doesn't know | `[unknown] (optional)` | no |
+| Missing, cut off, starts nothing any more, or Codex can't read its file | `[you]` | yes: it ends with 3 |
+
+If somebody takes out an entry of their own before ours, ours moves. The commands above
+follow it, so nothing has to be taken out first.
 
 Run the matching status command for each opted-in provider, for example
 `harness radar hooks status --agent codex`, `harness scale status --agent codex`

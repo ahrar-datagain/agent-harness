@@ -209,35 +209,40 @@ def _five(_: str) -> int:
 
 
 class Codex:
-    """What Codex says of the entries in its file. A person has approved each of them, unless a test says something else."""
+    """What Codex says of the entries in a file. A person has approved each of them, unless a test says something else."""
 
-    def __init__(self, file: Path) -> None:
-        self.file, self.asked = file, 0
+    def __init__(self) -> None:
+        self.asked: list[Path] = []
         self.trust: dict[str, str] = {}
         self.off: set[str] = set()
+        self.unseen: set[str] = set()
         self.said: dict[str, Any] | Exception = {}
 
-    def __call__(self, home: Path, **_: object) -> dict[str, Any]:
-        self.asked += 1
+    def __call__(self, home: Path, roots: list[Path], **_: object) -> list[Any]:
+        self.asked.append(home)
         if isinstance(self.said, Exception):
             raise self.said
-        raw = json.loads(self.file.read_text())["hooks"]
-        commands = [h["command"] for gs in raw.values() for g in gs for h in g["hooks"]]
-        rows = [
-            {
-                "command": command,
-                "enabled": name not in self.off,
-                "trustStatus": self.trust.get(name, "trusted"),
-            }
-            for command in commands
-            for name in [command.split("\n")[0].removeprefix("# agent-harness-")]
-        ]
-        return {"hooks": rows, **self.said}
+        rows: list[dict[str, Any]] = []
+        for event, groups in json.loads((home / "hooks.json").read_text())["hooks"].items():  # fmt: skip
+            place = "".join(f"_{x.lower()}" if x.isupper() else x for x in event)[1:]
+            for n, group in enumerate(groups):
+                for hook in group["hooks"]:
+                    name = hook["command"].split("\n")[0].removeprefix("# agent-harness-")  # fmt: skip
+                    row = {
+                        "key": f"{home / 'hooks.json'}:{place}:{n}:0",
+                        "command": hook["command"],
+                        "enabled": name not in self.off,
+                        "trustStatus": self.trust.get(name, "trusted"),
+                    }
+                    rows += [row] * (name not in self.unseen)
+        return [{"hooks": rows, "warnings": ["clamping something"], **self.said}]
 
 
 @pytest.fixture
-def says(home: Path) -> Codex:
-    return Codex(home / ".codex/hooks.json")
+def says(monkeypatch: pytest.MonkeyPatch) -> Codex:
+    says = Codex()
+    monkeypatch.setattr(codex, "listings", says)
+    return says
 
 
 @pytest.fixture
@@ -265,7 +270,6 @@ def approved(home: Path, monkeypatch: pytest.MonkeyPatch, says: Codex) -> Path:
             harness_cli.main([*family, "add", "--agent", "codex"])
     assert file.read_text().count("agent-harness-") >= 6
     assert "agent-harness-waiting" not in file.read_text()
-    monkeypatch.setattr(codex, "listing", says)
     return file
 
 
@@ -304,8 +308,8 @@ def test_no_repair_rewrites_what_a_person_has_approved(
         assert f"{family} add --agent codex, then approve" in row["next"]
     missing = rows["hooks.waiting.codex.runtime"]
     assert missing["message"] == (
-        "Codex waiting is not set up: AfterStep, PostToolUse. Without them Codex doesn't hear what the owner has said and which "
-        "messages wait for it while it works, or why a message that it has sent waits."
+        "Codex waiting is not set up: AfterStep, PostToolUse. So Codex doesn't hear what the owner says and which messages "
+        "wait, while it works, or why a message that it has sent waits."
     )
     assert "radar hooks add --agent codex" in missing["next"] and missing["note"]
     # The same without --fix, and the command that is named does change them.
@@ -333,7 +337,7 @@ def test_no_repair_rewrites_what_a_person_has_approved(
         ("the version has a folder for its Python", "UserPromptSubmit, PostToolUse, SessionStart no longer starts.", False),
         ("another version, and the old one is there", "SessionStart may take 5 seconds instead of 15 and starts another command", True),
         ("another version, and nobody has told", "SessionStart starts another version than the installed one, so Codex hears nothing of what is new since.", True),
-        ("somebody has taken one out", "SessionStart is not there. Without its entry SessionStart never runs.", False),
+        ("somebody has taken one out", "SessionStart is not there. So Codex doesn't hear after a summary what it was told before.", False),
         ("half of the file is written", "edited, duplicated or ownership unverified", False),
         ("no release is installed", "launcher_missing", False),
         ("only entries of others", "", False),
@@ -444,7 +448,6 @@ def test_a_change_that_was_cut_off_is_said_and_the_command_that_is_named_finishe
     argv = row["next"].partition('harness" ')[2].partition(",")[0].split()
     # Codex has not been asked about the new ones, so the command ends with its question.
     assert harness_cli.main(argv) == 3 and not staging(approved).exists()
-    monkeypatch.setattr(codex, "listing", Codex(approved))
     row = _repair(capsys)[0][f"hooks.{family}.codex.runtime"]
     assert row["state"] == "ok", row
 
@@ -534,32 +537,41 @@ def current(home: Path, approved: Path, monkeypatch: pytest.MonkeyPatch) -> Path
 
 
 STEP = "waiting-v1-AfterStep"
+MISSED = (
+    "So Codex doesn't hear what the owner says and which messages wait, while it works."
+)
 
 
 @pytest.mark.parametrize(
     ("day", "state", "said"),
     [
-        ("all are approved", "ok", "Codex waiting 2 entries verified and approved in Codex."),
-        ("nobody has approved it yet", "you", "Codex waiting is not approved in Codex yet: AfterStep. Without it Codex doesn't hear what the owner has said and which messages wait for it while it works."),
-        ("a word of it has changed since", "you", "Codex waiting is not approved in Codex yet: AfterStep."),
-        ("a person has switched it off", "ok", "A person has switched off AfterStep, and that stays so. Without it Codex doesn't hear what the owner has said"),
-        ("Codex does not see it", "you", "Codex waiting is not approved in Codex yet: AfterStep, PostToolUse."),
-        ("Codex runs no hooks at all", "you", "Codex waiting doesn't run: all hooks are switched off in Codex."),
+        ("all are approved", "ok", "Codex waiting has its 2 entries. All of them are approved in Codex."),
+        ("nobody has approved it yet", "you", f"Codex waiting has its 2 entries. Not approved in Codex yet: AfterStep. {MISSED}"),
+        ("a word of it has changed since", "you", "Not approved in Codex yet: AfterStep."),
+        ("a person has switched it off", "ok", f"A person has switched off AfterStep in Codex, and that stays so. {MISSED}"),
+        ("Codex runs no hooks at all", "you", "All hooks are switched off in Codex. So Codex doesn't hear what the owner says"),
         ("Codex does not answer", "unknown", "Codex didn't say whether they are approved."),
         ("Codex answers something else", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex has a new word for it", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex lists something else", "unknown", "Codex didn't say whether they are approved."),
         ("Codex is not there", "unknown", "Codex didn't say whether they are approved."),
+        ("Codex does not see it", "broken", f"Codex doesn't see AfterStep. {MISSED}"),
+        ("Codex cannot read the file", "broken", "Codex can't read its file and runs none of them: invalid type. So Codex doesn't hear what the owner says"),
     ],
 )  # fmt: skip
+@pytest.mark.parametrize("version", ["this version", "an earlier version"])
 def test_what_codex_does_not_run_is_said_with_what_it_misses(
     current: Path,
     says: Codex,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    version: str,
     day: str,
     state: str,
     said: str,
 ) -> None:
     """A day that happened: on four machines all entries stood in the file, doctor called them verified, and Codex ran none,
-    because nobody had ever approved one."""
+    because nobody had ever approved one. That one of them is older hides nothing about the others."""
     if day.startswith("nobody"):
         says.trust[STEP] = "untrusted"
     elif day.startswith("a word"):
@@ -567,59 +579,108 @@ def test_what_codex_does_not_run_is_said_with_what_it_misses(
     elif day.startswith("a person"):
         says.off.add(STEP)
     elif "does not see" in day:
-        says.said = {"hooks": []}
+        says.unseen.add(STEP)
     elif "no hooks" in day:
         says.said = {"hooks": [], "disabled": True}
     elif "not answer" in day:
         says.said = TimeoutError()
     elif "something else" in day:
-        says.said = {"hooks": None}
+        says.said = {"hooks": None if "answers" in day else ["x"]}
+    elif "new word" in day:
+        says.trust[STEP] = "attested"
     elif "not there" in day:
         says.said = FileNotFoundError()
+    elif "cannot read" in day:
+        warning = "failed to parse hooks config /x/hooks.json: invalid type"
+        says.said = {"hooks": [], "warnings": [warning]}
+    if version == "an earlier version":
+        entry = review_hooks.entry
+
+        def later(feature: Any, event: str, *rest: Any) -> settings.Registration:
+            spec = entry(feature, event, *rest)
+            if feature == "waiting" and event == "PostToolUse":
+                spec.entry["hooks"][0]["timeout"] += 5
+            return spec
+
+        monkeypatch.setattr(review_hooks, "entry", later)
+        said = said.replace("Codex waiting has its 2 entries. ", "")
+        said = said.replace("All of them are approved in Codex.", "Codex ends PostToolUse after 5 seconds")  # fmt: skip
+        state = "broken" if state == "broken" else "you"
     before = current.read_bytes()
     rows, changes = _repair(capsys, "--fix")
     row = rows["hooks.waiting.codex.runtime"]
     assert said in row["message"], row
-    # Nobody but a person can change it, so it never counts against whoever runs this.
-    assert row["state"] == state and row["note"] == (state != "ok")
+    if version == "an earlier version":
+        assert "PostToolUse may take 5 seconds instead of 10." in row["message"]
+        # Only of an entry that runs is it known when Codex ends it.
+        assert ("Codex ends" in row["message"]) == day.startswith(("all", "nobody", "a ", "Codex does not see"))  # fmt: skip
+    # What a person alone can change never counts against whoever runs this. What is broken does.
+    assert row["state"] == state.replace("broken", "you")
+    assert row["note"] == (state not in ("ok", "broken"))
     assert current.read_bytes() == before and not changes
     # One question for all of them.
-    assert says.asked == 1
+    assert len(says.asked) == 1
 
 
-def test_an_old_entry_that_nobody_approved_misses_all_of_it(
+def test_each_entry_that_does_not_run_is_named_with_what_is_lost(
+    approved: Path, says: Codex, capsys: pytest.CaptureFixture[str]
+) -> None:
+    says.trust |= {f"radar-v1-{x}": "untrusted" for x in ("PostToolUse", "SessionEnd")}
+    said = _repair(capsys)[0]["hooks.radar.codex.runtime"]["message"]
+    assert "Not approved in Codex yet: PostToolUse, SessionEnd. So Codex doesn't hear that somebody else changes the same file. What a session has claimed stays claimed after its end." in said  # fmt: skip
+    assert said.endswith("Codex ends SessionStart after 5 seconds, and hears nothing of it if that is too short.")  # fmt: skip
+
+
+def test_when_codex_ends_an_entry_is_said_only_of_one_that_it_runs(
     approved: Path, says: Codex, capsys: pytest.CaptureFixture[str]
 ) -> None:
     says.trust["radar-v1-SessionStart"] = "untrusted"
-    row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
-    assert "SessionStart is not approved in Codex either. Without it Codex doesn't hear what it should know when a session begins." in row["message"]  # fmt: skip
+    said = _repair(capsys)[0]["hooks.radar.codex.runtime"]["message"]
+    assert "SessionStart may take 5 seconds instead of 15." in said
+    assert said.endswith(
+        "Not approved in Codex yet: SessionStart. So Codex doesn't hear what it should know when a session begins."
+    )
 
 
-def test_an_entry_that_has_moved_is_named_and_the_commands_bring_it_back(
+@pytest.mark.parametrize("version", ["this version", "an earlier version"])
+def test_an_entry_that_has_moved_is_followed_and_no_other_one_moves(
     approved: Path,
+    current: Path,
+    says: Codex,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    version: str,
 ) -> None:
-    """A day that happened: somebody took out an entry of their own before ours, and doctor said "disabled or moved". So
-    a lead went to look for a person who had switched it off."""
-    raw = json.loads(approved.read_text())
-    others = {k: [g for g in gs if "agent-harness" not in json.dumps(g)] for k, gs in raw["hooks"].items()}  # fmt: skip
-    del raw["hooks"]["SessionStart"][0], others["SessionStart"][0]
-    approved.write_text(json.dumps(raw))
-    row = _repair(capsys, "--fix")[0]["hooks.radar.codex.runtime"]
-    assert "stands at another place than the harness has noted: SessionStart." in row["message"]  # fmt: skip
-    assert (row["state"], row["note"]) == ("you", False) and "disabled" not in row["message"]  # fmt: skip
+    """A day that happened: somebody took out an entry of their own before ours. Doctor said "disabled or moved", a lead went
+    to look for who had switched it off, and no command of ours wrote there any more. Taking all of ours out first and
+    writing them again would have moved those that had not moved, and Codex would have asked about them again."""
+    raw = json.loads(current.read_text())
+    del raw["hooks"]["SessionStart"][0]
+    current.write_text(json.dumps(raw))
+    if version == "this version":
+        row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
+        assert row["state"] == "ok", row
+    entry = review_hooks.entry
+
+    def later(feature: Any, event: str, *rest: Any) -> settings.Registration:
+        spec = entry(feature, event, *rest)
+        if event == "SessionStart":
+            spec.entry["hooks"][0]["timeout"] += version == "an earlier version"
+        return spec
+
+    monkeypatch.setattr(review_hooks, "entry", later)
+    row = _repair(capsys)[0]["hooks.radar.codex.runtime"]
+    assert "disabled" not in row["message"] and "moved" not in row["message"]
+    assert ("may take 15 seconds instead of 16" in row["message"]) == (version != "this version")  # fmt: skip
     monkeypatch.setattr(codex, "listing", _nothing)
-    ways = [part.partition('" ')[2].partition(",")[0].split() for part in row["next"].split("$HOME")[1:]]  # fmt: skip
-    assert [way[2] for way in ways] == ["remove", "add"]
-    for way in ways:
-        harness_cli.main(way)
-    monkeypatch.setattr(codex, "listing", Codex(approved))
-    rows = _repair(capsys)[0]
-    assert rows["hooks.radar.codex.runtime"]["state"] == "ok"
-    now = json.loads(approved.read_text())["hooks"]
-    for event, groups in others.items():
-        assert now[event][: len(groups)] == groups
+    harness_cli.main(["radar", "hooks", "add", "--agent", "codex"])
+    assert _repair(capsys)[0]["hooks.radar.codex.runtime"]["state"] == "ok"
+    now = json.loads(current.read_text())["hooks"]
+    for event, groups in raw["hooks"].items():
+        for n, group in enumerate(groups):
+            changed = "agent-harness-radar-v1-SessionStart" in json.dumps(group)
+            assert now[event][n] == group or changed and version != "this version"
+        assert len(now[event]) == len(groups)
 
 
 def test_a_repair_does_not_write_over_what_somebody_writes_at_that_moment(
