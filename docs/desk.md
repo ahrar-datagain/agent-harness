@@ -31,6 +31,7 @@ harness desk                                                      # what your le
 - `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
 - 300 letters at most. What needs more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
+  An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.
 
 ## As a lead

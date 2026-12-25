@@ -131,7 +131,11 @@ def test_a_person_sees_only_what_nobody_brings_to_a_lead(
     monkeypatch: pytest.MonkeyPatch, how: str, sees: bool
 ) -> None:
     """A lead who works reads it at their next step, though it is an hour old."""
-    monkeypatch.setattr(who_hears, "news", lambda *_: Hears(LEAD, how, "", []))
+
+    def news(*_: object) -> Hears:
+        return Hears(LEAD, how, "", [])
+
+    monkeypatch.setattr(who_hears, "news", news)
     world, old = World("here", NOW), ASK._replace(when=NOW - HOUR)
     assert who_hears.nobody_yet(world, old) == sees
     assert not who_hears.nobody_yet(world, ASK), "not before an hour is over"
