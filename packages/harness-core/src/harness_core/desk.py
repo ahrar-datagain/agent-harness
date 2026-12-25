@@ -270,6 +270,8 @@ class World:
     noted: dict[Address, float] = field(default_factory=dict[Address, float])
     # The same thread at another address. `moved` has whoever took over as well.
     moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    # Of which machines nobody can say right now who has stopped there.
+    unseen: set[str] = field(default_factory=set[str])
     # What can't be seen or told right now, though the desk itself can be read.
     blind: list[str] = field(default_factory=list[str])
     # When something last happened in a thread that can still go on.
@@ -565,6 +567,7 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     for old, when in said.get("desk", {}).get("left", {}).items():
         found.left[machine, old] = when + shift
     if why := said["trouble"] or (NO_STOPS in said["unread"] and "it could not be read"):  # fmt: skip
+        found.unseen.add(machine)
         where = "here" if machine == found.here else "on another machine"
         found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")  # fmt: skip
     _stops(found, machine, said.get("desk", {}), shift)

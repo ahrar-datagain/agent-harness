@@ -13,7 +13,7 @@ from tests.test_neighbours import ends as ends
 from tests.test_neighbours import one as one
 from tests.test_waiting import queue as queue
 
-from harness_core import desk, stopped, who_hears
+from harness_core import desk, stays, stopped, who_hears
 from harness_core.desk import Ask, World
 from harness_core.who_hears import Hears
 
@@ -77,7 +77,8 @@ def test_nobody_looks_again_for_what_the_owner_knows(
 def test_what_went_wrong_is_tried_again(
     monkeypatch: pytest.MonkeyPatch, what: str, left: int
 ) -> None:
-    assert next_look(monkeypatch, {("mcp:alpha", what): NOW - 10}) == left - 10
+    who = stopped.OWNER if what == "tried:owner" else "mcp:alpha"
+    assert next_look(monkeypatch, {(who, what): NOW - 10}) == left - 10
 
 
 @pytest.mark.parametrize("night", ["begins", "ends"])
@@ -116,6 +117,20 @@ def test_whoever_could_not_wake_somebody_tries_it_soon(
     monkeypatch.setattr(stopped, "_next", next_)
     stopped.tells(state, now)
     assert stopped.alarm(state).stat().st_mtime == pytest.approx(now + left, abs=1)
+
+
+def test_nobody_is_told_with_the_old_code(
+    lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lead.on.look()
+    stopped.look_again(lead.on.config.state, "a", time.time() + HOUR)
+    stopped.alarm(lead.on.config.state).unlink()
+    monkeypatch.setattr(stays, "touched", lambda: True)
+    stopped.tells(lead.on.config.state, time.time())
+    assert not stopped.alarm(lead.on.config.state).exists()
+    monkeypatch.setattr(stays, "touched", lambda: False)
+    stopped.tells(lead.on.config.state, time.time())
+    assert stopped.alarm(lead.on.config.state).exists()
 
 
 @pytest.mark.parametrize(

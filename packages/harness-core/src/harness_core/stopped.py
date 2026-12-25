@@ -243,7 +243,8 @@ def _still_holds(world: World) -> None:
 def tells(state: Path, now: float) -> None:
     """Wake a lead of this machine that rests, and tell the owner what nobody else can hear. Each of it once. Then see to it
     that somebody looks again when the next thing is due."""
-    if not (here := threads.machine()):
+    # In the middle of an update that is left to the look that comes after it. It would start others who have half of each.
+    if stays.touched() or not (here := threads.machine()):
         return
     cannot = ""
     try:
@@ -447,9 +448,11 @@ def _next(state: Path, world: World, now: float) -> float:
     again after `EACH_S`, so nobody ever sleeps for good over something."""
     at, told = _asked_for(state, now), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
-    # If T3 can't be read here, nobody knows what is due.
-    if world.machines.get(world.here) or any(
-        how in desk.WORKS or how == "queued" for how in here
+    # If T3 can't be read here, or who has stopped, nobody knows what is due.
+    if (
+        world.machines.get(world.here)
+        or world.here in world.unseen
+        or any(how in desk.WORKS or how == "queued" for how in here)
     ):
         at.append(now + EACH_S)
 
