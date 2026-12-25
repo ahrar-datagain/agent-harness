@@ -1213,6 +1213,8 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest) -> bool:
         neighbours.leaves(state)
         raise
     finally:
+        # What follows can take a minute, and no other move is begun meanwhile.
+        moves.over = True
         asker.ends()
         teller.ends()
         stays.close()

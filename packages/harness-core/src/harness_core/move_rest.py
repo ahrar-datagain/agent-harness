@@ -109,16 +109,16 @@ class Rest:
         tried = self.config.state / "moves" / "rest.tried"
         if not others or not _again(tried, max(map(_since, others))):
             return
-        try:
-            for one in others:
-                if self.over:
-                    return
+        for one in others:
+            if self.over:
+                return
+            try:
                 with suppress(move_there.No, HarnessError, OSError, sqlite3.Error):
                     # harness: allow-loop-io each move is a step of its own, and there are few
                     move.bring_to_an_end(self.config, [one["thread"]])
-        finally:
-            # Only now: a machine that is away can take minutes to say nothing.
-            tried.touch(mode=0o600)
+            finally:
+                # Only now: a machine that is away can take minutes to say nothing.
+                tried.touch(mode=0o600)
 
     def _cards(self, waits: Sequence[Mapping[str, Any]]) -> list[str]:
         """Those that a person has clicked on or deleted, and those in which somebody has said something more: what the owner

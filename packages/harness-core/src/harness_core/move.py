@@ -1168,13 +1168,20 @@ def _pack_notes(record: Record, into: Path) -> Path | None:
 # --- leaving ---------------------------------------------------------------------------------------------------------------
 
 
+def _wanted(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
+    """Raises `CalledOff` if somebody has taken the wish back. That holds on only inside of `_alone`, so whoever changes
+    something asks it there, and never goes by what they have read before."""
+    now = record_of(config, record["move"])
+    if now["stage"] == "stayed" or now.get("off"):
+        raise CalledOff("The move was called off.")
+
+
 def wait_for_rest(
     config: paths.HarnessPaths, record: Record, until: float, say: Say
 ) -> None:
     told = ""
     while why := _busy(seen(record["thread"])):
-        if record_of(config, record["move"])["stage"] == "stayed":
-            raise CalledOff("The move was called off.")
+        _wanted(config, record)
         if time.monotonic() > until:
             raise No(f"The thread did not come to rest in time: {why}.")
         if why != told:
@@ -1187,9 +1194,8 @@ def leave(config: paths.HarnessPaths, record: Record, until: float, say: Say) ->
     """The whole way of a thread that may go without a click. Ends with the thread over there, or with everything as before."""
     with at_it(config, record["thread"], _HANDS_S):
         try:
-            if (stage := record_of(config, record["move"])["stage"]) == "stayed":
-                raise CalledOff("The move was called off.")
-            if stage != "asked":
+            _wanted(config, record)
+            if record_of(config, record["move"])["stage"] != "asked":
                 raise No("This move is ready already, and waits for a person.")
             return _leave(config, record, until, say)
         except Exception as error:
@@ -1219,8 +1225,7 @@ def _leave(
         wait_for_rest(config, record, until, say)
         before = seen(record["thread"])["ever"]
         with _alone(config, record):
-            if record_of(config, record["move"])["stage"] == "stayed":
-                raise CalledOff("The move was called off.")
+            _wanted(config, record)
             have = look(config, record)
             _try(partial(send, config, record, have), config, record)
             try:
@@ -1244,7 +1249,11 @@ def _leave(
             if time.monotonic() > until or not _busy(now) and now["ever"] == before:
                 raise
             say("The thread got a message in the meantime. That goes first.")
-            save(config, record, "asked")
+            with _alone(config, record):
+                # It stayed because T3 said no. Only this says that a person did.
+                if record_of(config, record["move"]).get("off"):
+                    raise CalledOff("The move was called off.") from None
+                save(config, record, "asked")
 
 
 def _try(work: Callable[[], None], config: paths.HarnessPaths, record: Record) -> None:
@@ -1403,8 +1412,10 @@ def settle(
     patience: float = _PATIENCE_S,
 ) -> Record:
     """Ask T3 where the thread is, and bring both sides in line with that. Raises `No` if the thread has stayed."""
-    state, going = _through(record["thread"], patience)
+    _through(record["thread"], patience)
     with _alone(config, record):
+        # Only here nobody else changes anything. It can have gone just before.
+        state, going = _state(record["thread"])
         now = record_of(config, record["move"])
         if patience == 0 or now["stage"] == "done":  # Somebody else can have done it.
             record |= now
@@ -1723,6 +1734,7 @@ def card(config: paths.HarnessPaths, record: Record, *, own: bool = False) -> Re
 
 def _card(config: paths.HarnessPaths, record: Record) -> Record:
     with _alone(config, record):
+        _wanted(config, record)
         have = look(config, record, card=True)
         _try(partial(send, config, record, have), config, record)
         folder = Path(record["folder"])
@@ -1739,27 +1751,36 @@ def _card(config: paths.HarnessPaths, record: Record) -> Record:
 
 def back(config: paths.HarnessPaths, move: str) -> Record:
     """The person declined, or it is no longer wanted."""
-    record = record_of(config, move)
-    if record["stage"] == "done":
-        raise No("The thread is over there. Move it back from there.")
-    state, _ = _state(record["thread"])
-    if state in ("pending", "departing", "departed"):
-        raise No(f"T3 says that the thread is on its way ({state}).")
-    with _alone(config, record):
-        _return(config, record)
-        if record["stage"] == "back":
-            raise Unreached(
-                f"Here everything is as before. {record['machine']} can't be reached. The next look clears it there."
-            )
-        save(config, record, "stayed")
-    return record
+    while True:
+        before = record_of(config, move)
+        with _alone(config, before):
+            # Whoever held this until now can have made it ready since, or let the thread go.
+            record = record_of(config, move)
+            if record.get("folder") != before.get("folder"):
+                continue  # Now it is known which folder has to be held as well.
+            if record["stage"] == "done":
+                raise No("The thread is over there. Move it back from there.")
+            state, _ = _state(record["thread"])
+            if state in ("pending", "departing", "departed"):
+                raise No(f"T3 says that the thread is on its way ({state}).")
+            record["off"] = True
+            _return(config, record)
+            if record["stage"] == "back":
+                raise Unreached(
+                    f"Here everything is as before. {record['machine']} can't be reached. The next look clears it there."
+                )
+            save(config, record, "stayed")
+            return record
 
 
 def finish(config: paths.HarnessPaths, move: str) -> Record:
     """Complete one move that a person has named."""
     record = record_of(config, move)
     with at_it(config, record["thread"], 5):
-        return settle(config, record_of(config, move))
+        record = record_of(config, move)
+        if record["stage"] == "asked" and files.lock_is_held(_hands(config, move)):
+            raise Taken("This thread is already being moved.")
+        return settle(config, record)
 
 
 def bring_to_an_end(
@@ -1820,7 +1841,9 @@ def _further(config: paths.HarnessPaths, record: Record) -> Record:
 def hand_over(config: paths.HarnessPaths, record: Record, wait: float) -> None:
     """Go on outside the thread, which can only move once its own turn is over. Whoever calls this is at the move, and lets go
     only when the background is there."""
-    save(config, record, "asked")
+    with _alone(config, record):
+        _wanted(config, record)
+        save(config, record, "asked")
     command = [sys.executable, "-m", "harness_cli", "move", "go", record["move"]]
     command += ["--wait", str(int(wait))]
     log = _folder(config) / f"{record['move']}.log"
