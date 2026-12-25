@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -133,7 +134,8 @@ class ApprovedSettings:
 def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
     """Only a fallback or remote default can name the policy's starting point.
 
-    A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about."""
+    A name that would, and that Git cannot read, approves nothing. What comes after it was never asked about. The same
+    where the branch that is checked out is damaged, because nobody knows what it follows."""
     warned: list[str] = []
     raw = parity.read(
         repo,
@@ -163,19 +165,37 @@ def _approval_line(repo: Path) -> tuple[dict[str, str], str, str] | None:
             if current == "*":
                 upstream, head = tracking, sha
     broken = damaged_names.ways(repo, warned, refs, decides=True)
-    line, _ = parity.resolve_line(refs, {}, "", "", broken)
-    line = line or defaults.get(parity.REMOTE + "origin")
-    if upstream in (*refs, *broken) and (
-        upstream in parity.FALLBACK_LINES
-        or upstream == defaults.get(parity.REMOTE + "origin")
-    ):
-        line = upstream
-    if not line and defaults:
+    if damaged_names.REST in broken:
+        # Any name can be missing, also the one that would count.
+        raise parity.Damaged(broken[damaged_names.REST])
+
+    def default(remote: str) -> str:
+        """What the server calls its line. Git says nothing of that where the line itself is damaged."""
+        alias = remote + "/HEAD"
+        if alias in broken:
+            return alias
+        if broken and remote not in defaults:
+            with contextlib.suppress(OSError):
+                said = os.fsdecode((parity.store(repo) / alias).read_bytes())
+                leads = said.removeprefix("ref:").strip()
+                return leads if leads in broken else ""
+        return defaults.get(remote, "")
+
+    line, _ = parity.resolve_line(refs, {}, parity.stands_on(repo), "", broken)
+    origin = default(parity.REMOTE + "origin")
+    line = line or origin
+    if upstream in (*refs, *broken):
+        if upstream in (*parity.FALLBACK_LINES, origin):
+            line = upstream
+        elif origin == parity.REMOTE + "origin/HEAD":
+            # Nobody knows whether that is the one this branch follows.
+            line = origin
+    if not line and (defaults or broken):
         remotes = os.fsdecode(parity.read(repo, "remote")).splitlines()
         if len(remotes) == 1:
-            line = defaults.get(parity.REMOTE + remotes[0])
+            line = default(parity.REMOTE + remotes[0])
     if line:
-        # One that Git cannot read is not in there. Then nobody knows the settings.
+        # One that Git cannot read is not in there. Then nobody knows which settings are approved.
         return refs, line, refs[line]
     if any(ref.startswith(parity.REMOTE) for ref in (*refs, *broken)):
         return None

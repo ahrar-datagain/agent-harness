@@ -177,6 +177,7 @@ def test_object_reads_batched_for_distinct_proofs(
                     if arg
                     in {
                         "for-each-ref",
+                        "refs",
                         "symbolic-ref",
                         "rev-parse",
                         "cat-file",
@@ -208,6 +209,7 @@ def test_object_reads_batched_for_distinct_proofs(
         # file is absent. Git confirms this in one literal lookup.
         assert reads == [1] and commands == [
             "for-each-ref",
+            "refs",
             "cat-file",
             "ls-tree",
             "cat-file",
@@ -1069,6 +1071,7 @@ def test_settings_diagnosis_is_per_receipt(
         }
         assert calls == [
             "for-each-ref",
+            "refs",
             "settings",
             *([] if state == "tracked" else ["ls-tree"]),
             "cat-file",

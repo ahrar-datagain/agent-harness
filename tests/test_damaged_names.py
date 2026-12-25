@@ -226,6 +226,120 @@ def test_nothing_else_is_approved_in_the_place_of_a_damaged_name(root: Path) -> 
     assert issue() == "unknown"
 
 
+FEAT, HEAD = "refs/heads/feat", "refs/remotes/origin/HEAD"
+DEVELOP, TOPIC = "refs/remotes/origin/develop", "refs/remotes/origin/topic"
+
+
+@pytest.mark.parametrize("how", ["empty", "zeros", "other words", "shut"])
+@pytest.mark.parametrize(
+    ("lines", "follows", "damaged", "whole", "stays"),
+    [
+        # What the branch follows comes before all others. Nobody knows that of a damaged one.
+        ([QA, LINE, DEVELOP], LINE, FEAT, "main", False),
+        ([QA, LINE, DEVELOP], "", FEAT, "qa", False),
+        # The line that the server calls its own, which this branch follows.
+        ([LINE, DEVELOP], DEVELOP, HEAD, "develop", False),
+        ([LINE, DEVELOP], DEVELOP, DEVELOP, "develop", False),
+        # It is the only one that can be meant.
+        ([DEVELOP], "", HEAD, "develop", False),
+        ([DEVELOP], "", DEVELOP, "develop", False),
+        # Whether it was this one is nowhere else.
+        ([LINE, DEVELOP, TOPIC], TOPIC, HEAD, "main", False),
+        # And here it decides nothing.
+        ([LINE, DEVELOP, TOPIC], TOPIC, DEVELOP, "main", True),
+        ([QA, LINE, DEVELOP], LINE, HEAD, "main", True),
+        ([QA, LINE, DEVELOP], LINE, DEVELOP, "main", True),
+        ([LINE, DEVELOP], "", HEAD, "main", True),
+        ([LINE, DEVELOP], "", DEVELOP, "main", True),
+        ([LINE, DEVELOP], DEVELOP, "refs/heads/main", "develop", True),
+    ],
+)
+def test_no_other_line_is_approved_in_the_place_of_one_that_nobody_can_tell(
+    root: Path,
+    lines: list[str],
+    follows: str,
+    damaged: str,
+    whole: str,
+    stays: bool,
+    how: str,
+) -> None:
+    git(root, "remote", "add", "origin", str(root.parent / "never"))
+    for ref in lines:
+        name = ref.rpartition("/")[2]
+        commit(root, ".harness.toml", f'[verify.mappings]\n"a.py" = ["{name}.py"]')
+        git(root, "update-ref", ref, "HEAD")
+    git(root, "symbolic-ref", HEAD, DEVELOP)
+    git(root, "switch", "-qc", "feat")
+    commit(root, ".harness.toml", '[verify.mappings]\n"a.py" = ["feat.py"]')
+    if follows:
+        git(root, "branch", "-q", f"--set-upstream-to={follows}")
+    assert approves(root) == whole
+    file = parity.store(root) / damaged
+    said = {"empty": "", "zeros": "0" * 40 + "\n", "other words": "no commit\n"}
+    if how == "shut":
+        file.chmod(0)
+    else:
+        file.write_text(said[how])
+    assert approves(root) == (whole if stays else "unknown")
+    file.chmod(0o644)
+
+
+def approves(root: Path) -> str:
+    """Whose settings hold, by the test that they name, or why none do."""
+    (found,) = proof_plan.approved_settings(root, [root]).values()
+    if found.policy is None:
+        return found.issue
+    return found.policy.mappings["a.py"][0].removesuffix(".py")
+
+
+@pytest.mark.parametrize("damaged", ["HEAD", "trunk", "topic", ""])
+def test_the_only_remote_can_have_another_name(root: Path, damaged: str) -> None:
+    git(root, "remote", "add", "up", str(root.parent / "never"))
+    commit(root, ".harness.toml", '[verify.mappings]\n"a.py" = ["trunk.py"]')
+    for name in ("trunk", "topic"):
+        git(root, "update-ref", f"refs/remotes/up/{name}", "HEAD")
+    git(root, "symbolic-ref", "refs/remotes/up/HEAD", "refs/remotes/up/trunk")
+    if damaged:
+        hurts(root, f"refs/remotes/up/{damaged}")
+    known = damaged not in ("HEAD", "trunk")
+    assert approves(root) == ("trunk" if known else "unknown")
+    # One that leads to a line that is gone is not damaged, and names none.
+    (parity.store(root) / "refs/remotes/up/HEAD").write_text(
+        "ref: refs/remotes/up/gone\n"
+    )
+    assert approves(root) == "no_line"
+
+
+def test_nothing_is_approved_while_a_name_can_be_missing_that_nobody_can_name(
+    root: Path,
+) -> None:
+    """Git says nothing at all of a folder that nobody may open, and what it lists looks whole."""
+    commit(root, ".harness.toml", '[verify.mappings]\n"a.py" = ["main.py"]')
+    git(root, "update-ref", LINE, "HEAD")
+    commit(root, ".harness.toml", '[verify.mappings]\n"a.py" = ["local.py"]')
+    assert approves(root) == "main"
+    lines = parity.store(root) / "refs/remotes/origin"
+    lines.chmod(0)
+    try:
+        assert "origin" not in git(root, "for-each-ref")
+        assert approves(root) == "unknown"
+    finally:
+        lines.chmod(0o755)
+    assert approves(root) == "main"
+
+
+def test_a_repository_that_lost_all_its_names_is_not_a_new_one(tmp_path: Path) -> None:
+    new = tmp_path / "new"
+    git(tmp_path, "init", "-q", "-b", "main", "--ref-format=reftable", str(new))
+    assert approves(new) == "unborn"
+    git(new, "config", "user.email", "user@example.org")
+    git(new, "config", "user.name", "Writer")
+    commit(new, ".harness.toml", '[verify.mappings]\n"a.py" = ["main.py"]')
+    assert approves(new) == "main"
+    (parity.store(new) / "reftable/tables.list").write_text("")
+    assert git(new, "for-each-ref") == "" and approves(new) == "unknown"
+
+
 # ---- Looking, landing and closing -----------------------------------------------------------------------------------------
 
 
