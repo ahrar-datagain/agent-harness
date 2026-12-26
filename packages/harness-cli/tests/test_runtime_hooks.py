@@ -14,7 +14,14 @@ import pytest
 import harness_cli
 from harness_cli import always, onboarding, probes, review_hooks
 from harness_cli import listener as asks
-from harness_core import installation, listener, listener_service, paths, waiting
+from harness_core import (
+    installation,
+    listener,
+    listener_service,
+    paths,
+    waiting,
+    who_hears,
+)
 from harness_core.guard import codex, settings
 from harness_core.rules.publish import staging
 from harness_core.skills import swap
@@ -286,6 +293,58 @@ def _put(config: paths.HarnessPaths) -> list[str]:
     said = [*always._hooks(config)]  # pyright: ignore[reportPrivateUsage]
     homes = review_hooks.active_homes(config)
     return said + [why for home in homes if (why := asks.enter(config, home))]
+
+
+@pytest.mark.parametrize("reply", ["busy", "silent", "disabled", "invalid"])
+def test_installation_rechecks_only_an_unanswered_approval(
+    approved: Path, says: Codex, capsys: pytest.CaptureFixture[str], reply: str
+) -> None:
+    config = paths.resolve()
+    config.ensure_state_dir(config.state / "listener")
+    address = listener.Address(20_001, "0" * 48)
+    (config.state / "listener/address.json").write_text(json.dumps(address._asdict()))
+    says.asked.clear()
+    says.said = {
+        "disabled": {"disabled": True},
+        "invalid": {"errors": [{"message": "invalid entry"}]},
+    }.get(reply, TimeoutError())
+
+    def minute(seconds: int) -> None:
+        assert seconds == 60 and len(says.asked) == 1
+        assert "agent-harness-radar-" in approved.read_text()
+        if reply == "busy":
+            says.said = {}
+
+    capsys.readouterr()
+    with (
+        patch.object(installation, "runs_from_installed", return_value=True),
+        patch.object(review_hooks, "runs_from_installed", return_value=True),
+        patch.object(listener_service, "apply"),
+        patch.object(listener_service, "up", return_value=True),
+        patch.object(always, "_each", return_value=[]),
+        patch.object(always, "_runs", return_value=[]),
+        patch.object(always, "models", return_value=[]),
+        patch.object(always, "time") as clock,
+        patch.object(who_hears, "matter") as tell,
+    ):
+        clock.sleep.side_effect = minute
+        failed = always.show(config)
+    message = tell.call_args.args[3]
+    output = capsys.readouterr().out
+    assert len(says.asked) == 2
+    assert clock.sleep.call_count == int(reply in ("busy", "silent"))
+    assert (
+        bool(installation.finished(config).read_bytes()) == failed == (reply != "busy")
+    )
+    if reply == "busy":
+        assert not message and "On: everything" in output
+        assert "agent-harness-radar-" not in approved.read_text()
+    elif reply == "silent":
+        assert "Could not verify" in output and "Could not verify" in message
+        assert "Not on" not in output + message and "On: everything" not in output
+        assert "agent-harness-radar-" in approved.read_text()
+    else:
+        assert "Not on" in message and "Not on" in output
 
 
 def test_session_hooks_replace_older_commands_only_in_managed_profiles(

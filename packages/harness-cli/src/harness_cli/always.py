@@ -8,6 +8,7 @@ import io
 import os
 import sqlite3
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import (
     AbstractContextManager,
@@ -15,7 +16,7 @@ from contextlib import (
     redirect_stdout,
     suppress,
 )
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Final, NamedTuple
 from zoneinfo import ZoneInfo
@@ -42,7 +43,7 @@ from harness_core import (
 from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
-from . import compact, listener, review_hooks, roster_versions, vault
+from . import compact, hooks, listener, review_hooks, roster_versions, vault
 from .guard import PROBLEMS
 
 _SILENT: Final = "systemd or launchd for this user gave no answer, or said no"
@@ -88,10 +89,12 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
                 yield f"when {home.name} sums up: {review_hooks.why(exc)}"
 
 
-def _listener(config: paths.HarnessPaths) -> Iterator[str]:
+def _listener(
+    config: paths.HarnessPaths, pending: list[hooks.Destination]
+) -> Iterator[str]:
     """The one program that answers the hooks. What it takes the place of goes only once it answers."""
     try:
-        yield from listener.put(config)
+        yield from listener.put(config, pending)
     except Exception as exc:
         why = _WORDS.get(exc.code, "") if isinstance(exc, HarnessError) else ""
         yield f"the listener for all hooks: {why or render(exc)}"
@@ -173,20 +176,21 @@ def models() -> list[str]:
     return [f"model versions: {why}"] if code else []
 
 
-def _tell(config: paths.HarnessPaths, missing: list[str]) -> None:
+def _tell(config: paths.HarnessPaths, missing: list[str], unknown: list[str]) -> None:
     """It lies on the desk of whoever leads the harness, as something that can't wait, until a later run finds nothing missing.
     From there it goes the way of every thread that is stuck, also to another machine. Without T3 only the last line of the
     installation says it. If nobody leads it as far as this machine knows, it is tried again each night."""
     name = neighbours.name_here(config.state) or os.uname().nodename
     why = ""
-    if missing:
-        begins = f"Not on after the installation on {name}: "
-        ends = f"{f' and {len(missing) - 1} more' * (len(missing) > 1)}. All of it, and to try again: harness skills install"
+    if issues := missing + unknown:
+        status = "Not on" if missing else "Could not verify"
+        begins = f"{status} after the installation on {name}: "
+        ends = f"{f' and {len(issues) - 1} more' * (len(issues) > 1)}. All of it, and to try again: harness skills install"
         room = desk.LETTERS - len(begins + ends)
         try:
-            why = desk.clean(f"{begins}{missing[0].rstrip('.')[:room]}{ends}", "it")
+            why = desk.clean(f"{begins}{issues[0].rstrip('.')[:room]}{ends}", "it")
         except HarnessError:
-            why = f"Something is not on after the installation on {name}. To see it: harness skills install"
+            why = f"{begins}see harness skills install"
     who_hears.matter(config.state, "harness-installation", "THE INSTALLATION", why)
 
 
@@ -202,6 +206,7 @@ class Ended(NamedTuple):
     missing: list[str]
     # What is there and doesn't run before a person has said yes.
     waits: list[str]
+    unknown: list[str]
 
 
 def put(config: paths.HarnessPaths, wait_s: float = 120) -> Ended | None:
@@ -224,9 +229,23 @@ def _put(config: paths.HarnessPaths) -> Ended:
     }
     # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
-    asks = [*_listener(config)]
-    # Asked only now, because each new entry can have moved another one, and Codex knows them by their place.
-    rows = [one for one in review_hooks.inspect_runtime_hooks(config)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
+    pending: list[hooks.Destination] = []
+    asks = [*_listener(config, pending)]
+    unknown: list[str] = []
+    # All new entries are in place. Give busy homes one minute together and use
+    # the final inspection's answer to finish registration, once per home.
+    probe = cache(partial(review_hooks.ask_codex, config))
+    if pending:
+        time.sleep(60)
+        for home in pending:
+            why = listener.register(config, home, partial(probe, home.path.parent))
+            if why is None:
+                unknown.append(
+                    f"{home.name} did not report listener hook approvals on either attempt"
+                )
+            elif why:
+                asks.append(why)
+    rows = [one for one in review_hooks.inspect_runtime_hooks(config, probe=probe)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
     missing = [
         *hooks_,
@@ -237,10 +256,10 @@ def _put(config: paths.HarnessPaths) -> Ended:
         *models(),
     ]
     mark = installation.finished(config)
-    files.atomic_write(mark, "\n".join(missing).encode())
+    files.atomic_write(mark, "\n".join(missing + unknown).encode())
     with suppress(HarnessError, OSError, sqlite3.Error):
-        _tell(config, missing)
-    return Ended(missing, said.get(True, []))
+        _tell(config, missing, unknown)
+    return Ended(missing, said.get(True, []), unknown)
 
 
 def show(config: paths.HarnessPaths) -> bool:
@@ -248,7 +267,7 @@ def show(config: paths.HarnessPaths) -> bool:
     try:
         ended = put(config)
     except HarnessError as exc:
-        ended = Ended([f"another installation is at work here, or something is wrong: {render(exc)}"], [])  # fmt: skip
+        ended = Ended([f"another installation is at work here, or something is wrong: {render(exc)}"], [], [])  # fmt: skip
     if ended is None:
         return False
     for home in review_hooks.active_homes(config):
@@ -256,8 +275,13 @@ def show(config: paths.HarnessPaths) -> bool:
             print(f"Left off: the hooks of {home.name}, because a person has switched off all of them.")  # fmt: skip
     for one in ended.waits:
         print(f"Waits for a person: {one}")
-    print("\n".join(f"Not on: {one}" for one in ended.missing) or "On: everything that belongs to the harness.")  # fmt: skip
-    return bool(ended.missing)
+    for one in ended.unknown:
+        print(f"Could not verify: {one}")
+    for one in ended.missing:
+        print(f"Not on: {one}")
+    if not ended.missing and not ended.unknown:
+        print("On: everything that belongs to the harness.")
+    return bool(ended.missing or ended.unknown)
 
 
 def nightly(config: paths.HarnessPaths) -> None:
