@@ -11,6 +11,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -68,6 +69,8 @@ class Fault(NamedTuple):
     repeat: str = ""
     similar: str = ""
     source: str = ""
+    also: str = ""
+    repair: str = ""
 
 
 class Group(NamedTuple):
@@ -141,6 +144,16 @@ _decoded: dict[Path, tuple[str, Row]] = {}
 
 
 def everywhere(state: Path, now: float) -> Row:
+    board = import_module("harness_core.older_board")
+    return {
+        **local(state),
+        "board": desk.kept(
+            "older board", state, lambda: board.everywhere(state), board.store(state)
+        ),
+    }
+
+
+def local(state: Path) -> Row:
     return desk.kept("older", state, lambda: _read(state), store(state))
 
 
@@ -319,10 +332,10 @@ _last: dict[tuple[Path, tuple[tuple[str, str], ...]], _View] = {}
 
 
 def _snapshot(state: Path, world: desk.World, now: float) -> _View:
-    local = everywhere(state, now)
-    if world.older_view is not None and _view(world).local is local:
+    own = local(state)
+    if world.older_view is not None and _view(world).local is own:
         return _view(world)
-    all_ = {**world.older, world.here: local}
+    all_ = {**world.older, world.here: own}
     editions = (
         state,
         tuple(
@@ -346,7 +359,7 @@ def _snapshot(state: Path, world: desk.World, now: float) -> _View:
             )
         world.older_view = _View(work, authors)
     view = _view(world)
-    view.local = local
+    view.local = own
     view.nearby = None
     view.menders = sorted(crew.values(), key=lambda m: (m.at, m.who))
     if editions[1] and (last := _last.get(editions)):

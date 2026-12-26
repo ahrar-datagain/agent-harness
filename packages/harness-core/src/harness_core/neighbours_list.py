@@ -663,7 +663,14 @@ def _older(said: Row) -> Row:
             [_addresses(who), _addresses(lead), _id(repo), _time(at)]
             for who, lead, repo, at in said.get("menders", ())
         ]
+        board = said.get("board", {})
         return {
+            "board": {
+                "list": board.get("list") is True,
+                "said": _table(board.get("said", {}), _id_or_none, _texts(1200)),
+            }
+            if board
+            else {},
             "edition": _id_or_none(said.get("edition", "")),
             "trouble": _list(said.get("trouble", []), _texts(200)),
             "bad": {
@@ -676,7 +683,7 @@ def _older(said: Row) -> Row:
                 for k, r in said.get("bad", {}).items()
             },
             "faults": _table(
-                said["faults"], _id, partial(change, keys=older.Fault._fields)
+                said.get("faults", {}), _id, partial(change, keys=older.Fault._fields)
             ),
             "groups": _table(
                 said.get("groups", {}), _id, partial(change, keys=older.Group._fields)
