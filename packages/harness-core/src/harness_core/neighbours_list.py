@@ -214,6 +214,10 @@ def _offer(said: Any) -> Row:
         return {
             **{"id": _id(one["id"]), "repos": _ids(one["repos"])},
             **{"base": _ref(one["base"]), "server": bool(one["server"])},
+            **{
+                "confirmed": _time(one.get("confirmed", 0)),
+                "current": one.get("current") is True,
+            },
         }
 
     def limit(one: Any) -> list[float]:

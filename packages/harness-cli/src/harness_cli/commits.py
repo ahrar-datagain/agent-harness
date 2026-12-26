@@ -280,6 +280,10 @@ def run(argv: Sequence[str]) -> int:
         if lines:
             ago = neighbours.since(time.time() - lines["at"])
             print(f"Asked for published lines {ago} ago, {lines['moved']} updated.")
+            if count := lines.get("adopted"):
+                print(f"  {count} copied names will follow the published lines.")
+            for stayed in lines.get("stays", ()):
+                print(f"  {stayed}")
             for trouble in lines["why"]:
                 print(f"  {trouble}")
     live = {str(main) for main in shared.repositories(config).values()} if here else ()

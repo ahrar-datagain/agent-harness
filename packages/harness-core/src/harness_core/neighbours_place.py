@@ -73,7 +73,70 @@ def origin_tip(repo: Path, name: str) -> tuple[str, bool]:
     return tip, bool(tip and tip == known)
 
 
-def _base(git: Path) -> tuple[str, bool]:
+def _confirmation(reports: Row, git: Path, base: str, tip: str) -> tuple[float, bool]:
+    one = reports.get(str(git), {})
+    if one.get("tips", {}).get("refs/remotes/" + base) != tip:
+        return 0.0, False
+    return one["at"], one["ok"]
+
+
+def _oldest(checks: list[tuple[float, bool]]) -> Row:
+    """For a project with several copies the oldest one counts. One failed visit is enough to say so."""
+    if not checks:
+        return {}
+    return {
+        "confirmed": min(at for at, _ in checks),
+        "current": all(ok for _, ok in checks),
+    }
+
+
+def caution(base: str, checked: Row, now: float) -> str:
+    """Even an old copy starts a worktree. Say how old, without waiting for a visit."""
+    at = checked.get("confirmed", 0)
+    if not 0 < at <= now:
+        return f"Using the local copy of {base}. Its last confirmation time is unknown."
+    if checked.get("current") and now - at < 3600:
+        return ""
+    ago = neighbours.since(now - at) if now - at >= 60 else "less than a minute"
+    why = " The last visit did not confirm it." if not checked.get("current") else ""
+    return f"Using {base} as last confirmed {ago} ago.{why}"
+
+
+def _reports(config: HarnessPaths) -> Row:
+    from harness_core import shared, shared_lines
+
+    return shared.kept(config, shared_lines.KEPT).get("repos", {})
+
+
+def cached_start(
+    config: HarnessPaths, repos: Iterable[Path], strategy: Row, now: float
+) -> Row:
+    """The known base of a worktree, including an automatic choice that stays on this machine."""
+    from harness_core import parity
+
+    ref = str(strategy.get("baseRef") or "").removeprefix(parity.REMOTE)
+    if (
+        not ref
+        or strategy.get("startFromOrigin") is False
+        and not ref.startswith("origin/")
+    ):
+        return {}
+    name = ref.removeprefix("refs/heads/").removeprefix("origin/")
+    base = "origin/" + name
+    reports, checks = _reports(config), list[tuple[float, bool]]()
+    for repo in repos:
+        # harness: allow-loop-io one pair of names for each repository in this worktree
+        tip, cached = origin_tip(repo, name)
+        if cached:
+            checks.append(
+                _confirmation(reports, parity.store(repo).resolve(), base, tip)
+            )
+    return (
+        {"copy": base, "warning": caution(base, _oldest(checks), now)} if checks else {}
+    )
+
+
+def _base(git: Path) -> tuple[str, bool, str]:
     """The name to start from and whether T3 should fetch it. A relayed name works even without a remote."""
     kind, _, name = (git / "HEAD").read_text().strip().partition("ref: refs/heads/")
     if name == ".invalid" and (git / "reftable").is_dir():
@@ -83,9 +146,9 @@ def _base(git: Path) -> tuple[str, bool]:
         raw = parity.read(git, "symbolic-ref", "-q", "HEAD", missing=True)
         kind, _, name = os.fsdecode(raw).strip().partition("refs/heads/")
     if kind or not name:
-        return "", False
+        return "", False, ""
     tip, cached = origin_tip(git, name)
-    return (f"origin/{name}", False) if cached else (name, bool(tip))
+    return (f"origin/{name}", False, tip) if cached else (name, bool(tip), "")
 
 
 def _used(catalog: Catalog, instance: str) -> dict[str, list[float]]:
@@ -124,14 +187,19 @@ def offer(
     known: dict[str, str] = {}
     all_: dict[str, None] = {}
     found: list[Row] = []
+    reports = _reports(config)
     for id_, folder in projects:
+        checks: dict[str, list[tuple[float, bool]]] = defaultdict(list)
         repos, bases = list[str](), Counter[tuple[str, bool]]()
         with suppress(HarnessError, OSError, ValueError):
             for repo, git in own_changes.around(Path(folder)):
                 all_[str(git)] = None
                 # One that cannot be read says so in the look, and the others of the project count.
                 with suppress(HarnessError, OSError, ValueError):
-                    bases[_base(git)] += 1
+                    base, server, tip = _base(git)
+                    bases[base, server] += 1
+                    if tip:
+                        checks[base].append(_confirmation(reports, git, base, tip))
                     if str(git) not in known and (
                         ids.get(str(git)) or str(git) not in failed
                     ):
@@ -139,7 +207,9 @@ def offer(
                         known[str(git)] = said
                     repos.append(known.get(str(git), ""))
         (base, server), _ = (bases.most_common(1) or [(("", False), 0)])[0]
-        about = {"id": id_, "base": base, "server": server}
+        if server and "origin/" + base in checks:
+            base, server = "origin/" + base, False
+        about = {"id": id_, "base": base, "server": server, **_oldest(checks[base])}
         found.append({**about, "repos": sorted(filter(None, repos))})
     disk = os.statvfs(Path.home())
     catalog = Catalog()
@@ -373,13 +443,13 @@ def place(
         if asked["by"] and actor.agents() == frozenset(("claude",)):
             # The hook needs the caller's project id and base. It maps them at the moment of launch.
             if local := project_of(all_.offers.get(here, {}), ids):
-                answer["start"] = _start(AUTO, local, answer["held"], asked)
+                answer["start"] = _start(AUTO, local, answer["held"], asked, now)
                 return answer
         # Two that change the same are best on one machine.
         at = next((id_ for id_ in beside if id_ in able), able[0])
         project = project_of(all_.offers[at], ids)
         assert project, "a machine without it cannot take it"
-        answer["start"] = _start(at, project, answer["held"], asked)
+        answer["start"] = _start(at, project, answer["held"], asked, now)
     return answer
 
 
@@ -407,7 +477,7 @@ def _who(all_: World, who: Address, held: Mapping[str, Collection[str]]) -> Row:
     }
 
 
-def _start(at: str, project: Row, held: Sequence[Row], asked: Row) -> Row:
+def _start(at: str, project: Row, held: Sequence[Row], asked: Row, now: float) -> Row:
     """What T3's own tool takes. What others have named is in quotes there, and never a part of an instruction."""
     said = [asked["what"]]
     said += [f"Ticket: {asked['ticket']}"] if asked["ticket"] else []
@@ -424,6 +494,12 @@ def _start(at: str, project: Row, held: Sequence[Row], asked: Row) -> Row:
             for one in held
         ]
     base, server = project["base"], project["server"]
+    if (
+        not server
+        and base.startswith("origin/")
+        and (warning := caution(base, project, now))
+    ):
+        said.append(warning)
     from_ = {"baseRef": f"origin/{base}" if server else base, "startFromOrigin": server}
     return {
         **{"environmentId": at, "projectId": project["id"]},

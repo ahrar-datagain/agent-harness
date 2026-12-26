@@ -36,6 +36,7 @@ from harness_core import (
     who_has,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import OID
 
 type Row = dict[str, Any]
 type Threads = Mapping[tuple[str, str], list[Row]]
@@ -130,6 +131,32 @@ def _question(asked: Row) -> _Asked:
     return found
 
 
+def _existing(repo: Path, tips: dict[str, str], asked: Row) -> Row:
+    """What a receiver can compare without fetching. Give no information on numbers outside the published history."""
+    raw, log = asked.get("existing", {}), asked.get("logs", {})
+    if not isinstance(raw, dict) or not isinstance(log, dict):
+        raise shared.No("the list of existing names can't be read")
+    other = cast(Row, raw)
+    known = {name: other[name] for name in tips.keys() & other.keys()}
+    if not all(isinstance(oid, str) and OID.fullmatch(oid) for oid in known.values()):
+        raise shared.No("the list of existing names can't be read")
+    copies = shared.copied_lines(repo, known, cast(Row, log))
+    rest = {
+        name: oid
+        for name, oid in known.items()
+        if tips[name] != oid and name not in copies
+    }
+    here = set(own_changes.here(repo, set(rest.values())))
+    here -= shared_take.outside(repo, here, tips.values())
+    compare = {name: oid for name, oid in rest.items() if oid in here}
+    behind = {
+        name: ahead
+        for name, (oid, ahead, _) in shared.distances(repo, compare).items()
+        if tips[name] == oid
+    }
+    return {"copies": copies, "behind": behind}
+
+
 def _answer(
     config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]
 ) -> Row:
@@ -153,7 +180,8 @@ def _answer(
                 if set(tips.values()).difference(known):
                     found["unread"].append(key)
                     continue
-                lines[key] = {"store": len(offers), "tips": tips}
+                extra = _existing(repo, tips, asked.repos[key])
+                lines[key] = {"store": len(offers), "tips": tips, **extra}
                 offers.append((repo, [*tips.values()]))
             except HarnessError, OSError:
                 found["unread"].append(key)

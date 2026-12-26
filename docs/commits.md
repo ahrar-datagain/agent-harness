@@ -34,9 +34,13 @@ The place reads `refs/remotes/origin/main` and `refs/remotes/origin/qa`. A proje
 has changed comes only once the place has seen it.
 
 - Both machines must already have the repository and allow it by `not_here`. No repository or remote is set up.
-- A remote that has names of its own is left alone. For each name it creates, the harness keeps the same number under
-  `refs/harness/published/`, for example `refs/harness/published/origin/main`. Both change together. If somebody else
-  moves the name, that remote stays in their hands.
+- Each name stands on its own. For `origin/main` the harness keeps the same number under
+  `refs/harness/published/origin/main`. It checks both again after the transfer and moves them together.
+  A fetch that changes one leaves that name in the hands of whoever fetched it. Other names still go on.
+- A name copied with the repository can follow the line too. Both machines must have the same remote address.
+  The last entry in that name's Git log here must also be in its log at the place. Only a digest of the entry and
+  address goes over the connection. Even a copy made before a later publication can catch up. If the log is absent
+  or the entry cannot be found, the name stays put. `harness commits` says how far behind it is when known.
 - A name moves only forward. If the server goes back or rewrites the line, the old name stays and `harness commits`
   says which one and at what commit. Other lines go on. A name that disappears stays here too.
 - No branch, checkout, stash, tag, `FETCH_HEAD` or address changes. Git runs no hook, pruning or clean-up.
@@ -44,8 +48,9 @@ has changed comes only once the place has seen it.
   `harness commits` shows when the machine last asked and what went wrong.
 
 For a T3 worktree on a machine that cannot reach the server, use `baseRef: "origin/main"` with `startFromOrigin: false`.
-That uses the copy here. With `true`, T3 tries the address of the remote if it has one and a failed fetch can prevent
-the worktree from starting.
+That uses the copy here. If the last visit failed for this repository or the last confirmation is at least an hour old,
+the start still works. The placement suggestion says how old the copy is, or that the time is unknown. It never waits
+for another visit. With `true`, T3 tries the remote address if it has one and a failed fetch can prevent the start.
 
 ## To set it up
 

@@ -172,7 +172,7 @@ def decide(
         if time.monotonic() >= end:
             raise Stays("no time left to check another machine")
         order = _Order(call, strategy, route, worktree, parent, here, now, end)
-        row = _place(config, order, thread, all_, ways, placed, missing)
+        row = _place(config, order, thread, all_, ways, placed, missing, request)
     except (Stays, shared.No) as no:
         row = {"to": "", "why": str(no)}
     except (
@@ -219,9 +219,11 @@ def _context(line: str, **more: object) -> Row:
 
 
 def _answer(call: Row, row: Row, auto: bool) -> Row | None:
+    warning = row.get("warning", "")
     if row["change"]:
-        return _context(row["line"], updatedInput=call | row["change"])
-    if auto:
+        line = f"{warning} {row['line']}".strip()
+        return _context(line, updatedInput=call | row["change"])
+    if auto or row.get("copy"):
         # Remove only the routing word. A local retry keeps every option the caller supplied.
         local = call.copy()
         if row["tool"] == DELEGATE:
@@ -232,13 +234,19 @@ def _answer(call: Row, row: Row, auto: bool) -> Row | None:
             if target:
                 local["target"] = target
         else:
-            del local["environmentId"]
+            local.pop("environmentId", None)
+            if base := row.get("copy"):
+                local["workspaceStrategy"] = {
+                    **local["workspaceStrategy"],
+                    "baseRef": base,
+                    "startFromOrigin": False,
+                }
             if "local" in row:
                 local["projectId"] = row["local"]
         line = f"This stays here because {row['why'] or 'the previous decision has expired'}."
         if row.get("different"):
             line += " Use t3_thread_launch with a worktree to take the starting commit along."
-        return _context(line, updatedInput=local)
+        return _context(f"{warning} {line}".strip(), updatedInput=local)
     if row.get("tip"):
         return _context(
             "This helper stays here because T3 would start it elsewhere from another commit. "
@@ -379,6 +387,7 @@ def _place(
     ways: Mapping[str, str],
     placed: Collection[Row],
     missing: list[str],
+    request: Row,
 ) -> Row:
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
@@ -421,6 +430,11 @@ def _place(
     repos = places_trip.repositories(config, Path(folder))
     if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
         raise Stays("the repositories of the parent are unclear")
+    if worktree and not parent and not named:
+        # A local fallback or a retry needs the same base and warning as a trip to another machine.
+        request.update(
+            neighbours_place.cached_start(config, repos.values(), strategy, now)
+        )
     choices: dict[str, Row] = {}
 
     def worth(id_: str) -> float:
@@ -723,6 +737,7 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
         if branch:
             tip, cached = neighbours_place.origin_tip(repo, branch)
             if cached:
+                # Even an old copy must work offline. cached_start puts its age in the answer.
                 return tip
             if tip:
                 _fetch(repo, branch)
