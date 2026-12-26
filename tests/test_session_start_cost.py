@@ -311,6 +311,8 @@ def test_only_the_latest_edit_can_speak_and_only_to_its_writer(shop: Path) -> No
                 started.set()
                 if stop.wait(10):
                     cancelled.set()
+            if text == "too much":
+                return 2, b'{"tools": [], "findings": [], "unavailable": ["tool"]}'
             if text.startswith("bad"):
                 rows.append(dict(path=cmd[1], rule="R", line=n, column=1, message=text))
         return int(bool(rows)), json.dumps(dict(tools=["tool"], findings=rows)).encode()
@@ -380,6 +382,14 @@ def test_only_the_latest_edit_can_speak_and_only_to_its_writer(shop: Path) -> No
         counts = checks.costs.hour()["checks"]
         assert counts["findings"] == counts["gone"] == 3
         assert counts["superseded"] == counts["stale"] == 1
+        # Nobody knows whether a finding is still there if its tool could not run this time.
+        assert work.take()
+        for line, said in (("bad again", "bad again"), ("too much", "unavailable")):
+            source.write_text(f"{original}{line}\n")
+            step("python write.py")
+            await until(lambda: work.ready is not None)
+            assert said in work.take()
+        assert step("git commit -m done") is None
 
     with (
         patch.dict(os.environ, {"T3CODE_THREAD_ID": ""}),

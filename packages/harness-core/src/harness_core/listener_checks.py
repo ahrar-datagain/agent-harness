@@ -660,24 +660,25 @@ class Checks:
             work.related = related
             work.visible = found
             self.count("findings", len(found.keys() - work.current.keys()))
+            # The tool that found it may be the one that could not run now. Then nobody knows whether it is still there.
+            gone = {
+                k
+                for k in work.current.keys() - found.keys()
+                if k[0] in files
+                or k in work.callers
+                and work.callers[k].issubset(files)
+            }
             if not report.unavailable:
-                gone = {
-                    k
-                    for k in work.current.keys() - found.keys()
-                    if k[0] in files
-                    or k in work.callers
-                    and work.callers[k].issubset(files)
-                }
                 self.count("gone", len(gone))
                 removed = {k[0] for k in gone if files.get(k[0]) == ()}
                 if removed:
                     self.count("removed", len(removed))
                     work.removed = f"Finding gone with {_one(min(removed))}. Check that removal was intended."
-                for key in gone:
-                    del work.current[key]
-                    work.callers.pop(key, None)
-                work.told.difference_update(gone)
-                work.reminded.difference_update(gone)
+            for key in gone:
+                del work.current[key]
+                work.callers.pop(key, None)
+            work.told.difference_update(gone)
+            work.reminded.difference_update(gone)
             work.current.update(found)
             inputs = frozenset(files)
             for key in found:
