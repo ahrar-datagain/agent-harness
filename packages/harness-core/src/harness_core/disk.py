@@ -52,6 +52,9 @@ _LEAST: Final = 0.05
 _CLEARED: Final = 0.05
 """When this part of the disk has become free from one day to the next, somebody has cleaned up."""
 WARN_DAYS: Final = 5
+_FEW_S: Final = 4 * HOUR
+_HALF_S: Final = 12 * HOUR
+"""Somebody has to act now if it is too full so soon, at the pace of the last few hours."""
 _LOOKS: Final = 60
 
 type Level = Literal["", "soon", "now"]
@@ -135,9 +138,15 @@ def judge(
     until = max(0.0, left / a_day) if a_day > 0 else float("inf")
     if left <= 0:
         return Date("now", 0.0, max(a_day, 0.0), floor)
-    lost = max(row[1] for row in rows if row[0] >= now - DAY) - free
-    if lost >= left:
-        return Date("now", left / lost, lost, floor)
+    # The last hours. Less than one says nothing, because a few files that come and go would look like a pace.
+    at, top = max((row for row in rows if row[0] >= now - _FEW_S), key=lambda row: (row[1], row[0]))  # fmt: skip
+    lost, took = top - free, max(now - at, HOUR)
+    # Where copies come and go it swings. As long as it was as low lately and came back, that is no news. If it was too full
+    # then, somebody has cleared it, and that says nothing about a swing.
+    since = max((row[0] for row in rows if row[1] <= floor), default=0.0)
+    lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]  # fmt: skip
+    if left * took <= lost * _HALF_S and free < min(lately, default=size):
+        return Date("now", left / lost * took / DAY, lost / took * DAY, floor)
     level: Level = "soon" if until <= WARN_DAYS else ""
     return Date(level, until, max(a_day, 0.0), floor)
 
@@ -180,6 +189,9 @@ def words(date: Date, size: int, free: int, need: int = 0) -> str:
     said = f"{gb(free)} of {gb(size)} GB are free"
     if not date.days:
         return f"{said}, and {keeps}."
+    if date.level == "now":
+        n = max(1, round(date.days * 24))
+        return f"{said}. At the pace of the last hours it is too full in about {n} hour{'s'[: n > 1]}: {keeps}."  # fmt: skip
     if date.a_day < GB / 2 or date.days > 60:
         return f"{said}."
     n = round(date.days)

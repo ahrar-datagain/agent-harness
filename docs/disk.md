@@ -63,7 +63,7 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 
 | What is said | When |
 | --- | --- |
-| `Somebody has to act now` | Less than the floor is free. Or so much went within 24 hours that as much again reaches it |
+| `Somebody has to act now` | Less than the floor is free. Or it will be within 12 hours at the pace of the last four, and it was not as low in the three days before. Where copies come and go the free space swings, and what came back by itself is no news |
 | `Soon` | At the middle rate of the last three days it is too full in 5 days |
 
 - **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
