@@ -82,6 +82,8 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         ends = f'harness desk note --matter {matter.id} --seen "what was seen, where people use it, and when"'
         out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. This ends it: `{ends}`"]  # fmt: skip
         answer["next"] = ends
+    if matter and opts.seen and matter.state == words.DONE:
+        out.append(f'The owner now reads that this is done. If a part of it is still to come: `harness desk note --matter {matter.id} --state working --said "what is missing, and when it comes"`.')  # fmt: skip
     if left:
         out.append(f"Still without a note: {', '.join(left[:10])}")
     return {"ok": True, **answer}, out

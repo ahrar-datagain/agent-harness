@@ -7,6 +7,7 @@ import os
 import re
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -19,9 +20,11 @@ from harness_core import (
     neighbours,
     own_changes,
     parity,
+    promised,
     readings,
     t3_runs,
     threads,
+    words,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -253,6 +256,26 @@ def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target:
 def _changed(repo: Path, start: str, tip: str) -> list[str]:
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, tip)
     return [os.fsdecode(one) for one in raw.split(b"\0") if one]
+
+
+def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
+    """What was seen is from before the last change. It stops nothing, and what can't be read here says `answer`."""
+    zone = words.zone()
+    at = promised.seen_at(line["seen"], now, zone) if line["tip"] else None
+    with suppress(*readings.broken()):
+        repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
+        begin = own_changes.since(repo, line["branch"], line["tip"]) if at else None
+        names = _changed(repo, begin.commit, line["tip"]) if begin and begin.commit else []  # fmt: skip
+        # The file's own time and not that of the commit: most people try first and then commit.
+        times = [((repo / one).lstat().st_mtime, one) for one in names if (repo / one).is_file()]  # fmt: skip
+        last, name = max(times, default=(0.0, ""))
+        # It names the minute, so nothing within that one is later.
+        if at and last >= at + 60:
+            both = [datetime.fromtimestamp(one, zone) for one in (at, last)]
+            form = "%H:%M" if both[0].date() == both[1].date() else "%d %b %H:%M"
+            hint = [f"What you saw is from {both[0]:{form}}, and `{threads.one_line(name)}` was changed at {both[1]:{form}}. Look once more with this commit, or say why it still holds."]  # fmt: skip
+            return {"looked": hint}, hint
+    return {}, []
 
 
 def _around(repo: Path, piece: Piece, step: Step) -> Piece:

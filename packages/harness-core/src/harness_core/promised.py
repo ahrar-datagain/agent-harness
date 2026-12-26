@@ -1,4 +1,4 @@
-"""The time a lead has given the owner in a desk note, and when to ask whether it holds."""
+"""The time a lead has given the owner in a desk note, and when to ask whether it holds. And when something was seen."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -45,6 +45,27 @@ _NOT_DUE: Final = re.compile(
     r"|\b(?:meeting|appointment|call)(?: with [^,.;:]*)?(?: at)? $"
     r"|\bfrom \d{1,2}:\d\d(?: ?[ap]m)? to $|\bafter [^,.;:()]*\((?:about )?$"
 )
+
+
+_CLOCK: Final = re.compile(
+    r"[\w:./]*\d:\d[\w:./]*(?: ?[ap]\.?m\b| [A-Z]{2,5}\b)?", re.ASCII
+)
+_PLAIN: Final = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)[.:]?", re.ASCII)
+
+
+def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
+    """The latest time of day in this sentence, each as it last came by. None if one of them isn't plain, such as one with am,
+    another zone or a date beside it: a hint that is missing does no harm, and a wrong one does."""
+    here, times = datetime.fromtimestamp(now, UTC).astimezone(zone), list[float]()
+    text = " ".join(said.split()).replace(f" {here:%Z}", "")
+    for match in _CLOCK.finditer(text):
+        before, after = text[: match.start()].lower(), text[match.end() :].lower()
+        dated = _LEFT.search(before) or _RIGHT.match(after) or before[-2:-1].isdigit()
+        if dated or not (plain := _PLAIN.fullmatch(match[0])):
+            return None
+        then = here.replace(hour=int(plain[1]), minute=int(plain[2]), second=0).timestamp()  # fmt: skip
+        times.append(then - 86_400 * (then - now > _SKEW))
+    return max(times, default=None)
 
 
 def when(said: str, at: float, zone: tzinfo | None) -> float | None:

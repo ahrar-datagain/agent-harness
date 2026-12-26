@@ -61,7 +61,7 @@ MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""
 type Next = Callable[[Path, Address, str, Mapping[str, str], float], Said]
-READY: tuple[Next, ...] = (readings.answer, reach.beside)
+READY: tuple[Next, ...] = (readings.looked, readings.answer, reach.beside)
 """What follows from a line that is ready, said by other files. Each gets the state, the thread, the unit, the line and the
 time, and returns something for `--json` and its lines. With a `call` in it somebody else has the piece first, so the lead
 is not woken for it yet."""
@@ -221,12 +221,14 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
     about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}  # fmt: skip
+    after = list[str]()
     for tell in READY if opts.ready else ():
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
         if any("call" in one for one in more.values()) and not asks:
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
-        out += lines
+        after += lines
+    out += after
     if text and (hint := board.wanted(world, lead, unit, mine, state)):
         out.append(hint)
     return answer, out

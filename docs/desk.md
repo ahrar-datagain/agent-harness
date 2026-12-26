@@ -28,6 +28,7 @@ harness desk                                                      # what your le
   and explain why. With `--seen`, say what you used, where, when, and what came out. You can include a picture path as text.
   With `--not-done`, say what the order asked for that is still missing. With `--different`, say what you did otherwise and
   why. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
+  If a file of the piece was changed after the time in `--seen`, the desk says so. The hand-in counts all the same.
   `--unchecked` is another name for `--not-done`. A hand-in from an older machine can still show only what was unchecked.
 - **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, and `Different from the order:`.
   Whoever gets a first order that lacks this form hears of it [with the order](memory.md#a-lesson-at-its-moment). An order to
