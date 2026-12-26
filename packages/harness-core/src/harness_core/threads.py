@@ -7,8 +7,8 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Collection, Generator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Collection, Mapping
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -374,38 +374,19 @@ _CAME: Final = f"""
              WHERE m.thread_id = t.thread_id AND m.role = 'user' ORDER BY m.updated_at, m.message_id LIMIT 1)
      WHERE t.thread_id = ?1
 """
-LATELY: Final = 30
-_LATELY: Final = f"""
-    SELECT m.message_id, m.created_at, {_json("m", "text")} FROM
-           (SELECT message_id, created_at, payload_json FROM {_MESSAGES} INDEXED BY {_MESSAGES}_latest_user_idx
-             WHERE thread_id = ?1 AND role = 'user' ORDER BY updated_at DESC, message_id DESC LIMIT {LATELY}) m
-     WHERE {_json("m", "senderThreadId")} = ?2
-"""
-
-
-@contextmanager
-def _messages() -> Generator[sqlite3.Connection]:
-    columns: dict[str, Mapping[str, str]] = {
-        _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
-        _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "updated_at", "payload_json"), "TEXT"),
-    }  # fmt: skip
-    indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}  # fmt: skip
-    functions = ("json_valid", "json_extract")
-    with t3_runs.table_reader(columns, indexes, functions=functions) as db:
-        yield db
 
 
 def came(thread: str, message: str) -> Came | None:
     """What a thread has just got, in one question. `message` can be empty. None if T3 here doesn't know the thread."""
-    with _messages() as db:
+    columns: dict[str, Mapping[str, str]] = {
+        _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
+        _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
+    }  # fmt: skip
+    indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}  # fmt: skip
+    functions = ("json_valid", "json_extract")
+    with t3_runs.table_reader(columns, indexes, functions=functions) as db:
         row = db.execute(_CAME, (thread, message)).fetchone()
     return Came(*(str(one or "") for one in row)) if row else None
-
-
-def lately(thread: str, sender: str) -> list[tuple[str, str, str]]:
-    """The ID, the time of sending and the text of what one thread has sent another of late, the newest first."""
-    with _messages() as db:
-        return [(id_, when, text or "") for id_, when, text in db.execute(_LATELY, (thread, sender))]  # fmt: skip
 
 
 def about(thread: str) -> tuple[str, dict[str, Any]]:

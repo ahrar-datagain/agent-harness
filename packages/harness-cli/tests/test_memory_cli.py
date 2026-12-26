@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, t3_runs, threads
+from harness_core import paths, threads
 from harness_core.memory import moments, notes, policy, stores
 
 NOTE = """---
@@ -795,16 +795,7 @@ def test_a_lesson_comes_with_the_order_that_says_nothing_of_it(
     def came(me: str, message: str) -> threads.Came:
         return threads.Came(title[me], "", "first", texts[me][0])
 
-    def lately(me: str, sender: str) -> list[tuple[str, str, str]]:
-        return [("", f"2026-12-26T0{n}:00:00Z", text) for n, text in enumerate(texts[me])][::-1]  # fmt: skip
-
-    def model_at(sender: str, when: Any) -> t3_runs.ModelAt:
-        # The sender has changed its provider since the first hour.
-        return t3_runs.ModelAt("codex" if when.hour == 0 else "gemini", "m", "executed")
-
     world.patch.setattr(threads, "came", came)
-    world.patch.setattr(threads, "lately", lately)
-    world.patch.setattr(t3_runs, "model_at", model_at)
     mark = '[T3 Code: the agent in T3 thread "lead" sent this message, not the user.]'
 
     def comes(me: str, text: str, name: str = "A new page", **more: Any) -> tuple[str, list[Any]]:  # fmt: skip
@@ -837,9 +828,9 @@ def test_a_lesson_comes_with_the_order_that_says_nothing_of_it(
     assert got("five", "Now read 1a2b3c4d5e.") == "Is it that?"
     assert not got("five", "Thank you.")
     status = run(capsys, "status")[1]
-    assert "is-it: said with 2 messages that lacked it (1 from codex, 1 from gemini), 0 had" in status  # fmt: skip
-    assert "look-first (project): said with 2 messages that lacked it (2 from codex), 1 had" in status  # fmt: skip
-    assert "look-first: said with 3 messages that lacked it (3 from codex), 0 had" in status  # fmt: skip
+    assert "is-it: said with 2 messages that lacked it, 0 had" in status  # fmt: skip
+    assert "look-first (project): said with 2 messages that lacked it, 1 had" in status  # fmt: skip
+    assert "look-first: said with 3 messages that lacked it, 0 had" in status  # fmt: skip
     assert "the hand-in lines: said with 2 messages" in status
     # A retired lesson says nothing any more, and one that was changed says the new thing.
     assert run(capsys, "retire", str(path))[0] == 0

@@ -9,7 +9,7 @@ What follows, up to ``**Why:**``, is said to whoever gets an order from another 
 is said instead to whoever is to read what somebody else has made, with each piece. It stays out where the title has one of the
 first words or the order one of the others. The first order also gets the hand-in form if it doesn't give it itself.
 
-It is said where the message arrives, on every provider: that thread knows its own title, and T3 whoever wrote to it.
+It is said where the message arrives, on every provider, whoever has sent it. `harness memory status` shows how often it had to be.
 """
 
 import json
@@ -18,12 +18,11 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 from urllib.parse import unquote
 
-from harness_core import goes_on, migration_view, neighbours, paths, t3_runs, threads
+from harness_core import goes_on, migration_view, neighbours, paths, threads
 from harness_core.memory import ask, folders, stores
 
 type Row = Mapping[str, Any]
@@ -38,7 +37,7 @@ WAIT_S: Final = 0.1
 """So long a hook waits for the count at most."""
 _SENT: Final = re.compile(
     r"\s*(?:<t3_code_instructions>.*?</t3_code_instructions>\s*)?"
-    r'\[T3 Code: the agent in T3 thread "([^"]{1,300})"(?: on linked environment "([^"]{1,300})")? sent this message, not the user\.\]\s*',
+    r'\[T3 Code: the agent in T3 thread "[^"]{1,300}"(?: on linked environment "[^"]{1,300}")? sent this message, not the user\.\]\s*',
     re.S,
 )
 """So T3 begins what one agent sends another. After a change of provider the first prompt has old messages in it, and only one
@@ -49,14 +48,13 @@ _LINK: Final = re.compile(r"Read the message with t3_thread_read (\{.*\})\s*\Z",
 _ITEM: Final = "turn-item:message:"
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS lessons_got(
-  thread TEXT NOT NULL, store TEXT NOT NULL, name TEXT NOT NULL, at REAL NOT NULL, lacked INTEGER NOT NULL, title TEXT NOT NULL,
-  sender TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread, store, name, at)
+  thread TEXT NOT NULL, store TEXT NOT NULL, name TEXT NOT NULL, at REAL NOT NULL, lacked INTEGER NOT NULL,
+  PRIMARY KEY(thread, store, name, at)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS lessons_got_at ON lessons_got(at);
 """
 """What was said to which thread, and whether the message had lacked it. A project and the machine can have a note of the same
-name, so its folder belongs to it. Without a name: this thread has had its first message. `sender` is the provider on which
-whoever wrote was then, and empty if nobody here knows it."""
+name, so its folder belongs to it. Without a name: this thread has had its first message."""
 type Key = tuple[str, str]
 HANDED: Final[Key] = ("", "the hand-in lines")
 _NEXT: Final = re.compile(
@@ -170,9 +168,6 @@ class _Came(NamedTuple):
     first: bool
     # What was said in this thread already.
     got: frozenset[Key]
-    # As T3 has it: the ID, if it is known, and the text.
-    id: str
-    body: str
 
 
 def _got(db: sqlite3.Connection, me: str) -> frozenset[Key]:
@@ -196,7 +191,7 @@ def _look(config: paths.HarnessPaths, me: str, body: str) -> _Came | None:
     same = message == came.first if message else _begin(body) == _begin(came.first_text)
     # Only the first order names the role of a helper. It has it in all that follow.
     its = role or _ROLE.match(came.first_text)
-    return _Came(came.title, its[1] if its else "", body[role.end() :] if role else body, not got and same, got, message, body)  # fmt: skip
+    return _Came(came.title, its[1] if its else "", body[role.end() :] if role else body, not got and same, got)  # fmt: skip
 
 
 def _begin(text: str) -> str:
@@ -219,8 +214,8 @@ def _writes(came: _Came) -> bool:
 
 
 def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:  # fmt: skip
-    """What this thread is told beside a message of another agent that has just come. What takes longer than a prompt waits goes
-    to `later`: the lessons of its own project, whose folder has to be found first, and who the sender was."""
+    """What this thread is told beside a message of another agent that has just come. The lessons of its own project go to
+    `later`, because to find their folder takes longer than a prompt waits."""
     steps = payload.get("invocationNum")
     said = payload.get("prompt" if steps is None else "lastUserInput")
     # Gemini asks before each step of its turn, with the same message.
@@ -231,9 +226,9 @@ def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later
         if not (came := _look(config, me, said[sent.end() :])):
             return ""
         moment, now = _moment(came), time.time()
-        later.append(lambda: _rest(config, provider, payload, me, came, moment, now, sent))  # fmt: skip
         known: list[Lesson] = []
         if moment:
+            later.append(lambda: _own(config, provider, payload, me, came, moment, now))  # fmt: skip
             for_all = [stores.machine_store(config), stores.copy_store(config)]
             known = lessons(config, for_all, provider, moment)
         if moment == ORDER and _writes(came):
@@ -262,30 +257,15 @@ def _say(config: paths.HarnessPaths, me: str, came: _Came, moment: str, known: C
             rows[lesson.key] = False
         elif len(out) < MOST or lesson.key == HANDED:
             rows[lesson.key], out[lesson.key] = True, lesson.text
-    new = _note(config, me, came.title, moment, rows, now)
+    new = _note(config, me, moment, rows, now)
     return [text for key, text in out.items() if key in new]
 
 
-def _rest(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: _Came, moment: str, now: float, sent: re.Match[str]) -> str:  # fmt: skip
-    out: list[str] = []
-    if moment:
-        with suppress(*neighbours.broken()):
-            own = stores.project_stores(config, Path(payload.get("cwd") or "."))
-            out = _say(config, me, came, moment, lessons(config, own, provider, moment), now)  # fmt: skip
+def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: _Came, moment: str, now: float) -> str:  # fmt: skip
+    """The lessons of the thread's own project."""
     with suppress(*neighbours.broken()):
-        by = "elsewhere" if sent[2] else _provider(me, sent[1], came)
-        with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:  # fmt: skip
-            db.execute("UPDATE lessons_got SET sender = ? WHERE thread = ? AND at = ?", (by, me, now))  # fmt: skip
-    return "\n\n".join(out)
-
-
-def _provider(me: str, sender: str, came: _Came) -> str:
-    """The provider on which the sender was when they wrote. A message can wait, and they can have changed since."""
-    begin = _begin(came.body)
-    for id_, when, text in threads.lately(me, sender):
-        if id_ == came.id if came.id else _begin(text) == begin:
-            ran = t3_runs.model_at(sender, datetime.fromisoformat(when))
-            return ran.instance if ran else ""
+        its = stores.project_stores(config, Path(payload.get("cwd") or "."))
+        return "\n\n".join(_say(config, me, came, moment, lessons(config, its, provider, moment), now))  # fmt: skip
     return ""
 
 
@@ -293,7 +273,7 @@ def _store(config: paths.HarnessPaths) -> Path:
     return config.memory_dir / "moments.sqlite3"
 
 
-def _note(config: paths.HarnessPaths, me: str, title: str, moment: str, rows: Mapping[Key, bool], now: float) -> Collection[Key]:  # fmt: skip
+def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, bool], now: float) -> Collection[Key]:  # fmt: skip
     """Returns what is new for this thread. If it can't be kept, all of it is said, and comes once more."""
     with suppress(*neighbours.broken()):
         with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:  # fmt: skip
@@ -302,35 +282,27 @@ def _note(config: paths.HarnessPaths, me: str, title: str, moment: str, rows: Ma
             said = new or ({} if got else {("", ""): False})
             db.execute("DELETE FROM lessons_got WHERE at < ?", (now - KEPT_S,))
             db.executemany(
-                "INSERT OR IGNORE INTO lessons_got(thread, store, name, at, lacked, title) VALUES(?, ?, ?, ?, ?, ?)",
-                [
-                    (me, *key, now, int(lacks), threads.one_line(title, 120))
-                    for key, lacks in said.items()
-                ],  # fmt: skip
+                "INSERT OR IGNORE INTO lessons_got VALUES(?, ?, ?, ?, ?)",
+                [(me, *key, now, int(lacks)) for key, lacks in said.items()],
             )
         return new.keys()
     return rows.keys()
 
 
 class Told(NamedTuple):
-    """How often a lesson had to be said, and how often the message had it. `lacked` has the providers of the senders."""
+    """How often a lesson had to be said, how often the message had it, and when last."""
 
     name: str
     said: int
     there: int
     at: float
-    lacked: dict[str, int]
     store: str
 
 
 def told(config: paths.HarnessPaths, given: Collection[stores.Store]) -> list[Told]:
     """Only of the folders that whoever asks may read: a name can say something about another project."""
-    found: dict[Key, Told] = {}
     mine = json.dumps([HANDED[0], *(str(store.path) for store in given)])
     with suppress(*neighbours.broken()), migration_view.opened(_store(config)) as db:
-        rows = db.execute("SELECT store, name, sender, sum(lacked), count(*) - sum(lacked), max(at) FROM lessons_got WHERE name <> '' AND store IN (SELECT value FROM json_each(?)) GROUP BY 1, 2, 3 ORDER BY 1, 2, 4 DESC, 3", (mine,)) if db else ()  # fmt: skip
-        for store, name, sender, said, there, at in rows:
-            old = found.get((store, name), Told(name, 0, 0, 0.0, {}, store))
-            lacked = old.lacked | ({sender or "unknown": said} if said else {})
-            found[store, name] = Told(name, old.said + said, old.there + there, max(old.at, at), lacked, store)  # fmt: skip
-    return [*found.values()]
+        rows = db.execute("SELECT name, sum(lacked), count(*) - sum(lacked), max(at), store FROM lessons_got WHERE name <> '' AND store IN (SELECT value FROM json_each(?)) GROUP BY store, name ORDER BY store, name", (mine,)) if db else ()  # fmt: skip
+        return [Told(*row) for row in rows]
+    return []

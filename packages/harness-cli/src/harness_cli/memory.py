@@ -804,7 +804,7 @@ def _status(args: argparse.Namespace) -> int:
         lines += [f"  WARNING: {said}"] if (said := _copied(copy.origin)) else []
         described.append(copied)
     lines += [
-        f"  {one.name}{' (project)' if one.store in own else ''}: said with {one.said:,} messages that lacked it{_senders(one)}, {one.there:,} had it themselves; last {_since(one.at)} ago"
+        f"  {one.name}{' (project)' if one.store in own else ''}: said with {one.said:,} messages that lacked it, {one.there:,} had it themselves; last {_since(one.at)} ago"
         for one in moments.told(reach.config, readable)
     ]
     total = sum(info["notes"] for info in described)
@@ -814,12 +814,6 @@ def _status(args: argparse.Namespace) -> int:
         )
     print("\n".join(map(sharing.line, lines)))
     return 0
-
-
-def _senders(one: moments.Told) -> str:
-    """Which provider's threads have written them, so that one sees which of them learn it."""
-    by = ", ".join(f"{count:,} from {provider}" for provider, count in one.lacked.items())  # fmt: skip
-    return f" ({by})" if by else ""
 
 
 # --- add and retire -----------------------------------------------------------------------------------------------------

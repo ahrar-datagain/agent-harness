@@ -154,9 +154,8 @@ matter who wrote it or on which provider, and nobody has to think of it before t
 - With the first order also come the four lines of a [hand-in](desk.md#as-an-agent), if the order doesn't have them. If a person
   has begun the thread, that is the first message of an agent that says "your next piece". An order to read or to research gets
   none.
-- `harness memory status` says how often a lesson had to be said, how often the message had it itself, and which provider the
-  senders were on when they wrote. A sender on another machine is "elsewhere". Lessons of a project are only shown to whoever may
-  read its notes.
+- `harness memory status` says how often a lesson had to be said, how often the message had it itself, and when last. Lessons of a
+  project are only shown to whoever may read its notes.
 - **If the messages nearly always have it already, the lesson has been learned:** retire the note. If the mistake comes again
   although the lesson is said, text is not enough: build it into the step itself.
 
