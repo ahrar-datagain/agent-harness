@@ -152,7 +152,8 @@ _DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assis
 
 
 def _works(run: str) -> str:
-    return f"EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run}.run_id AND w.type IN ({_DID}))"
+    """Also one that has ended well and only said something."""
+    return f"({run}.status = 'completed' OR EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run}.run_id AND w.type IN ({_DID})))"
 
 
 # Each message since a turn ended well last whose own turn has ended at the limit before anybody has read it. A thread that has
