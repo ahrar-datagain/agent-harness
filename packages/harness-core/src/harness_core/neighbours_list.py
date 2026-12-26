@@ -409,7 +409,7 @@ def _readings(said: Any) -> Row:
             **{key: _texts(160)(row[key]) for key in ("unit", "model")},
             "why": _texts(400)(row["why"]),
             **{key: _number(row[key]) for key in ("round", "attempt")},
-            "found": _list(row["found"], _texts(220))[: 2 * FOUND],
+            "found": _list(row["found"], _texts(220))[:FOUND],
             **{key: _time(row[key]) for key in ("at", "began", "until")},
         }
 

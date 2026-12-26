@@ -1566,8 +1566,8 @@ def build_consult_packet(
         f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`)."
     )
     _add_line(
-        f"- Workspace (full read-only codebase & architecture access): `{ws_str}`",
-        scan_line="- Workspace (full read-only codebase & architecture access): `<WORKSPACE_ROOT>`",
+        f"- Workspace: `{ws_str}`",
+        scan_line="- Workspace: `<WORKSPACE_ROOT>`",
     )
     repos_info = cast(list[dict[str, Any]], review_ctx["repos"])
     if repos_info:
@@ -1594,9 +1594,7 @@ def build_consult_packet(
         _add_line("")
         _add_line("## Your First Question")
         _add_line(readings.FIRST)
-        _add_line(
-            'If it is "no", that is your only finding: nobody needs a list of faults in the wrong thing.'
-        )
+        _add_line('If it is "no", that is your only finding.')
 
     if clean_context:
         _add_line("")
@@ -1625,7 +1623,7 @@ def build_consult_packet(
         _add_line("## How You Write a Finding")
         _add_line(f"{readings.FORMED} {readings.FORM}")
         _add_line("")
-        _add_line(readings.SINCE.format(base="the version before the change"))
+        _add_line(readings.STOPS.format(base="the version before the change"))
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:
@@ -2065,7 +2063,7 @@ def build_consult_packet(
                 "--reviewer-model",
                 model,
             ]
-            outcomes = "pass, or changes_requested only for what holds this piece up"
+            outcomes = "pass, or changes_requested if something may stop it"
         if command:
             command.extend(["--reviewer-run-id", "RUN_ID"])
             _add_line(

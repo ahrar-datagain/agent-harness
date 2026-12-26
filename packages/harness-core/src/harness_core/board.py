@@ -810,7 +810,7 @@ class _All:
         if one and one.state == readings.OPEN:
             return _Far(BEING_READ, one.began or one.when, one.round)
         if one and one.state == readings.FIX:
-            return _Far(BACK, ready, one.round, len(one.open))
+            return _Far(BACK, ready, one.round, len(one.found))
         # Whoever has put it into a version has let it go on, also if that check has ended without a result.
         if its or none or one and one.state == readings.GO:
             return _Far(READ, ready)
