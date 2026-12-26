@@ -1224,7 +1224,7 @@ class Said(NamedTuple):
     why: str
     goes: bool
     ways: Sequence[str] = ()
-    # Whether there was a way at any time. That is news once. And to which word of its lead this is the answer, which is news too.
+    # Whether there was a way at any time. That is news once. And what stands against a word of its lead. Each reason is news.
     opened: bool = False
     answers: str = ""
 
@@ -1241,7 +1241,7 @@ def said(state: Path) -> dict[str, Said]:
                 [x for x in ways if x],
                 bool(ways),
             ),
-            why.removeprefix(SAID).partition(",")[0] if why.startswith(SAID) else "",
+            why if why.startswith(SAID) else "",
         )  # fmt: skip
         for row in _rows(state)
         if row["how"] != OVER

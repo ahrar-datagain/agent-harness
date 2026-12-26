@@ -586,6 +586,9 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for old, new, when in said.get("heirs", ()):
         world.heirs.append((when + shift, address(old), address(new)))
     for what, (seen, over, text, first) in said.get("marks", {}).items():
+        if what.startswith(GOES):
+            # It is compared with when a thread stopped, and that is by the clock here.
+            seen, over = seen + shift, over + shift
         last = world.mark(what)
         if (over, seen) > (last.over, last.seen):
             world.marks[what] = Mark(seen, over, text, first + shift)
@@ -1367,7 +1370,8 @@ def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], insta
     not_ = [f"{ask.unit}: {_A_PERSON if ask.word is False else older(ask.sender)}." for ask in found if not ask.word]  # fmt: skip
     if not can:
         raise No("desk_nobody_can", " ".join(not_))
-    _set(state, [(goes(ask.sender[1]), now, now, instance, now) for ask in can])
+    # Also by the ID of the line, which is what a harness from before looks for.
+    _set(state, [(name, now, now, instance, now) for ask in can for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")])  # fmt: skip
     return can, not_
 
 
@@ -1424,7 +1428,8 @@ def _unanswered(world_: World, ask: Ask) -> str:
     from harness_core.goes_on import NAMES, SAID
 
     said_, _ = word(world_, ask)
-    return f"you have said {NAMES.get(said_, said_)}, and its machine does that at its next look" if said_ and SAID not in ask.text else ""  # fmt: skip
+    name = NAMES.get(said_, said_)
+    return f"you have said {name}, and its machine does that at its next look" if said_ and f"{SAID}{name}," not in ask.text else ""  # fmt: skip
 
 
 def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
