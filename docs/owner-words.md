@@ -43,6 +43,7 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
   time. "No tests any more" was noted as done one evening, and the next morning 90 of them were still in the live version.
   Without `--seen` the note is taken all the same, and the matter stays open as "finished, not seen yet", here and in the
   numbers for other machines. A later note with `--seen` alone ends it.
+- **What is too long is not taken,** and you read by how many letters. It used to be cut, and what is still missing often stands at the end.
 - **`dropped`: we don't do it.** `--said` says why. For a day it stands at the top beside what waits for the owner and counts
   with that, because they have to hear it. Something that another matter has overtaken is dropped, not done.
 - **`off`: it is built, and stands switched off.** `--said` says who turns it on and when. It stays open until another note.

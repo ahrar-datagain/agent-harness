@@ -1007,6 +1007,15 @@ def _own(text: str, most: int) -> str:
     return threads.one_line(credential_text_without(text), most)
 
 
+def _uncut(text: str, name: str) -> str:
+    """The same, never cut: what is still missing often stands at the end of a note."""
+    text = credential_text_without(text)
+    all_ = threads.one_line(text, len(text) + 1)
+    if (more := len(all_) - SAID) > 0:
+        raise Refused(f"`{name}` may have {SAID} letters, and this has {more} too many. Nothing was written.")  # fmt: skip
+    return all_
+
+
 def note(
     state: Path,
     me: str,
@@ -1032,7 +1041,7 @@ def note(
         raise Refused('Say what it is about: `--matter "a few words"`, or the number of one that is there.')  # fmt: skip
     if to and to not in STATES:
         raise Refused(f"There is no state {to!r}. There are: {', '.join(STATES)}.")
-    said, seen = _own(said, SAID), _own(seen, SAID)
+    said, seen = _uncut(said, "--said"), _uncut(seen, "--seen")
     if to in _WHY and not said:
         raise Refused(f"The owner has to hear {_WHY[to]}. Say it with `--said`.")
     if seen and not re.search(r"[\d/]", seen):

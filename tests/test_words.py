@@ -378,6 +378,7 @@ def test_nothing_is_overwritten_and_the_last_note_counts(desk: Desk) -> None:
     [
         ([], {"matter": "New"}, "Say which words"),
         (["zz"], {"matter": "New"}, "is no short name"),
+        ([], {"matter": "New", "said": "so " * 140 + "one is missing"}, "34 too many"),
     ],
 )
 def test_a_note_that_cannot_be_taken_says_why_and_changes_nothing(
