@@ -96,7 +96,8 @@ HIGH orders.py:12 · the sum is wrong · every order with two lines
 It has one line for each fault that may stop the piece, and nothing else. Whoever names one has not said GO, whatever the word
 before it is. FIX without such a line counts as no verdict the first time: the same reader is asked again about the same commit,
 because nobody can repair what has no name. If the second answer names nothing either, it stays FIX, the line of the unit says
-so, and the lead asks the reader. It never becomes GO without the reader's word.
+so, and the lead asks the reader. It never becomes GO without the reader's word. Whoever hands the commit in the second time makes
+no difference. After two answers in a row without a verdict the lead decides, as always.
 
 Everything above it is for people. The brief says how each finding is written there, so that
 [`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. What stands under

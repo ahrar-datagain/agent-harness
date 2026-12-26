@@ -1007,14 +1007,18 @@ def _worked(child: Child, here: str, since_: float) -> list[Model | None]:
     return [(one.instance, one.model) if one else None for one in its]
 
 
+def _asked_again(state: Path, mine: Address, tip: str, now: float) -> bool:
+    """Whether a FIX of this commit has named nothing before, whichever writer had asked for it and on which machine."""
+    its = known(state, desk.glimpse(state, mine[0]), now, [tip])
+    return any(one.tip == tip and one.why == NAMELESS for one in its.readings)
+
+
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:  # fmt: skip
     """Write down what T3 knows of the open readings of this thread. Returns those that began or ended just now, with their
     state."""
     with migration_view.opened(store(state)) as db:
         ask = "SELECT id, tip, own, began, at FROM readings WHERE thread = ? AND state = 'open'"
         waits = {row[0]: row[1:] for row in db.execute(ask, (mine[1],))} if db else {}
-        ask = "SELECT tip FROM readings WHERE thread = ? AND why = ?"
-        asked = {row[0] for row in db.execute(ask, (mine[1], NAMELESS))} if waits and db else set[str]()  # fmt: skip
     if not waits:
         return []
     changed: list[tuple[Any, ...]] = []
@@ -1026,7 +1030,7 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
         author, _, model = own.partition("/")
         by_ = _worked(child, mine[0], at) if child.status == "completed" else []
         said = judged(child, tip, (author, model), by_, mine[0])
-        if said and said.state == FIX and not said.found and tip not in asked:
+        if said and said.state == FIX and not said.found and not _asked_again(state, mine, tip, now):  # fmt: skip
             said = Verdict(VOID, [], NAMELESS)
         state_, found, why, until = said or (OPEN, [], "", 0.0)
         if said or not began:
@@ -1061,7 +1065,7 @@ def told(one: Reading) -> str:
     if one.state == GO:
         return f"{commit} is read: GO by {_short(one.model)}{one.beside()}."
     if one.state == FIX:
-        return f"{commit} is read: FIX by {_short(one.model)}, {one.stops()}{one.beside()}, round {one.round} of {ROUNDS}. A repair needs a new commit."
+        return f"{commit} is read: FIX by {_short(one.model)}, {one.stops()}{one.beside()}, round {one.round} of {ROUNDS}. {'A repair needs a new commit' if one.found else 'There is nothing to repair, so ask your lead'}."
     if one.state == VOID:
         return f"{commit} counts as not read: {one.why}."
     return f"{commit} is being read, round {one.round} of {ROUNDS}."
