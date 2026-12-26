@@ -48,8 +48,10 @@ def day(at: float) -> str:
 
 
 def found(config: paths.HarnessPaths) -> list[Late]:
+    from harness_core import used_up
+
     out: list[Late] = []
-    for part in (_timers, _cleaners, _exchange, _silent):
+    for part in (_timers, _cleaners, _exchange, _silent, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         except (HarnessError, OSError, ValueError, LookupError, sqlite3.Error) as exc:
