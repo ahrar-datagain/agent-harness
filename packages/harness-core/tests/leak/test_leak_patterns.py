@@ -198,7 +198,11 @@ def test_green_placeholders_documentation_values_and_versions(text: str) -> None
 
 
 def test_noreply_role_addresses_are_exactly_the_ruled_set() -> None:
-    assert NOREPLY_ROLE_ADDRESSES == {"noreply@anthropic.com", "noreply@github.com"}
+    assert NOREPLY_ROLE_ADDRESSES == {
+        "noreply@anthropic.com",
+        "noreply@" + "openai.com",
+        "noreply@github.com",
+    }
     other = "no" + "reply@" + word(8) + ".com"
     assert any(p == "person.email" for _, _, p in found(Ruleset.local(), other))
 

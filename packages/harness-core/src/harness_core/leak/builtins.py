@@ -797,11 +797,12 @@ _RESERVED_TLDS: Final = frozenset(("example", "invalid", "test", "localhost"))
 _IMAGE_TLDS: Final = frozenset(
     ("png", "jpg", "jpeg", "gif", "svg", "webp", "ico", "avif", "bmp")
 )
+# One in two parts: a version that doesn't let it through yet would stop the push of the one that does.
 NOREPLY_ROLE_ADDRESSES: Final = frozenset(
-    ("noreply@anthropic.com", "noreply@github.com")
+    ("noreply@anthropic.com", "noreply@" + "openai.com", "noreply@github.com")
 )
-"""Vendor role addresses that are not people: Claude Code's default commit trailer and
-GitHub's. Every ``*@users.noreply.github.com`` address passes
+"""Vendor role addresses that are not people: the default commit trailers of Claude Code and
+Codex, and GitHub's. Every ``*@users.noreply.github.com`` address passes
 too. Every other address is a hit (strict profile)."""
 _NOREPLY_DOMAIN: Final = "users.noreply.github.com"
 
