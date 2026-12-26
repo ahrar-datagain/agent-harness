@@ -47,7 +47,8 @@ from harness_core.run_service import (
     way_out,
 )
 
-PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check")
+# The order in every line. A look is what nobody has started by hand.
+PURPOSES: Final[tuple[Purpose, ...]] = ("release", "hand-in", "check", "look")
 WINDOW_S: Final = 0.5
 STALE_S: Final = 10.0
 USER_SLICE: Final = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice")
@@ -77,7 +78,7 @@ NOISE: Final = 0.5
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
-_TICKET: Final = re.compile(r"([012])-(\d{12})-[0-9a-f]{16}")
+_TICKET: Final = re.compile(r"([0-3])-(\d{12})-[0-9a-f]{16}")
 _CLEANING: Final = re.compile(r"cleaning-([0-9a-f]{16})-(\d+)")
 _LABEL: Final = re.compile(r"[A-Za-z0-9 ._:/@+-]{0,80}")
 
@@ -337,6 +338,11 @@ def used_since(
     return sum(max(0, ns - before.get(unit, 0)) for unit, ns in last.items()) / 1e9
 
 
+def _coming(held: Sequence[Run]) -> int:
+    """Memory that runs were promised and don't hold yet. What they hold is missing in every reading already."""
+    return sum(max(0, run.size.memory - run.resident) for run in held)
+
+
 def obstacle(
     ask: Size,
     limits: Ceiling,
@@ -361,12 +367,9 @@ def obstacle(
     disk = sum(run.size.disk for run in held) + cleaning + ask.disk
     if disk > limits.size.disk:
         return "disk_taken"
-    # What a run uses of its memory and disk already is counted twice. That errs on the full side.
-    if (
-        now.memory - sum(run.size.memory for run in held) - ask.memory
-        < limits.keep_memory
-    ):
+    if now.memory - _coming(held) - ask.memory < limits.keep_memory:
         return "memory_in_use"
+    # What a run has written already is counted twice. That errs on the full side, and disks are large.
     # Also what runs on another file system were promised: two that look different can share their free space.
     if now.disk - disk < limits.keep_disk:
         return "disk_in_use"
@@ -836,7 +839,10 @@ class Room:
             # A hint ranks machines for any size. Only _decide can grant a place, with the actual tools and filesystem.
             ceiling = self.limits.size
             cores = ceiling.cores - sum(run.size.cores for run in held)
-            memory = min(ceiling.memory, now.memory - self.limits.keep_memory)
+            memory = min(
+                ceiling.memory - sum(run.size.memory for run in held),
+                now.memory - self.limits.keep_memory - _coming(held),
+            )
             disk = min(ceiling.disk, now.disk - self.limits.keep_disk)
             names = host.settings(self.config).get("tools", {})
             return {
@@ -844,7 +850,7 @@ class Room:
                 "ceiling": [ceiling.cores, ceiling.memory, ceiling.disk],
                 "free": [
                     min(cores, idle_cores(before, now)),
-                    memory - sum(run.size.memory for run in held),
+                    memory,
                     disk - sum(run.size.disk for run in held) - reserved,
                 ],
                 "idle": round(min(1.0, idle_cores(before, now) / now.cpus), 2),

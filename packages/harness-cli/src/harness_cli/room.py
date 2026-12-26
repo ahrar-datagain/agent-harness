@@ -39,7 +39,17 @@ from harness_core import (
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
 from harness_core.results import ENDS
-from harness_core.run_service import GIB, Ask, Outcome, Size, Step, Stop, Work, way_out
+from harness_core.run_service import (  # fmt: skip
+    GIB,
+    SMALL,
+    Ask,
+    Outcome,
+    Size,
+    Step,
+    Stop,
+    Work,
+    way_out,
+)
 
 _WHY = {
     "in_line": "others are before this one",
@@ -318,7 +328,7 @@ def run(argv: Sequence[str]) -> int:
         parser.error("name a command after --")
     if args.packages and (
         args.on != machines_.AUTO
-        or args.purpose != "check"
+        or args.purpose not in SMALL
         or args.parts
         or args.prepare
     ):
@@ -340,7 +350,7 @@ def run(argv: Sequence[str]) -> int:
         parser.error(
             "--bring brings back what one command has left, so not with --parts"
         )
-    if args.instead_of and (args.commit is not None or args.purpose != "check"):
+    if args.instead_of and (args.commit is not None or args.purpose not in SMALL):
         parser.error("--instead-of is for checks of the current commit")
     if len({name.rpartition("-")[0] for name in args.tool}) < len(args.tool):
         parser.error("name each program with one version")
@@ -407,10 +417,12 @@ def run(argv: Sequence[str]) -> int:
             repo = content.top(Path.cwd())
             commit = content.commit_of(repo, args.commit or "HEAD")
             name = ""
-            if me and args.purpose == "check" and args.commit is None:
+            if me and args.purpose in SMALL and args.commit is None:
                 name = newest.name_of(
                     me,
                     str(repo),
+                    # What no one has started by hand never ends what somebody has.
+                    args.purpose,
                     command,
                     args.prepare,
                     args.packages,
@@ -496,7 +508,7 @@ def _travel(
 
     heard = _early()
     reuse = None
-    if unasked and args.purpose == "check" and not args.parts:
+    if unasked and args.purpose in SMALL and not args.parts:
         # Worktrees share a source store. Explicit preparations still get a fresh copy.
         project = newest.name_of(os.uname().nodename, str(content.common(repo)))
         reuse = (project, commit)

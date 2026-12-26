@@ -62,6 +62,7 @@ from harness_core.room import look as look_here
 from harness_core.run_service import (
     LEAST,
     OUTCOME,
+    SMALL,
     Ask,
     Outcome,
     Size,
@@ -790,7 +791,7 @@ def travel(
     is worth is for whoever has `shared` them out (`harness_core.spread`).
     """
     outside()
-    if reuse and (purpose != "check" or count or shared):
+    if reuse and (purpose not in SMALL or count or shared):
         raise HarnessError("workplace_needs_single_check")
     if packages and (packages != "pnpm" or not reuse or prepare):
         raise HarnessError("workplace_needs_single_check")
@@ -827,7 +828,7 @@ def travel(
     if not agreed():
         return Arrival(nothing("not_started", _CHANGED))
     try:
-        with _private(machine, stop, purpose == "check") as line:
+        with _private(machine, stop, purpose in SMALL) as line:
             line.send(b"j", json.dumps(job).encode())
             if shared:
                 shared.queue.more.append(partial(_hint, line, b"m"))
@@ -1368,7 +1369,7 @@ def _run(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
-    if job["purpose"] == "check":
+    if job["purpose"] in SMALL:
         # A CPU quota still exposes the host's processors to pnpm. Both setup and
         # the command can install packages. Give each the run's actual allocation.
         env["PNPM_MAX_WORKERS"] = str(job["size"][0])

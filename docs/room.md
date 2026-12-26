@@ -27,7 +27,7 @@ that somebody moves out of the run, and whatever is started without `harness run
 | `--cores N` | 1 | Processor cores. The command cannot use more. |
 | `--memory GB` | 2 | Memory for the command and all it starts. It is ended if it needs more. |
 | `--disk GB` | 1 | Disk space it will need where it starts. **This is only counted, not enforced**: a command that writes more is not stopped. |
-| `--for` | `check` | `release` goes first, then `hand-in`, then `check`. Within one purpose, first come, first served. |
+| `--for` | `check` | `release` goes first, then `hand-in`, then `check`, and last `look`: what no one has started by hand, such as a look after each edit. Otherwise a `look` is like a `check`. Within one purpose, first come, first served. |
 | `--wait TIME` | `1h` | How long to wait for room. `0s` asks once. |
 | `--label TEXT` | none | Shown by `harness machines`. Every user of the machine can read it, so keep private names out. |
 | `--report FILE` | none | A new file for the outcome as JSON. An empty one says nothing about the run: the caller was ended, or the report could not be written. It never passes a gate. |
@@ -131,8 +131,9 @@ enough of the machine's limit left, and enough memory, disk and idle cores
 right now. Some of a core is always busy, so whoever asks for all cores may start
 when all but half a core are idle. With `keep_idle_cores` that reserve counts in
 full, so together with `cores` it has to leave half a core over. A run counts with
-its full size from its start to the end of its last process. That errs on the
-full side. A run that needs many cores waits at the front of its line until enough
+its full size from its start to the end of its last process. Of the memory that is
+free right now it only takes away what it doesn't hold yet. A run that needs many
+cores waits at the front of its line until enough
 others are through. A small one behind it does not pass. `--wait` holds for all of
 that together. Everybody in line is told what is in the way, and not only whoever
 is first. The first time, a line also says how long it waits at most. An agent

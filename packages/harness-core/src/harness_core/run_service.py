@@ -37,7 +37,9 @@ from harness_core import _directories, fs
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
 
-type Purpose = Literal["release", "hand-in", "check"]
+type Purpose = Literal["release", "hand-in", "check", "look"]
+# Small ones that come again and again. For them a machine keeps folders ready, and a newer one ends the older one.
+SMALL: Final = ("check", "look")
 type Ending = Literal[
     "finished",
     "no_room",
@@ -126,6 +128,8 @@ class Run:
     cpu_ns: int
     # Why nobody can say what it takes. Its size means nothing then, and it counts as all there is.
     unknown: str = ""
+    # Memory that it holds right now and that is missing for everybody else. Of a file the kernel can drop it is none.
+    resident: int = 0
 
     @property
     def name(self) -> str:
@@ -486,6 +490,15 @@ def somebody(unit: str) -> bool | None:
         return False if gone and group.parent.is_dir() else None
 
 
+def _resident(unit: str) -> int:
+    """Zero if nobody can say it. Then all of its size counts as still to come."""
+    with suppress(OSError, ValueError, LookupError):
+        lines = (Path(group_of(unit)) / "memory.stat").read_text().splitlines()
+        said = dict(line.split() for line in lines)
+        return int(said["anon"]) + int(said["shmem"])
+    return 0
+
+
 def _run(unit: str, row: Mapping[str, str], now: float) -> Run | None:
     """What one run counts as, from what the manager says and what the kernel sees. The table is in docs/room.md."""
     state, inside = row.get("ActiveState", ""), somebody(unit)
@@ -519,6 +532,7 @@ def _run(unit: str, row: Mapping[str, str], now: float) -> Run | None:
         age=max(0.0, now - since) if since else 0.0,
         cpu_ns=_count(row.get("CPUUsageNSec", "")),
         unknown=unknown if alive else "",
+        resident=_resident(unit) if alive else 0,
     )
 
 
