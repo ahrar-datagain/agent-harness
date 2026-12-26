@@ -523,12 +523,20 @@ def woken(state: Path, whom: Address) -> float:
 
 
 def _of_part(world: World, mine: Address, about: str) -> Address | None:
-    """Whoever leads this part of the harness (`desk.PARTS`), or else whoever leads the harness."""
+    """Whoever leads this part of the harness (`desk.PARTS`), or else whoever leads the whole harness."""
     # Nobody has given this matter its work, and it belongs to this project.
     world.projects[mine] = "agent-harness"
     if about and whose(world, part := (desk.PART, about)) != part:
         _known(world).leads[mine] = part
-    return of(world, mine).whom
+        return of(world, mine).whom
+    whom, seen = of(world, mine).whom, set[Address]()
+    # Whoever was found by the units on their desk may lead only one part. The whole is led by whoever leads them.
+    while whom and whom not in seen and (up := leads(world, whom)):
+        if not _shares(world, mine, up) or not _stands(world, up)[0]:
+            break
+        seen.add(whom)
+        whom = up
+    return whom
 
 
 def leads_part(
