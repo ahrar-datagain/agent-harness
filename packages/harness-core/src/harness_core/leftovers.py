@@ -25,8 +25,8 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
@@ -216,6 +216,10 @@ _TEXT: Final = re.compile(
 """The few things of a shell that are understood here. Whatever has anything else in it isn't known to only read."""
 
 
+_EXITING: Final = 4
+"""`PF_EXITING` of the kernel, among the flags of a program: it is ending."""
+
+
 class Program(NamedTuple):
     pid: int
     began: int
@@ -288,33 +292,57 @@ def together(session: int) -> list[Program]:
 def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> bool:
     """Whether one of these writes to where somebody can still find or receive it: a file, a program, a connection. Then it was
     meant to go on, and isn't forgotten. What lies ``beside`` a store and only SQLite writes doesn't count."""
-    inside, ends = set[tuple[int, int]](), list[tuple[Path, os.stat_result]]()
+    inside, ends = set[tuple[int, int]](), list[tuple[Program, Path, os.stat_result]]()
     for one in all_:
         if one.name == "?":  # It belongs to somebody else. `_does_more` says so.
             continue
         folder = _PROC / str(one.pid)
-        for handle in os.listdir(folder / "fd"):
-            with suppress(FileNotFoundError):  # It was closed just now.
-                what = os.stat(folder / "fd" / handle)
-                flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]
-                mode = int(flags.split()[0], 8) & os.O_ACCMODE
-                if one.name == "sort" and _SORTS.search(os.readlink(folder / "fd" / handle)):  # fmt: skip
-                    continue
-                if stat.S_ISFIFO(what.st_mode) and mode != os.O_WRONLY:
-                    inside.add((what.st_dev, what.st_ino))
-                if mode != os.O_RDONLY:
-                    ends.append((folder / "fd" / handle, what))
-    for path, what in ends:
+        with _while_there(one):
+            for handle in os.listdir(folder / "fd"):
+                with suppress(FileNotFoundError):  # It was closed just now.
+                    what = os.stat(folder / "fd" / handle)
+                    flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]  # fmt: skip
+                    mode = int(flags.split()[0], 8) & os.O_ACCMODE
+                    if one.name == "sort" and _SORTS.search(os.readlink(folder / "fd" / handle)):  # fmt: skip
+                        continue
+                    if stat.S_ISFIFO(what.st_mode) and mode != os.O_WRONLY:
+                        inside.add((what.st_dev, what.st_ino))
+                    if mode != os.O_RDONLY:
+                        ends.append((one, folder / "fd" / handle, what))
+    for one, path, what in ends:
         kind = stat.S_IFMT(what.st_mode)
         # A place for events of the kernel has no kind. A file without a name is one for sorting.
-        if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, one) for one in beside):  # fmt: skip
+        if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, each) for each in beside):  # fmt: skip
             continue
         if kind == stat.S_IFCHR and what.st_rdev == os.makedev(1, 3):
             continue
-        if kind == stat.S_IFIFO and ((what.st_dev, what.st_ino) in inside or _unheard(path)):  # fmt: skip
-            continue
-        return True
+        with _while_there(one):
+            if kind != stat.S_IFIFO or not ((what.st_dev, what.st_ino) in inside or _unheard(path)):  # fmt: skip
+                return True
     return False
+
+
+@contextmanager
+def _while_there(one: Program) -> Generator[None]:
+    """What goes wrong with this one counts only as long as it is there. While it ends, the kernel lets nobody look at it any more,
+    and it writes nothing."""
+    try:
+        yield
+    except FileNotFoundError:
+        return
+    except OSError:
+        if _goes(one):
+            return
+        raise
+
+
+def _goes(one: Program) -> bool:
+    """Whether it is gone or just ending."""
+    try:
+        rest = (_PROC / str(one.pid) / "stat").read_text().rpartition(")")[2].split()
+    except OSError:
+        return True
+    return int(rest[19]) != one.began or bool(int(rest[6]) & _EXITING)
 
 
 def _commands(text: str) -> list[list[str]] | None:
