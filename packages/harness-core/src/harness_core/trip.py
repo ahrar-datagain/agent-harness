@@ -134,13 +134,32 @@ def take(n):
     b=b''
     while len(b)<n: b+=os.read(0,n-len(b)) or sys.exit(1)
     return b
-code=take(int.from_bytes(take(5)[1:]))
+def message():
+    while True:
+        head=take(5)
+        body=take(int.from_bytes(head[1:]))
+        if head[:1]!=b'.': return head[:1],body
+kind,code=message()
 home=os.path.expanduser('~') # Not where the shell starts: through Windows that is a folder on its drive.
 top=os.path.join(home,os.path.expanduser(sys.argv[1])); os.makedirs(top,0o700,exist_ok=True)
+if kind==b'q':
+    import hashlib,re
+    digest,size,where=code[:32],int.from_bytes(code[32:36]),code[36:].decode()
+    found=False
+    if re.fullmatch('trip-[a-z0-9_]{8}',where):
+        try:
+            fd=os.open(os.path.join(top,where,'bundle'),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+            with open(fd,'rb') as f: code=f.read(size)
+            found=len(code)==size and hashlib.sha256(code).digest()==digest
+        except OSError: pass
+    os.write(1,(b'+' if found else b'h')+bytes(4))
+    if not found: kind,code=message()
 up=os.open(top,os.O_RDONLY); fcntl.flock(up,fcntl.LOCK_SH)
 own=tempfile.mkdtemp(prefix='trip-',dir=top)
 try:
     hold=os.open(own,os.O_RDONLY); fcntl.flock(hold,fcntl.LOCK_EX); os.close(up)
+    if kind==b'v':
+        with open(os.path.join(own,'bundle'),'xb') as f: f.write(code)
     tarfile.open(fileobj=io.BytesIO(code)).extractall(own+'/code',filter='data')
     sys.path.insert(0,own+'/code')
     from harness_core import trip
@@ -174,6 +193,7 @@ class Machine:
     silence: float = 0
     shell: str = ""
     bundle: bytes = field(default=b"", compare=False, repr=False)
+    observer: str = field(default="", compare=False)
 
     def start(self) -> str:
         return "exec " + shlex.join(
@@ -326,12 +346,12 @@ def _code() -> bytes:
     if not content.committed(here, files) and not _released(here, files):
         raise HarnessError("trip_code_changed", detail={"instead": "commit_it"})
     packed = io.BytesIO()
-    with tarfile.open(fileobj=packed, mode="w:gz", compresslevel=1) as tar:
+    with tarfile.open(fileobj=packed, mode="w") as tar:
         for name, data in files.items():
             row = tarfile.TarInfo(f"harness_core/{name}")
             row.size = len(data)
             tar.addfile(row, io.BytesIO(data))
-    return packed.getvalue()
+    return gzip.compress(packed.getvalue(), compresslevel=1, mtime=0)
 
 
 def together(machines: Mapping[str, Machine]) -> dict[str, Machine]:
@@ -357,7 +377,9 @@ def _released(here: Path, files: Mapping[str, bytes]) -> bool:
 
 
 @contextmanager
-def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
+def _connected(
+    machine: Machine, stop: Stop, prints: int, *, observing: bool = False
+) -> Generator[Line]:
     """The line to the other end, which has our code by then. `prints` is where its commands print."""
     code = machine.bundle or _code()
     process = subprocess.Popen(
@@ -376,7 +398,18 @@ def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
             # Bash takes no more of a pipe than this one line. All that follows is for what it starts, and if that is not
             # there, bash has to be gone too. It would run the rest as commands.
             line.write(f"{machine.start()}; exit 127\n".encode())
-        line.send(b"h", code)
+        # A watcher keeps a copy only for its lifetime. Match the caller's exact bytes, even across upgrades.
+        # On a miss the same private line takes the complete bundle, before any job is sent.
+        if not observing and _FOLDER.fullmatch(machine.observer):
+            fingerprint = hashlib.sha256(code).digest() + len(code).to_bytes(4)
+            line.send(b"q", fingerprint + machine.observer.encode())
+            reply = line.receive(_REPLY_S)
+            if reply == (b"h", b""):
+                line.send(b"h", code)
+            elif reply != (b"+", b""):
+                raise Gone("not_understood")
+        else:
+            line.send(b"v" if observing else b"h", code)
         yield line
     finally:
         line.close()
@@ -413,7 +446,7 @@ def look(
 @contextmanager
 def watching(machine: Machine, stop: Stop) -> Generator[Callable[[], dict[str, Any]]]:
     """One private session of the listener, restricted to repeated questions about room."""
-    with _connected(machine, stop, prints=subprocess.DEVNULL) as line:
+    with _connected(machine, stop, prints=subprocess.DEVNULL, observing=True) as line:
         line.send(b"j", json.dumps({"watch": True, "silence": SILENCE_S}).encode())
 
         def ask() -> dict[str, Any]:
@@ -901,6 +934,7 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
                 view = Room(paths.resolve()).view(hint=True)
             except HarnessError as error:
                 view = {"obstacle": error.code}
+            view["observer"] = own.name
             line.send(b"?", json.dumps(view).encode())
         if kind != b"k":
             raise Gone("not_understood")

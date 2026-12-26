@@ -573,6 +573,44 @@ def test_one_observer_many_callers_and_an_expired_answer(
     assert len(direct) == 3
 
 
+def test_a_private_line_reuses_only_matching_bytes_and_survives_observer_exit(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import content
+
+    settings(config, "[machines]\n")
+
+    # Exercise this checkout, including when verification runs before the commit.
+    def as_written(_folder: Path, _files: object) -> bool:
+        return True
+
+    monkeypatch.setattr(content, "committed", as_written)
+    top = config.home / "trips"
+    machine = trip.Machine(("sh", "-c"), sys.executable, "", str(top))
+    sent: list[bytes] = []
+    send = trip.Line.send
+
+    def log(line: trip.Line, kind: bytes, body: bytes = b"") -> None:
+        if kind in (b"h", b"q"):
+            sent.append(kind)
+        send(line, kind, body)
+
+    monkeypatch.setattr(trip.Line, "send", log)
+    with trip.watching(machine, Stop()) as ask:
+        source = ask()["observer"]
+        warm = replace(machine, observer=source)
+        assert trip.look(warm)["obstacle"] == "room_not_set"
+        assert sent == [b"q"]
+        (top / source / "bundle").write_bytes(b"changed")
+        assert trip.look(warm)["obstacle"] == "room_not_set"
+        assert sent[-2:] == [b"q", b"h"]
+        assert ask()["observer"] == source
+    assert not (top / source).exists()
+    sent.clear()
+    assert trip.look(warm)["obstacle"] == "room_not_set"
+    assert sent == [b"q", b"h"]
+
+
 def test_one_git_lookup_for_all_destinations_and_fresh_permission_before_sending(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -53,6 +53,7 @@ class Seen:
 
     why: str
     free: float = 0
+    observer: str = ""
 
     @property
     def possible(self) -> bool:
@@ -135,7 +136,10 @@ def _estimate(
             reason = "memory_in_use"
         elif size.disk > space:
             reason = "disk_in_use"
-    return Seen(reason, max(0.0, free))
+    observer = hint.get("observer", "")
+    if type(observer) is not str:
+        raise ValueError
+    return Seen(reason, max(0.0, free), observer)
 
 
 def _wanted(path: Path) -> bool:
@@ -310,7 +314,7 @@ def travel(
 
         try:
             ended[name] = go(
-                machines[name],
+                replace(machines[name], observer=seen[name].observer),
                 may=partial(may, name),
                 take=partial(take, name),
                 stop=stops[name],
