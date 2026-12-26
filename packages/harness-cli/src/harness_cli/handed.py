@@ -86,6 +86,7 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
         promised=_clean(opts.result, "the file", 200),
         by=by,
         counts=str(handed.project(config, Path.cwd())) if opts.name else "",
+        full_speed=opts.full_speed,
     )
     where = f" on {opts.on}" if opts.on else ""
     late = f" Usually {usual}. If it isn't through after {since(by)}, you hear that as well." if usual and by else ""  # fmt: skip
@@ -188,6 +189,7 @@ def run(argv: Sequence[str]) -> int:
     go.add_argument("--limit", type=limit, default=float(handed.LIMIT_S), metavar="TIME", help="it is ended after so long (2h)")  # fmt: skip
     go.add_argument("--by", type=limit, default=0.0, metavar="TIME", help="it should be through after so long. If not, you hear that once. With --name and without this, it goes by how long the last ones took")  # fmt: skip
     go.add_argument("--result", default="", metavar="FILE", help="a file that is to be there at the end. You hear whether it is")  # fmt: skip
+    go.add_argument("--full-speed", action="store_true", help="it doesn't give way to the agents there. Only for what somebody waits for")  # fmt: skip
     go.add_argument("command", nargs=argparse.REMAINDER)
     begin = sub.add_parser("begin", allow_abbrev=False, help="something else is out")
     begin.add_argument("name")

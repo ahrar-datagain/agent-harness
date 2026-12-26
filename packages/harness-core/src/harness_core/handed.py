@@ -80,6 +80,11 @@ TOGETHER_S: Final = 120
 OLD_S: Final = 86_400
 """Nobody is woken for what is older. It is shown all the same."""
 STOP_S: Final = 30
+GIVES_WAY: Final = "app-handed.slice"
+WEIGHTS: Final = ("CPUWeight=5", "IOWeight=5")
+"""All that is handed out on a machine is one group, and gives way to those who work there: T3 gives all its agents together 10,
+and a service of its own has 100. Five jobs with 5 each would still get more than twice as much as the agents. The weight for the
+disk only counts where Linux lets the services of a user share it, and most systems don't."""
 ANSWER_S: Final = 60
 TAIL: Final = 8192
 HIDDEN: Final = "looks like a password, so it stays there"
@@ -639,8 +644,13 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
         (folder / "command.sh").write_text(f"{ask['command']}\n")
         (folder / "run.sh").write_text("\n".join(script))
         (folder / "end.sh").write_text(_last_line(folder))
+        group = () if ask.get("full_speed") else (f"--slice={GIVES_WAY}",)
+        if group:
+            # Each time, because it is gone after a restart. Where it can't be set the job begins all the same.
+            _systemd("systemctl", "--user", "set-property", "--runtime", GIVES_WAY, *WEIGHTS)  # fmt: skip
         started = _systemd(
             *("systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}"),
+            *group,
             *("--service-type=exec", f"--description=Handed out: {name}"),
             f"--property=RuntimeMaxSec={max(1, round(longest))}",
             f"--property=TimeoutStopSec={STOP_S}",
@@ -998,6 +1008,7 @@ def hand_out(
     promised: str = "",
     by: float = 0,
     counts: str = "",
+    full_speed: bool = False,
 ) -> Row:
     """Start a command, here or on another machine, and keep the line that stays open until its end has been read."""
     id_ = token_hex(6)
@@ -1010,7 +1021,7 @@ def hand_out(
     ask = {
         **{"do": "begin", "id": id_, "giver": "\t".join(mine), "name": name},
         **{"command": command, "folder": folder, "longest": longest},
-        "promised": promised,
+        **{"promised": promised, "full_speed": full_speed},
     }
     try:
         said = there(config, place, ask)

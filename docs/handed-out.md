@@ -27,6 +27,9 @@ What you handed out has come back (`harness handed` has all of it):
   record,** if you give the work a name: once five commands of the same `--name` have finished in this project, the next one is
   late after half as long again as nine of ten took. The answer to `run` says so. Waiting for room doesn't count.
 - `--limit` is 2 h if you don't name one. So nothing is left running without an end.
+- **It gives way to the agents that work there.** All that is handed out on a machine is one group with half the weight of all
+  agents together. While processors are idle it is as fast as ever, otherwise it takes longer, so mind the `--limit`. If
+  somebody waits for it: `--full-speed`.
 - **Name the work itself, and nothing that starts it elsewhere.** `docker run -d` or `swctl run` end at once. What a command
   leaves running in the background is ended with it. Then it isn't called finished, and the line names what it was.
 - For heavy work: `harness handed run -- harness run --limit 20m --cores 4 -- COMMAND`. `harness run` waits for
