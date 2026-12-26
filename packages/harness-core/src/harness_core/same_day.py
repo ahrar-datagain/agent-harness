@@ -55,6 +55,10 @@ _POINT: Final = re.compile(r"(CRITICAL|HIGH|MEDIUM|LOW|GONE)\b[\s:*·—–-]*(\
 _PIECE: Final = re.compile(
     r"(?:(?:([A-Z][A-Z0-9_]*)-)?(\d+)|([^:·]{2,60}?))[\s*]*:[\s*]*(\S.*)"
 )
+# A heading, or a point that is about such a line.
+_STAYS: Final = re.compile(
+    r"\s*#|\s*(?:[-*+]|\d+[.)])\s+\W*(?:CRITICAL|HIGH|MEDIUM|LOW|GONE)\b"
+)
 _VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) ([0-9a-f]{40,64})\b")
 # An order shows these words too, but further on in a sentence and without an answer.
 _ANSWERS: Final = re.compile(r"(?m)^.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b")
@@ -183,7 +187,7 @@ def _take(points: Row, others: Row, about: Row, text: str, own: bool) -> tuple[l
     ids, said, lines = defaultdict[str, list[str]](list), read_words.said(text, own), text.split("\n")  # fmt: skip
     # The word about a piece often stands right below its last point, and is no part of that.
     ready = {one.line for one in said} | {*read_words.odd(text)}
-    below = pieces.below("\n".join("" if n in ready else line for n, line in enumerate(lines, 1)), readings.SAME_DAY)  # fmt: skip
+    below = pieces.below("\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(lines, 1)), readings.SAME_DAY)  # fmt: skip
     good, rest, wrong = pieces.findings(below)
     for one in said:
         for name in read_words.numbers(one.unit) or {one.unit}:
@@ -233,19 +237,22 @@ def _about(state: Path, held: Row, now: float) -> None:
     ids = {sha for p in open_ for sha in p["ids"]}
     held["made"] = made = {sha: who for sha, who in held.get("made", {}).items() if sha in ids}  # fmt: skip
     hourly, held["hour"], live = held.get("hour") != now // 3600, now // 3600, set[str]()  # fmt: skip
-    for repo in older.repositories(state).values() if hourly or ids - made.keys() else ():  # fmt: skip
+    # Another machine may bring a commit a little later, and for one of some days ago a busy store can need more than the limit.
+    held["first"] = first = {sha: held.get("first", {}).get(sha, now) for sha in ids}
+    young = {sha for sha in ids if now - first[sha] <= 600}
+    asks = (ids if hourly else young) - made.keys()
+    for repo in older.repositories(state).values() if hourly or asks else ():
         # One that is broken takes nothing from the others.
         with suppress(HarnessError, OSError):
             # harness: allow-loop-io a few questions for each repository, and only while something is open
             if there := own_changes.here(repo, ids):
-                made |= who_made.threads_of(repo, [sha for sha in there if sha not in made], 2)  # fmt: skip
+                made |= who_made.threads_of(repo, [sha for sha in there if sha in asks], 2)  # fmt: skip
                 if hourly and (tip := older_git.version(repo).tip):
                     out = own_changes.copies(repo, [tip], now)
                     live |= {sha for sha, one in own_changes.left(repo, there).items() if one.key in out}  # fmt: skip
     for p in open_:
         p["live"] = p["live"] or (now if p["ids"] and live.issuperset(p["ids"]) else 0)
-        # Another machine may bring a commit a little later.
-        if made.keys() >= {*p["ids"]} or now - p["at"] > 600:
+        if (young - made.keys()).isdisjoint(p["ids"]):
             p["who"] = sorted({made.get(sha, "") for sha in p["ids"]}) or [""]
 
 
