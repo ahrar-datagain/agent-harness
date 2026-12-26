@@ -8,7 +8,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -62,7 +62,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         return
     told: dict[str, str] = kept["told"]
     if gone < PAUSE_S or not kept["at"]:
-        found = {one.code: one for one in lines(config)}
+        found = _joined(lines(config))
         for code in told.keys() - found.keys():
             who_hears.matter(config.state, code, "", "")
             del told[code]
@@ -72,6 +72,22 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
                 told[one.code] = one.text
     files.atomic_write(file, json.dumps({"at": now, "told": told}).encode())
+
+
+def _joined(all_: Iterable[Line]) -> dict[str, Line]:
+    """One line for each kind, which says of how many it is the first."""
+    kinds: dict[str, list[Line]] = {}
+    for one in all_:
+        kinds.setdefault(one.code, []).append(one)
+    found = {code: same[0] for code, same in kinds.items()}
+    for code, same in kinds.items():
+        if len(same) > 1:
+            more = (
+                f" That is one of {len(same)} like it. `harness doctor` shows them all."
+            )
+            text, room = same[0].text, desk.LETTERS - len(more)
+            found[code] = same[0]._replace(text=f"{text if len(text) <= room else f'{text[: room - 1]}…'}{more}")  # fmt: skip
+    return found
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
