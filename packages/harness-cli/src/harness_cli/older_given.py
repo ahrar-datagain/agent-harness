@@ -116,9 +116,17 @@ def _target(
 ) -> Address:
     """A settled helper may be absent from the open list. Its lead can still name it explicitly."""
     if machine:
+        machine = machine.strip()
+        if machine != world.here and machine not in world.machines:
+            matches = [
+                key
+                for key, (name, _) in world.told.items()
+                if machine and name == machine
+            ]
+            if len(matches) != 1:
+                raise ValueError("Name one known machine or give its environment ID.")
+            machine = matches[0]
         who = desk.address(machine, thread)
-        if who[0] != world.here and who[0] not in world.machines:
-            raise ValueError("Unknown machine. Give its environment ID.")
         who = threads.follow(world.moves, who)
     else:
         who_hears.fresh(world)
@@ -416,7 +424,7 @@ def run(argv: Sequence[str]) -> int:
                 "--at",
                 default="",
                 metavar="MACHINE",
-                help="Environment ID for a thread missing from the open list.",
+                help="Machine name or environment ID for a thread missing from the open list.",
             )
             command.add_argument("--until", nargs="+", metavar="TIME_OR_REASON")
     opts = parser.parse_args(argv)

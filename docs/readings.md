@@ -164,9 +164,10 @@ the group. A critical fault goes first, even in the middle of another repair. Th
 faults, oldest first. Medium and low faults included in a group stay with the group. Otherwise they wait
 at their place. Whoever edits it next sees them once.
 
-The lead can give a fault or a whole group to a particular writer. An assignment by hand waits for that
-writer's next step and wakes nobody. If the thread is missing from the open list, add `--at MACHINE` with its
-environment ID, or write `Who: THREAD on MACHINE` in the file. Work given by hand and the rest of the
+The lead can give a fault or a whole group to a particular writer. A resting writer gets a message and a
+reminder before the deadline. A helper whose turn has ended, a failed thread or one missing from the list
+gets the assignment at its next step. For a missing thread, add `--at MACHINE` or write
+`Who: THREAD on MACHINE` in the file. Use the machine's name or environment ID. Work given by hand and the rest of the
 project always stay in the current conversation. Only a registered mender starts an automatically assigned
 group with an empty memory. That waits until the mender's hand assignments have no open lines left.
 

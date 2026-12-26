@@ -17,6 +17,7 @@ from harness_core import (
     desk,
     files,
     migration_view,
+    neighbours,
     older,
     readings,
     t3_runs,
@@ -797,7 +798,6 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     _Notice(
                         _key(one, "tell"),
                         f"{urgency}A reader of {one.unit} found this where you work. {_detail(r, group, one)}{with_}",
-                        step_only=hand,
                     )
                 )
             elif one.gone:
@@ -807,7 +807,6 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                         _Notice(
                             key,
                             f"{one.id}. {_place(one)} is gone. Is the fault gone too?",
-                            step_only=hand,
                         )
                     )
             if (
@@ -821,7 +820,6 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     _Notice(
                         _key(one, "ask"),
                         f"{one.id} is due {_clock(one.due, r.zone)}. Does that hold? If it has changed, give the new time and a reason with `harness older give {one.id} --until TIME REASON`.",
-                        step_only=hand,
                     )
                 )
         if instructions:
@@ -849,7 +847,6 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                 _Notice(
                     _key(group, "ask"),
                     f"Group {group.id} is due {_clock(group.due, r.zone)}. Does that hold? If it has changed, say why with `harness older give {group.id} --until TIME REASON`.",
-                    step_only=group.manual,
                 )
             )
         if who in r.crew and selected.get(who) != group.id:
@@ -872,7 +869,7 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                 r.picks.append(pick)
             # A step takes a new snapshot. Leave just its key until the named
             # writer is actually there to read the brief.
-            if group.manual and not at_step:
+            if group.manual and not at_step and not r.ready(who):
                 mail[who].append(_Notice(key, "", step_only=True))
                 continue
             paths = {(one.repo, one.path) for one in batch}
@@ -882,13 +879,11 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     key,
                     _start(r, who, group, batch + mended[group.id], also),
                     fresh=fresh,
-                    step_only=group.manual,
                 )
             )
             continue
         if (
-            not group.manual
-            and who in r.crew
+            who in r.crew
             and world.last.get(who, 0) > sent
             and who_hears.reach(world, who).how == who_hears.WAKE
         ):
@@ -1334,7 +1329,12 @@ def look(state: Path, world: World, now: float) -> None:
     if not r.faults:
         return
     _recover(r)
-    r.archived = _archived(r)
+    try:
+        r.archived = _archived(r)
+    except neighbours.broken() as exc:
+        world.blind.append(
+            f"Could not check archived threads for older repairs ({type(exc).__name__})."
+        )
     _writers(r)
     _groups(r)
     mail = _messages(r)
