@@ -639,15 +639,19 @@ class Room:
         return self.beside(stop.now.instance, stop.effort)
 
     def beside(self, own: str, effort: str) -> list[Way]:
-        """The other providers in the order of the roster, each with the model of its line. The effort stays."""
+        """The other providers in the order of the roster, each with the model of its line. The effort stays, or the nearest that
+        this model has takes its place."""
+        from harness_core.catalog import nearest
+
         found: dict[str, Way] = {}
         for selector in self.lines:
             instance, _, line = selector.partition("/")
             if instance == own or instance in found:
                 continue
-            tried = (self.catalog.resolve(instance, line, x) for x in (effort or None, "max"))  # fmt: skip
-            # An effort that only the other one has becomes the highest that both know.
-            if said := next((x for x in tried if x["ok"]), None):
+            said = self.catalog.resolve(instance, line, effort or None)
+            if said.get("code") == "effort_unsupported":
+                said = self.catalog.resolve(instance, line, nearest(effort, said["efforts"]))  # fmt: skip
+            if said["ok"]:
                 its = said["target"]
                 options = tuple(f"{k}={v}" for k, v in its.get("options", {}).items())
                 found[instance] = Way(instance, its["model"], options)

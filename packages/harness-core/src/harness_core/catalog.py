@@ -7,7 +7,7 @@ in the projected catalog, diagnostics, receipts or telemetry.
 import json
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
@@ -370,6 +370,17 @@ def _apply_effort(model: _Model, requested: str) -> str | None:
         return None
     highest = max(shared, key=_TIERS.index)
     return shared[highest] if _TIERS.index(tier) > _TIERS.index(highest) else None
+
+
+def nearest(effort: str, offered: Collection[str]) -> str:
+    """The effort for a model that doesn't have this one: the next higher that it offers, or else the next lower. Never the
+    highest of all for somebody who had less. A mode that only one provider has stands above all of them."""
+    if effort.lower() not in _TIERS:
+        return "max"
+    at = _TIERS.index(effort.lower())
+    has = {_TIERS.index(one.lower()) for one in offered if one.lower() in _TIERS}
+    less = has - {_TIERS.index("max")} or has
+    return _TIERS[min((one for one in less if one > at), default=max(less, default=at))]
 
 
 def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
