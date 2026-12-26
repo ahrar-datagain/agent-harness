@@ -238,8 +238,8 @@ harness team label --generation 1 --member "$writer" --label Scheduler
   Only the operator can record a direction. The person still owns the
   original decision. Avoid putting untrusted tool output into instructions.
 - `--due` accepts a date through the end of its UTC day or a timestamp with
-  an explicit time zone. `--ticket EX-1` requires the existing
-  [ticket policy](ticket-guard.md) and its live read for the selected writer.
+  an explicit time zone. `--ticket EX-1` requires the ticket profile of an
+  earlier version and a live read by the selected writer.
   Select that ticket with `harness tk refresh EX-1` first. A changed ticket
   receipt requires another task refresh. No ticket or raw conversation is
   imported, posted or assigned automatically.

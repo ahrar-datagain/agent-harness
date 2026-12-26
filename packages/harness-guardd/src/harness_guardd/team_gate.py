@@ -66,7 +66,7 @@ def runtime_stamp() -> str:
         "harness_core.guard.shell",
         "harness_core.guard.ticket_tools",
         "harness_guardd.team_tools",
-        "harness_guardd.ticket_gate",
+        "harness_guardd.ticket_read",
         "harness_guardd.ticket_reader",
         "harness_core.files",
         "harness_core.paths",
@@ -114,7 +114,7 @@ def ticket_pin(
     from harness_core import files
     from harness_core.coordination.view import View
 
-    from . import ticket_gate
+    from . import ticket_read
 
     with s.open() as db:
         row = View(s, db, who).one(task)
@@ -125,14 +125,10 @@ def ticket_pin(
         if row["owner"] != who or not ticket:
             return None, None
     try:
-        policy = ticket_gate.locate(s.config, s.root)
-        slot = ticket_gate.session(s.config, child)
+        policy = ticket_read.locate(s.config, s.root)
+        slot = ticket_read.session(s.config, child)
         current = files.read_state(slot)
-        if (
-            not isinstance(current, dict)
-            or current.get("key") != ticket
-            or ticket_gate.runtime_stamp() != policy["runtime"]
-        ):
+        if not isinstance(current, dict) or current.get("key") != ticket:
             raise ValueError
         pin = digest(
             [
@@ -151,8 +147,8 @@ def ticket_pin(
         if not select and (not saved or saved[0] != pin):
             raise ValueError
         if (
-            ticket_gate.authorize(
-                policy, s.config, slot, time.monotonic() + ticket_gate.CHECK_SECONDS
+            ticket_read.authorize(
+                policy, s.config, slot, time.monotonic() + ticket_read.CHECK_SECONDS
             )
             or files.read_state(slot) != current
         ):

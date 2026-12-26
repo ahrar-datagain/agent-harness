@@ -48,7 +48,7 @@ _TRIES = 3
 def _handing_in(command: str, cwd: Path) -> bool:
     with suppress(shell.Unreadable, RecursionError):
         if "commit" in command and any(
-            args[0] == "commit" for _, args, _ in shell.calls(command, cwd)
+            args[0] == "commit" for _, args in shell.calls(command, cwd)
         ):
             return True
         if "harness" in command:

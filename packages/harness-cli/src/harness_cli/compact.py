@@ -11,10 +11,10 @@ from typing import Any, cast
 
 from harness_core import compact, files, fs, paths
 from harness_core.guard import settings
+from harness_core.guard.settings import PROBLEMS, recovery_order
 
 from . import review_hooks
 from .discovery import agent_home
-from .guard import PROBLEMS, recovery_order
 
 MARKER = "agent-harness-compact-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact import hook; hook()"

@@ -12,7 +12,7 @@ import pytest
 
 from harness_cli import hooks
 from harness_core import inbox, paths, telemetry
-from harness_core.guard import codex
+from harness_core.guard import codex, shell
 
 type Obj = dict[str, Any]
 READER = """import json,sys,os
@@ -429,3 +429,113 @@ def test_four_registrations_for_a_thousand_roots(
     ok, summary = hooks.codex_report(doc, config, target)
     assert not ok and "0/4000" in summary
     assert calls.count("lookup") == 1 and calls.count("plan") == 4
+
+
+# --- which Git commands a line of shell has ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd src && git add -A",
+        "git -C src -C .. add -u",
+        "A=1 git -c k=v add -u",
+        "env FOO=1 /usr/bin/git add .",
+        "command -p /usr/bin/gIt add .",
+        'sh -lc "git add ."',
+        "echo ok | git add .",
+        "(cd /tmp); git add .",
+        "ls\ngit\tadd .",
+        "echo $(git add .)",
+        'echo "$(git add .)"',
+        "cat <(cd /tmp); git add .",
+        'cmds=("$(git add .)")',
+        "cmds=(<(git add .))",
+        "git \\\nadd .",
+        "/usr/bin/timeout --signal=KILL --kill-after 5s 1m git add .",
+        "nice -19 timeout -s TERM 60 git add .",
+        "case x in x) true;; esac; git add -A",
+        "if false; then :; elif git add .; then :; fi",
+        "until git add .; do break; done",
+        "cat <<EOF\nexample\nEOF\ngit add .",
+        "git add . > /dev/null",
+        *(
+            prefix + " git add ."
+            for prefix in (
+                "ionice -c3",
+                "ionice -t -c 2 -n 4",
+                "ionice --class=idle",
+                "/usr/bin/env -u NAME VAR=value",
+                "env --unset NAME --",
+                "env -iuNAME",
+                "command -p --",
+                "nice --adjustment=8",
+                "timeout --foreground -vk 3s 1m",
+                "stdbuf --input=0 --output L",
+                "setsid -fw --",
+                "exec -a example",
+                "env -u NAME timeout -k 2 10 nice -n 19 ionice -c3 setsid -w stdbuf -oL",
+            )
+        ),
+        *(
+            prefix + ' "git add ."'
+            for prefix in (
+                "bash -o pipefail -c",
+                "bash -c --",
+                "bash -O extglob -lc",
+                "bash --noprofile --rcfile example -c",
+                "env -u NAME bash -euo pipefail -c --",
+                "sh -ec",
+            )
+        ),
+    ],
+)
+def test_a_git_command_is_found_wherever_it_stands(command: str) -> None:
+    ((_, argv),) = shell.calls(command, Path("/work"))
+    assert argv[0] == "add" and len(argv) == 2
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'Git add .'",
+        "time -f 'git add -A' echo ok",
+        "timeout -k 5 10 echo git add .",
+        "sudo git add .",
+        "xargs git add .",
+        "cmds=(git status)",
+        "declare -a cmds=(git reset --hard)",
+        "echo '>(git add .)'",
+        'echo "<(git add .)"',
+        "echo 'while git add .; do break; done'",
+        "gh pr create --body 'git stash'",
+        "cat <<'EOF'\ngit reset --hard\nEOF",
+        "cat <<-EOF\n\tgit add -A\n\tEOF\nls",
+        "echo ok # git add .",
+        "git -h",
+        'git --git-dir="$x" add .',
+        'git -C "$d" add .',
+        "env -u git add .",
+        "env --help git add .",
+        "command -v git add .",
+        "ionice -p 123 git add .",
+        "bash -n -c 'git add .'",
+        "bash -- -c 'git add .'",
+        "bash example -c 'git add .'",
+        'bash -c "echo ok" "git add ."',
+    ],
+)
+def test_what_only_names_git_is_no_command(command: str) -> None:
+    assert not list(shell.calls(command, Path("/work")))
+
+
+def test_quotes_and_folders_of_a_git_command() -> None:
+    at = Path("/work")
+    line = r"git commit -m $'it\'s done\n\\' -- src/a.py"
+    assert list(shell.calls(line, at)) == [
+        (at, ["commit", "-m", "it's done\n\\", "--", "src/a.py"])
+    ]
+    line = "env -C src git status; env --chdir=src git diff; git add ."
+    assert [cwd for cwd, _ in shell.calls(line, at)] == [at / "src", at / "src", at]
+    with pytest.raises(shell.Unreadable):
+        list(shell.calls("git add '", at))

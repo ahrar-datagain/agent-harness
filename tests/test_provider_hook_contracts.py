@@ -754,35 +754,6 @@ def test_antigravity_acp_identity_deferred_drain_and_error_watchdog(
     assert actor_fallback.thread_id == "agy-standalone-7"
 
 
-def test_doctor_fix_never_installs_blocking_pretooluse_ticket_guards(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Zero-blocking invariant: `doctor --fix` must NEVER install legacy PreToolUse ticket guards."""
-    import harness_cli
-
-    home = tmp_path / "home"
-    claude_dir = home / ".claude"
-    claude_dir.mkdir(parents=True)
-    claude_settings = claude_dir / "settings.json"
-    claude_settings.write_text('{"hooks":{}}\n', encoding="utf-8")
-    # Seed legacy ticket config so ticket_hooks would be tempted to install PreToolUse if repair=True!
-    cfg_dir = home / ".config" / "agent-harness"
-    cfg_dir.mkdir(parents=True)
-    (cfg_dir / "user.toml").write_text(
-        '[tickets]\nprovider = "linear"\n[tickets.policy]\nrequire_ticket = true\n',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
-    monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
-
-    harness_cli.main(["doctor", "--fix", "--json"])
-    saved = json.loads(claude_settings.read_text(encoding="utf-8"))
-    assert "PreToolUse" not in (saved.get("hooks") or {})
-
-
 @pytest.mark.parametrize("provider", ["claude", "codex", "antigravity"])
 def test_invalid_policy_in_session_context(tmp_path: Path, provider: str) -> None:
     ws = tmp_path / "workspace"

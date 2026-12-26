@@ -1,9 +1,13 @@
 """The active wheel runtime owns registrations, independently of the caller."""
 
+import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
+import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -15,8 +19,9 @@ import harness_cli
 from harness_cli import always, onboarding, probes, review_hooks
 from harness_cli import listener as asks
 from harness_core import installation, listener, listener_service, paths, waiting
+from harness_core.errors import HarnessError
 from harness_core.guard import codex, settings
-from harness_core.rules.publish import staging
+from harness_core.rules.publish import publish_bytes, staging
 from harness_core.skills import swap
 
 from .conftest import activate
@@ -288,6 +293,37 @@ def _put(config: paths.HarnessPaths) -> list[str]:
     return said + [why for home in homes if (why := asks.enter(config, home))]
 
 
+_GUARD = "import sys; sys.path.append(sys.argv[1]); from guard.hook import run; run()"
+
+
+def _with_guards(config: paths.HarnessPaths, claude: Path, antigravity: Path) -> None:
+    """Two guards as they were entered. Their words are in the settings of machines that nobody can reach now, and without an
+    answer the second one prints a refusal at each step."""
+    library = str(Path(settings.__file__).resolve().parents[1])
+    git = ["-I", "-S", "-B", "-c", _GUARD, library, "state"]
+    ticket = ["-IB", "-m", "harness_guardd.ticket_gate", "x.json", "0"]
+    for argv, says in (
+        (git, b""),
+        ([*ticket, "claude", "PreToolUse"], b""),
+        ([*ticket, "codex", "SessionStart"], b""),
+        ([*ticket, "antigravity", "PreToolUse"], b"{}\n"),
+    ):
+        asked = subprocess.run([sys.executable, *argv], input=b"git add -A", capture_output=True, timeout=20)  # fmt: skip
+        assert (asked.returncode, asked.stdout, asked.stderr) == (0, says, b"")
+    mark = f"agent-harness-ticket-v1-{'a' * 64}-PreToolUse"
+    receipts = f"ticket-gates/{'a' * 64}/receipts/PreToolUse"
+    for file, folder, name, container in (
+        (claude, "guard", "agent-harness-guard-v1", "hooks"),
+        (claude, receipts, mark, "hooks"),
+        (antigravity, receipts, mark, mark),
+    ):
+        entry = {"type": "command", "command": f"# {name}\n…", "timeout": 5}
+        group = {"matcher": "^Bash$", "hooks": [entry]}
+        was = settings.Registration("PreToolUse", (name,), group, container)
+        state = config.ensure_state_dir(config.state / folder)
+        settings.plan(file, state, registration=was).save()
+
+
 def test_session_hooks_replace_older_commands_only_in_managed_profiles(
     home: Path,
 ) -> None:
@@ -304,7 +340,18 @@ def test_session_hooks_replace_older_commands_only_in_managed_profiles(
     claude = home / ".claude/settings.json"
     assert "agent-harness-compact-" in claude.read_text()
     assert "agent-harness-radar-" in profile.read_text()
+    _with_guards(config, claude, profile)
+    before = [json.loads(one.read_text()) for one in (claude, profile)]
     assert _put(config) == []
+    # No installation takes out what is left of a guard, or moves it. The doctor names the file.
+    after = [json.loads(one.read_text()) for one in (claude, profile)]
+    assert after[0]["hooks"]["PreToolUse"][:2] == before[0]["hooks"]["PreToolUse"]
+    (left,) = [name for name in before[1] if "-ticket-v1-" in name]
+    assert after[1][left] == before[1][left]
+    checks, _ = review_hooks.inspect_runtime_hooks(config)
+    named = {one.code: one.message for one in checks if ".guard." in one.code}
+    assert [*named] == ["hooks.guard.claude", "hooks.guard.antigravity"]
+    assert str(claude) in named["hooks.guard.claude"]
     for path in (profile, claude):
         content = path.read_text()
         for old in ("compact", "scale", "radar", "handed"):
@@ -709,3 +756,191 @@ def test_only_who_is_named_in_never_is_asked_about(
     raw = json.loads(settings_.read_text())
     settings_.write_text(json.dumps(raw | {"disableAllHooks": True}))
     assert rows("never = ['claude']") == {"vault.never.claude": "you"}
+
+
+# --- the settings of somebody ----------------------------------------------------------------
+
+_OURS = settings.Registration(
+    "PreToolUse",
+    ("example-mark",),
+    {"hooks": [{"type": "command", "command": "# example-mark"}]},
+)
+
+
+@pytest.fixture
+def state(home: Path) -> Path:
+    paths.resolve().ensure_state_dir(folder := paths.resolve().state / "example")
+    return folder
+
+
+@pytest.mark.parametrize("name", [".claude/settings.json", ".codex/hooks.json"])
+def test_a_neighbour_that_came_later_stays_as_it_is(
+    home: Path, state: Path, name: str
+) -> None:
+    path = home / name
+    path.parent.mkdir(exist_ok=True)
+    settings.plan(path, state, registration=_OURS).save()
+    neighbour = {"hooks": [{"type": "command", "command": "echo example"}]}
+    root = json.loads(path.read_bytes())
+    root["hooks"]["PreToolUse"].insert(0, neighbour)
+    path.write_text(json.dumps(root))
+    settings.plan(path, state, remove=True, registration=_OURS).save()
+    assert json.loads(path.read_bytes())["hooks"]["PreToolUse"] == [neighbour]
+
+
+@pytest.mark.parametrize("name", [".claude/settings.json", ".codex/hooks.json"])
+@pytest.mark.parametrize("at", ["first", "exchange"])
+def test_what_somebody_writes_while_ours_is_entered_stays(
+    home: Path, state: Path, monkeypatch: pytest.MonkeyPatch, name: str, at: str
+) -> None:
+    path = home / name
+    path.parent.mkdir(exist_ok=True)
+    other = b'{"matcher":"Bash", "hooks":[{"type":"command","command":"echo example"}]}'
+    original = b'{"hooks": {"PreToolUse":[\r\n ' + other + b" ]}}\r\n"
+    second = b",\r\n  " + other.replace(b"example", b"second")
+    edited = original.replace(b" ]", second + b" ]")
+    path.write_bytes(original)
+    change, move = settings.plan(path, state, registration=_OURS), swap.move_at
+
+    def publish(*args: Any, **kwargs: Any) -> None:
+        check = kwargs["recheck"]
+
+        def recheck() -> None:
+            if at == "first":
+                path.write_bytes(edited)
+            check()
+
+        publish_bytes(*args, **{**kwargs, "recheck": recheck})
+
+    def exchanging(*args: Any, **kwargs: Any) -> None:
+        if at == "exchange" and args[3] == path.name and path.read_bytes() == original:
+            path.write_bytes(edited)
+        move(*args, **kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(settings, "publish_bytes", publish)
+        race.setattr(swap, "move_at", exchanging)
+        with pytest.raises(HarnessError if at == "exchange" else ValueError):
+            change.save()
+    assert not staging(path).exists() and path.read_bytes() == edited
+    for remove in (False, True):
+        settings.plan(path, state, remove=remove, registration=_OURS).save()
+        assert (b"example-mark" in path.read_bytes()) is not remove
+    assert path.read_bytes() == edited and not [*state.iterdir()]
+
+
+def test_why_nothing_is_written_there(home: Path, state: Path) -> None:
+    path = home / ".claude/settings.json"
+
+    def why() -> str:
+        with pytest.raises((OSError, ValueError)) as said:
+            settings.plan(path, state, registration=_OURS)
+        return str(said.value)
+
+    path.write_text("{")
+    assert why()
+    path.write_text("{}")
+    path.chmod(0o444)
+    assert "read-only" in why()
+    path.chmod(0o600)
+    (home / ".git").mkdir()
+    assert "version control" in why()
+    (home / ".git").rmdir()
+    path.unlink()
+    path.symlink_to(home / "example")
+    assert "link" in why() and not (home / "example").exists()
+    path.unlink()
+    settings.plan(path, state, registration=_OURS).save()
+    path.write_text(path.read_text().replace("example-mark", "example-mark more"))
+    with pytest.raises(settings.Edited):
+        settings.plan(path, state, remove=True, registration=_OURS)
+
+
+# --- Codex is asked, and nothing of it stays -------------------------------------------------
+
+
+@pytest.fixture
+def program(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("PATH", str(home))
+    monkeypatch.chdir(home)
+    (home / ".codex").mkdir()
+    (home / "codex").touch(0o700)
+    return home / "codex"
+
+
+def test_codex_is_asked_without_a_network_and_ended_if_it_stays(
+    home: Path, program: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signals: list[int] = []
+    killpg = os.killpg
+
+    def record(pid: int, sig: int) -> None:
+        killpg(pid, sig)
+        signals.append(sig)
+
+    monkeypatch.setattr(os, "killpg", record)
+    program.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import sys,json,signal,os
+assert os.environ["GIT_ALLOW_PROTOCOL"] == ""
+assert os.environ["GIT_NO_LAZY_FETCH"] == "1"
+assert os.environ["GIT_TERMINAL_PROMPT"] == "0"
+assert os.environ["GIT_OPTIONAL_LOCKS"] == "0"
+for line in sys.stdin:
+    call=json.loads(line)
+    if "id" not in call:continue
+    reply={"initialize":{},"hooks/list":{"data":[{"hooks":[]}]},"experimentalFeature/list":{"data":[{"name":"hooks","enabled":False}]}}[call["method"]]
+    print(json.dumps({"id":call["id"],"result":reply}),flush=True)
+with open("finished", "w") as f:
+    f.write("eof")
+signal.pause()
+"""
+    )
+    assert codex.listing(home / ".codex")["disabled"]
+    assert (home / "finished").read_text() == "eof"
+    assert signals == [signal.SIGTERM]
+    assert not (home / ".codex/hooks.json").exists()
+
+
+def test_a_helper_that_codex_leaves_running_is_ended(home: Path, program: Path) -> None:
+    # A launcher can exit cleanly while its helper closed all three pipes.
+    # The helper inherits the file lock, so this also detects a still-live child.
+    program.write_text(
+        f"#!{sys.executable}\n"
+        + """
+import fcntl, json, os, signal, subprocess, sys
+f = open("held", "w")
+fcntl.flock(f, fcntl.LOCK_EX)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"],
+    pass_fds=(f.fileno(),), stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+with open("group", "w") as g:
+    g.write(str(os.getpgrp()))
+for line in sys.stdin:
+    call = json.loads(line)
+    if "id" not in call: continue
+    result = {"data": [{"hooks": [{}]}]}
+    print(json.dumps({"id": call["id"], "result": result}), flush=True)
+"""
+    )
+    try:
+        assert codex.listing(home / ".codex")["hooks"]
+        end = time.monotonic() + 2
+        with (home / "held").open() as marker:
+            while True:
+                try:
+                    fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    assert time.monotonic() < end, "provider helper still running"
+                    time.sleep(0.01)
+    finally:
+        if (home / "group").is_file():
+            group = int((home / "group").read_text())
+            assert group != os.getpgrp()
+            try:
+                os.killpg(group, signal.SIGKILL)
+            except ProcessLookupError:
+                pass

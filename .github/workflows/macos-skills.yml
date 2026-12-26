@@ -287,16 +287,3 @@ jobs:
           git commit -qm example
           harness leak unprotect
           if git config --local --get-all include.path | grep -Fxq 'harness-leak/hooks.config'; then exit 1; fi
-
-      - name: Check Git guard decisions, shell and settings round trip
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          temp=$(cd "$RUNNER_TEMP" && pwd -P)
-          home=$(mktemp -d "$temp/guard.XXXXXXXX")
-          trap 'rm -rf "$home"' EXIT
-          export HOME="$home" TMPDIR="$temp" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-          unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_STATE_HOME
-          .venv/bin/python -m pytest -q \
-            packages/harness-core/tests/guard/test_decision.py \
-            packages/harness-core/tests/guard/test_hook.py

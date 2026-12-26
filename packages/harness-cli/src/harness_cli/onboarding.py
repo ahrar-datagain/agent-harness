@@ -49,7 +49,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import bundle, manifest, tree, validation
 from harness_core.skills.snapshot import Visit
 
-from . import guard, hooks, review_hooks, roster_runs, rules, t3_sync, ticket_hooks
+from . import hooks, review_hooks, roster_runs, rules, t3_sync
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import (
@@ -1526,26 +1526,12 @@ def run(command: str, argv: Sequence[str]) -> int:
         )
         result.checks.extend(checks)
         result.failed |= any(c.code == "rules.failed" for c in checks)
-    # Report blocking git guards only when actively registered or broken; never nag to enable them.
-    guard_note = guard.note()
-    if not (guard_note.state == "you" and "guard show" in guard_note.next):
-        last_agent = max(
-            (i for i, check in enumerate(result.checks) if check.section == "agents"),
-            default=-1,
-        )
-        result.checks.insert(last_agent + 1, guard_note)
     cfg = paths.resolve()
-    # Never install or repair blocking PreToolUse hooks (inbox or legacy ticket guards) during doctor --fix or onboard.
+    # Never install or repair blocking PreToolUse hooks (the inbox) during doctor --fix or onboard.
     inbox_checks, repaired = hooks.inspect(
         cfg,
         repair=False,
     )
-    ticket_checks, ticket_repairs = ticket_hooks.inspect_all(
-        cfg,
-        repair=False,
-    )
-    result.checks.extend(ticket_checks)
-    changes.extend(ticket_repairs)
     result.checks.extend(inbox_checks)
     changes.extend(repaired)
     if command == "doctor":

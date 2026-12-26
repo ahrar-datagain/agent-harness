@@ -15,7 +15,7 @@ from harness_core.errors import HarnessError
 from harness_tickets.cli import Parser, Usage
 from harness_tickets.contract import Document, Problem
 
-from . import ticket_gate, ticket_inbox
+from . import ticket_inbox, ticket_read
 from .ticket_context import identifier, select
 from .ticket_reader import Reader, StdioReader, obj, require
 
@@ -61,17 +61,14 @@ def local_matches(
         # only with this project's reviewed tenant and client binding.
         guarded = False
         try:
-            enrolled = ticket_gate.locate(loc, store.root)
+            enrolled = ticket_read.locate(loc, store.root)
         except Problem as exc:
             if exc.code != "no_ticket_policy":
                 raise
         else:
-            guarded = (
-                all(
-                    enrolled.get(k) == policy.get(k)
-                    for k in ("project", "tenant", "client", "client_digest")
-                )
-                and enrolled["runtime"] == ticket_gate.runtime_stamp()
+            guarded = all(
+                enrolled.get(k) == policy.get(k)
+                for k in ("project", "tenant", "client", "client_digest")
             )
         with store.open() as db:
             v = View(store, db, session())
@@ -263,7 +260,7 @@ def investigation(
             range_version=args.range_version,
             metadata_only=True,
         )
-    who, _, features = ticket_gate.identity(reader, policy)
+    who, _, features = ticket_read.identity(reader, policy)
     tool = "get_issue_investigation"
     if (
         "issues.investigations" not in features

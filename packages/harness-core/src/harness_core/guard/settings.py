@@ -5,19 +5,33 @@ import os
 import re
 import secrets
 import stat
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from harness_core import files
+from harness_core.errors import HarnessError
 from harness_core.rules import digest
-from harness_core.rules.publish import PlannedStage, publish_bytes, stage_name
+from harness_core.rules.publish import (
+    PlannedStage,
+    check_staging,
+    publish_bytes,
+    stage_name,
+    staging,
+)
 from harness_core.skills import tree
 
-from .launcher import MARKER, command
-
-EVENT = "PreToolUse"
 EMPTY: dict[str, Any] = {"matcher": "^Bash$", "hooks": []}
+PROBLEMS = (
+    subprocess.SubprocessError,
+    OSError,
+    HarnessError,
+    ValueError,
+    RecursionError,
+    IndexError,
+)
+"""What can go wrong with the settings of somebody. It costs only the entry that it is about."""
 
 
 class Unsafe(PermissionError):
@@ -41,13 +55,6 @@ def _invalid(_: str) -> None:
 
 def compact(data: object) -> str:
     return json.dumps(data, separators=(",", ":"), sort_keys=True, allow_nan=False)
-
-
-def group(state: Path, codex: bool) -> dict[str, Any]:
-    entry: dict[str, Any] = {"type": "command", "command": command(state), "timeout": 5}
-    if not codex:
-        entry["if"] = "Bash(*git*)"
-    return {**EMPTY, "hooks": [entry]}
 
 
 def _skip(text: str, start: int) -> int:
@@ -133,7 +140,6 @@ class Change:
     slot: int = -1
     existing: str = ""
     forget: bool = False
-    inserted: str = ""
     receipt: dict[str, Any] = field(default_factory=dict[str, Any])
     planned_stage: PlannedStage | None = None
     refilling: bool = False
@@ -149,7 +155,6 @@ class Change:
     def splice(
         self, text: str, start: int, end: int, value: str, *, delete: bool = False
     ) -> None:
-        self.inserted = value
         raw = (text[:start] + value + text[end:]).encode()
         self.after = None if delete and not raw else raw
 
@@ -284,7 +289,7 @@ def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
 
 
 def _validate(
-    root: files.JSON, event: str = EVENT, container: str = "hooks"
+    root: files.JSON, event: str, container: str
 ) -> list[dict[str, files.JSON]]:
     if not isinstance(root, dict):
         raise ValueError
@@ -337,7 +342,7 @@ def plan(
     state: Path,
     *,
     remove: bool = False,
-    registration: Registration | None = None,
+    registration: Registration,
 ) -> Change:
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
@@ -349,8 +354,7 @@ def plan(
         if blank
         else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
     )
-    event = registration.event if registration else EVENT
-    container = registration.container if registration else "hooks"
+    event, container = registration.event, registration.container
     groups = _validate(root, event, container)
     if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
         raise ValueError
@@ -361,10 +365,7 @@ def plan(
             "Codex cannot read this byte-order mark. Save as UTF-8 without a BOM."
         )
     change.disabled = not codex and root.get("disableAllHooks") is True
-    desired = registration.entry if registration else group(state, codex)
-    markers = (
-        registration.markers if registration else (MARKER, "from guard.hook import run")
-    )
+    desired = registration.entry
     value = compact(desired)
     record = files.read_state(change.record)
     if not isinstance(record, dict):
@@ -372,7 +373,7 @@ def plan(
     indexes = [
         i
         for i, g in enumerate(groups)
-        if any(marker in compact(g) for marker in markers)
+        if any(marker in compact(g) for marker in registration.markers)
     ]
     if len(indexes) > 1 or (container != "hooks" and len(indexes) != len(groups)):
         raise Edited
@@ -426,8 +427,7 @@ def plan(
         existing = compact(groups[index])
         proof = digest(existing.encode())
         if (
-            registration
-            and not remove
+            not remove
             and value == existing
             and proof not in (record.get("digest"), record.get("previous"))
         ):
@@ -460,9 +460,7 @@ def plan(
             # The digest proves ownership even when a neighbour was inserted.
             # Codex also ties trust to the position in the array.
             if codex and slot != index:
-                if not registration or digest(existing.encode()) != record.get(
-                    "digest"
-                ):
+                if digest(existing.encode()) != record.get("digest"):
                     change.status = "moved"
                     return change
                 # Opt-in reminders follow the group that is still byte for byte ours. Trust still comes from the live
@@ -560,7 +558,6 @@ def plan(
         change.planned_stage = PlannedStage(change.planned_stage.name, change.after)
         if remove:
             change.after = raw
-            change.inserted = ""
             return change
     change.slot = slot
     change.receipt = {
@@ -571,3 +568,15 @@ def plan(
         "digest": digest(compact(desired).encode()),
     }
     return change
+
+
+def recovery_order(path: Path, changes: dict[str, Change]) -> tuple[str, ...]:
+    """Recover the event that owns an interrupted exchange before changing its neighbors."""
+    if not os.path.lexists(staging(path)):
+        return tuple(changes)
+    for event, change in changes.items():
+        if change.planned_stage:
+            # check_staging derives the temporary directory from the live settings path.
+            check_staging(path, change.planned_stage)
+            return (event, *(other for other in changes if other != event))
+    raise Edited

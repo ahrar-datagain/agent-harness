@@ -1,1 +1,1 @@
-"""The guard daemon: guard decisions, the session registry and the outbound queue."""
+"""Tickets as an agent reads them, and what the Team checks before a step."""

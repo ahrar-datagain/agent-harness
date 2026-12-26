@@ -61,7 +61,6 @@ effort = "xhigh"
   "packages/harness-cli/tests/test_release_placements.py",
   "packages/harness-cli/tests/test_skills_kept.py",
 ]
-"packages/harness-cli/src/harness_cli/ticket_hooks.py" = ["packages/harness-cli/tests/test_ticket_guard.py"]
 "packages/harness-cli/src/harness_cli/vault.py" = ["packages/harness-core/tests/test_vault.py"]
 "packages/harness-cli/src/harness_cli/words.py" = ["tests/test_words.py"]
 "packages/harness-cli/src/harness_cli/workflow.py" = ["tests/test_harness_v3.py"]
@@ -96,8 +95,8 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/git_version.py" = ["tests/test_git_version.py"]
 "packages/harness-core/src/harness_core/goes_on.py" = ["tests/test_desk.py"]
 "packages/harness-core/src/harness_core/guard/codex.py" = ["packages/harness-cli/tests/test_runtime_hooks.py"]
-"packages/harness-core/src/harness_core/guard/decision.py" = ["packages/harness-core/tests/guard/test_decision.py"]
-"packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-core/tests/guard/test_hook.py"]
+"packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-cli/tests/test_runtime_hooks.py"]
+"packages/harness-core/src/harness_core/guard/shell.py" = ["packages/harness-cli/tests/test_hooks.py"]
 "packages/harness-core/src/harness_core/hidden_files.py" = ["tests/test_copies.py", "tests/test_hidden_files.py"]
 "packages/harness-core/src/harness_core/history.py" = ["tests/test_history.py"]
 "packages/harness-core/src/harness_core/history_days.py" = ["tests/test_history.py"]

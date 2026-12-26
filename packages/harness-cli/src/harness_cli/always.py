@@ -42,9 +42,9 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
+from harness_core.guard.settings import PROBLEMS
 
 from . import compact, hooks, listener, review_hooks, roster_versions, vault
-from .guard import PROBLEMS
 
 _SILENT: Final = "systemd or launchd for this user gave no answer, or said no"
 _WORDS: Final = {

@@ -64,7 +64,6 @@ _COMPAT_COMMANDS = {
     "release": ("harness_cli.release_check", "run"),
     "ux": ("harness_cli.ux", "run"),
     "hooks": ("harness_cli.hooks", "run"),
-    "guard": ("harness_cli.guard", "run"),
     "compact": ("harness_cli.compact", "run"),
 }
 
@@ -156,7 +155,7 @@ def _dispatch(argv: Sequence[str]) -> int:
         return 0 if help_requested else 2
     module, function = _COMMANDS[argv[0]]
     if argv[0] == "tk" and len(argv) > 1 and argv[1] in ("refresh", "current"):
-        module, function = "harness_guardd.ticket_gate", "command"
+        module, function = "harness_guardd.ticket_read", "command"
     if (
         argv[0] == "tk"
         and len(argv) > 1

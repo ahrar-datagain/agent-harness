@@ -287,7 +287,7 @@ and never keep an agent from working.
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
 | `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
-| `harness guard` · `scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
+| `harness scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
 ### What works with what
 
@@ -430,10 +430,8 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | --- | --- | --- |
 | Check workspace policy, reviewer selection and walkthrough settings. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
-| Stop an agent from staging or discarding everyone’s changes in a shared checkout. | `uv run harness guard show` | [Git guard](docs/guard.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
-| Pause agent edits until the assigned ticket and its discussion are current. | `uv run harness hooks ticket add --help` | [Require a current ticket](docs/ticket-guard.md) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Measured journeys and evidence](docs/ux.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |

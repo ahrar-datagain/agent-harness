@@ -12,9 +12,9 @@ from typing import Any, NamedTuple, cast
 from harness_core import files, fs, inbox, paths
 from harness_core.actor import provider_hint as provider_hint
 from harness_core.guard import codex, settings
+from harness_core.guard.settings import PROBLEMS, recovery_order
 
 from .discovery import locations
-from .guard import PROBLEMS, recovery_order
 from .probes import Check
 
 MARKER = "agent-harness-inbox-v1"
@@ -471,13 +471,8 @@ def run(argv: Sequence[str]) -> int:
         from . import team_hooks
 
         return team_hooks.run(argv[1:])
-    if argv and argv[0] == "ticket":
-        from . import ticket_hooks
-
-        return ticket_hooks.run(argv[1:])
     parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    modes.add_parser("ticket", help="Require a current ticket before agent edits")
     modes.add_parser("team", help="Restore current work and hold stale assignments")
     for action in ("add", "status", "sync", "remove"):
         sub = modes.add_parser(action)

@@ -12,10 +12,10 @@ from pathlib import Path
 from harness_core import files, fs, inbox, paths
 from harness_core.coordination.store import Doc, Store, require
 from harness_core.guard import codex, settings
+from harness_core.guard.settings import recovery_order
 from harness_guardd import team_gate as gate
 
 from . import hooks
-from .guard import recovery_order
 from .probes import Check
 
 MARKER = "agent-harness-team-v1"

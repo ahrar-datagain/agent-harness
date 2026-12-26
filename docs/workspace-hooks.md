@@ -9,9 +9,6 @@ writes. Starting an agent in a nested Git repository may leave the parent
 project's hooks behind. The workspace adapter reuses those two programs
 where the host supports their events.
 
-For a mandatory write check, see [Require a current ticket](ticket-guard.md).
-The ticket check and the inbox reader can be used independently.
-
 ## Check the active setup
 
 Run these commands from the harness checkout. Replace the example paths.

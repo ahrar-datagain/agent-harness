@@ -8,7 +8,6 @@ import json
 import os
 import re
 import stat
-import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
@@ -19,7 +18,6 @@ from typing import Any, cast
 from harness_core import files, inbox
 from harness_core.errors import HarnessError
 from harness_core.guard import shell
-from harness_core.guard.decision import git
 
 EVENTS = ("PreCompact", "PostCompact", "SessionStart")
 """The listener asks for all of it, and for `after_step`."""
@@ -106,7 +104,7 @@ def commit(command: object, response: object) -> str | None:
         if not argv or os.path.basename(argv[0]) != "git":
             return None
         direct += 1
-    calls = [argv for _, argv, _ in shell.calls(command, Path("/"))]
+    calls = [argv for _, argv in shell.calls(command, Path("/"))]
     if (
         len(calls) != direct
         or not all(calls)
@@ -152,12 +150,15 @@ def logged(data: dict[str, Any], now: float) -> str | None:
         or response.get("backgroundTaskId")
     ):
         return None
+    from harness_core import calm_git
+    from harness_core.leak import repository
+
     # Between quotes a shell drops backslashes, and Git has the subject without them. What stands before the commit is not of it.
     written = command[command.index("commit") :].replace("\\", "")
     try:
         made = [
             (path, argv)
-            for path, argv, _ in shell.calls(command, Path(folder))
+            for path, argv in shell.calls(command, Path(folder))
             if argv[0] == "commit" and not SHOWS & set(argv)
         ]
         if not made:
@@ -170,9 +171,11 @@ def logged(data: dict[str, Any], now: float) -> str | None:
         for place in dict.fromkeys((there, own) if near else (there,)):
             if not place.is_dir():
                 continue
-            log = git(
-                place, "reflog", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD"
-            )
+            try:
+                with repository.within(1):
+                    log = calm_git.look(place, "reflog", "show", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD")  # fmt: skip
+            except HarnessError:
+                continue  # No repository, or no answer in time.
             for line in log.decode(errors="replace").splitlines():
                 if not (row := LOGGED.fullmatch(line)):
                     continue
@@ -194,7 +197,7 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                     )
                 ):
                     return sha[:12]
-    except ValueError, IndexError, RecursionError, OSError, subprocess.TimeoutExpired:
+    except ValueError, IndexError, RecursionError, OSError:
         pass
     return None
 

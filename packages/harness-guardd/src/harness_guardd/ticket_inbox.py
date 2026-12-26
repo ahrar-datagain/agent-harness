@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 from harness_tickets.cli import Parser, Usage
 from harness_tickets.contract import Document, Problem
 
-from . import ticket_gate as gate
+from . import ticket_read as gate
 from .ticket_context import select
 from .ticket_reader import HttpReader, Reader, StdioReader, obj, require
 

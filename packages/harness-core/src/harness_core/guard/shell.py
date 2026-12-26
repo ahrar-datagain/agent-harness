@@ -301,13 +301,11 @@ def _script(args: list[str]) -> str | None:
     return args[i] if inline and i < len(args) else None
 
 
-def calls(
-    command: str, folder: Path, substitution: bool = False
-) -> Iterator[tuple[Path, list[str], bool]]:
+def calls(command: str, folder: Path) -> Iterator[tuple[Path, list[str]]]:
     """Track cd and -C in each scope. An unknown cwd stays unknown until an absolute cd."""
     commands, _ = _scan(command)
     cwd: Path | None = folder
-    stack: list[tuple[Path | None, bool]] = []
+    stack: list[Path | None] = []
     for args, op in commands:
         args, effective = _unwrap(args, cwd)
         if args:
@@ -321,15 +319,14 @@ def calls(
             elif name.lower() == "git":
                 path, argv = _git(args[1:], effective)
                 if path is not None and argv:
-                    yield path, argv, substitution
+                    yield path, argv
             elif name in ("bash", "sh", "dash", "zsh", "ksh") and effective is not None:
                 if script := _script(args):
-                    yield from calls(script, effective, substitution)
+                    yield from calls(script, effective)
         if op in ("(", "$("):
-            stack.append((cwd, substitution))
-            substitution = substitution or op == "$("
+            stack.append(cwd)
         elif op == ")" and stack:
-            cwd, substitution = stack.pop()
+            cwd = stack.pop()
 
 
 def literal_commands(text: str) -> list[list[str]]:

@@ -12,7 +12,6 @@ from harness_core import compact
 # They place skills, and that is proven only where a volume gives the number of a removed file again. One in memory
 # never does. Some of them exchange files and are stopped in the middle, which is worth more on the disk that they use.
 ON_DISK = (
-    "test_guard.py",
     "test_onboarding.py",
     "test_release_placements.py",
     "test_skills_",

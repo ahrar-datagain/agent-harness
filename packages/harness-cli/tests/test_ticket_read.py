@@ -1,23 +1,21 @@
-"""One private service fixture, three provider adapters, no live writes."""
+"""One private service fixture, and what an agent reads of a ticket. No live writes."""
 
 import io
 import json
 import os
 import shlex
-import signal
-import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import harness_cli
-from harness_cli import hooks, ticket_hooks
-from harness_core import inbox, paths
-from harness_core.guard import codex
+from harness_core import files, paths
 from harness_core.guard.ticket_tools import read_command, read_only
-from harness_guardd import ticket_gate as gate
+from harness_guardd import mcp
+from harness_guardd import ticket_read as gate
 from harness_guardd.ticket_reader import stamp
 
 type Obj = dict[str, Any]
@@ -160,13 +158,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("T3CODE_THREAD_ID", "fixture-lead")
     root = home / "two words"
-    for folder in (
-        root / ".git",
-        root / "lib/.git",
-        home / ".claude",
-        home / ".codex",
-        home / ".t3/userdata/providers/antigravity/one/config",
-    ):
+    for folder in (root / ".git", root / "lib/.git"):
         folder.mkdir(parents=True)
     (home / "client.py").write_text(CLIENT)
     p = home / "reader"
@@ -179,32 +171,6 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     simulate(home)
     monkeypatch.chdir(root)
 
-    def listing(path: Path, folders: list[Path]) -> list[Obj]:
-        source = path / "hooks.json"
-        groups = json.loads(source.read_text())["hooks"]
-        return [
-            {
-                "cwd": str(folder),
-                "hooks": [
-                    {
-                        "command": entry["hooks"][0]["command"],
-                        "enabled": True,
-                        "eventName": event[0].lower() + event[1:],
-                        "source": "user",
-                        "sourcePath": str(source),
-                        "handlerType": "command",
-                        "async": False,
-                        "trustStatus": "trusted",
-                        "matcher": entry.get("matcher"),
-                    }
-                    for event, rows in groups.items()
-                    for entry in rows
-                ],
-            }
-            for folder in folders
-        ]
-
-    monkeypatch.setattr(codex, "listings", listing)
     return root
 
 
@@ -361,7 +327,7 @@ def test_read_context_and_each_page_without_retaining_private_details(
         )
     )
     before = (home / "calls").read_text()
-    assert not run("codex", project, "apply_patch")
+    assert asked(project) is None
     assert (home / "calls").read_text()[len(before) :].splitlines() == [
         "whoami",
         "get_project",
@@ -377,7 +343,7 @@ def test_read_context_and_each_page_without_retaining_private_details(
         "revoked",
     ],
 )
-def test_changed_or_partial_delivery_cannot_authorize(
+def test_a_ticket_that_came_only_in_part_does_not_count_as_read(
     project: Path, reason: str
 ) -> None:
     register(project)
@@ -414,7 +380,7 @@ def test_changed_or_partial_delivery_cannot_authorize(
         data["list_issue_work"]["second"]["items"][0]["kind"] = "unexpected"
     (home / "server").write_text(json.dumps(data))
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
-    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+    assert asked(project) == gate.MISSING
 
 
 def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
@@ -458,7 +424,7 @@ def test_handoff_requires_a_current_ticket_and_leaves_prior_read_stale(
         payload, key="EX-1", expected_version=4, idempotency_key=ticket_id(22)
     )
     assert "Review the results" not in capsys.readouterr().out
-    assert "changed since v4" in str(run("antigravity", project, "write_file"))
+    assert "changed since v4" in str(asked(project))
     assert send() == 3
     assert (home / "calls").read_text().splitlines().count("update_issue_context") == 1
 
@@ -574,85 +540,28 @@ def test_progress_rejects_bad_input_without_contact(
     assert not (project.parent / "calls").exists()
 
 
-def register(root: Path) -> list[str]:
-    args = [
-        "hooks",
-        "ticket",
-        "add",
-        "--project",
-        "EX",
-        "--tenant",
-        "example",
-        "--workspace",
-        str(root),
-        "--include-root",
-        str(root / "lib"),
-        "--allow-status",
-        "working",
-        "--mcp-client",
-        str(root.parent / "reader"),
-    ]
-    doc = ticket_hooks.plan(
-        paths.resolve(),
-        root,
-        [root / "lib"],
-        "EX",
-        "example",
-        ["working"],
-        root.parent / "reader",
-    )
-    assert harness_cli.main([*args, "--apply-sha256", stamp(doc)]) == 0
-    return args
+def register(root: Path) -> None:
+    """The profile of a project as earlier versions have written it. Whoever reads a ticket there still goes by it."""
+    config = paths.resolve()
+    doc: Obj = {
+        "v": 1,
+        "roots": [str(root), str(root / "lib")],
+        "tenant": "example",
+        "project": "EX",
+        "statuses": ["working"],
+        **mcp.selected(root.parent / "reader"),
+        "runtime": "of an earlier version",
+    }
+    file = gate.policy_file(config, root)
+    config.ensure_config_dir(file.parent)
+    files.atomic_write(file, json.dumps({"policy": doc, "sha256": stamp(doc)}).encode())
 
 
-def run(provider: str, folder: Path, name: str, **fields: Any) -> Obj:
-    target = next(
-        p for p in hooks.destinations(paths.resolve()) if p.provider == provider
-    )
-    data = json.loads(target.path.read_bytes())
-    acp = provider == "antigravity"
-    group = (
-        next(
-            k
-            for k in data
-            if k.startswith(ticket_hooks.MARKER) and "PreToolUse" in data[k]
-        )
-        if acp
-        else "hooks"
-    )
-    handler = next(
-        g["hooks"][0]
-        for g in data[group]["PreToolUse"]
-        if ticket_hooks.MARKER in str(g)
-    )
-    event: Obj = {"cwd": str(folder)}
-    if acp:
-        event.update(
-            hookEventName="PreToolUse", toolCall={"name": name, "args": fields}
-        )
-    else:
-        event.update(hook_event_name="PreToolUse", tool_name=name, tool_input=fields)
-    with subprocess.Popen(
-        ["/bin/sh", "-c", handler["command"]],
-        env=dict(os.environ),
-        cwd=folder,
-        start_new_session=True,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as proc:
-        try:
-            out, err = proc.communicate(json.dumps(event).encode(), timeout=24)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
-            raise
-    assert proc.returncode == 0 and not err
-    assert all(
-        value.encode() not in out
-        for value in (PRIVATE, "fixture-lead", "private-thread", "private-input")
-    )
-    return json.loads(out)
+def asked(root: Path) -> str | None:
+    """Whether this session has read its ticket as it is now, or why not."""
+    config = paths.resolve()
+    policy, slot = gate.locate(config, root), gate.session(config)
+    return gate.authorize(policy, config, slot, time.monotonic() + 15)
 
 
 @pytest.mark.parametrize(
@@ -662,43 +571,13 @@ def run(provider: str, folder: Path, name: str, **fields: Any) -> Obj:
         {"assignee": {"person": {"id": "other"}}},
     ],
 )
-def test_ineligible_ticket_cannot_arm_editing(project: Path, change: Obj) -> None:
+def test_a_ticket_of_somebody_else_does_not_count_as_read(
+    project: Path, change: Obj
+) -> None:
     register(project)
     simulate(project.parent, **change)
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 3
-    assert "refresh" in str(run("codex", project, "apply_patch"))
-
-
-def test_registration_repair_and_removal(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    setting = project.parent / ".claude/settings.json"
-    original = b'{ "model":"kept" }\n'
-    setting.write_bytes(original)
-    args = register(project)
-    installed = setting.read_bytes()
-    assert harness_cli.main([*args, "--apply-sha256", "1" * 64]) == 3
-    command = ["hooks", "ticket"]
-    assert harness_cli.main([*command, "status", "--json"]) == 0
-    setting.write_bytes(original)
-    assert (
-        harness_cli.main([*command, "status"]) == 3 and setting.read_bytes() == original
-    )
-    assert (
-        harness_cli.main([*command, "sync"]) == 0 and setting.read_bytes() == installed
-    )
-
-    def unavailable(*_: Any) -> None:
-        raise TimeoutError
-
-    monkeypatch.setattr(codex, "listings", unavailable)
-    assert harness_cli.main([*command, "status"]) == 3
-    assert (
-        harness_cli.main([*command, "remove", "--workspace", str(project), "--apply"])
-        == 0
-    )
-    assert setting.read_bytes() == original
-    assert not list((paths.resolve().config / gate.FEATURE).glob("*.json"))
+    assert asked(project) == gate.MISSING
 
 
 @pytest.mark.parametrize(
@@ -735,7 +614,7 @@ def test_inspection_stays_open(cmd: str) -> None:
         "curl -X POST example.org",
     ],
 )
-def test_writes_need_a_receipt(cmd: str) -> None:
+def test_a_command_that_can_write_is_no_reading(cmd: str) -> None:
     assert not read_command(cmd)
 
 
@@ -767,59 +646,38 @@ def test_out_of_order_results_and_duplicate_ids(project: Path) -> None:
     mock.write_text(source)
     register(project)
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
-    assert not run("codex", project, "apply_patch")
+    assert asked(project) is None
     mock.write_text(
         source.replace("print(waiting,flush=True)", "print(frame,flush=True)")
     )
-    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.UNAVAILABLE)
+    with pytest.raises(ValueError):
+        asked(project)
 
 
 def test_wrong_key_never_leaves_previous_selection_active(project: Path) -> None:
     register(project)
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
     assert harness_cli.main(["tk", "refresh", "OTHER-2"]) == 3
-    assert run("codex", project, "apply_patch") == inbox.deny(False, gate.MISSING)
+    assert asked(project) == gate.MISSING
 
 
-def test_start_survives_resume_and_another_enrolled_workspace(
+def test_the_ticket_stays_with_the_project_where_it_was_read(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import time
-
     register(project)
     other = project.parent / "unrelated"
     (other / "lib/.git").mkdir(parents=True)
     (other / ".git").mkdir()
     register(other)
-    cfg = paths.resolve()
-    first = gate.locate(cfg, project)
-    second = gate.locate(cfg, other)
-
-    def event(doc: Obj, directory: Path, kind: str) -> str | None:
-        payload: Obj = {
-            "cwd": str(directory),
-            "hook_event_name": kind,
-            "tool_name": "Edit",
-            "tool_input": {"file_path": str(other / "lib/module.py")},
-        }
-        return gate.decide(payload, doc, cfg, False, time.monotonic() + 15)
-
-    assert event(first, project, "SessionStart") == gate.MISSING
-    assert event(second, other, "SessionStart") is None
-    assert event(first, other, "PreToolUse") == gate.MISSING
+    config = paths.resolve()
+    first, second = (gate.origin(gate.locate(config, at)) for at in (project, other))
+    slot = gate.session(config)
+    assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
     monkeypatch.chdir(other)
     assert harness_cli.main(["tk", "refresh", "EX-1"]) == 0
-    before = gate.session(cfg)
-    assert json.loads(before.read_text())["origin"] == gate.origin(first)
-    calls = project.parent / "calls"
-    calls.write_text("")
-    assert event(second, other, "SessionStart") is None
-    assert event(second, other, "PreToolUse") is None and not calls.read_text()
-    assert event(first, other, "PreToolUse") is None
-    assert len(calls.read_text().splitlines()) == 3
+    assert json.loads(slot.read_text())["origin"] == first
     simulate(project.parent, version=5)
-    assert "changed since v4" in str(event(first, other, "PreToolUse"))
+    assert "changed since v4" in str(asked(project))
     assert harness_cli.main(["tk", "refresh", "--workspace", str(other), "EX-1"]) == 0
-    assert json.loads(before.read_text())["origin"] == gate.origin(second)
-    assert event(first, project, "PreToolUse") is None
-    assert event(second, project, "PreToolUse") is None
+    assert json.loads(slot.read_text())["origin"] == second
+    assert asked(other) is None and asked(project) == gate.MISSING

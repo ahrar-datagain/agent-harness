@@ -6,9 +6,9 @@ from pathlib import Path
 
 from harness_core import files, paths, scale
 from harness_core.guard import settings
+from harness_core.guard.settings import PROBLEMS
 
 from . import review_hooks
-from .guard import PROBLEMS
 
 
 def entry(

@@ -16,9 +16,6 @@ from typing import Any, cast
 from harness_core import files
 from harness_core.processes import finish_group
 
-from .launcher import MARKER, command
-from .settings import Change
-
 _PROXIES = tuple(
     name
     for way in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY")
@@ -196,51 +193,3 @@ def _table(value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError
     return cast(dict[str, Any], value)
-
-
-def trust(change: Change, *, timeout: float = 15) -> str:
-    try:
-        data = listing(change.path.parent, timeout=timeout)
-        if data.get("disabled"):
-            return "disabled"
-        if data.get("errors"):
-            return "unknown"
-        matches = [row for row in data["hooks"] if MARKER in (row.get("command") or "")]
-        if not matches:
-            warnings = data.get("warnings", [])
-            # Codex reports EOF for an empty hooks.json. Only this known-empty
-            # destination can be initialized despite its own parse warning.
-            if change.before is not None and not change.before.strip(b" \t\r\n"):
-                prefix = f"failed to parse hooks config {change.path}: EOF while parsing a value at line "
-                warnings = [item for item in warnings if not item.startswith(prefix)]
-            return "unknown" if warnings or change.status != "missing" else "missing"
-        row = matches[0]
-        if (
-            len(matches) != 1
-            or row["source"] != "user"
-            or change.status == "missing"
-            or not change.path.samefile(row["sourcePath"])
-        ):
-            return "duplicate"
-        if row["enabled"] is not True:
-            return "disabled"
-        if (
-            row["handlerType"] != "command"
-            or row["eventName"] != "preToolUse"
-            or row["matcher"] != "^Bash$"
-            or row["command"] != command(change.state)
-            or row["async"] is not False
-        ):
-            return "modified"
-        state = row["trustStatus"]
-        return state if state in ("trusted", "modified", "untrusted") else "unknown"
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        IndexError,
-        AttributeError,
-        subprocess.SubprocessError,
-    ):
-        return "unknown"

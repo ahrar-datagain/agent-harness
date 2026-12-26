@@ -27,11 +27,11 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError, render
 from harness_core.guard import codex, settings
+from harness_core.guard.settings import PROBLEMS, recovery_order
 from harness_core.installation import runs_from_installed
 
 from . import hooks
 from .discovery import agent_home, locations
-from .guard import AGENTS, PROBLEMS, recovery_order
 from .probes import Check
 
 Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
@@ -43,7 +43,13 @@ _MODULES: dict[Feature, str] = {
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
 }
+_AGENTS: Final = (
+    ("Claude Code", "CLAUDE_CONFIG_DIR", "settings.json", "claude"),
+    ("Codex", "CODEX_HOME", "hooks.json", "codex"),
+)
 _BESIDE: Final = ("waiting", "handed")
+_GUARDS: Final = ("agent-harness-guard-v1", "agent-harness-ticket-v1-")
+"""The marks of two guards that are gone: one judged Git commands, one asked for a ticket before each edit."""
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
 writes there. Only a command does that somebody has typed for it."""
@@ -333,7 +339,7 @@ def manage(
 ) -> int:
     good = True
     visited = False
-    for name, var, file, binary in AGENTS:
+    for name, var, file, binary in _AGENTS:
         if opts.agent and opts.agent != binary:
             continue
         print(name)
@@ -901,6 +907,9 @@ def inspect_runtime_hooks(
                 )
             )
             continue
+        if any(mark in text for mark in _GUARDS):
+            # Only said. Nothing here moves an entry, because in Codex its place decides what a person has approved.
+            checks.append(Check("agents", f"hooks.guard.{target.provider}", "you", f"{target.name} still has an entry of a guard that is gone: {target.path}", "Take it out by hand, and in Codex leave an empty group in its place.", note=True))  # fmt: skip
         says = partial(ask, target.path.parent)
         for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":

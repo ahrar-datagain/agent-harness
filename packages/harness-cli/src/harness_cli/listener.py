@@ -23,9 +23,9 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.guard import settings
+from harness_core.guard.settings import PROBLEMS
 
 from . import hooks, review_hooks
-from .guard import PROBLEMS
 from .probes import Check
 
 _RADAR: Final = (("radar", "PostToolUse"), ("radar", "SessionStart"))

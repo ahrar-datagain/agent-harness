@@ -89,7 +89,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "release": [("--help", 0, HELP)],
     "ux": [("inventory", 3, '"stage": "inventory"')],
     "hooks": [("status", 3, "No approved workspace hooks found.")],
-    "guard": [("status", 0, "Not set up")],
     "compact": [("status", 3, "Claude Code")],
     "neighbours": [("", 0, "")],
     "handed-there": [("", 0, '"code": "handed_failed"')],

@@ -20,7 +20,7 @@ from harness_tickets.cli import ISSUE, PROJECT, Parser, Usage, unique
 from harness_tickets.contract import Document, Problem, invalid_number
 
 from . import mcp, ticket_context, ticket_coverage, ticket_inbox, tickets
-from . import ticket_gate as gate
+from . import ticket_read as gate
 from .ticket_reader import HttpReader, Reader, StdioReader, connect, obj, require, stamp
 
 
@@ -206,8 +206,6 @@ def connection(
         else:
             if policy["project"] != args.key.partition("-")[0]:
                 raise Problem("wrong_project")
-            if policy["runtime"] != gate.runtime_stamp():
-                raise Problem("policy_changed")
             if explicit and (
                 policy["tenant"] != args.tenant
                 or args.mcp_client
@@ -664,7 +662,6 @@ def command(argv: Sequence[str]) -> int:
         hint = {
             "ineligible": gate.ELIGIBILITY,
             "refresh_required": "Refresh the assigned ticket in this session and review the current version.",
-            "policy_changed": "Review the installed ticket policy and adapter.",
             "version_changed": "Read the new ticket and reconcile before sending a new update.",
             "changed_during_read": "Ticket changed during the read. Discard these results and read again.",
             "unconfigured": "Use an approved ticket profile or supply --tenant and --mcp-client.",

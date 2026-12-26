@@ -1,4 +1,4 @@
-"""Read-only ticket guard transports. One bounded client per check or refresh."""
+"""Ways to read a ticket, and nothing else. One bounded client for each reading."""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ class HttpReader:
 
 
 class StdioReader(mcp.Client):
-    """Fixed read methods used by the ticket guard."""
+    """Fixed read methods."""
 
     def who(self) -> Document:
         return self.call("whoami")
