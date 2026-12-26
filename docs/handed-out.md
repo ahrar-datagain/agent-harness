@@ -22,6 +22,8 @@ What you handed out has come back (`harness handed` has all of it):
 
 - **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
   by one message. What ends within two minutes after that comes with the next one.
+- **What has been read is over,** also if the other machine doesn't answer or the list can't be read for a moment. How it ended is
+  noted here as well.
 - `--result FILE` names a file that is to be there at the end, and the line says whether it is.
 - `--by 15m` says after how long it should be through. If it isn't, you read once how it stands. **Without it, that goes by the
   record,** if you give the work a name: once five commands of the same `--name` have finished in this project, the next one is

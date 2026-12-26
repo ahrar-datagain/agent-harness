@@ -220,6 +220,8 @@ class World:
     heard: dict[str, float] = field(default_factory=dict[str, float])
     # What the machine itself has said it knows nothing of, when it was asked directly.
     none: set[str] = field(default_factory=set[str])
+    # Of what this machine has noted itself that it has ended elsewhere.
+    kept: set[str] = field(default_factory=set[str])
     # Which machines this one could not reach when it tried last, when that was, and why.
     lost: dict[str, tuple[float, str]] = field(
         default_factory=dict[str, tuple[float, str]]
@@ -235,6 +237,11 @@ class World:
 
     def ended(self, id_: str) -> bool:
         return bool((job := self.jobs.get(id_)) and job.ended)
+
+    def told(self, id_: str) -> bool:
+        """Whether anybody has read how this command ended. Only whoever handed it out or leads in their place ever does. Then it
+        is over, whatever its machine says or doesn't say now."""
+        return bool(self.read.get(id_))
 
     def now(self, address: Address) -> Address:
         """The same thread, wherever it is now."""
@@ -401,6 +408,8 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
     for one in home:
         found.heard[one["machine"]] = max(found.heard.get(one["machine"], 0), one["at"])
         row = json.loads(one["said"])
+        if row and row["ended"]:
+            found.kept.add(one["id"])
         if not row:
             found.none.add(one["id"])
         elif not found.ended(one["id"]):
@@ -962,7 +971,7 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
     found = world(state, threads.machine(), now)
     where: dict[str, list[str]] = defaultdict(list)
     for one in found.out.values():
-        if one.place and not one.over and not found.read.get(one.id) and not found.ended(one.id):  # fmt: skip
+        if one.place and not one.over and not found.told(one.id) and not found.ended(one.id):  # fmt: skip
             where[one.place].append(one.id)
     rows: list[tuple[str, str, float, float, str]] = []
     lost: dict[str, str] = {}
@@ -1117,7 +1126,7 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
     at = {name: id_ for id_, name in found.names.items()}
     heard: dict[str, float] = defaultdict(float)
     for one in sorted(found.out.values(), key=lambda one: one.begun):
-        if found.giver(one) != mine or one.over or found.has_read(one.id, mine) or found.ended(one.id):  # fmt: skip
+        if found.giver(one) != mine or one.over or found.told(one.id) or found.ended(one.id):  # fmt: skip
             continue
         if one.place:
             where[one.place].append(one.name)
@@ -1215,6 +1224,7 @@ def tells(state: Path, now: float) -> float:
     found = world(state, here, now)
     if BEGAN not in found.noted:
         seen(state, [BEGAN], now)
+    _keeps(state, found)
     _counts(state, found, now)
     leads, waits = _leads(found, now)
     if leads:
@@ -1230,6 +1240,22 @@ def tells(state: Path, now: float) -> float:
             else:
                 waits.append(AGAIN_S)
     return min(waits, default=0.0)
+
+
+def _keeps(state: Path, found: World) -> None:
+    """Note here how what was handed out has ended elsewhere. The other machine says it only of its newest ones, and after that
+    the last word that it was asked for would count again, and that was "it runs"."""
+    rows: list[tuple[str, str, float, float, str]] = []
+    for one in found.out.values():
+        job = found.jobs.get(one.id)
+        if one.place and one.id not in found.kept and job and job.ended:
+            said = {key: getattr(job, key) for key in _SAID}
+            said["giver"] = "\t".join(job.giver)
+            # With the time of its end, because nobody was asked now.
+            rows.append((one.id, job.machine, job.when - job.ended, job.when, json.dumps(said)))  # fmt: skip
+    if rows:
+        with writing(state) as db:
+            db.executemany("INSERT OR REPLACE INTO handed_home VALUES(?, ?, ?, ?, ?)", rows)  # fmt: skip
 
 
 def _counts(state: Path, found: World, now: float) -> None:
@@ -1285,7 +1311,7 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
     from harness_core import handed_turns
 
     # As long as `watch` asks for it. After that it is in the list, and nobody comes back for it any more.
-    leads = [found.giver(one) for one in found.out.values() if not one.over and not found.read.get(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
+    leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
     leads += [found.giver(job) for job in found.jobs.values() if job.ended and not found.read.get(job.id) and now - job.when < OLD_S]  # fmt: skip
     waits: list[float] = []
     for turn in found.turns:
@@ -1461,7 +1487,7 @@ def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]
     found = world(state, mine[0], now)
     back = sorted((job for job in found.of(mine) if job.ended), key=lambda job: -job.when)  # fmt: skip
     ids = {job.id for job in back}
-    still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over]  # fmt: skip
+    still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over and not found.told(one.id)]  # fmt: skip
     still.sort(key=lambda one: one.begun)
     return [(one, stands(one, found, now)) for one in still], back, found
 
