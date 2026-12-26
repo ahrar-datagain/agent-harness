@@ -5,33 +5,58 @@ name its moment in the first line of its text:
 
     Moment: order. Not for: review, reader. Unless: how others, others solve.
 
-What follows, up to ``**Why:**``, goes into every order for a new thread or helper, and into a message that gives a thread its
-next piece. ``Moment: reading.`` goes instead to whoever is to read what somebody else has made. It stays out where the title
-has one of the first words or the order one of the others. Whoever orders hears of it, and the count says whether the lesson
-has been learned. An order to a new writer also gets the hand-in form if the order doesn't give it already.
+What follows, up to ``**Why:**``, is said to whoever gets an order from another agent, once in each thread. ``Moment: reading.``
+is said instead to whoever is to read what somebody else has made, with each piece. It stays out where the title has one of the
+first words or the order one of the others. The first order also gets the hand-in form if it doesn't give it itself.
+
+It is said where the message arrives, on every provider, whoever has sent it. `harness memory status` shows how often it had to be.
 """
 
+import json
 import re
+import sqlite3
 import time
-from collections import Counter
+from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple
+from urllib.parse import unquote
 
-from harness_core import desk, files, goes_on, neighbours, paths, places, threads
-from harness_core.errors import HarnessError
-from harness_core.memory import ask, notice, stores
+from harness_core import goes_on, migration_view, neighbours, paths, threads
+from harness_core.memory import ask, folders, stores
 
-type Row = dict[str, Any]
+type Row = Mapping[str, Any]
 
 ORDER: Final = "order"
 READING: Final = "reading"
 MOST: Final = 2
-"""So many lessons go into one order, the newest first. With more of them none is heard."""
-LONGEST: Final = 120_000
-"""T3 takes no longer order."""
-KEPT: Final = 200_000
-"""So many bytes of the count are kept: some thousand orders."""
+"""So many lessons for all machines are said with one message, and as many of the project, the newest first. With more of them none
+is heard."""
+KEPT_S: Final = 90 * 86_400
+WAIT_S: Final = 0.1
+"""So long a hook waits for the count at most."""
+_SENT: Final = re.compile(
+    r"\s*(?:<t3_code_instructions>.*?</t3_code_instructions>\s*)?"
+    r'\[T3 Code: the agent in T3 thread "[^"]{1,300}"(?: on linked environment "[^"]{1,300}")? sent this message, not the user\.\]\s*',
+    re.S,
+)
+"""So T3 begins what one agent sends another. After a change of provider the first prompt has old messages in it, and only one
+that begins so has just come."""
+_ROLE: Final = re.compile(r"Act as the (\w+) sub-agent for this task\.\s*")
+_LINK: Final = re.compile(r"Read the message with t3_thread_read (\{.*\})\s*\Z", re.S)
+"""T3 gives Codex most messages only so, 85 of 100 on 26 December 2026."""
+_ITEM: Final = "turn-item:message:"
+_DDL: Final = """
+CREATE TABLE IF NOT EXISTS lessons_got(
+  thread TEXT NOT NULL, store TEXT NOT NULL, name TEXT NOT NULL, at REAL NOT NULL, lacked INTEGER NOT NULL,
+  PRIMARY KEY(thread, store, name, at)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS lessons_got_at ON lessons_got(at);
+"""
+"""What was said to which thread, and whether the message had lacked it. A project and the machine can have a note of the same
+name, so its folder belongs to it. Without a name: this thread has had its first message."""
+type Key = tuple[str, str]
+HANDED: Final[Key] = ("", "the hand-in lines")
 _NEXT: Final = re.compile(
     r"\byour (?:new|next) (?:piece|task|unit|job)\b|\ba (?:new|next) (?:piece|task|unit|job) for you\b",
     re.I,
@@ -70,8 +95,8 @@ _READ_ONLY: Final = re.compile(
 
 
 class Lesson(NamedTuple):
-    name: str
-    description: str
+    # The folder of its note, and the name.
+    key: Key
     not_for: tuple[str, ...]
     unless: tuple[str, ...]
     text: str
@@ -86,159 +111,198 @@ def _words(listed: str | None) -> tuple[str, ...]:
 def _named(store: stores.Store, moment: str) -> bool:
     """Whether a note there names this moment at all. To read all of them with their marks and rules takes much longer."""
     line = f"\nMoment: {moment}.".encode()
-    for path in store.folder.glob("*.md"):
+    for path in store.folder.rglob("*.md"):
         with suppress(OSError):
             if path.is_file() and line in path.read_bytes():
                 return True
     return False
 
 
-def lessons(config: paths.HarnessPaths, workspace: Path, moment: str) -> list[Lesson]:
-    """Those that this caller gets and that still hold, the newest first."""
+_kept: Final[dict[tuple[Path, str], tuple[object, list[tuple[int, Lesson]]]]] = {}
+
+
+def _of(config: paths.HarnessPaths, store: stores.Store, moment: str) -> list[tuple[int, Lesson]]:  # fmt: skip
+    """Those in one folder that still hold, with their time. A worker reads them again once anything has changed that decides
+    about them: to read them takes 15 ms, and a prompt waits 20."""
+    with folders.opened(store) as top:
+        listed = folders.listing(top)
+    private: object = store.origin and store.origin.vouched
+    if store.scope == "machine" and not store.origin:
+        with suppress(FileNotFoundError):
+            private = (info := config.leak_denylist.stat()).st_mtime_ns, info.st_size
+    now, key = (store.folder, store.rules, listed, private), (store.path, moment)
+    if (known := _kept.get(key)) and known[0] == now:
+        return known[1]
     found: list[tuple[int, Lesson]] = []
-    for store in notice.given(config, workspace, stores.caller()):
-        if not _named(store, moment):
-            continue
-        for seen in ask.look(config, store).notes:
-            first, _, rest = seen.note.body.partition("\n")
-            said = _FIRST.fullmatch(first.strip())
-            text = rest.partition("**Why:**")[0].strip()
-            if seen.current and said and said[1] == moment and text:
-                name, description = seen.note.name, seen.note.description
-                one = Lesson(name, description, _words(said[2]), _words(said[3]), text)
-                found.append((seen.at, one))
-    return [lesson for _, lesson in sorted(found, key=lambda one: -one[0])]
+    for seen in ask.look(config, store).notes if _named(store, moment) else ():
+        first, _, rest = seen.note.body.partition("\n")
+        about = _FIRST.fullmatch(first.strip())
+        text = rest.partition("**Why:**")[0].strip()
+        if seen.current and about and about[1] == moment and text:
+            its = str(store.path), seen.note.name
+            found.append((seen.at, Lesson(its, _words(about[2]), _words(about[3]), text)))  # fmt: skip
+    _kept[key] = now, found
+    return found
 
 
-def _title(config: paths.HarnessPaths, call: Row) -> str:
-    """What the thread is called to which a message goes. Empty if nobody here knows it."""
-    here, thread = threads.machine(), str(call.get("threadId") or "")
-    to = str(call.get("environmentId") or here), thread
-    # The list of all machines leaves out who is settled, and a reader often is, between two pieces. T3 knows its own.
-    if to[0] == here:
-        with suppress(*neighbours.broken()):
-            if its := desk.begun([thread]).get(thread):
-                return its[0]
+def warm(config: paths.HarnessPaths) -> None:
+    """Read the lessons for everybody before the first prompt asks for them."""
     with suppress(*neighbours.broken()):
-        world = desk.glimpse(config.state, here)
-        known = world.titles.get(to) or world.titles.get(world.now(to))
-        return known[0] if known else ""
+        for store in (stores.machine_store(config), stores.copy_store(config)):
+            for moment in (ORDER, READING) if store.present else ():
+                _of(config, store, moment)
+
+
+def lessons(config: paths.HarnessPaths, found: Collection[stores.Store], provider: str, moment: str) -> list[Lesson]:  # fmt: skip
+    """Those that this provider gets, the newest first."""
+    its = [one for store in found if store.present and stores.may_read(store, provider) for one in _of(config, store, moment)]  # fmt: skip
+    return [lesson for _, lesson in sorted(its, key=lambda one: -one[0])]
+
+
+class _Came(NamedTuple):
+    """A message as the thread knows it that has just got it."""
+
+    title: str
+    role: str
+    text: str
+    first: bool
+    # What was said in this thread already.
+    got: frozenset[Key]
+
+
+def _got(db: sqlite3.Connection, me: str) -> frozenset[Key]:
+    ask = "SELECT DISTINCT store, name FROM lessons_got WHERE thread = ?"
+    return frozenset((store, name) for store, name in db.execute(ask, (me,)))
+
+
+def _look(config: paths.HarnessPaths, me: str, body: str) -> _Came | None:
+    """The message, if it can be an order or give something to read. T3 is only asked then, and for a thread's first one."""
+    with migration_view.opened(_store(config), WAIT_S) as db:
+        got = _got(db, me) if db else frozenset[Key]()
+    link = _LINK.match(body)
+    if got and not link and not _TO_READ.search(body) and not _NEXT.search(body[:1500]):  # fmt: skip
+        return None
+    message = unquote(str(json.loads(link[1])["itemId"]).removeprefix(_ITEM)) if link else ""  # fmt: skip
+    if not (came := threads.came(me, message)):
+        return None
+    body = came.text or body
+    role = _ROLE.match(body)
+    # Another message can have come right behind the first one, so it is told by itself and not by how many there are.
+    same = message == came.first if message else _begin(body) == _begin(came.first_text)
+    # Only the first order names the role of a helper. It has it in all that follow.
+    its = role or _ROLE.match(came.first_text)
+    return _Came(came.title, its[1] if its else "", body[role.end() :] if role else body, not got and same, got)  # fmt: skip
+
+
+def _begin(text: str) -> str:
+    return " ".join(text[:2000].split())[:500]
+
+
+def _moment(came: _Came) -> str:
+    """Empty for a message that gives nobody anything to read or to do."""
+    if _BRIEF.match(came.text):
+        return ""
+    begins = came.first or _NEXT.search(came.text[:1500])
+    if came.role == "review" or came.role not in _OTHERS and goes_on.reads(came.title):
+        return READING if begins or _TO_READ.search(came.text) else ""
+    return ORDER if begins else ""
+
+
+def _writes(came: _Came) -> bool:
+    """Whether whoever gets this order hands something in. An order to read or to research says so itself."""
+    return came.role != "research" and not _READ_ONLY.match(came.title) and not _READ_ONLY.match(came.text)  # fmt: skip
+
+
+def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:  # fmt: skip
+    """What this thread is told beside a message of another agent that has just come. The lessons of its own project go to
+    `later`, because to find their folder takes longer than a prompt waits."""
+    steps = payload.get("invocationNum")
+    said = payload.get("prompt" if steps is None else "lastUserInput")
+    # Gemini asks before each step of its turn, with the same message.
+    if steps or not isinstance(said, str) or not (sent := _SENT.match(said)):
+        return ""
+    # A message never waits for a note, and it comes without one if that can't be read.
+    with suppress(*neighbours.broken(), LookupError):
+        if not (came := _look(config, me, said[sent.end() :])):
+            return ""
+        moment, now = _moment(came), time.time()
+        known: list[Lesson] = []
+        if moment:
+            later.append(lambda: _own(config, provider, payload, me, came, moment, now))  # fmt: skip
+            for_all = [stores.machine_store(config), stores.copy_store(config)]
+            known = lessons(config, for_all, provider, moment)
+        if moment == ORDER and _writes(came):
+            known.append(Lesson(HANDED, (), (), _HAND_IN))
+        return "\n\n".join(_say(config, me, came, moment, known, now))
     return ""
 
 
-def _moment(config: paths.HarnessPaths, call: Row, text: str, message: bool) -> tuple[str, str]:  # fmt: skip
-    """Which moment a call is, and what the thread is called that gets it. No moment for a message that gives nobody anything
-    to read or to do."""
-    title = str(call.get("title") or "")
-    if _BRIEF.match(text):
-        return "", title
-    if not message:
-        reads = call.get("role") == "review" or call.get("reviewPullRequest")
-        named = call.get("role") not in _OTHERS and goes_on.reads(title)
-        return READING if reads or named else ORDER, title
-    begins = _NEXT.search(text[:1500])
-    if not begins and not _TO_READ.search(text):
-        return "", title
-    title = _title(config, call)
-    return READING if goes_on.reads(title) else ORDER if begins else "", title
+def _has(came: _Came, lesson: Lesson) -> bool:
+    """Whether the message says it itself."""
+    if lesson.key == HANDED:
+        return all(re.search(field, came.text, re.I) for field in _HAND_IN_FIELDS)
+    text = f"{came.title}\n{came.text}"
+    return lesson.text in text or any(word in text.lower() for word in lesson.unless)
 
 
-def _needs_hand_in(call: Row, title: str, text: str) -> bool:
-    """Use explicit reading or research instructions and recognize a form the order already gives."""
-    if call.get("role") == "research" or call.get("reviewPullRequest"):
-        return False
-    if _READ_ONLY.match(title) or _READ_ONLY.match(text):
-        return False
-    return not all(re.search(field, text, re.I) for field in _HAND_IN_FIELDS)
-
-
-def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | None:
-    """The answer to an order that is about to go out: what is already changed in it (`said`), and the lessons it lacks."""
-    inside = cast(Row, {**(said or {}).get("hookSpecificOutput", {})})
-    given: object = inside.get("updatedInput") or payload.get("tool_input")
-    if not isinstance(given, dict):
-        return said
-    call = cast(Row, given)
-    key = "task" if "task" in call else "message"
-    text = str(call.get(key) or "")
-    tool = str(payload.get("tool_name") or "")
-    message = tool.endswith(places.SEND)
-    moment, title = _moment(config, call, text, message)
-    if not text.strip() or not moment:
-        return said
-    title = title or text[:120]
-    try:
-        known = lessons(config, Path(payload.get("cwd") or "."), moment)
-    except HarnessError, OSError, ValueError:
-        known = []  # the hand-in form still goes out if notes can't be read
-    lacks: list[Lesson] = []
+def _say(config: paths.HarnessPaths, me: str, came: _Came, moment: str, known: Collection[Lesson], now: float) -> list[str]:  # fmt: skip
+    """The lessons that a message lacks. They are noted first and then said, because two messages can come at the same time."""
+    title = f"{came.title} {came.role}".lower()
+    rows, out = dict[Key, bool](), dict[Key, str]()
     for lesson in known:
-        if any(word in title.lower() for word in lesson.not_for):
+        again = moment == ORDER and lesson.key in came.got
+        if again or any(word in title for word in lesson.not_for):
             continue
-        there = any(word in f"{title}\n{text}".lower() for word in lesson.unless)
-        if there or len(lacks) < MOST:
-            _count(config, lesson.name, "there" if there else "put in", title)
-        if not there and len(lacks) < MOST:
-            lacks.append(lesson)
-    more = "\n\n".join([text, *(lesson.text for lesson in lacks)])
-    if len(more) > LONGEST:
-        more, lacks = text, []
-    hand_in = (
-        moment == ORDER
-        and tool.endswith((places.LAUNCH, places.DELEGATE))
-        and len(text) + 2 + len(_HAND_IN) <= LONGEST
-        and _needs_hand_in(call, title, more)
-    )
-    if hand_in:
-        if len(more) + 2 + len(_HAND_IN) > LONGEST:
-            more, lacks = text, []
-        more = f"{more}\n\n{_HAND_IN}"
-    lines = [
-        f"Your order says nothing about this, so the harness has put it in as {lesson.name}: {lesson.description}. "
-        "Next time think of it before you order."
-        for lesson in lacks
-    ]
-    if hand_in:
-        lines.append("The harness added the four hand-in lines to your order.")
-    if not lines:
-        return said
-    inside |= {
-        "hookEventName": "PreToolUse",
-        "updatedInput": call | {key: more},
-        "additionalContext": "\n".join(
-            filter(None, [inside.get("additionalContext"), *lines])
-        ),
-    }
-    return {"hookSpecificOutput": inside}
+        if _has(came, lesson):
+            rows[lesson.key] = False
+        elif len(out) < MOST or lesson.key == HANDED:
+            rows[lesson.key], out[lesson.key] = True, lesson.text
+    new = _note(config, me, moment, rows, now)
+    return [text for key, text in out.items() if key in new]
 
 
-def _counts(config: paths.HarnessPaths) -> Path:
-    return config.memory_dir / "moments.tsv"
+def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: _Came, moment: str, now: float) -> str:  # fmt: skip
+    """The lessons of the thread's own project."""
+    with suppress(*neighbours.broken()):
+        its = stores.project_stores(config, Path(payload.get("cwd") or "."))
+        return "\n\n".join(_say(config, me, came, moment, lessons(config, its, provider, moment), now))  # fmt: skip
+    return ""
 
 
-def _count(config: paths.HarnessPaths, name: str, what: str, title: str) -> None:
-    """One line for each order, so that anybody can look which ones they were."""
-    with suppress(OSError, HarnessError):
-        path = _counts(config)
-        config.ensure_state_dir(path.parent)
-        if path.exists() and path.stat().st_size > KEPT:
-            rest = path.read_bytes()[-KEPT // 2 :].partition(b"\n")[2]
-            files.atomic_write(path, rest, durable=False)
-        row = f"{time.time():.0f}\t{name}\t{what}\t{' '.join(title.split())[:120]}\n"
-        with path.open("a", encoding="utf-8") as out:
-            out.write(row)
+def _store(config: paths.HarnessPaths) -> Path:
+    return config.memory_dir / "moments.sqlite3"
 
 
-def told(config: paths.HarnessPaths) -> list[tuple[str, int, int, float]]:
-    """Each lesson, how often it had to be put in, how often it was there already, and when last."""
-    count, last = Counter[tuple[str, str]](), dict[str, float]()
-    with suppress(OSError):
-        for line in _counts(config).read_text(encoding="utf-8").splitlines():
-            row = line.split("\t")
-            if len(row) == 4 and row[0].isdigit():
-                count[row[1], row[2]] += 1
-                last[row[1]] = float(row[0])
-    return [
-        (name, count[name, "put in"], count[name, "there"], at)
-        for name, at in last.items()
-    ]
+def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, bool], now: float) -> Collection[Key]:  # fmt: skip
+    """Returns what is new for this thread. If it can't be kept, all of it is said, and comes once more."""
+    with suppress(*neighbours.broken()):
+        with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:  # fmt: skip
+            got = _got(db, me)
+            new = {key: lacks for key, lacks in rows.items() if moment != ORDER or key not in got}  # fmt: skip
+            said = new or ({} if got else {("", ""): False})
+            db.execute("DELETE FROM lessons_got WHERE at < ?", (now - KEPT_S,))
+            db.executemany(
+                "INSERT OR IGNORE INTO lessons_got VALUES(?, ?, ?, ?, ?)",
+                [(me, *key, now, int(lacks)) for key, lacks in said.items()],
+            )
+        return new.keys()
+    return rows.keys()
+
+
+class Told(NamedTuple):
+    """How often a lesson had to be said, how often the message had it, and when last."""
+
+    name: str
+    said: int
+    there: int
+    at: float
+    store: str
+
+
+def told(config: paths.HarnessPaths, given: Collection[stores.Store]) -> list[Told]:
+    """Only of the folders that whoever asks may read: a name can say something about another project."""
+    mine = json.dumps([HANDED[0], *(str(store.path) for store in given)])
+    with suppress(*neighbours.broken()), migration_view.opened(_store(config)) as db:
+        rows = db.execute("SELECT name, sum(lacked), count(*) - sum(lacked), max(at), store FROM lessons_got WHERE name <> '' AND store IN (SELECT value FROM json_each(?)) GROUP BY store, name ORDER BY store, name", (mine,)) if db else ()  # fmt: skip
+        return [Told(*row) for row in rows]
+    return []

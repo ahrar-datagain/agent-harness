@@ -355,6 +355,40 @@ def for_work() -> tuple[list[tuple[str, str]], list[str]]:
     return [(a, b) for a, b in ask(_PROJECTS, projects)], [id_ for (id_,) in links]
 
 
+class Came(NamedTuple):
+    """A message to a thread of this machine, as T3 has it. What T3 here doesn't know is empty."""
+
+    title: str
+    # Its text, and the first message that this thread has ever got.
+    text: str
+    first: str
+    first_text: str
+
+
+_CAME: Final = f"""
+    SELECT t.title,
+           (SELECT {_json("m", "text")} FROM {_MESSAGES} m WHERE m.message_id = ?2 AND m.thread_id = t.thread_id),
+           f.message_id, {_json("f", "text")}
+      FROM {_THREADS} t LEFT JOIN {_MESSAGES} f ON f.message_id =
+           (SELECT m.message_id FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+             WHERE m.thread_id = t.thread_id AND m.role = 'user' ORDER BY m.updated_at, m.message_id LIMIT 1)
+     WHERE t.thread_id = ?1
+"""
+
+
+def came(thread: str, message: str) -> Came | None:
+    """What a thread has just got, in one question. `message` can be empty. None if T3 here doesn't know the thread."""
+    columns: dict[str, Mapping[str, str]] = {
+        _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
+        _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
+    }  # fmt: skip
+    indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}  # fmt: skip
+    functions = ("json_valid", "json_extract")
+    with t3_runs.table_reader(columns, indexes, functions=functions) as db:
+        row = db.execute(_CAME, (thread, message)).fetchone()
+    return Came(*(str(one or "") for one in row)) if row else None
+
+
 def about(thread: str) -> tuple[str, dict[str, Any]]:
     """The project of one thread of this machine, by its ID, and the model that it works with. Empty if it isn't here."""
     names = ("thread_id", "project_id", "payload_json")
