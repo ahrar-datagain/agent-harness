@@ -80,9 +80,9 @@ LABEL: Final = "older-faults"
 _FIELDS: Final = {"summary": "title", "description": "text", "due": "day", "worker": "agent", "parent": "subject", "labels": "label"}  # fmt: skip
 _LINK: Final = re.compile(
     r"""(?:\[([^\[\]]*))?\]\(\s*(?:
-        <(?:/|~|file:)[^<>]*>(?:\s*(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)  # with spaces, and with a title behind it
-        | (?:/|~|file:)[^\s()]*(?:\([^\s()]*\)[^\s()]*)*(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)
-        | <?(?:/|~|file:)[^)]*\)?  # whatever else begins so
+        (?:<(?:/|~|file:)[^<>]*>|(?:/|~|file:)[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)
+            (?:\s*(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)(?![^\s.,;:!?)\]}*_"'])  # also with a title behind it
+        | (?P<open><?(?:/|~|file:).*)  # nobody can say where this one ends, so the rest of the line goes with it
     )""",
     re.X | re.I,
 )
@@ -198,7 +198,8 @@ def _left(state: Path, world: desk.World) -> dict[str, set[str]]:
         own = _kept(state)
     for part in (own, *(part.get("board", {}) for part in world.older.values())):
         for id_, keys in part.get("left", {}).items():
-            found[id_] |= {*keys}
+            with suppress(*neighbours_list.ODD):
+                found[id_] |= {*keys}
     return found
 
 
@@ -273,7 +274,7 @@ def _due(state: Path, mine: _Mine, now: float) -> list[str]:
     """The groups that differ from what was written, a CRITICAL one first. One that has nothing open and never had a ticket gets
     none."""
     with migration_view.opened(store(state), 0.25) as db:
-        ask = "SELECT name, said ->> 'key', said ->> 'mark', coalesce(said ->> 'next', 0), said ->> 'again' FROM kept"  # fmt: skip
+        ask = "SELECT name, said ->> 'key', said ->> 'mark', coalesce(said ->> 'next', 0), said ->> 'again' FROM kept WHERE json_valid(said)"  # fmt: skip
         rows = db.execute(ask).fetchall() if db else []
     kept: dict[str, tuple[str, str, float, float | None]] = {one[0]: tuple(one[1:]) for one in rows}  # fmt: skip
     found: list[tuple[bool, str]] = []
@@ -355,7 +356,9 @@ def _flat(lines: Sequence[Row], ids: Mapping[str, str]) -> Row:
 
 
 def _plain(text: str) -> str:
-    return _LINK.sub(lambda m: "]" if m[1] is None else m[1], text)
+    return _LINK.sub(
+        lambda m: ("]" if m[1] is None else m[1]) + "…" * bool(m["open"]), text
+    )
 
 
 def _whole(past: Sequence[Row], version: int) -> bool:
