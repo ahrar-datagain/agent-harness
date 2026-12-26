@@ -15,6 +15,8 @@ from harness_core.errors import HarnessError
 type Row = dict[str, Any]
 
 HOURS: Final = 48
+HOUR_S: Final = 3600
+"""So long after the last hourly look the next one is due."""
 
 
 def folder(state: Path) -> Path:

@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -20,6 +20,7 @@ from harness_core import (
     everywhere,
     files,
     late,
+    listener_cost,
     neighbours,
     neighbours_meet,
     noticed,
@@ -37,6 +38,8 @@ from . import _COMMANDS, onboarding  # pyright: ignore[reportPrivateUsage]
 SOON_S: Final = 50 * 60
 PAUSE_S: Final = 9_000
 """After so long without a look this machine has slept or was off. Then everything looks late, and the next look says what is."""
+SETTLED_S: Final = 600
+"""So soon after that the next look comes, when the machines have met again."""
 MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|rules add|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
@@ -75,7 +78,8 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         why = noticed.look(config.state, now, _COMMANDS)
     except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-    if gone < PAUSE_S or not kept["at"]:
+    slept = gone >= PAUSE_S and kept["at"]
+    if not slept:
         found = _joined(lines(config))
         for code in told.keys() - found.keys():
             who_hears.matter(config.state, code, "", "")
@@ -85,9 +89,15 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             unit = "OUR MACHINES" if one.about else "THE HARNESS"
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
                 told[one.code] = one.text
+    # As if this one had been earlier, for `tell` and for the listener.
+    at = now - SOON_S + SETTLED_S if slept else now
     files.atomic_write(
-        file, json.dumps({"at": now, "told": told, "noticed": why}).encode()
+        file, json.dumps({"at": at, "told": told, "noticed": why}).encode()
     )
+    if slept:
+        for one in (file, listener_cost.folder(config.state) / "hour"):
+            with suppress(FileNotFoundError):
+                os.utime(one, (now, now - listener_cost.HOUR_S + SETTLED_S))
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:

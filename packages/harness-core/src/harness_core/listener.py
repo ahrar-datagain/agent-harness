@@ -26,7 +26,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import files, inbox, listener_checks, paths, places
 from harness_core.errors import HarnessError
-from harness_core.listener_cost import Costs, folder
+from harness_core.listener_cost import HOUR_S, Costs, folder
 
 type Row = dict[str, Any]
 
@@ -109,7 +109,6 @@ LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
-HOUR_S: Final = 3600
 PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
@@ -455,10 +454,11 @@ class Front:
         # One from after now is from a clock that was set back, and says nothing.
         if now - max(one for one in (0.0, *last) if one <= now) < HOUR_S:
             return False
-        self.asked = now
-        # On a full disk this one still knows it, and the look comes all the same.
-        with suppress(OSError):
+        try:
             mark.touch(0o600)
+        except OSError:
+            # On a full disk this one still knows it, and the look comes all the same.
+            self.asked = now
         # Nobody has looked here yet, so nothing can be late. The first look comes in an hour.
         return any(last)
 
