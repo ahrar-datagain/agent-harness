@@ -33,6 +33,8 @@ _SETTLE = 0.35
 # Under load, status took up to 96 ms. Allow a second scan for overlapping commands
 # and leave time for validation inside the client's 250 ms timeout.
 _GIT_WAIT = 0.16
+# A ready answer gets this long to look at its files, also if the other parts have used up the step's own time.
+_HAND_OVER = 0.03
 # A writer who never pauses still gets a whole look after this many pauses.
 _LONGEST = 3
 # Quick looks have places of their own. They take seconds and never wait for a whole one.
@@ -799,8 +801,10 @@ class Checks:
         repos = {w.repo for w in works if w.pending() or w.quick.ready}
         scans = {w.scan for w in self.by_agent.values() if w.repo in repos and w.scan}
         replies: list[str] = []
+        if repos:
+            wait = _HAND_OVER + (_GIT_WAIT if scans else 0)
+            deadline = max(deadline, time.monotonic() + wait)
         if scans:
-            deadline = max(deadline, time.monotonic() + _GIT_WAIT + 0.03)
             await asyncio.wait(scans, timeout=_GIT_WAIT)
         with suppress(TimeoutError):
             async with asyncio.timeout(deadline - time.monotonic()):
