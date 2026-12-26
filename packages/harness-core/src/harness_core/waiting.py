@@ -405,11 +405,13 @@ def _ways(one: One, active: str) -> str:
         maybe = "If this is a command, leave it: T3 carries it out itself after this turn. If it is none: "
     if one.alone:
         # Of a dropped task T3 says only "cancelled", and only to whoever leads this thread. One that asks for nothing gets no
-        # answer, or two children would answer each other for ever.
+        # answer, or two children would answer each other for ever. A new piece of work would be done in a conversation that is
+        # full of the one before.
         to = (one.machine, one.there) if one.there else (threads.machine(), one.sender)
         return (
-            f"{maybe}Do now what it says. If it asks for something, tell its sender in one line what came of it, or nobody hears of "
-            f"it: {neighbours.send(*to, '')}. Only then drop it: {_call('cancel', queuedRunId=one.run)}."
+            f"{maybe}If it is a new piece of work, leave it: T3 gives it a turn of its own after this one. If it is short or about what "
+            f"you are doing, do it now. If it asks for something, tell its sender in one line what came of it, or nobody hears of it: "
+            f"{neighbours.send(*to, '')}. Only then drop it: {_call('cancel', queuedRunId=one.run)}."
         )
     # T3 shows one that was taken in as a part of the turn. One that was dropped is nowhere in the thread.
     drop = f"If it is of no use any more: {_call('cancel', queuedRunId=one.run)}, and it is gone from this thread."

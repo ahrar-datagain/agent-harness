@@ -55,10 +55,11 @@ the oldest. As soon as the old ones have left the queue, T3 lets automatic messa
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
   Some only T3 can deliver: the result of a child, and one that asks for a fresh session or for a result as data. They are shown
   without a call. A message such as `/compact` says that T3 carries out a command itself.
-- **A task is done at once.** T3 calls every message to a child of another thread a task and gives each a turn of its own. On 25 and
-  26 December 2026 125 of them waited for more than ten minutes on one machine, the longest for 136. So the thread does it now, tells
-  its sender in one line what came of it if it asks for something, and only then drops it. T3 says only "cancelled" of a dropped one.
-  The order for [a reading](readings.md) stays in the queue, because its verdict counts only at the end of its own turn.
+- **A short task is done at once.** T3 calls every message to a child of another thread a task and gives each a turn of its own. On 25 and
+  26 December 2026 125 of them waited for more than ten minutes on one machine, the longest for 136, and half of those that got their
+  turn were over within a minute. So what is short, or about what the thread is doing, it does now, tells the sender in one line what came
+  of it if it asks for something, and only then drops it. T3 says only "cancelled" of a dropped one. A new piece of work stays in the queue
+  and gets its own turn, and so does the order for [a reading](readings.md), because its verdict counts only at the end of its own turn.
 - A helper inside the turn sees nothing.
 - If T3 cannot be read, the step goes on without this, and `harness radar` names it.
 

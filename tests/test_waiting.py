@@ -250,7 +250,7 @@ def test_a_task_is_dropped_only_once_its_sender_has_been_told(
     run = queue.put("Is it live?", run=task)
     said = step(one)
     told, drop = said.index('t3_thread_send(threadId="mcp:beta"'), said.index(f'"cancel", queuedRunId="{run}"')  # fmt: skip
-    assert said.index("Do now what it says") < told < drop
+    assert said.index("do it now") < told < drop
     stay: tuple[dict[str, Any], ...] = ({"createdBy": "user"}, {"senderThreadId": None}, {"attachments": [{}]}, {"text": "[reading 0123abcd] Read it"})  # fmt: skip
     for more in stay:
         queue.put(run=task, **more)
