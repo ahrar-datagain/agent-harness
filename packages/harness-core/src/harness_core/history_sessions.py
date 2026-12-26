@@ -457,7 +457,7 @@ def _only_here(more: Iterable[Piece], taken: Iterable[Piece]) -> list[Piece]:
 
 # Every line names its program. A quotation mark inside a text is escaped, so no text can look like this.
 _BY_T3: Final = b'"entrypoint":"t3-code"'
-_CLAUDE_WORDS: Final = (b'"user"', b'"assistant"', b'-title"')
+_CLAUDE_WORDS: Final = (b'"user"', b'"assistant"', b'-title"', b'"queued_command"')
 
 
 def _claude(path: Path, session: Session) -> None:
@@ -475,16 +475,37 @@ def _claude(path: Path, session: Session) -> None:
                 named = line_of(line.get("customTitle"))
             elif kind == "ai-title":
                 session.title = line_of(line.get("aiTitle"))
-            elif kind in ("user", "assistant") and isinstance(
-                line.get("message"), dict
-            ):
+            elif take := _claude_take(line):
                 session.folder = session.folder or str(line.get("cwd") or "")
-                take = _claude_said if kind == "assistant" else _claude_got
                 try:
                     take(session, line)
                 except _ODD:
                     session.unread += 1
     session.title = named or session.title
+
+
+def _claude_take(
+    line: dict[str, Any],
+) -> Callable[[Session, dict[str, Any]], None] | None:
+    if line.get("type") == "attachment":
+        given = table_of(line.get("attachment"))
+        waited = given.get("type"), given.get("commandMode")
+        return _claude_waited if waited == ("queued_command", "prompt") else None
+    if not isinstance(line.get("message"), dict):
+        return None
+    return {"user": _claude_got, "assistant": _claude_said}.get(str(line.get("type")))
+
+
+def _claude_waited(session: Session, line: dict[str, Any]) -> None:
+    """What somebody wrote while Claude was working. Claude takes it in between two steps and stores it here alone, never as a
+    message too."""
+    given = table_of(line["attachment"])
+    raw, by = given.get("prompt"), table_of(given.get("origin")).get("kind")
+    text = raw if isinstance(raw, str) else _content(raw)
+    told = {**line, "turnOrigin": by, "isMeta": given.get("isMeta")}
+    who = rules.claude_who(told, text, child=bool(line.get("isSidechain")))
+    if who is not None:
+        session.add(str(line["uuid"]), line["timestamp"], who, text)
 
 
 def _claude_said(session: Session, line: dict[str, Any]) -> None:

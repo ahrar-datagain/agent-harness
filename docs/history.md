@@ -254,6 +254,8 @@ folders named by `CODEX_HOME` and `CLAUDE_CONFIG_DIR`):
 
 - sessions that T3 did not start. In a terminal, an editor or a desktop app a person types. In a script or
   a subagent the prompt is a brief;
+- what somebody typed, or another agent sent, while Claude was still working. Claude keeps that apart from its
+  messages, with a mark that says whose words they are;
 - lines that somebody typed outside T3 in a session of T3. Claude marks them. Codex does not, so in a
   session that T3 began they are missing.
 
