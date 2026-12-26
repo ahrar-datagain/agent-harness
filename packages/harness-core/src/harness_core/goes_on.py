@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from functools import cache
 from itertools import chain, islice
 from pathlib import Path
@@ -158,9 +158,14 @@ _OURS: Final = "From the harness, not from your user. You stopped at "
 _DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))  # fmt: skip
 
 
+def did_work(run_id: str) -> str:
+    """An indexed check for the first sign of work, even in a turn that failed."""
+    return f"EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run_id} AND w.type IN ({_DID}))"
+
+
 def _works(run: str) -> str:
     """Also one that has ended well and only said something."""
-    return f"({run}.status = 'completed' OR EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run}.run_id AND w.type IN ({_DID})))"
+    return f"({run}.status = 'completed' OR {did_work(f'{run}.run_id')})"
 
 
 # Each message since a turn ended well last whose own turn has ended at the limit before anybody has read it. A thread that has
@@ -286,6 +291,14 @@ _AFTER: Final = f"""
            SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE y.thread_id = r.thread_id AND y.ordinal > r.ordinal AND {threads.began("y")} ORDER BY y.ordinal LIMIT 1)
 """
+# After changing provider, check only this run and any newer turns, right before sending.
+_STILL_LAST: Final = f"""
+    SELECT 1 FROM {_RUNS} r WHERE r.run_id = ? AND (r.status = 'failed' OR ?) AND NOT EXISTS (
+        SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+         WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal
+           AND ({threads.began("x")} OR (x.status = 'queued' AND {_json("x", "queueHeld")} IS NOT 1
+                AND x.requested_at > r.completed_at AND x.requested_at > ?)))
+"""
 # Whose thread goes on again, and whose messages a Stop still holds back. After a restart of T3 one can be older than the turn.
 _HELD: Final = f"""
     SELECT k.value,
@@ -321,7 +334,7 @@ class Stop(NamedTuple):
     by: str
     now: Way
     effort: str
-    at: float
+    at: float  # End of the newest failed turn, which is the one to recheck and start.
     resets: float
     # Why nobody lets it go on: it is somebody else's. Or why it stays with its own provider.
     alone: str = ""
@@ -346,6 +359,11 @@ class Stop(NamedTuple):
     begins: float = 0
     # The providers that this machine keeps for readers, if it is none. It goes to none of them by itself.
     kept: tuple[str, ...] = ()
+
+    @property
+    def first(self) -> float:
+        """When it stopped doing work. Another failed delivery changes the run but starts no new wait."""
+        return self.stood or self.at
 
 
 class Step(NamedTuple):
@@ -782,17 +800,17 @@ def step(
     if stop.stays == _NAMED and not (own and has(own)):
         # Whoever leads it hears that at once, because nobody else does anything about it.
         return Step(WAITS, 0, _as_said(stop, _NAMED))
-    if now < stop.at + WAIT_S:
-        return Step(SOON, stop.at + LATE_S)
+    if now < stop.first + WAIT_S:
+        return Step(SOON, stop.first + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
-    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.at > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
+    waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
     # What was tried before its lead has said something counts no more.
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
         return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))  # fmt: skip
     lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
     free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]  # fmt: skip
-    back = Step(SENT, stop.at + LATE_S, way=own) if own and own.instance not in lately and has(own) else None  # fmt: skip
+    back = Step(SENT, stop.first + LATE_S, way=own) if own and own.instance not in lately and has(own) else None  # fmt: skip
     if back and not moved:
         return back
     what = _elsewhere(stop, now, free, lately, waits, looks)
@@ -850,7 +868,7 @@ def _elsewhere(
         if 0 < stop.resets - now <= SOON_S:
             return stays("something of it still runs in the background, which another provider would end")  # fmt: skip
         if _finishes(stop, now):
-            return Step(SOON, stop.at + LATE_S)
+            return Step(SOON, stop.first + LATE_S)
     if not free and not kept:
         out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
@@ -859,7 +877,7 @@ def _elsewhere(
     if holds:
         return stays(_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
-        return Step(SENT, stop.at + LATE_S, way=way)
+        return Step(SENT, stop.first + LATE_S, way=way)
     if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:  # fmt: skip
         return stays(KEPT.format(" and ".join(may)))
     return stays("only Gemini has room, and its conversation is too long for that")
@@ -901,19 +919,19 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
         # What was started stays so until T3 shows it.
         if old is None
         or old["how"] != SENT
-        and (old["how"], old["until"], old["why"])
-        != (step_.how, step_.until, why)  # fmt: skip
+        and (old["how"], old["until"], old["why"], old["stopped"])
+        != (step_.how, step_.until, why, stop.first)  # fmt: skip
     ]
     if new:
         with desk.writing(state, also=_DDL) as db:
             db.executemany(
                 """INSERT INTO desk_limits(run, thread, stopped, by, resets, how, until, why) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                   ON CONFLICT(run) DO UPDATE SET how = ?6, until = ?7, why = ?8 WHERE how <> 'sent'""",
+                   ON CONFLICT(run) DO UPDATE SET stopped = ?3, how = ?6, until = ?7, why = ?8 WHERE how <> 'sent'""",
                 [
                     (
                         s.run,
                         s.thread,
-                        s.at,
+                        s.first,
                         s.by,
                         s.resets,
                         SOON if x.how == SENT else x.how,
@@ -923,7 +941,7 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
                     for s, x, why in new
                 ],  # fmt: skip
             )
-            db.execute("DELETE FROM desk_limits WHERE stopped < ?", (now - KEPT_S,))
+            db.execute("DELETE FROM desk_limits WHERE stopped < ?1 AND at < ?1 AND how IN ('sent', 'over')", (now - KEPT_S,))  # fmt: skip
     return bool(new)
 
 
@@ -973,7 +991,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
         behind += f" {_GIVES_BACK}"
     if waited:
         behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
-    return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
+    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
 def _starts(
@@ -997,7 +1015,7 @@ def _starts(
         return False
     try:
         ended = way != stop.now and _changes(state, stop, way)
-        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.begins):  # fmt: skip
+        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):  # fmt: skip
             # Somebody has written to it while T3 ended the rest. So it goes on already.
             _undone(state, stop, 0.0)
             return False
@@ -1007,6 +1025,17 @@ def _starts(
             _along(state)
         # Once more, because that can take seconds.
         _holds_none(state, stop, way)
+        if way != stop.now or way.instance != stop.by:
+            since = datetime.fromtimestamp(time.time() - BEGINS_S, UTC).isoformat()
+            try:
+                with t3_runs.table_reader(
+                    _COLUMNS, _INDEXES, functions=_FUNCTIONS
+                ) as db:
+                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():  # fmt: skip
+                        raise _Later
+            except OSError, sqlite3.Error, HarnessError:
+                _undone(state, stop, 0.0)
+                raise
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
     except _Later:
         _undone(state, stop, 0.0)
@@ -1182,7 +1211,7 @@ def look(state: Path, world: World, now: float) -> float:
     def turn(stop: Stop) -> tuple[int, float]:
         """Whoever leads others goes on first, and then what a release waits for."""
         first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2  # fmt: skip
-        return first, stop.at
+        return first, stop.first
 
     has: Room | None = None
     todo: list[tuple[Stop, Step]] = []
@@ -1223,7 +1252,7 @@ def look(state: Path, world: World, now: float) -> float:
         # Or a queue would be held back for good if T3 has just refused to let go of it.
         due += [now + EACH_S] if left or ours else []
         return min(due) if due else 0.0
-    due += [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
+    due += [stop.first + WAIT_S for stop, _ in todo if stop.first + WAIT_S > now]
     # Of those that can go on now some may be left for the next minute.
     due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
     return min((*due, now + EACH_S))

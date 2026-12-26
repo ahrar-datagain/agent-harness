@@ -212,6 +212,11 @@ the one before, and among those that were cut off there was one silence of more 
 helper lay for seven hours because of that, and 41 threads were switched by hand, more than an hour after the first had
 stopped. `harness_core/goes_on.py` decides about each stop on the thread's own machine, two minutes after it.
 
+**Another failed delivery does not restart those two minutes.** Each message can start another turn that ends immediately
+on the same empty account. The wait, the order of starts, the next look and the times on the desk all count from the first
+such stop. A turn that did work before it stopped starts a fresh wait. The decision and the check just before sending
+still use the newest turn, so a thread that has already resumed gets no second start.
+
 | What holds | What happens |
 | --- | --- |
 | Its own provider has room again, after a new sign-in | It goes on there |

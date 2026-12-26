@@ -92,7 +92,7 @@ _ROW: Final = f"""
              SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
               WHERE y.thread_id = r.thread_id AND y.status <> 'failed' AND y.ordinal < r.ordinal AND {threads.began("y")}
               ORDER BY y.ordinal DESC LIMIT 1), -1)
-       ORDER BY x.ordinal DESC LIMIT 20) f
+       ORDER BY x.ordinal DESC) f
 """
 _LAST: Final = f"""
     SELECT r.thread_id, ({_ROW}), {_json("r", "providerInstanceId")}
@@ -102,7 +102,7 @@ _LAST: Final = f"""
             WHERE x.thread_id = r.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
 _WHY: Final = f"""
-    SELECT k.value, (
+    SELECT k.value, {goes_on.did_work("k.value")}, (
            SELECT {_json("i", "failure.class", "failure.message", "failure.resetAt")}
              FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
             WHERE i.run_id = k.value AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1)
@@ -167,11 +167,16 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             for thread, row, by in db.execute(_LAST, (json.dumps([*open_]),))
         ]
     why: dict[str, str | None] = {}
+    worked: set[str] = set()
     with (
         suppress(OSError, sqlite3.Error, HarnessError),
         t3_runs.table_reader(_WHY_COLUMNS, _WHY_INDEXES, functions=_FUNCTIONS) as db,
     ):
-        why = dict(db.execute(_WHY, (json.dumps([run for _, row, _ in ended for run, _ in row]),)).fetchall())  # fmt: skip
+        runs = [run for _, row, _ in ended for run, _ in row]
+        for run, did, failure in db.execute(_WHY, (json.dumps(runs),)):
+            why[run] = failure
+            if did:
+                worked.add(run)
     typed: dict[str, float] = {}
     with suppress(OSError, sqlite3.Error, HarnessError):
         typed = goes_on.typed([thread for thread, _, _ in ended])
@@ -182,17 +187,23 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         its = None
         for run, when in row:
             other = _reason(why.get(run), by)
+            if kind == desk.LIMIT:
+                # A turn that did work begins a new wait if the account ran out in that turn.
+                if other[0] == desk.LIMIT:
+                    first, at = run, when
+                    its = its or told.get(run)
+                if run in worked:
+                    break
+                continue
             if (other[1], other[2] // 3600) != (text, resets // 3600):
                 break
             first, at = run, when
-            # Of a message that has just failed too nobody has decided yet. Then it stands still as before.
-            its = its or told.get(run)
         at_ = _seconds(at) or open_[thread].last
         more: Row = {}
         news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
             # Before anybody has decided about it, it may still go on by itself.
-            its = its or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
+            its = its or goes_on.Said(at_ + goes_on.LATE_S, "", True)
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):
