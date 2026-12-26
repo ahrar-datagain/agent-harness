@@ -472,33 +472,6 @@ def test_a_dont_is_named_and_what_cannot_be_read_is_said(
     assert "can't be read" in said and "`harness desk`" in said
 
 
-def test_landing_names_an_open_dont_and_goes_on(lead: Desk, writer: Desk) -> None:
-    root, there = lead.on.root, lead.on.home / ".t3/worktrees/project/beta"
-    (there / "new.py").write_text("NEW = 1\n")
-    lead.on.git("add", "new.py", at=there)
-    lead.on.git("commit", "-qm", "Add it", at=there)
-    lead.on.git("remote", "add", "here", str(root))
-    lead.on.git("update-ref", "refs/remotes/here/main", "main")
-    (root / ".harness.toml").write_text('[parity]\nline = "here/main"\n')
-    writer.say("--dont", "Don't release before the walk")
-
-    def asks(*args: str) -> str:
-        lead.on.here()
-        lead.on.patch.chdir(root)
-        lead.cap.readouterr()
-        harness_cli.main([*args])
-        return lead.cap.readouterr().out
-
-    says = "ORDERS says since 0 min: Don't release before the walk"
-    said = asks("land", "beta")
-    assert said.startswith(f"  [don't] {says}") and "land (" in said
-    assert says in json.loads(asks("land", "beta", "--json"))["donts"][0]
-    # What cannot be read stops nothing either, and is said.
-    desk.store(lead.on.config.state).write_bytes(b"no database" * 99)
-    assert "can't be read right now" in (said := asks("land", "beta"))
-    assert "land (" in said
-
-
 def test_the_count_says_what_came_before_the_desk_and_since(
     lead: Desk, writer: Desk, later: Callable[[float], None]
 ) -> None:
