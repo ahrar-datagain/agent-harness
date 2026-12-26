@@ -178,7 +178,8 @@ _READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "fin
 _FILTERS: Final = frozenset(("head", "tail", "cut", "tr", "wc", "uniq", "sort", "cat"))
 _SMALL: Final = frozenset(("cd", "echo", "ls", "date", "pwd", "true", ":"))
 _SHELLS: Final = frozenset(("bash", "dash", "sh"))
-_NEVER: Final = r"(?!)"
+_FOLDERS: Final = frozenset(("", "/bin", "/usr/bin", "/usr/local/bin", "~/.local/bin", f"{Path.home()}/.local/bin"))  # fmt: skip
+"""Where these programs lie if somebody names the folder. In any other, one that is called `find` can be anything."""
 _OPTIONS: Final = {
     # What starts another program or writes a file. A longer name that begins like one is refused as well.
     **dict.fromkeys(("find", "bfs"), re.compile(r"-(exec|ok|delete|rm|fprint|fls)")),
@@ -189,8 +190,6 @@ _OPTIONS: Final = {
     ),
     "sort": re.compile(r"--(o|co)|-[^-]*o"),
     "date": re.compile(r"--s|-[Ru]*s"),
-    # The second file is where it writes to.
-    "uniq": re.compile(_NEVER),
 }
 _OPEN: Final = "\0"
 """Stands in a word for what the shell only fills in later."""
@@ -199,7 +198,8 @@ _TIMEOUT: Final = re.compile(
 )
 _LANGUAGE: Final = re.compile(r"(LC_[A-Z]+|LANG)=[\w.-]*")
 _TEXT: Final = re.compile(
-    r"""(?P<space>[ \t]+|\\\n)
+    r"""(?P<space>[ \t]+)
+      | (?P<joined>\\\n)
       | (?P<next>\|\||&&|[|;\n](?![|&;]))
       | (?P<away>[012&]?>{1,2}[ \t]*/dev/null(?=[\s;|&]|$) | [12]>&[12](?=[\s;|&]|$) | <[ \t]*/dev/null(?=[\s;|&]|$))
       | '(?P<single>[^']*)'
@@ -321,6 +321,9 @@ def _commands(text: str) -> list[list[str]] | None:
         if not (found := _TEXT.match(text, at)):
             return None
         at, kind = found.end(), str(found.lastgroup)
+        # To a shell the two lines are one, also in the middle of a word.
+        if kind == "joined":
+            continue
         if kind in ("space", "next", "away"):
             if inside:
                 out[-1].append(word)
@@ -344,7 +347,9 @@ def _reads(words: Sequence[str]) -> bool:
     if not words:
         return False
     name, *rest = words
-    name = name.rpartition("/")[2]
+    folder, slash, name = name.rpartition("/")
+    if (folder or slash) not in _FOLDERS:
+        return False
     if name == "timeout":
         while rest and rest[0].startswith("-"):
             if rest[0] in ("-k", "-s"):
@@ -358,9 +363,9 @@ def _reads(words: Sequence[str]) -> bool:
     refused = _OPTIONS.get(name)
     if refused and any(refused.match(one) or one.startswith(_OPEN) or one.startswith("-") and _OPEN in one for one in rest):  # fmt: skip
         return False
-    return (
-        name != "uniq" or sum(one == "-" or not one.startswith("-") for one in rest) < 2
-    )
+    # The second file of `uniq` is where it writes to, and one word with a star can become two.
+    several = "--" in rest or _OPEN in "".join(rest) or sum(one == "-" or not one.startswith("-") for one in rest) > 1  # fmt: skip
+    return name != "uniq" or not several
 
 
 def _does_more(all_: Sequence[Program]) -> str:
@@ -372,7 +377,7 @@ def _does_more(all_: Sequence[Program]) -> str:
             if not commands or not all(map(_reads, commands)):
                 return "its shell may still do something else than read"
         elif one.name == "timeout" or one.name in _READERS | _FILTERS:
-            if not _reads([one.name, *one.words[1:]]):
+            if not _reads(one.words):
                 return f"`{one.name}` may do more than read here"
         elif one.name == "?":
             return "it has started something that belongs to somebody else"
