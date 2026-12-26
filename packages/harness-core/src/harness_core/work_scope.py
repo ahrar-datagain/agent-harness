@@ -708,7 +708,7 @@ def _places(repo: Row, here: str, sources: Sequence[dict[str, str]]) -> list[_Fo
 
 
 # About a rebase, which makes all that lies above the commit it names.
-_REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
+REBASED = re.compile(r"^(?:rebase|pull)\b.*\(finish\): \S+ onto ([0-9a-f]+)$")
 # About a branch that got its log from another one, which it names.
 _TAKEN = re.compile(r"Branch: (?:renamed|copied) refs/heads/(\S+) to ")
 type _Move = tuple[str, str, int, str]
@@ -940,7 +940,7 @@ class _Comparisons:
         own, others = self.logs
         asked = {*self.around.tips.values()}
         for before, after, _, why in chain(own, *others.values()):
-            if onto := _REBASED.findall(why):
+            if onto := REBASED.findall(why):
                 asked |= {before, after, *onto}
         how = ("--parents", "--topo-order", "--ignore-missing", "--stdin")
         near = (f"--ancestry-path={c}" for c in first)
@@ -956,7 +956,7 @@ class _Comparisons:
         """
         made = {after for _, after, _, why in moves if parity.makes(why)}
         for before, after, _, why in moves:
-            for onto in _REBASED.findall(why):
+            for onto in REBASED.findall(why):
                 new = _below(self.graph, after).keys()
                 made |= new - _below(self.graph, before, onto).keys()
         return made

@@ -441,9 +441,13 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
 
     Whoever writes a commit has it first. A line that merges it has it as the second parent, and never counts.
     """
+    from harness_core import own_changes
+
     first: dict[str, Home] = {}
     written: dict[str, str] = {}
-    previous = look.kept.get("history", {}).get("written")
+    previous: dict[str, str] | None = look.kept.get("history", {}).get("writers")
+    unchanged: set[str] = set()
+    rebased: dict[str, tuple[set[str], set[str]]] = {}
 
     def note(commit: str, home: Home) -> None:
         if commit in look.history:
@@ -463,18 +467,14 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
                         for old, to, when, _ in log
                         if to in look.history
                     ]
-                    for _, to, _, why in log:
-                        if (
-                            to in look.history
-                            and look.history[to].changes
-                            and parity.makes(why)
-                            and not parity.copies(why)
-                        ):
+                    made = set(own_changes.read_log(log).made)
+                    for to in made:
+                        if to in look.history and look.history[to].changes:
                             written[to] = place.name
+                    if made and (again := _replayed(look.history, log)):
+                        rebased[place.name] = made, again
                 else:
-                    for to, _, _ in moves:
-                        if previous.get(to) == place.name and to in look.history:
-                            written[to] = place.name
+                    unchanged.add(place.name)
             except OSError, ValueError:
                 look.unread.append(f"the log of {place.name}")
             look.logs[place.name] = [place.commit, moves]
@@ -484,8 +484,42 @@ def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
     for commit, about in look.history.items():
         if commit in first and about.parents:
             note(about.parents[0], first[commit])
-    look.past["written"] = written
+    # A branch log names the end of a rebase, not each replayed commit. Only a match to one it made itself counts.
+    # Read the commit identities for all changed branches together. Nothing below the new base is a candidate.
+    if rebased:
+        asked = {oid for pair in rebased.values() for group in pair for oid in group}
+        commits = own_changes.left(look.repo, asked)
+        for name, (made, again) in rebased.items():
+            keys = {commits[oid].key for oid in made if oid in commits}
+            for oid in again:
+                if oid in commits and commits[oid].key in keys:
+                    written[oid] = name
+    if previous:
+        for oid, name in previous.items():
+            if name in unchanged and oid in look.history:
+                written[oid] = name
+    look.past["writers"] = written
     return first, written
+
+
+def _replayed(
+    history: Mapping[str, _Commit], log: Sequence[tuple[str, str, int, str]]
+) -> set[str]:
+    """Open commits changing migrations that Git replayed on this branch, including those below its tip."""
+    seen: set[str] = set()
+    changed: set[str] = set()
+    for _, tip, _, why in reversed(log):
+        if not (match := work_scope.REBASED.match(why)):
+            continue
+        while tip != match[1] and tip in history and tip not in seen:
+            seen.add(tip)
+            commit = history[tip]
+            if commit.changes:
+                changed.add(tip)
+            if not commit.parents:
+                break
+            tip = commit.parents[0]
+    return changed
 
 
 def _tree(raw: bytes, width: int) -> Files:
