@@ -111,6 +111,34 @@ once** and gets it instead, but for accounts, sign-ins and what only an installa
 
 What is ready can go to its reader by itself, and the verdict back to its writer: [who reads what is ready](readings.md).
 
+### What agents say is wrong with our tools
+
+Once an hour each machine checks what agents have said in the last 24 hours. When three of them report trouble with
+the same tool, the harness lead gets one line on the desk. A thread and all its children count once. The line waits
+for a break and wakes nobody.
+
+> On NAME: 3 agents report trouble with the migrations hint since 24 Dec 12:16 IST — “The migration warning is a false alarm.” (12:16)
+
+The number changes on the desk. You hear of it again when the count doubles. If you put the line away with
+`harness desk take "migrations hint"`, it comes back when three **other** agents have spoken since then.
+A day without a complaint clears it.
+
+Each line names the machine that counted the complaints. **Two agents here and one elsewhere make no line.** T3
+message delivery and ticket links have a line each if enough agents speak up. Other T3 failures share one line.
+
+Each machine reads new T3 replies outside the harness's own project, leaving out its moved threads too. The first
+look and the first after sleep go back at most one day. If a read covering more than an hour runs out of its 30 seconds,
+the next look reads only the newest hour. Older unread complaints are then lost. A busy store or changed tables
+leave the position in place for a retry. Deleted threads drop out at the next good look.
+
+If nobody leads the harness, complaints still count for the day. When the list of other machines cannot be read
+and the lead cannot be found, existing reports stay on the desk.
+
+The words in `harness_core/noticed.py` pick out commands, hints and complaints. A refusal alone doesn't show that a
+guard was wrong. A message that failed to reach its thread is worth hearing about even when the tool followed its rules.
+The line quotes the shortest whole sentence that fits. If none is safe to quote, you get the count alone. A report
+can miss unfamiliar wording or bring together different problems with one tool.
+
 ## Seen from outside
 
 Whoever has stopped can't say so. T3 tells a lead how a task ended that it has *delegated*. Of a thread that was *launched* it

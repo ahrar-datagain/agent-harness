@@ -49,6 +49,9 @@ PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and th
 them. So it reaches every machine, and goes along with a move and a hand-over."""
 OURS: Final = frozenset(("OUR MACHINES", "THE HARNESS", "OUR CHECKS", "THE VAULT", "THE INSTALLATION"))  # fmt: skip
 """What a matter of the harness itself is called (`who_hears.matter`). No thread stands behind it that could read an answer."""
+NOTICED: Final = "harness:noticed:"
+"""One writer per machine. A mark is keyed by sender and unit, without the machine. These reports expire with
+the last complaint, however old the first telling is."""
 KINDS: Final = {
     WORD: "NEEDS YOUR WORD",
     STUCK: "IS STUCK",
@@ -389,6 +392,9 @@ class World:
             )
         newest: dict[str, Line] = {}
         for line in self.lines:
+            # What agents say about our tools is no unit of anybody's work.
+            if line.sender[1].startswith(NOTICED):
+                continue
             writer = threads.follow(self.moves, line.sender)
             if writer not in self.projects and writer not in self.repos:
                 writer = self.now(line.lead)
@@ -490,8 +496,10 @@ def _own(state: Path, now: float, wait: float = 1) -> Row:
         if db is None:
             return found
         db.row_factory = sqlite3.Row
-        ask = "SELECT * FROM desk_lines WHERE at > ?"
-        found["lines"] = [dict(row) for row in db.execute(ask, (now - KEPT_S,))]
+        ask = "SELECT * FROM desk_lines WHERE at > ? OR thread GLOB ?"
+        found["lines"] = [
+            dict(row) for row in db.execute(ask, (now - KEPT_S, NOTICED + "*"))
+        ]
         ask = "SELECT * FROM desk_asks WHERE at > ?"
         found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
         # The fourth field travels by the lead's clock. For a taken line send the time it was taken,
@@ -1022,9 +1030,24 @@ def say(
             [(now, thread, unit, to, kind) for kind in kinds],
         )
         db.execute("DELETE FROM desk_past WHERE at < ?", (now - 3 * KEPT_S,))
-        db.execute("DELETE FROM desk_lines WHERE at < ?", (now - KEPT_S,))
+        db.execute(
+            "DELETE FROM desk_lines WHERE at < ? AND thread NOT GLOB ?",
+            (now - KEPT_S, NOTICED + "*"),
+        )
         db.execute("DELETE FROM desk_asks WHERE at < ?", (now - PAST_S,))
     return ids
+
+
+def reports(db: sqlite3.Connection, sender: str, lead: Address | None, lines: Mapping[str, tuple[str, float]]) -> None:  # fmt: skip
+    """All current reports of one automatic writer. It has no turn to finish, commit or history of leads.
+    Keep the original time for a change that doesn't warrant telling the lead again."""
+    db.execute("DELETE FROM desk_lines WHERE thread = ?", (sender,))
+    if lead and lines:
+        db.execute(
+            """INSERT INTO desk_lines(thread, unit, lead, ready, text, unchecked, branch, tip, file, at)
+               SELECT ?, key, ?, 0, value ->> 0, '', '', '', '', value ->> 1 FROM json_each(?)""",
+            (sender, "\t".join(lead), json.dumps(lines)),
+        )
 
 
 def renew(state: Path, thread: str, unit: str, tip: str, now: float, wait: float = 5) -> None:  # fmt: skip
@@ -1102,7 +1125,14 @@ def take(state: Path, world_: World, lead: Address, names: Collection[str], now:
     found = [line for line in lines if line.unit in names or line.key in names]
     if lost := set(names) - {line.unit for line in found} - {x.key for x in found}:
         raise No("desk_no_line", f"No line on your desk is called {', '.join(sorted(lost))}. `harness desk` shows them.")  # fmt: skip
-    _set(state, [(line.key, line.at, line.at, "", now) for line in found])
+    rows = [(line.key, line.at, line.at, "", now) for line in found]
+    # The ordinary mark says when the report was first read. Count new complaints from when it was put away.
+    rows += [
+        (f"taken:{x.key}", x.at, x.at, "", now)
+        for x in found
+        if x.sender[1].startswith(NOTICED)
+    ]
+    _set(state, rows)
     return found
 
 

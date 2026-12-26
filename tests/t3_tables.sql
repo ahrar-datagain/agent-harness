@@ -24,6 +24,7 @@ CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx ON orche
 CREATE INDEX orchestration_v2_projection_runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
 CREATE INDEX orchestration_v2_projection_runtime_requests_thread_status_idx ON orchestration_v2_projection_runtime_requests(thread_id, status);
 CREATE INDEX orchestration_v2_projection_subagents_thread_idx ON orchestration_v2_projection_subagents(thread_id, started_at, subagent_id);
+CREATE INDEX orchestration_v2_projection_threads_project_updated_idx ON orchestration_v2_projection_threads(project_id, updated_at);
 CREATE INDEX orchestration_v2_projection_turn_items_failed_error_idx ON orchestration_v2_projection_turn_items( thread_id, run_id, node_id, updated_at DESC, ordinal DESC, turn_item_id DESC ) WHERE type = 'error' AND status = 'failed';
 CREATE INDEX orchestration_v2_projection_turn_items_node_ordinal_idx ON orchestration_v2_projection_turn_items(node_id, ordinal);
 CREATE INDEX orchestration_v2_projection_turn_items_recovery_idx ON orchestration_v2_projection_turn_items(thread_id) WHERE type IN ('command_execution', 'dynamic_tool', 'subagent') AND status IN ('pending', 'running', 'waiting');

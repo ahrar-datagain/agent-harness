@@ -248,6 +248,9 @@ def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address
 
     newest: dict[tuple[Address, str], Line] = {}
     for line in sorted(world.lines, key=lambda line: line.when):
+        # An automatic report follows the lead. It is no evidence of who leads.
+        if line.sender[1].startswith(desk.NOTICED):
+            continue
         newest[_now(world, line.sender), line.unit] = line
     units: Counter[Address] = Counter()
     last: dict[Address, float] = {}
@@ -528,9 +531,15 @@ def _of_part(world: World, mine: Address, about: str) -> Address | None:
     return of(world, mine).whom
 
 
-def leads_part(state: Path, about: str) -> Address | None:
-    here = threads.machine()
-    return _of_part(desk.world(state, here), (here, "harness"), about) if here else None
+def leads_part(
+    state: Path, about: str, *, world: World | None = None
+) -> Address | None:
+    here = world.here if world else threads.machine()
+    return (
+        _of_part(world or desk.world(state, here), (here, "harness"), about)
+        if here
+        else None
+    )
 
 
 def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK) -> bool:  # fmt: skip

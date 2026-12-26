@@ -1,4 +1,4 @@
-"""Once an hour: what our own programs know to be broken goes to whoever has to act, and goes away when it is over.
+"""Once an hour: what our own programs and the agents using them find broken goes to whoever has to act.
 
 `harness doctor` knows it, but nobody calls it. So it is asked here, and each thing that somebody has to do is one line on one
 desk, once, until it says something else. The listener starts this at the full hour. If that is dead, the timer of the disk does."""
@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import redirect_stderr, redirect_stdout
@@ -18,6 +19,7 @@ from harness_core import (
     files,
     late,
     neighbours,
+    noticed,
     paths,
     t3_runs,
     threads,
@@ -26,7 +28,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 
-from . import onboarding
+from . import _COMMANDS, onboarding  # pyright: ignore[reportPrivateUsage]
 
 SOON_S: Final = 50 * 60
 PAUSE_S: Final = 9_000
@@ -62,6 +64,11 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
     if 0 <= (gone := now - kept["at"]) < SOON_S:
         return
     told: dict[str, str] = kept["told"]
+    # A sleeping machine misses deadlines, but the agents' words still have their own dates.
+    try:
+        why = noticed.look(config.state, now, _COMMANDS)
+    except (HarnessError, sqlite3.Error, OSError, ValueError) as exc:
+        why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if gone < PAUSE_S or not kept["at"]:
         found = _joined(lines(config))
         for code in told.keys() - found.keys():
@@ -72,7 +79,9 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             unit = "OUR MACHINES" if one.about else "THE HARNESS"
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
                 told[one.code] = one.text
-    files.atomic_write(file, json.dumps({"at": now, "told": told}).encode())
+    files.atomic_write(
+        file, json.dumps({"at": now, "told": told, "noticed": why}).encode()
+    )
 
 
 def _joined(all_: Iterable[Line]) -> dict[str, Line]:
