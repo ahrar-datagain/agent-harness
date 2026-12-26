@@ -9,8 +9,8 @@ step, repair a component or redesign the workflow. Preserve independent
 first assessments before sharing proposed solutions. An informed critique
 is useful but cannot count as a second independent assessment.
 
-When project coordination is enabled, use `harness team brief` and the
-`lead-handoff` coordination guide. Share changed facts with affected peers
+`harness desk` shows what your agents have handed in or asked. For more use
+the `lead-handoff` coordination guide. Share changed facts with affected peers
 directly. Keep the lead informed of holds and conflicts. A correction belongs
 to its original author. Never present your proposed implementation as an
 owner instruction. Confirm the affected work applied the new revision.
