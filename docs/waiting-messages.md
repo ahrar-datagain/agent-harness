@@ -72,6 +72,16 @@ its own as well, which has to be trusted.
 
 A message that would take the recipient back to a provider it has left comes without the call, here on the same machine.
 
+**If the recipient stands still because its account is empty, the sender hears that right after sending.** T3 itself only says that
+a turn has begun, and that one ends within seconds. On 26 December 2026 three agents wrote to such a reader, and none of them knew.
+
+> "REVIEW K3" stands still since 12:12 IST: Gemini's account has no room left. It goes on by itself in 2 h at the latest, at
+> 14:44 IST. Your message is kept, and it reads that as soon as it goes on. So don't wait for it now, and send no second one. If
+> it can't wait, write to its lead "Bills": `t3_thread_send(…)`.
+
+This is what [the desk](desk.md#an-empty-account) of its lead says too, also for a thread on another machine, with how long ago that
+machine has said it. Nothing is said to whoever has just given the thread another provider.
+
 If the message did not get through to another machine at all, [it is kept](kept-messages.md).
 
 ## What everybody sees

@@ -1032,7 +1032,7 @@ def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[st
     names = [NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ways]
     where = f'threadId="{thread[1]}", environmentId="{thread[0]}"'
     others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
-    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that, and then go on exactly where you stopped."
+    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that. Of what you still have to read, give back what your new provider has written, and say so. Then go on exactly where you stopped."
     reads = with_ = after = ""
     if queued:
         its, them = ("a message", "it") if len(queued) == 1 else (f"{len(queued)} messages", "each of them")  # fmt: skip

@@ -222,7 +222,8 @@ moving, readers that the harness has started, and T3's own children, because T3 
 **A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
 provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
 So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
-`t3_thread_send`, with the thread, its machine, the model and the effort. If nobody has room, if its conversation holds something
+`t3_thread_send`, with the thread, its machine, the model and the effort. The message in it also tells the reader to give back what its
+new provider has written, because a reader often has orders from several writers. If nobody has room, if its conversation holds something
 like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
 says of what kind it is and in which message or command it stands, never the text. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
 comes and goes. For readings that

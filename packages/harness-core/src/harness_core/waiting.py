@@ -139,6 +139,12 @@ _ALONE: Final = (
     *(_FRESH, _DATA, _TASK),
 )
 _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
+# Whether the turn that a message has begun runs with something else than the one that ended with an error before it.
+_CHANGED: Final = f"""
+    SELECT {_with("r")} <> (SELECT {_with("x")} FROM {_RUNS} x INDEXED BY {_RUNS}_thread_status_idx
+            WHERE x.thread_id = r.thread_id AND x.status = 'failed' AND x.run_id <> r.run_id ORDER BY x.ordinal DESC LIMIT 1)
+      FROM {_RUNS} r WHERE r.run_id = ?
+"""
 
 
 class One(NamedTuple):
@@ -630,6 +636,7 @@ def at_event(
         try:
             mine = _look(state, me, room, time.time(), always, begins, told, later)
             mine = "\n\n".join(filter(None, (mine, _started(payload, state, me))))
+            _sets(payload, state, me, time.time())
         except Exception, migration_view.Late:
             # Both count as read by now. Whatever goes wrong after that must not take them along.
             if not mine and not told:
@@ -642,11 +649,27 @@ def at_event(
 _ELSEWHERE: Final = re.compile(r"\b(swctl run --name|nohup|setsid|systemd-run)\s")
 
 
+def _calls(payload: Mapping[str, Any]) -> list[tuple[str, Row]]:
+    """Which tools a step has called, and what each was given."""
+    calls: object = payload.get("tool_calls") or [payload]
+    rows = cast(list[object], calls) if isinstance(calls, list) else []
+    return [asked(cast(Row, call)) for call in rows if isinstance(call, dict)]
+
+
+def _sets(payload: Mapping[str, Any], state: Path, me: str, now: float) -> None:
+    """Note which threads this one has just given another provider. The lists of the machines still say then that they stand still."""
+    to = [str(args["threadId"]) for name, args in _calls(payload) if name.endswith("t3_thread_configure") and args.get("threadId") and args.get("modelSelection")]  # fmt: skip
+    if not to:
+        return
+    with _kept(state, me) as kept:
+        if kept is not None:
+            before: dict[str, float] = kept.get("set", {})
+            kept["set"] = {id_: at for id_, at in before.items() if now - at < OLD_S} | dict.fromkeys(to, now)  # fmt: skip
+
+
 def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
     """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
-    calls: object = payload.get("tool_calls") or [payload]
-    for call in cast(list[object], calls) if isinstance(calls, list) else ():
-        _, args = asked(cast(Row, call)) if isinstance(call, dict) else ("", {})
+    for _, args in _calls(payload):
         command = args.get("command")
         if isinstance(command, list):
             command = " ".join(map(str, cast(list[object], command)))
@@ -790,19 +813,54 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     got = _answer([payload.get("tool_response"), payload.get("result")])
     if got.get("delivery") not in ("queued", "started", "steered", "restarted"):
         return ""
-    queued = _queued(state, me, now, args, got)
-    if (
-        _apart(args, got)
-        or _helper(payload)
-        or args.get("attachments")
-        or not isinstance(text := args.get("message"), str)
-    ):
-        return queued
+    said = _queued(state, me, now, args, got)
+    # If the time is over at one of these, it is over for the next one too.
     with suppress(OSError, sqlite3.Error, HarnessError, migration_view.Late):
-        to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])
-        hint = _report(state, me, to, text, now)
-        return "\n".join(filter(None, [queued, hint]))
-    return queued
+        said = "\n".join(filter(None, [said, _stands(state, me, now, args, got)]))
+        text, alone = args.get("message"), _apart(args, got) or args.get("attachments")
+        if isinstance(text, str) and not alone and not _helper(payload):
+            to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])  # fmt: skip
+            hint = _report(state, me, to, text, now)
+            said = "\n".join(filter(None, [said, hint]))
+    return said
+
+
+def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
+    """That the recipient stands still because its account is empty. T3 only says that a turn has begun, and that one ends at once."""
+    if got.get("delivery") not in ("started", "queued"):
+        return ""
+    from harness_core import desk, who_hears
+
+    here = threads.machine()
+    world = desk.glimpse(state, here)
+    to = threads.follow(world.moves, (str(args.get("environmentId") or here), str(got["threadId"])))  # fmt: skip
+    ask = next((one for one in world.asks if one.kind == desk.LIMIT and world.open(one) and threads.follow(world.moves, one.sender) == to), None)  # fmt: skip
+    # With room again a message lets it go on.
+    if not ask or ask.meanwhile == desk.AGAIN:
+        return ""
+    with _kept(state, me) as kept:
+        if kept and now - kept.get("set", {}).get(to[1], 0) < OLD_S:
+            return ""
+    said = ""
+    if to[0] == here:
+        with _reader() as db:
+            run = str(got.get("runId"))
+            works = got["delivery"] == "queued" and db.execute(_ACTIVE, (to[1],)).fetchone()  # fmt: skip
+            if works or (db.execute(_CHANGED, (run,)).fetchone() or [0])[0]:
+                return ""
+    else:
+        said = f", as its machine has said {since(max(0.0, now - world.listed.get(to[0], now)))} ago"  # fmt: skip
+    out = (
+        f'"{ask.unit}" stands still since {desk.clock(ask.at)}{said}: {ask.text}. Your message is kept, and it reads that as soon as it goes on.'
+        " So don't wait for it now, and send no second one."
+    )
+    lead = who_hears.leads(world, to)
+    if lead == (here, me):
+        return f"{out} You lead it{', and `harness desk` has the calls with which it can go on now' if ask.ways else ''}."
+    if lead:
+        title = threads.one_line(world.titles.get(lead, ("", 0))[0], 90)
+        out += f' If it can\'t wait, write to its lead "{title}": {neighbours.send(*lead, world.states.get(lead, ""))}.'  # fmt: skip
+    return out
 
 
 def _queued(state: Path, me: str, now: float, args: Row, got: Row) -> str:
