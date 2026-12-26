@@ -7,8 +7,8 @@ One reading of the free space an hour is enough for the date. Every session star
 where no timer runs. One look a night (`disk_look`) says who has taken the space.
 
 The rate is the middle one of the last three days. A clean-up by hand ends the days that count, so it hides nothing, and one
-busy day after it is no alarm. What goes within 24 hours counts by itself only if as much again would reach the floor. That was
-tried on 49 days of a machine that got tight three times."""
+busy day after it is no alarm. What goes within a day counts only if it goes on for three hours, or so fast that nobody can wait for
+that. That was tried on 50 days of a machine that got tight three times, and on one day of five machines."""
 
 import os
 from collections.abc import Mapping, Sequence
@@ -53,6 +53,10 @@ _CLEARED: Final = 0.05
 """When this part of the disk has become free from one day to the next, somebody has cleaned up."""
 WARN_DAYS: Final = 5
 _FEW_S: Final = 4 * HOUR
+_SURE_S: Final = 3 * EVERY_S
+"""So long it has to go on before anybody is told of the last hours."""
+_AT_ONCE_S: Final = HOUR / 2
+"""Except if it would be too full in this time."""
 _HALF_S: Final = 12 * HOUR
 """Somebody has to act now if it is too full so soon, at the pace of the last few hours."""
 _LOOKS: Final = 60
@@ -138,19 +142,27 @@ def judge(
     until = max(0.0, left / a_day) if a_day > 0 else float("inf")
     if left <= 0:
         return Date("now", 0.0, max(a_day, 0.0), floor)
-    # The last hours. Less than one says nothing, because a few files that come and go would look like a pace.
-    few = [row for row in rows if row[0] >= now - _FEW_S]
-    # Nobody has read it for hours. Then the last reading before says how fast it went.
-    at, top = max(few if len(few) > 1 else rows[-2:], key=lambda row: (row[1], row[0]))
-    lost, took = top - free, max(now - at, HOUR)
-    # Where copies come and go it swings. As long as it was as low lately and came back, that is no news. If it was too full
-    # then, somebody has cleared it, and that says nothing about a swing.
+    # What comes and goes, as copies of databases do, falls for an hour or two and is back. So the pace is that of the hour in
+    # which the least went, of three. Where nobody has read it for that long, one long stretch says it as well.
+    paces, last = list[float](), rows[-1]
+    for row in reversed(rows):
+        if last[0] - row[0] >= EVERY_S:
+            paces.append((row[1] - last[1]) / (last[0] - row[0]))
+            last = row
+        if now - last[0] >= _SURE_S:
+            break
+    pace = min(paces) if now - last[0] >= _SURE_S else 0.0
+    # Whoever waits three hours to be sure is too late if it goes so fast.
+    at, top = max((row for row in rows if row[0] >= now - _FEW_S), key=lambda row: (row[1], row[0]))  # fmt: skip
+    fast = (top - free) / max(now - at, HOUR)
+    if at_once := left <= fast * _AT_ONCE_S:
+        pace = max(pace, fast)
+    # As long as it was as low lately and came back, that is no news. If it was too full then, somebody has cleared it, and that
+    # says nothing about a swing.
     since = max((row[0] for row in rows if row[1] <= floor), default=0.0)
     lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]  # fmt: skip
-    if left * took <= lost * _HALF_S and (
-        left * took <= lost * HOUR or free < min(lately, default=size)
-    ):
-        return Date("now", left / lost * took / DAY, lost / took * DAY, floor)
+    if left <= pace * _HALF_S and (at_once or free < min(lately, default=size)):
+        return Date("now", left / pace / DAY, pace * DAY, floor)
     level: Level = "soon" if until <= WARN_DAYS else ""
     return Date(level, until, max(a_day, 0.0), floor)
 

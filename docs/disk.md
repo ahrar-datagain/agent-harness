@@ -63,7 +63,7 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 
 | What is said | When |
 | --- | --- |
-| `Somebody has to act now` | Less than the floor is free. Or it will be within 12 hours at the pace of the last four, and it was not as low in the three days before. Where copies come and go the free space swings, and what came back by itself is no news. Within one hour it is said in any case. If nobody has read the disk in the last four hours, the last reading before counts |
+| `Somebody has to act now` | Less than the floor is free. Or it will be within 12 hours, and it was not as low in the three days before. The pace is that of the hour in which the least went, of the last three. So copies that come and go for an hour or two are no news, and with less than three hours of readings nothing is said. If nobody has read the disk for so long, the whole time since the last reading counts. If it goes so fast that half an hour is left, it is said in any case |
 | `Soon` | At the middle rate of the last three days it is too full in 5 days |
 
 - **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
