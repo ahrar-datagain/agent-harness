@@ -75,8 +75,10 @@ cannot turn a partial match into a usable result.
   the result. Pictures inside `ready` count even inside a button or link.
   A broken icon can therefore withhold the usable time. The helper skips
   pictures hidden by display, visibility or opacity and those outside
-  the window. A loading picture without a width or height can grow into
-  view, so it still counts within a pixel of any edge.
+  the window. A loading picture can grow into view. The helper allows
+  one pixel at the left and right edges only while its width is zero,
+  and at the top and bottom only while its height is zero. If it grows
+  away from the window, the estimate can include an unnecessary wait.
   A thumbnail inside the window but clipped by a scrolling
   or collapsed parent can still count. Avoid including unrelated pictures
   in the result. If that is impossible, note the limitation.

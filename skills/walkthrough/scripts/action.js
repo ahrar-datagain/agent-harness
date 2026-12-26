@@ -20,12 +20,13 @@
         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
       })) return null;
       const r = el.getBoundingClientRect();
-      // An unsized picture can grow inward from any edge. Allow fractional
-      // pixel rounding only while it is loading. Hit testing stays strict.
-      const pending = el instanceof HTMLImageElement && !el.complete && (!r.width || !r.height);
-      const margin = pending ? 1 : 0;
-      const across = r.left < innerWidth + margin && r.right > -margin;
-      const down = r.top < innerHeight + margin && r.bottom > -margin;
+      // A missing height cannot bring an offscreen slide into view sideways.
+      // Allow fractional rounding only along a dimension that can still grow.
+      const pending = el instanceof HTMLImageElement && !el.complete;
+      const marginX = pending && !r.width ? 1 : 0;
+      const marginY = pending && !r.height ? 1 : 0;
+      const across = r.left < innerWidth + marginX && r.right > -marginX;
+      const down = r.top < innerHeight + marginY && r.bottom > -marginY;
       return across && down ? r : null;
     }
 
