@@ -123,9 +123,9 @@ A program looks through all rules. It asks no model for the first four, and gues
 
 - **If only the name has changed, it corrects the line.** That has to be proven: the same content under another name since the last look, or a
   command of the same group with the same help.
-- **A rule that isn't the person's own word goes into the archive** by itself, with one line to the lead. `harness rules back NAME` brings it
-  back, and then it stays.
-- **One of theirs is only named.** So is a pair of which nobody can say which one holds. If it is right as it is, `stays: why` in the comment
-  ends the question.
+- **A rule that isn't the person's own word goes into the archive** by itself, with one line to the lead, if a program can prove it.
+  `harness rules back NAME` brings it back, and then it stays.
+- **One of theirs is only named.** So are two that say opposite things, because only a model claims that. If it is right as it is,
+  `stays: why` in the comment ends the question.
 
 Whether an agent keeps a rule, no file can say. `seen by` is there so that somebody can look.

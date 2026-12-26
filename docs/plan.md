@@ -297,8 +297,9 @@ by those that are still true, and read fewer words of them at every step.
   shows both. Only their own typed words replace a rule of theirs.
 - *Each night* the program looks through the rules: one that names a program or file that is gone, one whose last day has passed, one about
   a single project, the same one twice, and after a change two that say opposite things. If only a name has changed, it corrects the
-  line. A rule that isn't the person's word goes into an archive, with one line to the lead, and one command brings it back. A rule that the
-  person gave themselves it only names to the lead: their word ends with their word. No agent does this on the way, because none ever has.
+  line. A rule that isn't the person's word goes into an archive if a program can prove one of these, with one line to the lead, and one command
+  brings it back. What only a model claims is named and nothing more, and so is a rule that the person gave themselves: their word ends with
+  their word. No agent does this on the way, because none ever has.
 - What only whoever leads needs stands in a file of its own. The harness says it to them at the beginning and after each summary, and
   nobody else reads it.
 

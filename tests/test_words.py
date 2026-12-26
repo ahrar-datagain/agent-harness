@@ -703,15 +703,17 @@ def test_only_what_is_proven_changes_a_rule_and_theirs_never_go_alone(tmp_path: 
 
     night()
     left = source.read_text()
-    assert "Speak never" not in left and "**Until**" not in left and "~/lost.py" in left
+    # What a model claims is named, and no rule goes by that alone.
+    assert "Speak never" in left and "**Until**" not in left and "~/lost.py" in left
     (config.home / "old.py").rename(config.home / "new.py")
     (config.home / "lost.py").unlink()
     night()
     left = source.read_text()
     assert "`~/new.py`" in left and "~/old.py" not in left.replace("was ~/old.py", "")
     assert "**Then**" not in left and "**And**" in left
-    assert [code for code, _, _ in rules_look.said(config) if "out" not in code] == ["rules.gone"]  # fmt: skip
-    assert {*rules_source.archived(config)} >= {"then", "until", "speak-never"}
+    assert {code for code, _, _ in rules_look.said(config) if "out" not in code} == {"rules.gone", "rules.against"}  # fmt: skip
+    gone = {*rules_source.archived(config)}
+    assert gone >= {"then", "until"} and "speak-never" not in gone
     # Without a change nobody is asked again.
     night()
     assert len(asked) == 2 or asked[-1] != asked[-2]

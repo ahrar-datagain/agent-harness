@@ -3,9 +3,9 @@
 Four looks ask no model: a file, a command or a word of a command that is gone, an `until` that has passed, a rule of one project
 only, the same rule twice. The fifth is one closed question over all rules, and only after a change: which two say opposite things?
 
-Nothing is guessed. A line is corrected only if the same content has a new name since the last look, and what a model answers counts
-only if the words that it quotes stand there letter by letter. A rule that isn't the person's own word goes into the archive. One
-of theirs is only named, and one with `stays` in its comment isn't looked at. docs/shared-rules.md has the whole."""
+Nothing is guessed. A line is corrected only if the same content has a new name since the last look. What a program can prove takes a
+rule that isn't the person's own word into the archive. One of theirs is only named, and so is what a model claims, if the words that it
+quotes stand there letter by letter. One with `stays` in its comment isn't looked at. docs/shared-rules.md has the whole."""
 
 import hashlib
 import json
@@ -368,10 +368,10 @@ def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
         words = [_plain(str(said.get(one) or "")) for one in ("a_says", "b_says")]
         if not all(one and one in _plain(rule.text) for one, rule in zip(words, (a, b), strict=True)):  # fmt: skip
             continue
-        # The person's word holds. Of two of theirs, and of two that aren't, only a person or the lead can say which.
+        # A model only claims it, so nothing goes by that alone. Of two the one that isn't the person's word stands first.
         goes, stays, mine, its = (a, b, *words) if b.theirs and not a.theirs else (b, a, words[1], words[0])  # fmt: skip
         says = f"says the opposite of {_quoted(stays)}: “{_short(mine)}” and “{_short(its)}”"  # fmt: skip
-        yield said, Finding(AGAINST, goes, says, stays.name, stays.theirs)
+        yield said, Finding(AGAINST, goes, says, stays.name, out=False)
 
 
 def _short(words: str) -> str:
