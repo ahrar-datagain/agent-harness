@@ -20,6 +20,7 @@ from harness_core import (
     readings,
     threads,
     who_has,
+    who_hears,
 )
 from harness_core.leak import repository
 from harness_core.neighbours import Row
@@ -477,6 +478,17 @@ def _refresh(
         held["ends"][repo] = ends
 
 
+def _behind(previous: Row, current: Row, told: bool) -> bool:
+    """Give the first day to backfill. Keep one warning until the backlog is under an hour."""
+    now = current["look"]
+    lag = now - current["at"]
+    return (
+        lag > 3600
+        and now - current["first"] >= 86400
+        and (told or lag >= previous["look"] - previous["at"])
+    )
+
+
 def take(
     state: Path,
     world: desk.World,
@@ -487,7 +499,9 @@ def take(
     """Keep the cursor, all faults and their groups together. No database lock while asking Git or T3."""
     with migration_view.opened(older.store(state), 0.1) as db:
         saved: Row = (
-            migration_view.kept(db, "older", "writers", "bad", "folders") if db else {}
+            migration_view.kept(db, "older", "writers", "bad", "folders", "lag_told")
+            if db
+            else {}
         )
     held: Row = saved.get("older", {})
     # Replaying a file must not put a moved fault back or undo a later assignment.
@@ -496,6 +510,7 @@ def take(
     if manual and import_key in imports:
         return imports[import_key], []
     messages = [manual] if manual else []
+    previous_cursor = held.get("cursor", {})
     if manual is None:
         messages, held["cursor"] = older_read.messages(
             world.here, held.get("cursor", {}), now
@@ -599,6 +614,14 @@ def take(
         )
     if changed or units or revised or authors != older.writers(world):
         world.older_view = None
+    if manual is None and "look" in previous_cursor:
+        told = saved.get("lag_told", False)
+        late = _behind(previous_cursor, held["cursor"], told)
+        if late != told:
+            why = "The reader of older faults is more than an hour behind and is not catching up."
+            if who_hears.matter(state, "older_read", "OUR CHECKS", why if late else ""):
+                with older.writing(state) as db:
+                    neighbours_list.keep(db, now, lag_told=late)
     if manual and (changed or units or revised):
         desk.spread(state, now)
     return taken, list(wrong.values())

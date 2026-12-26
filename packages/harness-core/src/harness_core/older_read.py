@@ -360,21 +360,24 @@ def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
     if start > now:
         return [], before
     stop = min(now, start + before.get("span", _STRETCH))
+    interval = max(0, now - before.get("look", now - 60))
+    cursor: Row = {"at": start, "look": now, "first": before.get("first", now)}
     began = time.monotonic()
     until = began + _BUDGET
     try:
         said, pending = _stretch(here, before.get("pending", []), start, stop, until)
     except TimeoutError:
         # Pin the first start even when no day has fitted yet. Keep unfinished messages as they were.
-        if stop - start <= 0.001:
-            raise
-        return [], {**before, "at": start, "span": max(0.001, (stop - start) / 2)}
-    cursor: Row = {"at": stop, "pending": pending}
+        return [], {**before, **cursor, "span": max(0.001, (stop - start) / 2)}
+    cursor.update(at=stop, pending=pending)
     if stop < now:
         elapsed = time.monotonic() - began
-        # Aim below the deadline and never double more than once in a look.
+        # Fixed overhead can consume most of the budget even for an empty interval.
+        # Only a timeout shortens a stretch. A successful one must also clear some backlog.
         cursor["span"] = max(
-            0.001, (stop - start) * min(2.0, 0.7 * _BUDGET / max(elapsed, 0.001))
+            2 * interval,
+            stop - start,
+            (stop - start) * min(2.0, 0.7 * _BUDGET / max(elapsed, 0.001)),
         )
     return said, cursor
 
