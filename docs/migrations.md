@@ -20,6 +20,9 @@ It comes in full at the first turn and whenever something has changed. Otherwise
 in it as a count. An agent that has no migration reads one line, and only when something has changed. A folder without
 migrations gets nothing. Where there are more folders than fit, the last line says how many.
 
+**A copy without a published line gets nothing either,** if this machine hands its commits to another one. It would be
+measured against its own old line, and everything published since then would look new. `status` still shows it all.
+
 `a > b` means that b names a as its parent. Migrations with a comma between them do not follow each other.
 
 `harness brief` and `harness radar` show the same lines. For more, ask:

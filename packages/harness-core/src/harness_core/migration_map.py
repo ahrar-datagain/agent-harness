@@ -28,6 +28,7 @@ from harness_core import (
     files,
     git_packs,
     locks,
+    machines,
     parity,
     paths,
     radar,
@@ -1089,6 +1090,10 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
     there: Row = {}
+    # Where the commits go to another machine and nothing published is here, the local line is as old as this copy.
+    old = all(label.startswith("local ") for label, *_ in look.lines)
+    with suppress(*_ERRORS):
+        old = old and bool(machines.keeper(machines.load(config)))
     # Whoever makes the list has the file a moment before its tables. This waits for them.
     with suppress(*_ERRORS):
         locks.remember_numbers(config, repo, min(folders), ())
@@ -1182,6 +1187,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
                 for label, ref, _ in look.lines
             ],
             tips=[tip for *_, tip in look.lines],
+            old_copy=old,
             rules=settings | {"width": width},
             top=top,
             writing=[

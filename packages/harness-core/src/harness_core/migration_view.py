@@ -231,6 +231,7 @@ def part(m: Row, place: str) -> Row:
     same = "folder at lines next writing rules top unsure".split()
     return {k: m[k] for k in same} | dict(
         giver=m["giver"],
+        old_copy=m["old_copy"],
         reserved=[],
         migrations=[
             r for r in m["migrations"] if r["number"] in near or mine & {*r["parents"]}
@@ -803,6 +804,9 @@ def _tell(
     m: Row, me: Collection[str], seen: object, now: float
 ) -> tuple[str, list[str]]:
     """What to remember, and the lines: all of them if something is new, otherwise one."""
+    if m.get("old_copy"):
+        # It would call everything new that was published since then. `harness migration status` still shows it.
+        return "", []
     mine = four(m, me)
     own = any(mine[key] for key in ("mine", "others", "reserved", "red", "plain"))
     # Whoever has some reads the next number at every turn. That alone is no news.
