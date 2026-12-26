@@ -90,7 +90,7 @@ def _check(entry: object) -> bool:
             if type(value) is not int or value < 1:
                 return False
         elif (
-            key not in ("command", "quick", "tools", "suffixes", "threads")
+            key not in ("command", "quick", "line", "tools", "suffixes", "threads")
             or not isinstance(value, list)
             or not value
             and key != "threads"
@@ -102,13 +102,15 @@ def _check(entry: object) -> bool:
             return False
     if any(
         not row[name][0].startswith(("/", "~/"))
-        for name in ("command", "quick")
+        for name in ("command", "quick", "line")
         if name in row
     ):
         return False
-    if "command" in row or "tools" not in row:
-        return "tools" not in row and ("command" in row or "quick" in row)
-    return set(row["tools"]) <= {"ruff", "pyright"}
+    # One whole look at most: here, by the tools the harness knows, or on another machine.
+    whole = row.keys() & {"command", "tools", "line"}
+    if len(whole) > 1 or not whole and "quick" not in row:
+        return False
+    return set(row.get("tools", [])) <= {"ruff", "pyright"}
 
 
 def read(path: Path) -> bytes | None:

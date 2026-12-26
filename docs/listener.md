@@ -103,6 +103,14 @@ three pauses after the first edit. A commit, a hand-in and the end of a turn beg
 the queue. Light hosts run only `quick` where it is given, so an entry there needs no `command`. There `jobs` counts
 for `quick`, it runs at idle CPU weight, and nothing starts while [another project holds the starts](room.md).
 
+With `line = ["~/bin/check", "server"]` in place of `command` the whole look runs on another machine. The program sends
+the files there, waits for room and gives back the same answer. End 2 with `{"error": …}` means that there was none, or
+that the files changed meanwhile. Nothing runs here instead and nobody is told: the listener asks again after a pause,
+three times at most, and then with the next edit. `jobs` counts all such looks of the machine together, and `seconds`
+is 240 by default.
+
+In every list what breaks when the program runs stands before what is only untidy, such as an unused import.
+
 `harness listener` shows hourly queue times,
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
 the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.

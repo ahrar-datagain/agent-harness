@@ -40,6 +40,8 @@ _LONGEST = 3
 # Quick looks have places of their own. They take seconds and never wait for a whole one.
 _QUICK_AT_ONCE = 3
 _QUICK_SECONDS = 60
+# Another machine may have no room. Its look is asked for so often, then the next edit does it.
+_TRIES = 3
 
 
 def _handing_in(command: str, cwd: Path) -> bool:
@@ -84,6 +86,7 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
         and (
             not settings.get("light")
             or "quick" in entry
+            or "line" in entry
             or "ruff" in entry.get("tools", [])
         )
     }
@@ -119,9 +122,9 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
         if settings.get("light"):
             entry.pop("command", None)
             entry.pop("tools", None)
-            if "quick" not in entry:
+            if "quick" not in entry and "line" not in entry:
                 entry["tools"] = ["ruff"]
-        for name in ("command", "quick"):
+        for name in ("command", "quick", "line"):
             if name in entry:
                 program, *args = entry[name]
                 entry[name] = [str(host.place(config, program)), *args]
@@ -273,8 +276,8 @@ def _decode(tool: str, code: int, out: bytes) -> Report:
 def _tools(
     repo: Path, owner: Path, entry: Row, names: list[str]
 ) -> list[tuple[str, list[str]]]:
-    if "command" in entry:
-        return [("project checks", [*entry["command"], *names])]
+    if command := entry.get("command") or entry.get("line"):
+        return [("project checks", [*command, *names])]
     from harness_core import verify
 
     files = [x for x in names if (repo / x).is_file()]
@@ -294,6 +297,12 @@ def _tools(
             )
             commands.append((tool, [*exe, *options, *files] if exe else []))
     return commands
+
+
+def _untidy(rule: str) -> bool:
+    """Whether the program runs all the same: an unused import, a style. In the middle of a change much of it is only early."""
+    lint = re.fullmatch(r"([A-Z]+)\d+|\w[\w-]*\(.*\)", rule)
+    return bool(lint) and not rule.startswith(("TS", "F5", "F6", "F7", "F82", "E9"))
 
 
 def _one(text: str) -> str:
@@ -475,6 +484,7 @@ class Work:
     running: asyncio.Task[None] | None = None
     quick: Quick = field(default_factory=Quick)
     compared: set[Key] = field(default_factory=set[Key])
+    tries: int = 0
     ended: float = 0
     ready: Report | None = None
     related: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -499,7 +509,17 @@ class Work:
 
     @property
     def whole(self) -> bool:
-        return "command" in self.entry or "tools" in self.entry
+        return not self.entry.keys().isdisjoint(("command", "tools", "line"))
+
+    @property
+    def away(self) -> bool:
+        """The whole look runs on another machine. If it can't, nobody looks here, and nobody is told."""
+        return "line" in self.entry
+
+    def new(self, found: Findings) -> list[str]:
+        """What this writer hasn't heard yet. What breaks when it runs stands before what is only untidy."""
+        keys = [k for k in found if k not in self.told]
+        return [found[k] for k in sorted(keys, key=lambda k: _untidy(k[1]))]
 
     def brief(self, rows: list[str], space: int, versions: Versions) -> list[str]:
         if len(rows) <= space:
@@ -528,7 +548,7 @@ class Work:
         """Only what is wrong. The files stay open for the whole look, which alone may call them clean."""
         quick = self.quick
         quick.ready = False
-        new = [text for k, text in quick.found.items() if k not in self.told]
+        new = self.new(quick.found)
         self.told.update(quick.found)
         seen = (quick.files or {}) | quick.related
         self.last_checked.update(seen)
@@ -569,7 +589,7 @@ class Work:
         if self.removed:
             lines.append(self.removed)
             self.removed = ""
-        new = [text for k, text in self.visible.items() if k not in self.told]
+        new = self.new(self.visible)
         self.told.update(self.visible)
         tools = _one(", ".join(report.tools))
         if new:
@@ -617,10 +637,10 @@ class Checks:
         row = self.costs.hour().setdefault("checks", {})
         row[name] = row.get(name, 0) + n
 
-    def look(self, kind: str, **more: int) -> None:
+    def look(self, kind: str, away: bool = False, **more: int) -> None:
         """What each kind of look took, where it ran and how long its answer waited for a step."""
         looks = self.costs.hour().setdefault("checks", {}).setdefault("looks", {})
-        row = looks.setdefault(f"{kind} here", {})
+        row = looks.setdefault(f"{kind} {'elsewhere' if away else 'here'}", {})
         for name, n in more.items():
             row[name] = row.get(name, 0) + n
 
@@ -740,7 +760,7 @@ class Checks:
         work.ready = None
         if work.running and not work.running.cancelling() and work.running.cancel():
             self.count("superseded")
-            self.look("whole", stopped=1)
+            self.look("whole", work.away, stopped=1)
         quick = work.quick
         quick.ready = False
         if quick.running and not quick.running.cancelling() and quick.running.cancel():
@@ -753,6 +773,7 @@ class Checks:
         ):
             return
         work.more = ""
+        work.tries = 0
         work.files.update(versions)
         self.cancel(work)
         now = time.monotonic()
@@ -825,7 +846,12 @@ class Checks:
                     ms = round((now - work.queued) * 1000)
                     if now - work.due > 120 and not report.counted:
                         self.count("over_two_minutes")
-                    self.look("whole", told=1, step_ms=round((now - work.ended) * 1000))
+                    self.look(
+                        "whole",
+                        work.away,
+                        told=1,
+                        step_ms=round((now - work.ended) * 1000),
+                    )
                     checks = self.costs.hour().setdefault("checks", {})
                     sent = checks.setdefault("delivery", {}).setdefault(
                         work.provider, [0, 0, 0]
@@ -957,8 +983,9 @@ class Checks:
             for work, due in sorted(
                 self.waiting.items(), key=lambda one: (not one[0].at_once, one[1])
             ):
-                if len(self.active) >= 3:
-                    break
+                away = sum(other.away for other in self.active)
+                if not work.away and len(self.active) - away >= 3:
+                    continue
                 if (
                     work not in eligible
                     or work.scan
@@ -966,7 +993,12 @@ class Checks:
                     or time.monotonic() < due
                 ):
                     continue
-                same = sum(other.owner == work.owner for other in self.active)
+                # Elsewhere the places are the machine's, not the project's.
+                same = (
+                    away
+                    if work.away
+                    else sum(o.owner == work.owner for o in self.active)
+                )
                 if same >= work.entry.get("jobs", 1):
                     continue
                 del self.waiting[work]
@@ -1077,7 +1109,8 @@ class Checks:
         if not cmd:
             return Report([], [], [tool])
         stop = threading.Event()
-        seconds = work.entry.get("seconds", 90)
+        # Elsewhere it may stand in line for a minute first.
+        seconds = work.entry.get("seconds", 240 if work.away else 90)
         # At idle weight a quick look would wait on a full machine for the whole ones. A light machine has none, and people
         # work there, so nothing of ours takes anything from them.
         more = {"weight": "100"} if quick and work.whole else {}
@@ -1112,6 +1145,7 @@ class Checks:
         row["max_wait_ms"] = max(row.get("max_wait_ms", 0), wait)
         self.look(
             "whole",
+            work.away,
             started=1,
             pause_ms=max(0, round((work.due - work.edited) * 1000)),
             wait_ms=wait,
@@ -1128,6 +1162,12 @@ class Checks:
             )
             for tool, cmd in cmds:
                 part = await self.invoke(work, tool, cmd)
+                if work.away:
+                    if part.unavailable and not part.tools:
+                        self.later(work)
+                        return
+                    # What another machine could not ask keeps its answer from being clean, and that is all.
+                    work.warned.update(part.unavailable)
                 if part.equals:
                     # Verify the checkout in the background, never start Git in the hook reply.
                     await asyncio.shield(
@@ -1136,7 +1176,7 @@ class Checks:
                 elif not await self.readable(work) and work.scan:
                     # A fast checker may have finished before the queue saw the new index.
                     await asyncio.shield(work.scan)
-                if "command" in work.entry:
+                if "tools" not in work.entry:
                     report = part
                 else:
                     report.checked_at = part.checked_at
@@ -1187,17 +1227,24 @@ class Checks:
         finally:
             ms = round((time.monotonic() - began) * 1000)
             self.count("run_ms", ms)
-            self.look("whole", run_ms=ms)
+            self.look("whole", work.away, run_ms=ms)
         work.ready = report
         work.quick.ready = False
         work.oldest = 0
         work.ended = time.monotonic()
         self.count("completed")
-        self.look("whole", completed=1)
+        self.look("whole", work.away, completed=1)
         if report.unavailable:
             self.count("failed")
         if work.ended - work.due > 60:
             self.count("over_minute")
+
+    def later(self, work: Work) -> None:
+        """No room there, no connection, or the files changed meanwhile. The edits still wait for a whole look."""
+        self.look("whole", work.away, failed=1)
+        work.tries += 1
+        if work.tries < _TRIES:
+            self.waiting[work] = time.monotonic() + max(60, work.entry.get("pause", 0))
 
     def drop(self, key: tuple[str, ...]) -> None:
         work = self.by_agent.pop(key)
