@@ -124,7 +124,7 @@ def _stop(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, n
 
 
 def _show(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, now: float) -> Said:  # fmt: skip
-    id_, place = handed.pick(config.state, mine, opts.name, now)
+    id_, place = handed.pick(config.state, mine, opts.name, now, showing=True)
     ask = {"do": "show", "id": id_, "lines": opts.lines}
     said = handed.there(config, place, ask)
     return said, said["lines"]

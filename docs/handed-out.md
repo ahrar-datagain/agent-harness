@@ -22,6 +22,9 @@ What you handed out has come back (`harness handed` has all of it):
 
 - **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
   by one message. What ends within two minutes after that comes with the next one.
+- **A helper may end its turn while the command runs.** If its turn completed normally, the result starts another turn
+  for it. A late notice alone never starts one. If the helper stopped, failed or disappeared, its lead gets the result once.
+  If the helper resumes, it reads that result once at its next step too.
 - **What has been read is over,** also if the other machine doesn't answer or the list can't be read for a moment. How it ended is
   noted here as well.
 - `--result FILE` names a file that is to be there at the end, and the line says whether it is.
@@ -110,7 +113,7 @@ again after ten minutes, and it is read at the next turn in any case.
 | Your own machine was asleep | Nothing. Only a visit that has failed half an hour after the last word says that another one can't be reached |
 | Its last line looks like a password | That it does, and the line stays there. What a command was given goes nowhere either, so choose a name |
 | Whoever handed it out has moved | The end follows them, and what they have read already doesn't come again. That something takes too long is only said on the machine where it was handed out |
-| Whoever handed it out is settled, was stopped, or is a child of T3 that is done | Nobody wakes them for the end of a command, and nobody else asked for it. They read it if they go on |
+| A person stopped or settled the helper, its account ran out, or its thread is gone | The lead hears how the command ended. If no lead is known the result stays on the list |
 | Whoever handed it out waits for a person | They read it at their next step. T3 would take a message for the answer |
 | Somebody else leads in their place (`harness desk take-over`) | That one hears of all that was out by then, commands and threads. What the first one starts later is its own. What had come back to the first one in the last day is one line: "12 ended earlier … and that went to whoever led until now", with the names. Nobody is woken for it. The same holds for whoever is above |
 | A Mac | It has no systemd, so nothing can be handed to it, and that is said. It can hand out. Its clock is a shell that sleeps, which is gone after a restart until somebody works there again |

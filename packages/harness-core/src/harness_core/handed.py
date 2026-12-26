@@ -250,13 +250,20 @@ class World:
         """The same thread, wherever it is now."""
         return threads.follow(self.board.moves, address)
 
-    def giver(self, one: Job | Out) -> Address:
-        """Who hears of a command: whoever handed it out, or whoever has led in their place since. If that one is settled,
-        nobody else has asked for it, and they read it if they ever go on."""
+    def owner(self, one: Job | Out) -> Address:
+        """Who handed it out, or who took over while it was out."""
         if isinstance(one, Out):
             return who_hears.whose(self.board, (self.here, one.thread), one.begun)
         # By our clock, as `when`.
         return who_hears.whose(self.board, one.giver, one.begun + one.when - one.ended)
+
+    def giver(self, one: Job | Out) -> Address:
+        """Only the end of a command can go up to a lead. Never transfer control of a running command."""
+        who = self.owner(one)
+        ended = one.ended if isinstance(one, Job) else self.ended(one.id)
+        if ended and not self.has_read(one.id, who):
+            return who_hears.return_to(self.board, who)
+        return who
 
     def hears(self, turn: Turn, waited: float | None = None) -> who_hears.Hears | None:
         """Who hears of this thread: whoever leads it, or whoever is above if that one can't hear it. Nobody, if a person has
@@ -469,11 +476,44 @@ def read_here(state: Path, here: str, heard: Mapping[str, float], turns: Collect
     return sorted(rows, key=lambda row: (-when_[row[0]], row))[: 2 * MOST]
 
 
-def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5) -> None:  # fmt: skip
+def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:  # fmt: skip
     """This thread has read it. Without one, this machine has noted it for itself."""
-    if ids:
-        with writing(state, wait) as db:
-            db.executemany("INSERT OR IGNORE INTO handed_read VALUES(?, ?, ?)", [(id_, thread, now) for id_ in ids])  # fmt: skip
+    if not ids:
+        return set()
+    packed = json.dumps([*ids])
+    with writing(state, wait) as db:
+        if thread:
+            db.execute(
+                "DELETE FROM handed_read WHERE id IN (SELECT 'sending:' || value FROM json_each(?))",
+                (packed,),
+            )
+        # Only one person substitutes for the giver. The giver's own step
+        # has its own receipt, even after the lead has heard the result.
+        rows = db.execute(
+            """INSERT OR IGNORE INTO handed_read SELECT value, ?, ? FROM json_each(?)
+               WHERE value NOT IN (SELECT id FROM handed_read WHERE id IN (SELECT value FROM json_each(?)))
+               RETURNING id""",
+            (thread, now, packed, json.dumps([*once])),
+        )
+        return {row[0] for row in rows}
+
+
+def pending(state: Path) -> set[str]:
+    """A helper can disappear from the list before its command ends. Keep its lead in the exchange until then."""
+    with reading(state) as db:
+        if not db:
+            return set()
+        rows = db.execute(
+            "SELECT DISTINCT thread FROM handed_out WHERE over = 0 AND id NOT IN (SELECT id FROM handed_read)"
+        )
+        return {row[0] for row in rows}
+
+
+def _remember(state: Path, giver: Address, now: float) -> None:
+    # A thread deleted before the next look takes its parent with it. When T3
+    # is unavailable the usual look tries again for all pending commands.
+    with suppress(OSError, sqlite3.Error, HarnessError):
+        desk.remember(state, [giver[1]], now)
 
 
 # ---- Whether it has begun at all, or waits for room -----------------------------------------------------------------------
@@ -866,6 +906,7 @@ def show(state: Path, id_: str, lines: int) -> Row:
 
 def begins(state: Path, giver: Address, name: str, now: float) -> str:
     """For a script that is started in another way. It says its end itself, with `ends`."""
+    _remember(state, giver, now)
     id_ = token_hex(6)
     _tidy(state, now)
     with writing(state) as db:
@@ -1036,6 +1077,7 @@ def hand_out(
     full_speed: bool = False,
 ) -> Row:
     """Start a command, here or on another machine, and keep the line that stays open until its end has been read."""
+    _remember(config.state, mine, now)
     id_ = token_hex(6)
     with writing(config.state) as db:
         # First of all. Whatever goes wrong from here on, it is known that something was to begin.
@@ -1099,7 +1141,9 @@ class News(NamedTuple):
     waits: bool = False
 
 
-def _back(found: World, mine: Address, now: float) -> tuple[list[News], float]:
+def _back(
+    found: World, mine: Address, now: float, *, at_step: bool = False
+) -> tuple[list[News], float]:
     """All that has come back to a thread and that it has not read, commands first. And in how many seconds there may be more."""
     from harness_core import handed_turns
 
@@ -1107,10 +1151,14 @@ def _back(found: World, mine: Address, now: float) -> tuple[list[News], float]:
     # Whoever led until now has read it already, or was told. Whoever hears in their place gets one line for all of that.
     before: list[tuple[float, str, str]] = []
     for job in found.news(mine):
-        # Only whoever handed out a command ever reads its end, or their heir.
-        if not found.read.get(job.id):
-            lines.append(News([job.id], ended(job, found)))
-        elif now - job.when < OLD_S:
+        if not found.told(job.id) or (at_step and found.now(job.giver) == mine):
+            owner = found.owner(job)
+            why = ""
+            if owner != mine:
+                name = found.board.titles.get(owner, (owner[1], 0))[0]
+                why = f"{name} handed this out and cannot hear the result. "
+            lines.append(News([job.id], why + ended(job, found)))
+        elif now - job.when < OLD_S and found.now(job.giver) != mine:
             before.append((job.when, job.id, job.name))
     quiet, soon = handed_turns.silent(found, mine, now)
     for turn in quiet:
@@ -1188,26 +1236,54 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     # Nor does anything wait for what has just ended. It comes at the next step.
     with suppress(sqlite3.Error):
         settle(state, now, asks=False)
-    said, ids, left = [HEAD], list[str](), room - len(HEAD) - 60
+    ids, left = list[str](), room - len(HEAD) - 60
     found, mine = glimpse(state, here, now), (here, thread)
+    if (
+        here not in found.board.machines
+        and found.jobs
+        and who_hears.may_lead(found.board, mine)
+    ):
+        # A short command can finish before the first list of threads exists.
+        who_hears.fresh(found.board)
     # It takes a step just now, whatever the last look has seen.
     found.board.states[mine] = "running"
     found.board.done.discard(mine)
-    news, _ = _back(found, mine, now)
+    news, _ = _back(found, mine, now, at_step=True)
     shown = 0
     for one in news[:SHOWN]:
         if len(one.text) + 2 >= left:
             break
         left -= len(one.text) + 3
-        said.append(f"- {one.text}")
         ids += one.ids
         shown += 1
     if not ids:
         return ""
+    # A wake can itself start this step before the sender has noted the receipt.
+    files.ensure_private_dir(store(state).parent, base=state)
+    try:
+        with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
+            ends = [
+                one.ids[0]
+                for one in news[:shown]
+                if not one.waits and one.ids[0] in found.jobs
+            ]
+            _received(state, found, now, ends)
+            substitutes = [
+                key for key in ends if found.now(found.jobs[key].giver) != mine
+            ]
+            new = seen(state, ids, now, thread, HOOK_S, once=substitutes)
+    except HarnessError as exc:
+        if exc.code in ("state_lock_busy", "state_lock_reentrant"):
+            return ""
+        raise
+    if not new:
+        return ""
+    said = [
+        HEAD,
+        *(f"- {one.text}" for one in news[:shown] if new.intersection(one.ids)),
+    ]
     if more := len(news) - shown:
         said.append(f"{more} more: `harness handed`.")
-    # Last of all. What could not be marked is not said either, and comes at the next step.
-    seen(state, ids, now, thread, HOOK_S)
     return "\n".join(said)
 
 
@@ -1225,6 +1301,34 @@ def hint(state: Path, thread: str, now: float) -> str:
 
 
 WAKES: Final = "From the harness, not from your user. What you handed out has come back (`harness handed` has all of it):"  # fmt: skip
+
+
+def _received(
+    state: Path, found: World, now: float, only: Collection[str] | None = None
+) -> None:
+    """After an interrupted send, check the recipient's inbox before trying the helper or its lead again."""
+    from harness_core import kept_messages
+
+    attempts: dict[str, list[Job]] = defaultdict(list)
+    for key in only if only is not None else found.jobs:
+        if not found.told(key):
+            for _, thread in found.read.get("sending:" + key, ()):
+                attempts[thread].append(found.jobs[key])
+    # harness: allow-loop-io one indexed read per recipient with an interrupted send
+    for thread, jobs in attempts.items():
+        messages = kept_messages.direct(
+            found.here, thread, min(j.when for j in jobs) - desk.NEAR_S
+        )
+        ids = {
+            key
+            for _, text, _ in messages
+            if text.startswith(WAKES)
+            for key in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)
+        }
+        received = [j.id for j in jobs if j.id in ids]
+        seen(state, received, now, thread, HOOK_S)
+        for key in received:
+            found.read[key].add((found.here, thread))
 
 
 def tells(state: Path, now: float) -> float:
@@ -1247,6 +1351,7 @@ def tells(state: Path, now: float) -> float:
             if who_hears.fresh(found.board):
                 # What another process has told since then.
                 _reads(found, _own(state)[3])
+                _received(state, found, now)
                 leads, waits = _leads(found, now)
                 waits += _wake(state, found, leads, now)
             else:
@@ -1267,7 +1372,11 @@ def _keeps(state: Path, found: World) -> None:
             rows.append((one.id, job.machine, job.when - job.ended, job.when, json.dumps(said)))  # fmt: skip
     if rows:
         with writing(state) as db:
-            db.executemany("INSERT OR REPLACE INTO handed_home VALUES(?, ?, ?, ?, ?)", rows)  # fmt: skip
+            db.execute(
+                """INSERT OR REPLACE INTO handed_home
+                   SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4 FROM json_each(?)""",
+                (json.dumps(rows),),
+            )
 
 
 def _counts(state: Path, found: World, now: float) -> None:
@@ -1347,12 +1456,24 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:  # fmt: skip
     waits: list[float] = []
+    declined: list[tuple[str, str]] = []
     # harness: allow-loop-io whoever rests and has something out, a few at most
     for lead in leads:
-        # Whoever works reads it at the next step. Whoever is settled or has stopped reads it if they ever go on.
-        if who_hears.reach(found.board, lead).how != who_hears.WAKE:
+        if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
             continue
         news, soon = _back(found, lead, now)
+        returning = lead in found.board.done
+        if returning:
+            # No late notice, quiet turn or summary starts another task for a child.
+            news = [
+                line
+                for line in news
+                if not line.waits
+                and (job := found.jobs.get(line.ids[0]))
+                and job.ended
+                and found.now(job.giver) == lead
+                and now - job.when < OLD_S
+            ]
         if soon:
             waits.append(soon + 1)
         if all(one.waits for one in news):
@@ -1360,13 +1481,45 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
         if (wait := who_hears.woken(state, lead) + TOGETHER_S - now) > 0:
             waits.append(min(wait, TOGETHER_S) + 1)
             continue
-        lines = {f"handed:{one.ids[0]}": one.text for one in news[:SHOWN]}
-        if who_hears.wake(state, found.board, lead, lines, now, WAKES):
+        sending = [
+            one.ids[0]
+            for one in news[:SHOWN]
+            if not one.waits and one.ids[0] in found.jobs
+        ]
+        markers = ["sending:" + key for key in sending]
+        seen(state, markers, now, lead[1])
+        lines = {
+            f"handed:{one.ids[0]}": (
+                f"[handed:{one.ids[0]}] " if one.ids[0] in sending else ""
+            )
+            + one.text
+            for one in news[:SHOWN]
+        }
+        sent = who_hears.wake(
+            state,
+            found.board,
+            lead,
+            lines,
+            now,
+            WAKES,
+            returning=returning,
+            check_reply=bool(markers),
+        )
+        if sent:
             seen(state, [id_ for one in news[:SHOWN] for id_ in one.ids], now, lead[1])
             if len(news) > SHOWN:
                 waits.append(TOGETHER_S + 1)
         else:
+            if sent is False:
+                declined.extend((marker, lead[1]) for marker in markers)
             waits.append(AGAIN_S)
+    # Interrupted and unanswered attempts need an inbox check at the next look.
+    if declined:
+        with writing(state) as db:
+            db.execute(
+                "DELETE FROM handed_read WHERE (id, thread) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))",
+                (json.dumps(declined),),
+            )
     return waits
 
 
@@ -1496,21 +1649,42 @@ def listed(state: Path, mine: Address, now: float) -> tuple[list[tuple[Out, str]
     """What this thread has out, and what has come back to it, the newest first."""
     settle(state, now)
     found = world(state, mine[0], now)
-    back = sorted((job for job in found.of(mine) if job.ended), key=lambda job: -job.when)  # fmt: skip
+    # A lead can still inspect a result they received after the helper goes on.
+    back = [
+        job
+        for job in found.jobs.values()
+        if job.ended and (found.giver(job) == mine or found.has_read(job.id, mine))
+    ]
+    back.sort(key=lambda job: -job.when)
     ids = {job.id for job in back}
     still = [one for one in found.out.values() if found.giver(one) == mine and one.id not in ids and not one.over and not found.told(one.id)]  # fmt: skip
     still.sort(key=lambda one: one.begun)
     return [(one, stands(one, found, now)) for one in still], back, found
 
 
-def pick(state: Path, mine: Address, name: str, now: float) -> tuple[str, str]:
+def pick(
+    state: Path, mine: Address, name: str, now: float, *, showing: bool = False
+) -> tuple[str, str]:
     """The ID of something handed out and where it is, by its name or the beginning of its ID. The newest of a name."""
-    _, _, found = listed(state, mine, now)
+    _, back, found = listed(state, mine, now)
     fits = [
         one
         for one in found.out.values()
-        if found.giver(one) == mine and (one.name == name or one.id.startswith(name))
+        if found.owner(one) == mine and (one.name == name or one.id.startswith(name))
     ]
+    if showing and not fits:
+        for job in back:
+            if job.name == name or job.id.startswith(name):
+                if job.id in found.out:
+                    return job.id, found.out[job.id].place
+                if job.machine == mine[0]:
+                    return job.id, ""
+                if place := found.names.get(job.machine):
+                    return job.id, place
+                raise No(
+                    "handed_no_machine",
+                    "The result is here, but this machine has no route to its output.",
+                )
     if not fits:
         raise No("handed_unknown", f"You have handed out nothing called {name}. `harness handed` shows what there is.")  # fmt: skip
     one = max(fits, key=lambda one: one.begun)

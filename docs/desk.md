@@ -402,6 +402,9 @@ over and works there itself. D3: whoever is settled, stopped, done or X itself d
 **`reach`** goes no way up. E1: a thread that isn't among the open ones is `unknown`, because T3 settles its own children when
 they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.
 
+Only the end of a command the helper handed out can wake a normally completed child. A failed, stopped or closed
+helper leaves the result to its lead and reads it once at its own next step if it resumes.
+
 ### When the owner's phone rings
 
 | No. | News | Phone |

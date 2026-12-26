@@ -204,7 +204,7 @@ def not_known(world: World, x: Address) -> bool:
 # ---- Who hears it -------------------------------------------------------------------------------------------------------
 
 
-def _stands(world: World, who: Address) -> tuple[str, str]:
+def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str, str]:
     """How somebody hears of something now, and why. If they don't at all, only the reason why not."""
     machine = who[0]
     if trouble := world.machines.get(machine, "it was never heard"):
@@ -218,7 +218,9 @@ def _stands(world: World, who: Address) -> tuple[str, str]:
         return "", SETTLED
     if state == "cancelled":
         return "", CANCELLED
-    if who in world.done:
+    # A completed child can continue what it began. Its other final states
+    # include failures and cancellations. A person settling it removes it from the list.
+    if who in world.done and not (returning and state in ("completed", threads.WAITS)):
         return "", DONE
     if state in desk.WORKS or state == "queued":
         return STEP, "It works, and reads this between two steps"
@@ -354,11 +356,21 @@ def nobody_yet(world: World, one: Line | Ask) -> bool:
     return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)  # fmt: skip
 
 
-def reach(world: World, x: Address) -> Hears:
+def return_to(world: World, who: Address) -> Address:
+    """An end belongs to its sender. Only a known lead can receive it in their place.
+    A stale list or an unreadable machine is no evidence that the sender is gone."""
+    who = _now(world, who)
+    how, _ = _stands(world, who, returning=True)
+    if (not how or how == LATER) and leads(world, who):
+        return of(world, who).whom or who
+    return who
+
+
+def reach(world: World, x: Address, *, returning: bool = False) -> Hears:
     """How a thread itself hears of something. If it can't, that isn't known: T3 settles its own children once they are done,
     so nobody can say of one that is not there what has become of it."""
     who = _now(world, x)
-    how, why = _stands(world, who)
+    how, why = _stands(world, who, returning=returning)
     if how:
         return Hears(who, how, why, [])
     why = {
@@ -478,8 +490,9 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     ]
 
 
-def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = _HEAD, *, fresh_context: bool = False) -> bool:  # fmt: skip
+def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = _HEAD, *, fresh_context: bool = False, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
     """Send somebody who rests one message with these lines, each under a key of its own. True if they have all of them.
+    With `check_reply`, None means T3 may still record the message. Keep the attempt for the next look.
 
     Each key goes once to each person, so whoever takes over gets it as well. T3 is asked right before whether they still rest.
     Whether the news still holds is up to whoever has it: ask `fresh` first if it is about a thread of this machine. Only their
@@ -488,7 +501,7 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     if not (new := _new(state, world, whom, lines)):
         return True
-    if not fresh(world) or _stands(world, whom)[0] != WAKE:
+    if not fresh(world) or _stands(world, whom, returning=returning)[0] != WAKE:
         return False
     from harness_core import move_t3, move_there
 
@@ -503,15 +516,25 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     # Several can have one text for all of them.
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
-    with suppress(move_t3.Changed):
+    try:
         flags = ("--fresh",) if fresh_context else ()
         move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
-        claimed(state, whom[1], "woke", new, now)
-        desk.note(state, [_woke(key, whom) for key in new], now)
-        # They may move at any moment, and the other machine must not wake them again.
-        desk.spread(state, now)
-        return True
-    return False
+    except move_t3.Busy:
+        return False
+    except move_t3.Changed:
+        if not check_reply:
+            return False
+        # A command result bears its own ID. T3 may have accepted it but lost the reply.
+        from harness_core import kept_messages
+
+        came = kept_messages.direct(world.here, whom[1], now - desk.NEAR_S)
+        if not any(message == text for _, message, _ in came):
+            return None
+    claimed(state, whom[1], "woke", new, now)
+    desk.note(state, [_woke(key, whom) for key in new], now)
+    # They may move at any moment, and the other machine must not wake them again.
+    desk.spread(state, now)
+    return True
 
 
 def woken(state: Path, whom: Address) -> float:

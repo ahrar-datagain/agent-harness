@@ -709,6 +709,10 @@ class _Look:
             broken.add("could not read which messages wait in T3's queue")
         led = {*(one.id for one in seen.threads), *seen.moved}
         try:
+            led.update(handed.pending(state))
+        except OSError, sqlite3.Error, HarnessError:
+            broken.add("could not read what was handed out")
+        try:
             led = desk.above(state, seen.machine, led)
             if desk.remember(state, led, now):
                 led = desk.above(state, seen.machine, led)
