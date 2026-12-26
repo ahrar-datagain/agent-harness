@@ -678,6 +678,8 @@ def fresh(root: Path, project: str, commit: str, tree: str, into: Path) -> None:
         raise HarnessError("workplace_wrong_tree")
     with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
         content.unpack(store, into, tree)
+    with suppress(HarnessError, OSError):
+        _tidy(root)
 
 
 def _free(pool: Path) -> tuple[int, Path] | None:

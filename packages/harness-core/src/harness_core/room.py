@@ -452,8 +452,13 @@ class Cleanup:
     """A reservation for a private folder. Only the trip knows how to remove the folder."""
 
     marker: Path | None = None
+    defer: bool = False
 
     def reserve(self, room: Path, run: str, ask: Ask) -> None:
+        # Keep the association with the service even after its connection dies.
+        (room / "runs" / run / "trip").symlink_to(ask.folder.absolute())
+        if not self.defer:
+            return
         path = room / f"cleaning-{run}-{ask.size.disk}"
         try:
             path.symlink_to(ask.folder.absolute())
@@ -665,15 +670,22 @@ class Room:
             if not match or match[1] in active:
                 continue
             marker = self.folder / name
+            path = marker
             try:
                 path = marker.readlink()
-                state = "failed" if unheld(path) else "pending"
-                path.lstat()
-            except FileNotFoundError:
-                # The next trip can finish an interrupted cleanup.
-                marker.unlink(missing_ok=True)
-                continue
-            found[match[1]] = int(match[2]), state
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    marker.unlink(missing_ok=True)
+                    continue
+                if not unheld(path):
+                    found[match[1]] = int(match[2]), "pending"
+                    continue
+            except OSError as error:
+                if path == marker and isinstance(error, FileNotFoundError):
+                    continue
+            # Files left behind already count against measured free space.
+            found[match[1]] = 0, f"left behind: {path}"
         return found
 
     def run(

@@ -431,8 +431,9 @@ releases and `--parts` always use a fresh copy without the store.
 **With `--prepare` an automatic check uses the store only for transfer.** It gets a fresh folder
 with its own Git objects and runs every preparation there. The report lists preparation time
 under `prepare`. The answer can return with `cleanup` set to `pending` and `removed` false.
-The machine keeps the folder locked and its disk reserved until deletion. `harness machines`
-lists the run number while removal is pending or failed. The next trip retries a failed removal.
+The machine reserves disk while removal is running. `harness machines` lists a failed
+removal with its path. Leftovers use disk but hold no reservation. The next trip in the same
+location clears folders that have no lock holder or live service.
 
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and

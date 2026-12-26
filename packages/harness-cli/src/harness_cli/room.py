@@ -895,7 +895,10 @@ def _show(view: Mapping[str, Any]) -> None:
     waiting = view["waiting"]
     print(f"Waiting: {', '.join(waiting) if waiting else 'nobody'}")
     for run, status in view.get("cleanup", {}).items():
-        print(f"Cleanup {status} for {run}. Its disk is still reserved.")
+        if status == "pending":
+            print(f"Cleanup pending for {run}. Its disk is still reserved.")
+        else:
+            print(f"Cleanup of {run} {status}. It holds no room.")
     if view["leftovers"]:
         print(
             f"Left behind in {len(view['leftovers'])} folder(s). They hold no room. "

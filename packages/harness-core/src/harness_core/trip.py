@@ -55,12 +55,14 @@ from harness_core.run_service import (
     Size,
     Step,
     Stop,
+    UserServices,
     Work,
     clear,
     exactly,
     never_made,
     nothing,
     outside,
+    unheld,
     way_out,
 )
 
@@ -1168,7 +1170,11 @@ def _run(
         kept.update(
             reuse=job["reuse"], root=str(workplace.ROOT.expanduser()), argv=job["argv"]
         )
-    (own / "job").write_text(json.dumps({**kept, "uv": str(uv)}))
+    room = Room(paths.resolve(), needs=job["can"])
+    cleanup.defer = bool(job["reuse"] and job["prepare"])
+    (own / "job").write_text(
+        json.dumps({**kept, "uv": str(uv), "room": str(room.folder)})
+    )
     observed = {
         "HARNESS_RESULTS": str(own / "results"),
         "PYTEST_ADDOPTS": "-p harness_results",
@@ -1184,21 +1190,13 @@ def _run(
     ) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
-            room = Room(paths.resolve(), needs=job["can"])
-            for run, (_, state) in room.cleaning(()).items():
-                if state == "failed":
-                    print(
-                        f"harness run: folder of {run} was left behind. Retrying cleanup",
-                        file=sys.stderr,
-                    )
-                    _clear(own)
-                    break
-            done = room.run(
+            gate = Room(paths.resolve(), needs=job["can"]) if job["count"] else room
+            done = gate.run(
                 Ask(work, own, size, purpose, wait, label),
                 stop=stop,
                 tell=lambda reason: line.send(b"s", reason.encode()),
                 begun=begun,
-                cleanup=cleanup if job["reuse"] and job["prepare"] else None,
+                cleanup=cleanup,
             )
         except HarnessError as error:
             if said := way_out(error):
@@ -1220,7 +1218,7 @@ def _run(
             project, commit = job["reuse"]
             _offer(line, project, commit, job["tree"])
 
-    if turn and not Room(paths.resolve()).limits.shared_sets:
+    if turn and not room.limits.shared_sets:
         raise HarnessError(NOT_SHARED)
     argv, limit, label = job["argv"], job["limit"], job["label"]
     source = own / "src"
@@ -1283,17 +1281,48 @@ def _run(
     )
 
 
-def _clear(own: Path) -> None:
-    with fs.SafeDir.open(own.parent, root=own.parent) as area:
-        fcntl.flock(area.fd, fcntl.LOCK_EX)
-        clear(area, _FOLDER, (), _remove)
-        fcntl.flock(area.fd, fcntl.LOCK_UN)
+def _clear(area: fs.SafeDir, room: Path) -> None:
+    """Exclude held folders before asking the manager. A receiver can die during the query."""
+    keep = set[str]()
+    candidates = False
+    for name in os.listdir(area.fd):
+        if not _FOLDER.fullmatch(name):
+            continue
+        try:
+            if unheld(area.path / name):
+                candidates = True
+                continue
+        except OSError as error:
+            print(
+                f"harness run: left behind {area.path / name} ({error})",
+                file=sys.stderr,
+            )
+        keep.add(name)
+    if not candidates:
+        return
+    try:
+        for run in UserServices(room).runs():
+            if run.alive:
+                link = room / "runs" / run.name / "trip"
+                with suppress(FileNotFoundError):
+                    keep.add(link.readlink().name)
+                # An older prepared trip has only its cleanup marker.
+                with suppress(FileNotFoundError):
+                    keep.add(
+                        (room / f"cleaning-{run.name}-{run.size.disk}").readlink().name
+                    )
+    except (HarnessError, OSError) as error:
+        print(f"harness run: cannot confirm live folders ({error})", file=sys.stderr)
+        return
+    clear(area, _FOLDER, keep, _remove)
 
 
-def _wait_for_content(own: Path) -> None:
+def _wait_for_content(own: Path, room: Path) -> None:
     """Wait for the final marker. A store hit by itself never authorizes starting a command."""
     until = time.monotonic() + _PREPARE_S
-    _clear(own)
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        fcntl.flock(area.fd, fcntl.LOCK_EX)
+        _clear(area, room)
     while not (own / "content").exists():
         if time.monotonic() > until:
             raise TimeoutError
@@ -1305,7 +1334,7 @@ def step(folder: str, name: str, into: str) -> int:
     own = Path(folder)
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
     if name == "content":
-        _wait_for_content(own)
+        _wait_for_content(own, Path(job["room"]))
         since = time.monotonic()
         if job.get("reuse"):
             project, commit = job["reuse"]
@@ -1377,7 +1406,7 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
 
     try:
         try:
-            _wait_for_content(own)
+            _wait_for_content(own, Path(job["room"]))
         except TimeoutError:
             return record(Outcome("not_started", reason="content_timed_out"))
         with workplace.take(project, commit, "check", root=Path(job["root"])) as p:
@@ -1495,7 +1524,7 @@ def forget(place: Path) -> None:
     """
     with suppress(HarnessError, OSError), fs.SafeDir.open(place, root=place) as area:
         fcntl.flock(area.fd, fcntl.LOCK_EX)
-        clear(area, _FOLDER, (), _remove)
+        _clear(area, paths.resolve().state / "room" / "1")
         packages = area.info("packages", directory=True)
         if packages is not None and os.listdir(area.fd) == ["packages"]:
             area.remove_tree("packages", packages, stage=True, shut=True)
