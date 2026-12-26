@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime
@@ -24,6 +25,7 @@ from harness_core import (
     readings,
     t3_runs,
     threads,
+    who_read,
     words,
     workspace_policy,
 )
@@ -37,8 +39,8 @@ from harness_core.threads import Address
 type Said = tuple[Row, list[str]]
 
 NAMES: Final = 30
-ANYBODY: Final = ("stop", "go-on")
-"""These also work in a shell without a thread, so that a person can say them. They then count for all."""
+ANYBODY: Final = ("stop", "go-on", "who-read")
+"""These also work in a shell without a thread, so that a person can say them. A stop then counts for all."""
 
 
 def add(sub: Any) -> Mapping[str, Any]:
@@ -56,7 +58,47 @@ def add(sub: Any) -> Mapping[str, Any]:
         one.add_argument("units", nargs="*", metavar="UNIT", help="without a name: all")
     for one in (plan, stop, on):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
-    return {"plan": _plan, "stop": _stop, "go-on": _go_on}
+    who = sub.add_parser("who-read", allow_abbrev=False, help="which of these commits have a reader's yes. End code 0 if all have one")  # fmt: skip
+    who.add_argument("commits", nargs="*", metavar="COMMIT", help="or a range, BASE..TIP, in the repository where you stand")  # fmt: skip
+    who.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    return {"plan": _plan, "stop": _stop, "go-on": _go_on, "who-read": _who_read}
+
+
+def _who_read(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    if not opts.commits:
+        raise desk.No("no_commit", "Name the commits, or a range: `harness desk who-read BASE..TIP`.")  # fmt: skip
+    repo = Path.cwd()
+    try:
+        commits, below = who_read.asked(repo, opts.commits)
+    except HarnessError as exc:
+        raise desk.No(exc.code, f"Git doesn't know all of that in {repo}. Stand in the repository, and fetch what is missing.") from None  # fmt: skip
+    if not commits:
+        raise desk.No("no_commit", "Nothing lies between these two. The older one stands first: BASE..TIP.")  # fmt: skip
+    words_, missing = who_read.known(state, now)
+    found = who_read.answers(state, repo, commits, below, words_, now)
+    here = neighbours.name_here(state) or "this machine"
+
+    def told(w: who_read.Word) -> Row:
+        provider, _, model = w.model.rpartition(" ")
+        said = {"piece": w.unit, "yes": w.yes, "commits": w.ids, "at": w.at, "thread": w.who[1]}  # fmt: skip
+        return {**said, "machine": w.machine or here, "provider": provider, "model": model, "where": w.place, "line": w.line}  # fmt: skip
+
+    rows: list[Row] = [{"commit": c, "title": one.title, "state": "unknown" if one.state == who_read.NOBODY and missing else one.state, "how": one.how, "words": [*map(told, one.words)]} for c, one in found.items()]  # fmt: skip
+    of = Counter(row["state"] for row in rows)
+    called = {"yes": "read, with a yes", "no": "with a no", "look": "a person looks", "nobody": "read by nobody", "unknown": "not known"}  # fmt: skip
+    out = [f"{len(rows)} commits: " + ", ".join(f"{of[x]} {said}" for x, said in called.items() if of[x]) + "."]  # fmt: skip
+    for row in (row for row in rows if row["state"] != "yes"):
+        out.append(f"{called[row['state']]}: {row['commit'][:10]} {row['title'][:90]}")
+        for w in row["words"][:2]:
+            who = " ".join(filter(None, (w["provider"], w["model"], "on", w["machine"])))  # fmt: skip
+            # The ID of a message is long and says nothing. Whoever wants to read it opens the thread.
+            where = f"{w['where']}:{w['line']}" if w["where"].startswith("/") else f"a message of {w['thread']}"  # fmt: skip
+            out.append(f"    {'yes' if w['yes'] else 'no'}, {who_read.clock(w['at'])}, {w['piece'] or 'without a name'}: {where} ({who})")  # fmt: skip
+        if row["how"]:
+            out.append(f"    {row['how']}")
+    if missing:
+        out += ["What was said there may be missing here, also a no:", *(f"    {one}" for one in missing)]  # fmt: skip
+    return {"ok": of["yes"] == len(rows), "commits": rows, "missing": missing}, out
 
 
 def _units(given: Collection[str]) -> list[str]:

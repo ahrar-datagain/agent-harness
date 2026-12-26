@@ -42,6 +42,7 @@ from harness_core import (
     stopped,
     threads,
     waiting,
+    who_read,
     words,
     write_log,
 )
@@ -52,6 +53,8 @@ from harness_core.neighbours_list import (
     DOOR,
     GOES_ON,
     HANDED,
+    READ,
+    READ_BEFORE,
     REPOSITORY,
     SAME_S,
     SETTINGS,
@@ -753,6 +756,12 @@ class _Look:
             more["readings"] = readings.everywhere(state, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which commits readers have")
+        try:
+            who_read.look(state, seen.machine, now)
+        except (*neighbours.broken(), TypeError, LookupError) as exc:
+            broken.add("could not read what readers have said")
+            with suppress(OSError, sqlite3.Error, HarnessError):
+                who_read.fails(state, exc, now)
         last, errors = kept.get("older_at", (0.0, []))
         if not 0 <= now - last < ALL_S:
             errors = _older(state, seen.machine, now)
@@ -1141,11 +1150,18 @@ def _say_all(
     if "older" not in more and (last := before.get(THREADS, (0, {}))[1].get("older")):
         more = {**more, "older": last}
     new: dict[str, Row] = {}
+    with suppress(*neighbours.broken(), TypeError, LookupError):
+        of = before.get(READ, (0, {}))[1].get("of", "")
+        new |= who_read.everywhere(work.config.state, of, now)
     for git, repo in repos.items():
         last = before.get(names[git], (0, {}))[1]
         new[names[git]] = work.part(git, repo, last.get("people", {}))
     # A part that is no more is said to be empty, so that nobody keeps the last one.
-    new |= {name: {} for name in before.keys() - {*names.values(), THREADS, HANDED}}
+    new |= {
+        name: {}
+        for name in before.keys()
+        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED}
+    }
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}

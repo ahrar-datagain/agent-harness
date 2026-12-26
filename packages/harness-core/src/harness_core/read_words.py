@@ -11,6 +11,8 @@ _ID: Final = r"[0-9a-f]{40}(?:\.\.[0-9a-f]{40})?"
 _WORD: Final = re.compile(
     rf"(?:and )?(?P<unit>\S.*?) READY (?P<word>yes|no) +(?P<ids>{_ID}(?:(?:,? and |[ ,;]+){_ID})*)(?=[ ,;.]|$)[ ,;.]*"
 )
+# In a no a short ID counts as well. Letters alone can be a word.
+_SHORT: Final = r"\b(?=[a-f]*\d)[0-9a-f]{7,40}\b(?:\.\.[0-9a-f]{7,40}\b)?"
 # What only looks like one. A reader hears of it, so it has to stand where a word would stand.
 _LIKE: Final = re.compile(
     r"(?P<unit>.{0,80}?)\bREADY\b(?: FOR [A-Z ]+)?\W{0,4}(?:yes|no)\b(?!\s*[|/]\s*(?:yes|no)\b).*\b[0-9a-f]{7,}\b",
@@ -20,7 +22,7 @@ _LIKE: Final = re.compile(
 _LOOSE: Final = re.compile(r"\bREADY\b\W{0,4}(yes|no)\b(?!\W*(?:or\b|[|/])\W*(?:yes|no)\b)", re.I)  # fmt: skip
 # A sentence about a word, an order or a condition. A piece can be called ASKED ONCE.
 _TALK: Final = re.compile(
-    r"\b(?:NOT|NEVER|(?:[Nn]o|[Nn]ot|[Nn]or|[Nn]ever|[Nn]obody|[Ii]f|[Oo]nce|[Ww]hen|[Uu]ntil|[Uu]nless|[Oo]r|[Ee]ither|[Pp]lease"
+    r"\b(?:(?:NOT|NEVER|[Nn]o|[Nn]ot|[Nn]or|[Nn]ever|[Nn]obody|[Ii]f|[Oo]nce|[Ww]hen|[Uu]ntil|[Uu]nless|[Oo]r|[Ee]ither|[Pp]lease"
     r"|[Ss]ays?|[Ss]aid|[Ww]ould|[Ww]ill|[Ww]rite|[Aa]nswer|[Rr]eply|[Ee]xample|[Ii]s|[Ii]t)\b)|n't\b|[<>]"
 )
 
@@ -100,7 +102,7 @@ def _noes(row: str) -> list[tuple[str, bool, tuple[str, ...]]]:
     out: list[tuple[str, bool, tuple[str, ...]]] = []
     for unit, word, rest in zip(before, said[::2], said[1::2], strict=False):
         # What stands in brackets is mostly what it stands on.
-        ids = re.findall(_ID, re.sub(r"\([^)]*\)", "", rest)) or re.findall(_ID, rest)
+        ids = re.findall(_SHORT, re.sub(r"\([^)]*\)", "", rest)) or re.findall(_SHORT, rest)  # fmt: skip
         if word.lower() == "yes":
             shown.update(ids)
         elif ids:

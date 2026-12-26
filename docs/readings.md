@@ -124,6 +124,32 @@ Everything above it is for people. The brief says how each finding is written th
 [`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. What stands under
 the two headings is counted in the same way. The brief of `harness consult` says the same.
 
+## Who has read which commit
+
+```sh
+harness desk who-read BASE..TIP      # in the repository. Ends with 0 only if every commit has a reader's yes. Also with --json
+```
+
+A reader ends their answer with one line for each piece, also if it stands on their page:
+
+```text
+<piece> READY yes|no <every commit with all 40 characters, or BASE..TIP>
+```
+
+The look that runs anyway writes it down within about a minute, for 30 days and on every machine, and so it does with a GO or FIX from
+above. **A yes that is missed costs a question, and a false one puts something live that nobody has read.** So nothing is guessed:
+
+- **A yes counts only in an answer of one's own.** In a message to somebody it can be an order that shows what to say, and on a page
+  nobody can tell whose it is. A no counts in a message too, and also if its line is wrong otherwise. Pages aren't read for either.
+- **It counts for the commits that it names,** for each one in a range, and for the same change under another ID. A range has to begin
+  below its end, and what was merged into it has its own reader. What was changed while it was laid is for a person. A piece that is
+  named by its last commit alone leaves the others open.
+- **A no ends only with a later yes of the same reader:** to the same commits, or to the same piece, word for word, if its repair lies on
+  top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
+  it too.
+- **If a yes and a no stand against each other, a person looks.** Both are shown with their places.
+- **"Read by nobody" is only said if every machine could be asked.** Otherwise it is "not known", with the machine and since when.
+
 ## Older faults
 
 What was wrong in the version that the work began from goes under `## OLDER` in a reading.

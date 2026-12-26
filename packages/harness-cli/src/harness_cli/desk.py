@@ -34,6 +34,7 @@ A newer line takes the place of the last one of the same unit. What is open stay
 
 For anyone:
   harness desk units [PROJECT] [--all]   latest line, branch and commit of each unit, newest first
+  harness desk who-read BASE..TIP        which of these commits have a reader's yes, and where it stands
 
 As a lead:
   harness desk                      what lies there. At a shell without a thread: what no lead hears of

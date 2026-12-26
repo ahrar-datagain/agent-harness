@@ -36,6 +36,9 @@ from a time when nobody counted."""
 HANDED: Final = "handed"
 """The same as `handed.PART`, which a hook need not load for this."""
 REPOSITORY: Final = "repo:"
+READ: Final = "read"
+READ_BEFORE: Final = "read-before"
+"""What readers have said, today and before. Only whoever asks for it reads these two. See `who_read`."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -61,6 +64,7 @@ SETTINGS: Final = "the settings of "
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 _WAY: Final = re.compile(r"[\w.-]+/[\w.:/-]+(?: [\w-]+=[\w.-]+)*", re.ASCII)
+_ENDS: Final = re.compile(r"[0-9a-f]{7,40}(\.\.[0-9a-f]{7,40})?")
 _PULL: Final = re.compile(
     r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
 )
@@ -481,6 +485,20 @@ def plain_jobs(said: Any) -> list[Row]:
     return []
 
 
+def _commits(said: object) -> str:
+    if not isinstance(said, str) or not _ENDS.fullmatch(said):
+        raise ValueError("no commit")
+    return said
+
+
+def said_of(row: Any) -> list[Any]:
+    """One word of a reader, as it lies in `who_read`."""
+    place, line, nth, unit, yes, ids, at, who, model = row
+    about = _texts(400)(place), _number(line), _number(nth), _texts(60)(unit)
+    whose = _addresses(who) if who.strip() else ""
+    return [*about, int(bool(yes)), text(_list(json.loads(ids), _commits)), _time(at), whose, _texts(120)(model)]  # fmt: skip
+
+
 def _pair(both: Any) -> list[str]:
     what, who = _list(both, _id)
     return [what, who]
@@ -589,6 +607,12 @@ def plain(name: str, said: Row) -> Row:
                 **{"id": _id(said["id"]), "name": _texts(80)(said["name"])},
                 "people": _table(said["people"], _addresses, _person),
                 "published": _ids(said["published"]),
+            }
+        if name in (READ, READ_BEFORE):
+            return {
+                "of": _texts(200)(said.get("of", "")),
+                "why": _texts(200)(said.get("why", "")),
+                "words": _list(said.get("words", []), said_of),
             }
         if name == HANDED:
             return {
@@ -884,12 +908,14 @@ def _known(name: str, said: bytes) -> tuple[Row, str]:
         return {"made": 0.0}, threads.one_line(exc, 80) or type(exc).__name__
 
 
-def _read(db: Any) -> tuple[list[Part], dict[str, dict[str, str]]]:
-    """What every machine says, and by machine the parts that nobody can use, with the reason."""
+def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
+    """What every machine says, and by machine the parts that nobody can use, with the reason. Without names all but what
+    readers have said, because that is much and hardly anybody asks for it."""
     good: list[Part] = []
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
-        "SELECT machine, name, number, at, said FROM parts"
+        f"SELECT machine, name, number, at, said FROM parts WHERE name {'' if names else 'NOT'} IN (SELECT value FROM json_each(?))",
+        (json.dumps(names or (READ, READ_BEFORE)),),
     ).fetchall():
         said, why = _known(name, raw)
         if why:
@@ -899,8 +925,8 @@ def _read(db: Any) -> tuple[list[Part], dict[str, dict[str, str]]]:
     return good, bad
 
 
-def parts(db: Any) -> list[Part]:
-    return _read(db)[0]
+def parts(db: Any, *names: str) -> list[Part]:
+    return _read(db, *names)[0]
 
 
 @dataclass
