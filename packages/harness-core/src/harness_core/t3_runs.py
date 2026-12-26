@@ -204,6 +204,18 @@ def table_reader(
         yield db
 
 
+def thread_of(driver: str, session: str) -> str:
+    """The thread that a session of this provider belongs to, or nothing if T3 knows none. T3 has an index for it."""
+    table = "orchestration_v2_projection_provider_threads"
+    columns: _Columns = {table: dict.fromkeys(("thread_id", "driver", "updated_at", "payload_json"), "TEXT")}  # fmt: skip
+    # The same words as in T3's index, or it would not be used.
+    native = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
+    ask = f"SELECT thread_id FROM {table} WHERE driver=? AND {native}=? AND {native} IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+    with table_reader(columns, {}, functions=("json_extract", "json_valid")) as db:
+        row = db.execute(ask, (driver, session)).fetchone()
+    return (row and row[0]) or ""
+
+
 def _field(row: str, path: str) -> str:
     # One broken payload would stop the whole statement. It reads as an empty
     # text, which is no valid name, ID or time, so only its own run is left out.

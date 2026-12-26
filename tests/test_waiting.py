@@ -26,6 +26,7 @@ from harness_core import (
     files,
     inbox,
     listener_cpu,
+    listener_work,
     neighbours,
     neighbours_list,
     radar,
@@ -250,6 +251,34 @@ def test_the_store_is_asked_every_twenty_seconds_and_at_each_turn(
     queue.put("And now")
     assert step(one, "PreInvocation", wait=0, invocationNum=3) == ""
     assert "And now" in step(one, "PreInvocation", wait=0, invocationNum=0)
+
+
+def test_a_codex_thread_of_t3_hears_what_waits_though_its_program_names_none(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T3 has one program for all of them. Only its own store says which thread a session is."""
+    monkeypatch.delenv("T3CODE_THREAD_ID")
+    one.sql(
+        "CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, driver TEXT, updated_at TEXT, payload_json TEXT)"
+    )
+    queue.put("Please stop at step 3")
+
+    def heard(event: str) -> str:
+        said: list[dict[str, Any]] = []
+        body = json.dumps({"session_id": "0199-one", "cwd": str(one.root)}).encode()
+        head = {"event": event, "provider": "codex", "env": {"T3CODE_THREAD_ID": ""}}
+        listener_work._does(head, body, said.append)  # pyright: ignore[reportPrivateUsage]
+        return " ".join(str(row.get("said", "")) for row in said)
+
+    # A Codex at a terminal, which T3 doesn't know.
+    assert "step 3" not in heard("PostToolUse")
+    one.sql(
+        "INSERT INTO orchestration_v2_projection_provider_threads VALUES(?, 'codex', '2026', ?)",
+        *(ME, json.dumps({"nativeThreadRef": {"nativeId": "0199-one"}})),
+    )
+    assert "step 3" in heard("PostToolUse")
+    heard("SessionEnd")
+    assert "T3CODE_THREAD_ID" not in os.environ
 
 
 @pytest.mark.parametrize(("many", "said_"), [(1, "an attachment"), (3, "3 attachments")])  # fmt: skip

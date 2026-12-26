@@ -26,6 +26,9 @@ Claude posts directly except for `SessionStart` and `PreCompact`. These two even
 use a Bash client at `listener/ask` in the state folder. The listener installs it from `listener_ask.sh`.
 A missing listener gives an empty answer immediately (`{}` for Antigravity). Standalone Antigravity profiles stay untouched.
 
+T3 runs all its Codex threads in one program whose environment names none of them. The worker finds the thread of a session in
+T3's own store (`t3_runs.thread_of`). Without that a Codex thread hears nothing of what waits for it.
+
 In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. Each calls
 `/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, one for
 SessionEnd and five for the rest. Releases keep these entries stable. Until all five are approved the old

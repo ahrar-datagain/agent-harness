@@ -2,7 +2,7 @@
 loaded already.
 
 A worker does one thing after the other and has the environment of whoever asks, as a hook of its own would have. So the code of
-the parts needs to know nothing of the listener. It remembers nothing from one question to the next."""
+the parts needs to know nothing of the listener. From one question to the next it remembers only which thread a session is."""
 
 import functools
 import gc
@@ -14,6 +14,7 @@ import re
 import resource
 import signal
 import socket
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -380,6 +381,30 @@ def _apart(said: str | Row) -> tuple[str, Row]:
     return text, {**said, "hookSpecificOutput": inside}
 
 
+_NAMED: Final[dict[str, str]] = {}
+"""The T3 thread of each session of Codex that this worker has met. It never changes."""
+
+
+def _names(event: str, payload: Row) -> None:
+    """T3 runs all its Codex threads in one program, so nothing in its environment says which of them asks. T3 itself knows, and
+    without that nobody would tell the thread what waits for it, or its lead that its turn has ended.
+
+    The end of a session is left alone: T3 ends one after each turn, and what the thread holds stays its own."""
+    from harness_core import t3_runs
+    from harness_core.errors import HarnessError
+
+    session = payload.get("session_id")
+    if event == "SessionEnd" or os.environ.get("T3CODE_THREAD_ID") or not isinstance(session, str):  # fmt: skip
+        return
+    if session not in _NAMED:
+        # Without T3 it is a Codex at a terminal.
+        with suppress(OSError, sqlite3.Error, HarnessError):
+            if thread := t3_runs.thread_of("codex", session):
+                _NAMED[session] = thread
+    if thread := _NAMED.get(session):
+        os.environ["T3CODE_THREAD_ID"] = thread
+
+
 def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     from harness_core import inbox, paths
 
@@ -393,6 +418,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     since = head.get("since")
     spent = LONG_MS if since is None else min(int(since * 1000), LONG_MS)
     provider, event = head["provider"], head["event"]
+    if provider == "codex":
+        _names(event, payload)
     ask = Ask(
         provider,
         event,
