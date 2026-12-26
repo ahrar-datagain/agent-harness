@@ -947,7 +947,7 @@ def test_what_the_owner_typed_is_found_on_every_machine(
     world: World, t3_tables: str
 ) -> None:
     def say(who: Machine, ago: int, text: str, role: str = "user", **more: str) -> None:
-        at, said = shared_words._utc(time.time() - ago), {"text": text, **more}
+        at, said = shared_words._utc(time.time() - ago), {"text": text, **more}  # pyright: ignore[reportPrivateUsage]
         row = (os.urandom(4).hex(), "t", None, role, 0, at, at, json.dumps(said))
         with closing(sqlite3.connect(who.db)) as db, db:
             into = "INSERT INTO orchestration_v2_projection_messages"

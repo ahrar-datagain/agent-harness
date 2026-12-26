@@ -965,6 +965,7 @@ def test_find(searchable: Host) -> None:
     page = history_find.find(("beans",), limit=2)
     assert len(page.hits) == 2 and page.more
     hit = page.hits[0]
+    assert hit.path
     line = hit.path.read_text().splitlines()[hit.line - 1]
     assert line == "No beans on the roof." and hit.thread == "t2"
     with pytest.raises(HarnessError, match="history_words_missing"):
