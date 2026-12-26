@@ -297,6 +297,7 @@ _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh)\s+)*(?:review(?:er|s)?|readers?|reading)\b
       | ^[^·]*\b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
+      | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
       | \b(?:another\s+provider\s+than|independent\s+review|recheck|second\s+eyes)\b""",
     re.IGNORECASE | re.VERBOSE,
 )

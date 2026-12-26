@@ -18,7 +18,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import desk, files, neighbours, paths, places, threads
+from harness_core import desk, files, goes_on, neighbours, paths, places, threads
 from harness_core.errors import HarnessError
 from harness_core.memory import ask, notice, stores
 
@@ -37,18 +37,14 @@ _NEXT: Final = re.compile(
     re.I,
 )
 """How a message begins that gives a thread something new. Of 31,000 messages in three days a few dozen did."""
-_READER: Final = re.compile(
-    r"(?:^|[·:,(] ?)(?:(?:an?|the|cross-provider|final|independent|last|new|outside|second) )*"
-    r"(?:(?:reader|review(?:er)?)s?\b(?!['’]s)|reads\b|reading [0-9a-f]{8}\b|second eyes\b)|\bre-?check\b",
-    re.I,
-)
-"""What a reader is called: one part of its title begins so. That a writer's title names a reader somewhere says nothing."""
 _TO_READ: Final = re.compile(
-    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,64}\b|\b(?:diff|difference|packet)\b|\.(?:md|patch|bundle)\b",
+    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b|\b(?:diff|difference|packet)\b|\.(?:md|patch|bundle)\b|/pull/\d",
     re.I,
 )
 """A message to a reader that asks for a reading names what there is to read. How it asks says less: of 40 that a list of such
 words had left out, 26 asked for one."""
+_OTHERS: Final = ("implementation", "design", "test", "research")
+"""The roles of `delegate_task` for whoever doesn't read a piece, whatever their title says. The others name none."""
 _BRIEF: Final = re.compile(r"\s*\[reading [0-9a-f]{8}\]")
 """So the brief begins that `harness desk say --ready` prints. It asks what its round needs (`readings.task`)."""
 _FIRST: Final = re.compile(
@@ -101,27 +97,33 @@ def _title(config: paths.HarnessPaths, call: Row) -> str:
     """What the thread is called to which a message goes. Empty if nobody here knows it."""
     here, thread = threads.machine(), str(call.get("threadId") or "")
     to = str(call.get("environmentId") or here), thread
+    # The list of all machines leaves out who is settled, and a reader often is, between two pieces. T3 knows its own.
+    if to[0] == here:
+        with suppress(*neighbours.broken()):
+            if its := desk.begun([thread]).get(thread):
+                return its[0]
     with suppress(*neighbours.broken()):
-        # The list of all machines leaves out who is settled, and a reader often is, between two pieces.
-        if to[0] == here and (its := desk.begun([thread]).get(thread)):
-            return its[0]
         world = desk.glimpse(config.state, here)
         known = world.titles.get(to) or world.titles.get(world.now(to))
         return known[0] if known else ""
     return ""
 
 
-def _moment(config: paths.HarnessPaths, call: Row, title: str, text: str, message: bool) -> str:  # fmt: skip
-    """Which moment a call is. Empty for a message that gives nobody anything to read or to do."""
+def _moment(config: paths.HarnessPaths, call: Row, text: str, message: bool) -> tuple[str, str]:  # fmt: skip
+    """Which moment a call is, and what the thread is called that gets it. No moment for a message that gives nobody anything
+    to read or to do."""
+    title = str(call.get("title") or "")
     if _BRIEF.match(text):
-        return ""
+        return "", title
     if not message:
-        reads = call.get("role") == "review" or _READER.search(title)
-        return READING if reads else ORDER
-    names, begins = _TO_READ.search(text), _NEXT.search(text[:1500])
-    if (names or begins) and _READER.search(_title(config, call)):
-        return READING if names else ""
-    return ORDER if begins else ""
+        reads = call.get("role") == "review" or call.get("reviewPullRequest")
+        named = call.get("role") not in _OTHERS and goes_on.reads(title)
+        return READING if reads or named else ORDER, title
+    begins = _NEXT.search(text[:1500])
+    if not begins and not _TO_READ.search(text):
+        return "", title
+    title = _title(config, call)
+    return READING if goes_on.reads(title) else ORDER if begins else "", title
 
 
 def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | None:
@@ -133,10 +135,11 @@ def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | N
     call = cast(Row, given)
     key = "task" if "task" in call else "message"
     text = str(call.get(key) or "")
-    title = str(call.get("title") or text[:120])
     message = str(payload.get("tool_name")).endswith(places.SEND)
-    if not text.strip() or not (moment := _moment(config, call, title, text, message)):
+    moment, title = _moment(config, call, text, message)
+    if not text.strip() or not moment:
         return said
+    title = title or text[:120]
     try:
         known = lessons(config, Path(payload.get("cwd") or "."), moment)
     except HarnessError, OSError, ValueError:

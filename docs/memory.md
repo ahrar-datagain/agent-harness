@@ -143,9 +143,10 @@ Moment: order. Not for: review, reader. Unless: how others, others solve.
   message ("your next piece", "a new job for you").
 - `reading` is the moment in which it gives somebody a finished piece to read: a helper with the role `review`, a thread that
   its title calls a reader, a review or "reads ...", or a message to such a thread that names a commit, a difference, a packet
-  or a page. A reader gets no `order` lesson, and a writer no `reading` one.
-- The harness knows the title of each thread on this machine and of all others that aren't settled. If it doesn't know one, the
-  message goes out as it is. So does the call that [`harness desk say --ready`](readings.md) prints, because it asks already.
+  or a page, or says "your next piece". A reader gets no `order` lesson, and a writer no `reading` one.
+- The harness knows the title of each thread on this machine and of all others that aren't settled. If it doesn't know one, it
+  can't tell a reader, and the message gets no `reading` lesson.
+- The call that [`harness desk say --ready`](readings.md) prints goes out as it is, because it asks already.
 - What stands between the first line and `**Why:**` is added to the order. It is left out if the title has one of the words after
   `Not for`, or the order one of those after `Unless`. At most two lessons go into one order, the newest first.
 - Whoever orders hears of it. `harness memory status` says how often a lesson had to be put in, and how often it was there
