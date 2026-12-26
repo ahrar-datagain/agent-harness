@@ -436,12 +436,14 @@ def _history(look: _Look, folders: set[str]) -> None:
     look.past = dict(tips=sorted(tips), folders=names, changes=look.history)
 
 
-def _written_on(look: _Look) -> dict[str, Home]:
-    """Which branch had a commit first, and when, by the logs of the branches.
+def _written_on(look: _Look) -> tuple[dict[str, Home], dict[str, str]]:
+    """Which branch had a commit first, and which one actually made it, by the logs of the branches.
 
     Whoever writes a commit has it first. A line that merges it has it as the second parent, and never counts.
     """
     first: dict[str, Home] = {}
+    written: dict[str, str] = {}
+    previous = look.kept.get("history", {}).get("written")
 
     def note(commit: str, home: Home) -> None:
         if commit in look.history:
@@ -454,13 +456,25 @@ def _written_on(look: _Look) -> dict[str, Home]:
                 look.kept.get("logs", {}).get(place.name, ("", [])),
             )
             try:
-                if tip != place.commit:
+                if tip != place.commit or previous is None:
                     log = parity.ref_moves(look.repo, _HEADS + place.branch)
                     moves = [
                         (to, when, not old.strip("0"))
                         for old, to, when, _ in log
                         if to in look.history
                     ]
+                    for _, to, _, why in log:
+                        if (
+                            to in look.history
+                            and look.history[to].changes
+                            and parity.makes(why)
+                            and not parity.copies(why)
+                        ):
+                            written[to] = place.name
+                else:
+                    for to, _, _ in moves:
+                        if previous.get(to) == place.name and to in look.history:
+                            written[to] = place.name
             except OSError, ValueError:
                 look.unread.append(f"the log of {place.name}")
             look.logs[place.name] = [place.commit, moves]
@@ -470,7 +484,8 @@ def _written_on(look: _Look) -> dict[str, Home]:
     for commit, about in look.history.items():
         if commit in first and about.parents:
             note(about.parents[0], first[commit])
-    return first
+    look.past["written"] = written
+    return first, written
 
 
 def _tree(raw: bytes, width: int) -> Files:
@@ -642,6 +657,7 @@ class _Open:
     places: list[str] = field(default_factory=list[str])
     # Where it is in no commit yet.
     loose: list[str] = field(default_factory=list[str])
+    edited: set[str] = field(default_factory=set[str])
     written: int = 0
 
 
@@ -664,6 +680,8 @@ class _Folder:
         self.new: dict[str, int] = {}
         # Who brought a file in, by its name. Two can have done that, each with one of their own.
         self.homes: dict[str, set[Home]] = defaultdict(set)
+        # A branch can change a migration that it did not introduce. Keep the exact file and content it wrote.
+        self.edits: set[tuple[str, str, str]] = set()
         steps = self._history()
         self.held, self.numbers = _fill(look, folder)
         # An unchanged file can follow a changed one. Count ends before leaving the published files out of the comparison.
@@ -712,7 +730,7 @@ class _Folder:
             self.on[state] = set(row["places"])
 
     def _history(self) -> list[tuple[str, str]]:
-        first = _written_on(self.look)
+        first, written = _written_on(self.look)
         steps: list[tuple[str, str]] = []
         renamed: dict[str, set[str]] = defaultdict(set)
         for commit, about in self.look.history.items():
@@ -725,6 +743,8 @@ class _Folder:
                 name = name_of(file) or file
                 if after:
                     self.new[after] = max(self.new.get(after, 0), about.when)
+                    if olds and commit in written:
+                        self.edits.add((file, after, written[commit]))
                     steps += [(old, after) for old in olds]
                     come |= {} if olds else {name: (file, after)}
                 elif olds:
@@ -780,6 +800,8 @@ class _Folder:
                 if state in self.line or not state[0]:
                     continue
                 one = self.open.setdefault(state, _Open(file))
+                if (loose and before) or (file, oid, place.name) in self.edits:
+                    one.edited.add(place.name)
                 one.oids.add(oid)
                 one.places.append(place.name)
                 one.loose += [place.name] if loose else []
@@ -845,6 +867,7 @@ class _Folder:
             file=one.file,
             places=sorted(one.places),
             loose=sorted(one.loose),
+            edited=sorted(one.edited),
             written=one.written,
             owner=owner,
             unit=who["unit"],
@@ -880,11 +903,14 @@ class _Folder:
                 row["placeholder"],
                 row["places"],
                 row["where"],
+                row.get("file"),
+                row.get("edited"),
                 row.get("owner"),
                 self.said[s].acts,
             )
             for s, row in self.of.items()
         ]
+        # Earlier comparisons have no record of what differed under a shared number.
         key = hashlib.sha256(
             json.dumps([participants, relatives, to]).encode()
         ).hexdigest()
@@ -962,21 +988,68 @@ class _Folder:
             s: [o for o in sides if o in self.later[s] and s not in self.later[o]]
             for s in sides
         }
-        tips: list[Row] = []
-        older: dict[str, set[str]] = defaultdict(set)
+        tips: list[State] = []
+        older: dict[State, set[str]] = defaultdict(set)
+        published = {
+            s for s in sides if s in self.line and not self.line[s].startswith("local ")
+        }
         for state in sides:
             if state in self.open and newer[state]:
-                last = next(o for o in newer[state] if not newer[o])
-                older[view.at(self.of[last])] |= {*self.of[state]["places"]}
+                # A published successor matters even if a branch changed it again.
+                last = next((o for o in newer[state] if o in published), None)
+                if last is None:
+                    last = next(o for o in newer[state] if not newer[o])
+                older[last].update(self.of[state]["places"])
             else:
-                tips.append(self.of[state])
-        for by, places in older.items():
-            self.warn("older", tips[-1], places, by=by)
+                tips.append(state)
+        for last, places in older.items():
+            row = self.of[last]
+            self.warn(
+                "older",
+                row,
+                places,
+                by=view.at(row),
+                status_only=last not in published,
+                version=(self.line.get(last, ""), last),
+            )
         if len(tips) > 1:
-            on = {place for row in tips for place in row["places"]}
-            both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in tips]
-            names = len({r["name"] for r in tips})
-            self.warn("clash", tips[-1], on, sides=both, names=names)
+            rows = [self.of[s] for s in tips]
+            on = {place for row in rows for place in row["places"]}
+            both = [f"{r['name'] or 'without a name'} ({view.at(r)})" for r in rows]
+            # A join can give the same migration another parent. A group alone doesn't prove the bodies match.
+            versions = sorted(
+                {
+                    (
+                        s[1],
+                        s[2],
+                        self.of[s].get("file", ""),
+                        self.line[s] if s in published else "",
+                    )
+                    for s in tips
+                }
+            )
+            parent_only = (
+                len(versions) == 1
+                and not published
+                and not any(r["problem"] for r in rows)
+                and sum(len(r["places"]) for r in rows) == len(on)
+            )
+            # The original writer still has a stake when another branch updated their file and a third used its number.
+            for places in older.values():
+                on.update(places)
+            self.warn(
+                "clash",
+                rows[-1],
+                on,
+                sides=both,
+                where=[
+                    r.get("owner") or next(iter(r.get("edited", ())), view.at(r))
+                    for r in rows
+                ],
+                names=len({s[1] for s in tips}),
+                status_only=parent_only,
+                version=versions,
+            )
 
     def _before(self, state: State) -> set[State]:
         """All that a migration follows: on the lines and on its own branches, or else wherever it is."""

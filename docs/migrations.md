@@ -13,16 +13,23 @@ At the start of a turn, without asking, at most three lines:
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here), the lead gives the real one
-RED: 1158 is 2 different migrations: invoice_dates (invoice-dates), search_index (search). One of them takes another number
+RED: 1158 is 2 different migrations, on invoice-dates, search: one takes another number
 ```
 
-Only a clash involving a migration of this branch or worktree can turn a hint red. Either side counts. In a shared
-checkout a file can name its writer. The hint counts the other clashes at the end. A new clash gets room first, even
-if it is in another repository. A neighbour hears about a shared number only where different files use it.
+The writer of a migration and whoever edited it hear about a clash under its number. This includes the writer of
+an earlier version if another migration uses that number. A branch that only took the file over sees a count at
+the end. In a shared checkout a file can name its writer. A new clash gets room first, even if it is in another
+repository. A neighbour hears about a shared number only where different files use it.
 
-The first turn shows up to two of your clashes. Later turns count them until something changes. An agent with no
-migration reads one line only when something changes. A folder without migrations gets nothing. Where there are more
-folders than fit, the last line says how many. Ask for `harness migration status` to see inherited clashes too.
+Each turn shows up to two new clashes per folder. Each explanation comes once per thread, even across a session
+restart. The line with the steps before and after yours counts the clashes still open. A change to a clash or its
+return after a repair brings back the explanation. A helper inside a turn leaves the warning for its parent.
+What did not fit or could not be recorded waits for another turn. A folder without migrations gets nothing.
+
+If the only difference is an earlier version on another unpublished branch, the comparison stays in
+`harness migration status`. The same holds for a different parent alone when the full filename and parsed code
+match. A split on your branch still gets a warning. If the map finds a newer published version, it says which one to
+take. Once a commit is in published history, it no longer identifies a writer on an open branch.
 
 Each published line is checked separately. Two files using one revision, a split, a cycle or a published number
 reserved for someone else go in one report on the project lead's desk. The machine that keeps the commits sends it.
@@ -37,7 +44,8 @@ An end is a revision that no migration in the same folder on that branch follows
 unchanged files. If you edit an earlier revision, the next file still follows it even when that file is already
 published. The warning and the choice of a parent for a new migration use the same count.
 
-`harness brief` and `harness radar` show the same lines. For more, ask:
+`harness brief` and `harness radar` show current hints on request. They leave the next turn's warnings unread.
+For more, ask:
 
 | Command | Shows |
 | --- | --- |
@@ -95,7 +103,7 @@ is connected by a commit. It holds within one answer only.
 | One number is not the same everywhere. | Two went on from one state, or somebody changed what is on the line. Compare them and make one of it. What is on the line stays, and a further change needs a migration of its own. |
 | Yours is on the line under its real number, take it out. | Take out your copy. It says this only if both are one migration, as described above, or if yours is a state that the file went through on the line before it got its number there. |
 | One name stands for yours and for another one on the line, and they do different things. | Compare them. Keep both until then: yours can have something that the line has not. |
-| Yours is an earlier state of another one. | Bring in the newer one. It says where that is. |
+| Yours is an earlier state of another one. | Bring in the published version. If the newer one is still on another branch, check which one goes into the join. |
 | Yours follows a number that is on no line and no branch. | Follow the number that the line gave it, which is named if it is known. |
 | One migration has two real numbers. | Keep one. |
 | A number is far above the line, for example 99999999 above 1168. | Give it one from `harness migration next`. Nobody else's next number goes on from it. |

@@ -464,15 +464,20 @@ def _mine(m: Row, me: Collection[str] | None) -> list[Row]:
     place = next(iter(m["places"]), "")
     branch = place and "/" + (m["places"][place]["branch"] or "?")
     shared = place and any(f"/{line['ref']}".endswith(branch) for line in m["lines"])
-    return [
-        r
-        for r in m["migrations"]
-        if place in r["places"]
-        and r["owner"] == place
-        and not (
-            shared and me is not None and r["threads"] and not {*me} & {*r["threads"]}
-        )
-    ]
+    mine: list[Row] = []
+    for row in m["migrations"]:
+        if place not in row["places"]:
+            continue
+        if row["owner"] == place:
+            writers = row["threads"]
+        elif place in row.get("edited", ()):
+            here = m["places"][place]
+            writers = here["files"].get(row["file"]) or here["threads"]
+        else:
+            continue
+        if not (shared and me is not None and writers and not {*me} & {*writers}):
+            mine.append(row)
+    return mine
 
 
 def _involved(w: Row, mine: set[str]) -> bool:
@@ -495,6 +500,8 @@ def _hints(m: Row, me: Collection[str] | None = None) -> Row:
     inherited = m.get("inherited", 0)
     warnings: list[Row] = []
     for w in m["warnings"]:
+        if w.get("status_only"):
+            continue
         if place in w["places"] and _involved(w, mine):
             warnings.append(w)
             continue
@@ -503,6 +510,30 @@ def _hints(m: Row, me: Collection[str] | None = None) -> Row:
             warnings.append(w | {"places": [], "red": False})
         inherited += place in w["places"]
     return m | {"warnings": warnings, "inherited": inherited}
+
+
+def _mark(value: object) -> str:
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()[:16]
+
+
+def _action(w: Row, place: str) -> str:
+    """The short instruction for a turn. Status gives all sides and names."""
+    number = w["number"]
+    if w["kind"] == "older" and "version" in w:
+        return f"{number} is newer on {w['by']}: take that one"
+    if w["kind"] == "function" and "numbers" in w:
+        return f"{listed(w['numbers'])} write {listed(w['names'])}, and none follows the other: set their order"
+    if w["kind"] == "clash" and "where" in w:
+        where = list(dict.fromkeys(w["where"]))
+        if where == [place] and len(w["where"]) == 2:
+            return f"{number} is there twice: compare them"
+        if w["names"] > 1:
+            return f"{number} is {w['names']} different migrations, on {listed(where)}: one takes another number"
+        others = [name for name in where if name != place]
+        if others:
+            return f"{number} is not the same on {listed(others)}: compare them"
+        return f"{number} is there {len(w['where'])} times: compare them"
+    return say(w, place)
 
 
 def four(m: Row, me: Collection[str]) -> Row:
@@ -521,30 +552,45 @@ def four(m: Row, me: Collection[str]) -> Row:
 
     # A number can also be given to the ticket of this branch.
     ids = {*me, *(p["unit"] for p in m["places"].values())} - {""}
-    said = [
-        (w["red"], say(w, place))
-        for w in _sorted(m)
-        if place in w["places"] or ids & {*w["slot"].values()}
+    warnings = [
+        w for w in _sorted(m) if place in w["places"] or ids & {*w["slot"].values()}
+    ]
+    red = [w for w in warnings if w["red"]]
+    plain = [say(w, place) for w in warnings if not w["red"]]
+    hint = "inherited" in m
+    alerts = [_action(w, place) if hint else say(w, place) for w in red]
+    # The same two branches can change their migration without changing the words of the warning.
+    marks = [
+        _mark(
+            [
+                w["kind"],
+                w["number"],
+                w.get("version", text),
+                w.get("numbers"),
+                w.get("names"),
+            ]
+        )
+        for w, text in zip(red, alerts, strict=True)
     ]
     # In the order of time, so what comes after one's own is news.
     left = [s for s in m["reserved"] if not s["now"]]
     last = max((n for n, s in enumerate(left) if s["given_by"] in ids), default=None)
-    said += [
-        (
-            False,
-            f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{far(s)}",
-        )
+    plain += [
+        f"{s['revision']} went to {s['owner_thread']} by `next` meanwhile{far(s)}"
         for s in left[len(left) if last is None else last :]
         if not s["given_by"] and s["owner_thread"] not in ids
     ]
     inherited = m.get("inherited", 0)
     if place and len(tips := own_ends(m, place)) > 1:
-        if "inherited" in m and not any(r["number"] in tips for r in mine):
+        if hint and not any(r["number"] in tips for r in mine):
             inherited += 1
         else:
             both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
-            files_here = m | {"migrations": mine} if "inherited" in m else m
-            said.insert(0, (True, riddle(files_here, place) or both))
+            if hint:
+                both = f"Join the {len(tips)} ends, {listed(tips)}"
+            problem = riddle(m | {"migrations": mine} if hint else m, place)
+            alerts.insert(0, problem or both)
+            marks.insert(0, _mark([tips, problem]))
     return dict(
         before=[f"{n} ({where.get(n, 'nowhere')})" for n in sorted(above, key=order)],
         mine=_chain(mine),
@@ -561,9 +607,9 @@ def four(m: Row, me: Collection[str]) -> Row:
         ],
         next=m["next"],
         inherited=inherited,
-        red=[text for red, text in said if red],
-        plain=[text for red, text in said if not red]
-        + [*map(say_dropped, m["dropped"])],
+        red=alerts,
+        marks=marks,
+        plain=plain + [*map(say_dropped, m["dropped"])],
     )
 
 
@@ -808,21 +854,27 @@ def _begin(folder: Path, state: Path, git: Path) -> None:
             raise
 
 
-def _note(state: Path, file: Path, who: str, news: Row, now: float, gap: float) -> bool:
-    """Keep what this agent has read, and say whether it is the one to start the reader.
+def _note(
+    state: Path, file: Path, who: str, seen: Row, news: Row, now: float, gap: float
+) -> tuple[bool, bool]:
+    """Whether this turn can show the new warnings and whether it should start the reader.
 
-    Of many turns at one moment one gets that, and their clocks can differ a little. Where the store is busy nothing is
-    kept: then the next turn says everything once more. A broken one is made anew by the reader."""
+    Two hooks can read the same old mark. Check it again under the write lock before claiming the warnings."""
     import sqlite3
 
     keep = "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3"
     try:
         with writing(state, file, 0.1) as db:
-            db.execute(keep, (who, now, json.dumps(news)))
+            saved = news == seen or kept(db, who).get(who, {}) == seen
+            if saved and news != seen:
+                db.execute(keep, (who, now, json.dumps(news)))
             first = f"{keep} WHERE at NOT BETWEEN ?2 - ?4 AND ?2 + ?4"
-            return bool(gap and db.execute(first, ("asked", now, "{}", gap)).rowcount)
+            return saved, bool(
+                gap and db.execute(first, ("asked", now, "{}", gap)).rowcount
+            )
     except sqlite3.DatabaseError as exc:
-        return not isinstance(exc, sqlite3.OperationalError)
+        # A busy store leaves the warning for the next turn. A broken one needs a new map.
+        return False, not isinstance(exc, sqlite3.OperationalError)
 
 
 def _changed_since(m: Row) -> bool:
@@ -869,64 +921,81 @@ def copied(there: Row | None, now: float) -> str:
     return f" · reservations of {there['machine']}: {old}"
 
 
-def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
+def turn(
+    state: Path, folder: Path, me: Collection[str], now: float, thread: str = ""
+) -> str:
     """What an agent reads at the start of a turn: at most three lines, and nothing where there are no migrations."""
-    return "\n".join(_lines(state, folder, me, now, remember=True) or ())
+    who = "seen:" + (thread or min(me, default=""))
+    return "\n".join(_lines(state, folder, me, now, who) or ())
 
 
 def _lines(
-    state: Path, folder: Path, me: Collection[str], now: float, *, remember: bool
+    state: Path, folder: Path, me: Collection[str], now: float, who: str = ""
 ) -> list[str] | None:
     """Give a new clash room even when the workspace has several repositories. Only a turn starts a reading."""
-    who = "seen:" + min(me, default="") if remember else ""
     known = False
     notes: list[tuple[Path, Path, Row, Row, bool]] = []
-    told: list[tuple[tuple[bool, bool], str, list[str], Row, Row]] = []
+    told: list[tuple[tuple[bool, bool], Row, list[str], Row, Row, Path]] = []
     for at, git in checkouts(folder):
         parts, seen = _told(state, at, git, who)
         known |= parts is not None
         if parts is None and (
-            not remember or not any((at / name).is_dir() for name in FOLDERS)
+            not who or not any((at / name).is_dir() for name in FOLDERS)
         ):
             continue
         news = dict(seen)
         for m in parts or ():
             old = seen.get(m["folder"])
             mark, said, red = _tell(m, me, old, now)
-            told.append(((old == mark, not red), mark, said, m, news))
-        if remember:
+            told.append(((not red, old == mark), mark, said, m, news, git))
+        if who:
             notes.append(
                 (at, git, seen, news, not parts or now - parts[0]["at"] > FRESH_S)
             )
 
-    out: list[str] = []
+    shown: list[tuple[list[str], Path | None]] = []
+    room = 3
     hidden = 0
-    for _, mark, said, m, news in sorted(told, key=lambda one: one[0]):
-        if len(out) + len(said) > 3:
+    for (ordinary, _), mark, said, m, news, git in sorted(told, key=lambda one: one[0]):
+        if len(said) > room:
             # What was not shown is new the next time as well.
             hidden += 1
             continue
-        if remember and said and _changed_since(m):
+        if who and said and _changed_since(m):
             said[-1] += f" · something changed here since then, {MORE}"
-        out += said
+        shown.append((said, None if ordinary else git))
+        room -= len(said)
         news[m["folder"]] = mark
+    missed: set[Path] = set()
     for at, git, seen, news, due in notes:
-        if (due or news != seen) and _note(
-            state, store(state, git), who, news, now, FRESH_S * due
-        ):
+        if not due and news == seen:
+            continue
+        saved, begin = _note(
+            state, store(state, git), who, seen, news, now, FRESH_S * due
+        )
+        if not saved:
+            missed.add(git)
+        if begin:
             _begin(at, state, git)
+    out = [
+        line
+        for lines, repo in shown
+        for line in (lines[:1] if repo in missed else lines)
+    ]
     if hidden:
         out[-1] += f" · {hidden} more folders, {MORE}"
     return out if known else None
 
 
 def _tell(
-    m: Row, me: Collection[str], seen: object, now: float
-) -> tuple[str, list[str], bool]:
+    m: Row, me: Collection[str], seen: Row | str | None, now: float
+) -> tuple[Row, list[str], bool]:
     """What to remember, the lines and whether a clash needs room."""
+    # Old readers remembered one string for the whole folder.
+    prior: Row = seen if isinstance(seen, dict) else {}
     if m.get("old_copy"):
         # It would call everything new that was published since then. `harness migration status` still shows it.
-        return "", [], False
+        return prior, [], False
     mine = four(_hints(m, me), me)
     own = any(mine[key] for key in ("mine", "reserved", "red", "plain"))
     # Whoever has some reads the next number at every turn. That alone is no news.
@@ -935,60 +1004,65 @@ def _tell(
         if own
         else [_next(m), mine["inherited"]]
     )
-    mark = hashlib.sha256(json.dumps([state, _ends(m)]).encode()).hexdigest()[:16]
+    # A new neighbour or a changed count is no new clash. Remember only the ones that fit this time.
+    shown: set[str] = set(prior.get("red", ()))
+    alerts: dict[str, str] = dict(zip(mine["marks"], mine["red"], strict=True))
+    fresh = [key for key in alerts if key not in shown]
+    mark = dict(
+        context=_mark([state, _ends(m)]),
+        red=sorted((shown & alerts.keys()) | set(fresh[:2])),
+    )
     minutes = int(max(0, now - m["at"])) // 60
     text = f"Migrations{'' if m['folder'] in FOLDERS else ' in ' + m['folder']}: {in_line(mine, m)}"
     text += f" · read {minutes} min ago" if minutes else ""
     text += copied(m.get("giver"), now) if mine["reserved"] else ""
+    if left := len(alerts) - len(fresh):
+        text += f" · RED: {left} still open, {MORE}"
     count = mine["inherited"]
     verb = "isn't" if count == 1 else "aren't"
     other = f" · {count} more that {verb} yours, {MORE}" if count else ""
-    if mark == seen:
-        red = f" · RED: {len(mine['red'])} open, {MORE}" if mine["red"] else ""
-        return mark, [text + red + other] if own else [], bool(red)
+    if not fresh and mark == prior:
+        return mark, [text + other] if own else [], False
     out = [text]
-    if said := mine["red"] or mine["plain"]:
+    if said := [alerts[key] for key in fresh] or mine["plain"]:
         more = f" · {len(said) - 2} more, {MORE}" if len(said) > 2 else ""
-        out.append(("RED: " if mine["red"] else "Also: ") + " · ".join(said[:2]) + more)
+        out.append(("RED: " if fresh else "Also: ") + " · ".join(said[:2]) + more)
     out[-1] += other
-    return mark, out, bool(mine["red"])
-
-
-def forget(state: Path, folder: Path, me: Collection[str]) -> None:
-    """A session that starts, or that lost its context, has not seen anything yet."""
-    for _, git in checkouts(folder):
-        if (file := store(state, git)).is_file():
-            with writing(state, file, 0.1) as db:
-                # harness: allow-loop-io the few repositories of one workspace, each with a store of its own
-                db.execute(
-                    "DELETE FROM kept WHERE name = ?", ("seen:" + min(me, default=""),)
-                )
+    return mark, out, bool(fresh)
 
 
 def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
     """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
-    return _lines(state, folder, me, time.time(), remember=False)
+    return _lines(state, folder, me, time.time())
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text."""
-    begins = event == "SessionStart"
     first = event == "PreInvocation" and payload.get("invocationNum") == 0
     folder = payload.get("cwd")
     if (
-        not (begins or first or event == "UserPromptSubmit")
+        not (first or event == "UserPromptSubmit")
         or not isinstance(folder, str)
         or not folder
     ):
         return ""
-    from harness_core.actor import actor_ids, current_actor
+    from harness_core.actor import actor_ids, current_actor, is_native_child
+
+    # A helper inherits the parent's address and must not read its warnings for it.
+    root = payload.get("rootConversationId")
+    conversation = payload.get("conversationId")
+    if (
+        payload.get("agent_id")
+        or (root and root != conversation)
+        or is_native_child(conversation=conversation, root=root)
+    ):
+        return ""
 
     def said() -> str:
-        session = payload.get("conversationId") or payload.get("session_id")
-        me = actor_ids(current_actor(session_id=session))
-        if begins:
-            forget(state, Path(folder), me)
-        return "" if begins else turn(state, Path(folder), me, time.time())
+        session = conversation or payload.get("session_id")
+        # A provider restart can give the same thread a new session ID.
+        actor = current_actor(session_id=session)
+        return turn(state, Path(folder), actor_ids(actor), time.time(), actor.thread_id)
 
     return in_time(said, "Migrations")
 
