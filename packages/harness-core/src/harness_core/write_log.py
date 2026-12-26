@@ -12,6 +12,7 @@ import os
 import select
 import signal
 import socket
+import stat
 import subprocess
 import time
 from contextlib import suppress
@@ -55,8 +56,10 @@ class Reader(NamedTuple):
     # What it was started with, and its address if that was over ssh.
     words: str
     ssh: str
-    # Whether it can write into the store, and whether it runs in a login session and not as a service.
+    # Whether it can write into the store, whether it writes a file of its own, and whether it runs in a login session and
+    # not as a service.
     writes: bool
+    output: bool
     session: bool
 
     @property
@@ -172,16 +175,25 @@ def readers(store: Path) -> list[Reader]:
 
 def _reader(pid: int, store: Path) -> Reader | None:
     """What a process is now. None if it is gone, belongs to somebody else or doesn't have this store open."""
-    at, modes = _PROC / str(pid), set[int]()
+    at, modes, output = _PROC / str(pid), set[int](), False
     try:
         if at.stat().st_uid != os.getuid():
             return None
         its = store.stat()
+        # SQLite opens these two for writing even for somebody who only reads.
+        beside = [_beside(store, end).stat() for end in ("-wal", "-shm")]
         for handle in os.listdir(at / "fd"):
             with suppress(FileNotFoundError):
-                if os.path.samestat(os.stat(at / "fd" / handle), its):
-                    flags = (at / "fdinfo" / handle).read_text().split("flags:", 1)[1]
-                    modes.add(int(flags.split()[0], 8) & os.O_ACCMODE)
+                what = os.stat(at / "fd" / handle)
+                # A file without a name is one for sorting, and nobody else will ever read it.
+                if not stat.S_ISREG(what.st_mode) or not what.st_nlink or any(os.path.samestat(what, one) for one in beside):  # fmt: skip
+                    continue
+                flags = (at / "fdinfo" / handle).read_text().split("flags:", 1)[1]
+                mode = int(flags.split()[0], 8) & os.O_ACCMODE
+                if os.path.samestat(what, its):
+                    modes.add(mode)
+                else:
+                    output |= mode != os.O_RDONLY
         fields = (at / "stat").read_bytes().rpartition(b")")[2].split()
         words = (at / "cmdline").read_bytes().decode(errors="replace").split("\0")
         around = (at / "environ").read_bytes().decode(errors="replace").split("\0")
@@ -191,7 +203,7 @@ def _reader(pid: int, store: Path) -> Reader | None:
     ssh = next((one.partition("=")[2] for one in around if one.startswith("SSH_CONNECTION=")), "")  # fmt: skip
     return Reader(
         *(pid, int(fields[19]), int(fields[1]), _named(words), ssh.partition(" ")[0]),
-        *(modes != {os.O_RDONLY}, group.startswith("session-")),
+        *(modes != {os.O_RDONLY}, output, group.startswith("session-")),
     ) if modes else None  # fmt: skip
 
 
@@ -243,6 +255,8 @@ def _keeps(one: Reader) -> str:
         return f"process {one.parent} `{name}` waits for it"
     if one.writes:
         return "it may also write into the store"
+    if one.output:
+        return "it writes a file, so somebody may want that"
     if not one.ssh or not one.session:
         return "it was not started over ssh, so it may be a service"
     return ""
@@ -262,8 +276,10 @@ def _ends(one: Reader, store: Path) -> str:
     """End it politely, and after ten seconds for good. Empty if it is gone, otherwise why not."""
     try:
         handle = os.pidfd_open(one.pid)
-    except OSError:
+    except ProcessLookupError:
         return ""
+    except OSError as exc:
+        return f"that failed ({type(exc).__name__})"
     try:
         # A number can belong to somebody else a moment later, and this handle can't. So it is looked at once more behind it.
         reads = one.pid in _locked(_beside(store, "-shm").stat().st_ino)

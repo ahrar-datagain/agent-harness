@@ -155,6 +155,7 @@ Whoever has read for two minutes without a break is named on the desk of whoever
 - It belongs to the same user, and its parent is gone. So nobody waits for it.
 - It was started over ssh, in a login session. A service, for example a backup, also has no parent.
 - It has the store open for reading only. With the log that says nothing: SQLite opens that for writing also for a mere reader.
+- It writes no file of its own. Whoever left an export running in the background wants to have it.
 - It is the same process and still reads, looked at again right before the end. First it is asked to go, ten seconds later it has to.
 
 T3 itself and what it has started itself never count. Whoever only has the store open holds up nobody, and isn't named either. If the
