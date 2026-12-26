@@ -434,6 +434,8 @@ def told(counts: Row) -> list[str]:
             f"each: pause {get['pause_ms'] / n / 1000:.1f} s, queue {get['wait_ms'] / n / 1000:.1f} s, "
             f"asking {get['run_ms'] / n / 1000:.1f} s · {get['told']} told, "
             f"{get['step_ms'] / heard / 1000:.1f} s until the next step"
+            + (f" · {get['failed']} times no answer" if get["failed"] else "")
+            + (f", {get['given_up']} given up" if get["given_up"] else "")
         )
     if same := counts.get("compared"):
         rules: dict[str, int] = same.get("missed_rules", {})
@@ -515,6 +517,11 @@ class Work:
     def away(self) -> bool:
         """The whole look runs on another machine. If it can't, nobody looks here, and nobody is told."""
         return "line" in self.entry
+
+    @property
+    def guarded(self) -> bool:
+        """No whole look runs on this machine, because people work on it. So the quick one gives way to them too."""
+        return self.away or not self.whole
 
     def new(self, found: Findings) -> list[str]:
         """What this writer hasn't heard yet. What breaks when it runs stands before what is only untidy."""
@@ -956,7 +963,7 @@ class Checks:
                 if (w in self.waiting or w in self.quick_waiting or w in busy)
                 and self.indexed(w, indexes[w.repo])
             }
-            held = any(not w.whole for w in self.quick_waiting) and (
+            held = any(w.guarded for w in self.quick_waiting) and (
                 await asyncio.to_thread(room.paused, paths.resolve())
             )
             for work, due in list(self.quick_waiting.items()):
@@ -964,7 +971,7 @@ class Checks:
                     break
                 # A light host keeps to the project's number, and still while another project holds its starts.
                 same = sum(other.owner == work.owner for other in self.quick_active)
-                if not work.whole and (held or same >= work.entry.get("jobs", 1)):
+                if work.guarded and (held or same >= work.entry.get("jobs", 1)):
                     continue
                 if (
                     work in eligible
@@ -1113,7 +1120,7 @@ class Checks:
         seconds = work.entry.get("seconds", 240 if work.away else 90)
         # At idle weight a quick look would wait on a full machine for the whole ones. A light machine has none, and people
         # work there, so nothing of ours takes anything from them.
-        more = {"weight": "100"} if quick and work.whole else {}
+        more = {"weight": "100"} if quick and not work.guarded else {}
         job = asyncio.create_task(
             asyncio.to_thread(
                 listener_service.check,
@@ -1245,6 +1252,9 @@ class Checks:
         work.tries += 1
         if work.tries < _TRIES:
             self.waiting[work] = time.monotonic() + max(60, work.entry.get("pause", 0))
+        else:
+            # Its writer hears nothing and may take that for good news. So at least the numbers say it.
+            self.look("whole", work.away, given_up=1)
 
     def drop(self, key: tuple[str, ...]) -> None:
         work = self.by_agent.pop(key)
