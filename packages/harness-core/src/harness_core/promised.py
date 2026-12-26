@@ -1,4 +1,5 @@
-"""The time a lead has given the owner in a desk note, and when to ask whether it holds."""
+"""The times in what somebody says on the desk: the one a lead has given the owner, and when to ask whether it holds, and the
+one at which something was seen."""
 
 from __future__ import annotations
 
@@ -47,6 +48,30 @@ _NOT_DUE: Final = re.compile(
 )
 
 
+def _hour(said: str, half: str | None) -> int | None:
+    hour = int(said)
+    if half:
+        return hour % 12 + 12 * (half == "pm") if 1 <= hour <= 12 else None
+    return hour if hour < 24 else None
+
+
+# One of another zone says so, and is left out.
+_SEEN: Final = re.compile(
+    r"(?<![\w:.])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?: ?([ap]m))?(?![\w:]| ?(?:utc|gmt)\b)"
+)
+
+
+def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
+    """The latest time of day in this sentence, each as it last came by. So no day in it can make it look older than it is."""
+    today, times = datetime.fromtimestamp(now, zone), list[float]()
+    for match in _SEEN.finditer(said.lower()):
+        if (hour := _hour(match[1], match[3])) is not None:
+            then = today.replace(hour=hour, minute=int(match[2]), second=0, microsecond=0)  # fmt: skip
+            ahead = then.timestamp() - now > _SKEW
+            times.append((then - timedelta(days=ahead)).timestamp())
+    return max(times, default=None)
+
+
 def when(said: str, at: float, zone: tzinfo | None) -> float | None:
     """The earliest promise in this sentence, by the owner's clock at the time of writing."""
     text = " ".join(said.lower().split())
@@ -59,12 +84,8 @@ def when(said: str, at: float, zone: tzinfo | None) -> float | None:
             before = before[: left.start()]
         if (not before and after.startswith(":")) or _NOT_DUE.search(before):
             continue
-        hour, minute, half = int(match[1]), int(match[2]), match[3]
-        if half:
-            if not 1 <= hour <= 12:
-                continue
-            hour = hour % 12 + (12 if half == "pm" else 0)
-        if hour >= 24:
+        hour, minute = _hour(match[1], match[3]), int(match[2])
+        if hour is None:
             continue
         day = wrote.date()
         if date := left or _RIGHT.match(after):

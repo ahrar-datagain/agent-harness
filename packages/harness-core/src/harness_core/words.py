@@ -963,6 +963,11 @@ def _fitting(
 # ---- What somebody says of it -------------------------------------------------------------------------------------------
 
 
+_COMES: Final = re.compile(
+    r"\b(?:on (?:its|their) way|will be|(?:is|are) going to|about to|later today|tomorrow|(?<!as )(?:soon|planned))\b",
+    re.IGNORECASE,
+)
+"""Who says this speaks of something that is still to come, so nobody has seen it. The one list of these words."""
 _WHY: Final = {DROPPED: "why we don't do it", OFF: "who turns it on and when"}
 
 
@@ -1073,6 +1078,8 @@ def _noted(
             raise Refused(
                 "`--seen` is for what is finished. Say `--state done` with it."
             )
+        ends = bool(seen) or to == DONE
+        comes = _COMES.search(f"{said}\n{seen}") if ends else None
         if not (to or seen) and holds in OVER and {*words} - {*last.words}:
             # So the owner says that it still isn't there. It is open until somebody has looked with this word in mind.
             holds, said = HEARD, said or f"It was {holds} before this new word"
@@ -1080,9 +1087,13 @@ def _noted(
             # Whatever was said last still stands there.
             said, seen = said or last.said, seen or last.seen
         if seen or to == DONE:
-            holds = DONE if seen else UNSEEN
+            holds = DONE if seen and not comes else UNSEEN
+        if comes and seen:
+            # What was said stays, but not as something that was seen.
+            said, seen = _own(f"{_end(said)} {seen}" if said else seen, SAID), ""
         db.execute("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", (id_, now, holds, said, me, seen))  # fmt: skip
-        return {"matter": _matters(db, [id_])[0], "left": _left(db, me)}
+        found = {"matter": _matters(db, [id_])[0], "left": _left(db, me)}
+        return found | {"comes": comes[0] if comes else ""}
 
 
 type Row = dict[str, Any]

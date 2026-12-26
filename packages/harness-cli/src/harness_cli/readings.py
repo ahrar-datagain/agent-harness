@@ -7,6 +7,7 @@ import os
 import re
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -19,9 +20,11 @@ from harness_core import (
     neighbours,
     own_changes,
     parity,
+    promised,
     readings,
     t3_runs,
     threads,
+    words,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -253,6 +256,31 @@ def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target:
 def _changed(repo: Path, start: str, tip: str) -> list[str]:
     raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, tip)
     return [os.fsdecode(one) for one in raw.split(b"\0") if one]
+
+
+def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
+    """Once for a commit: what was seen is from before the last change. It stops nothing, and what can't be read here says
+    `answer`."""
+    zone = words.zone()
+    at = promised.seen_at(line["seen"], now, zone) if line["tip"] else None
+    with suppress(*readings.broken()):
+        repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
+        begin = own_changes.since(repo, line["branch"], line["tip"]) if at else None
+        names = _changed(repo, begin.commit, line["tip"]) if begin and begin.commit else []  # fmt: skip
+        # The file's own time and not that of the commit: most people try first and then commit.
+        times = [((repo / name).lstat().st_mtime, name) for name in names if (repo / name).is_file()]  # fmt: skip
+        last, name = max(times, default=(0.0, ""))
+        mark = desk.key(f"looked {line['tip']}", str(at))
+        # It names the minute, so nothing within that one is later.
+        if at and last >= at + 60 and not desk.world(state, mine[0]).mark(mark).seen:
+            desk.note(state, [mark], now)
+            both = [datetime.fromtimestamp(one, zone) for one in (at, last)]
+            form = "%H:%M" if both[0].date() == both[1].date() else "%d %b %H:%M"
+            seen, changed = (one.strftime(form) for one in both)
+            return {"looked": {"seen": seen, "changed": changed, "file": name}}, [
+                f"What you saw is from {seen}, and `{threads.one_line(name)}` was changed at {changed}. Look once more with this commit, or say why it still holds."
+            ]
+    return {}, []
 
 
 def _around(repo: Path, piece: Piece, step: Step) -> Piece:

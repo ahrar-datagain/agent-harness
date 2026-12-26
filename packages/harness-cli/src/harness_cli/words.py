@@ -27,6 +27,7 @@ A new word about a matter that is done or dropped opens it again, also without a
 `done` without `--seen` is taken, and the matter stays open until a note says what was seen, where people use it, and when:
 a picture by its path or address, or a sentence with place and hour. For something that is gone it is the number on the live
 version, with the time. "No tests any more" was noted as done one evening, and the next morning 90 were in the live version.
+With "on its way", "tomorrow" or the like it stays open too, because nobody has seen that yet.
 `dropped`: we don't do it, and why. `off`: built, but switched off, and who turns it on when. `done` and `dropped` stay in
 the list for a day, so that the owner hears of it and can say if it is not.
 """
@@ -80,7 +81,8 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     answer["left"] = left
     if matter and matter.state == words.UNSEEN:
         ends = f'harness desk note --matter {matter.id} --seen "what was seen, where people use it, and when"'
-        out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. This ends it: `{ends}`"]  # fmt: skip
+        comes = f'You say "{found["comes"]}", so something is still to come. ' if found["comes"] else ""  # fmt: skip
+        out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. {comes}This ends it: `{ends}`"]  # fmt: skip
         answer["next"] = ends
     if left:
         out.append(f"Still without a note: {', '.join(left[:10])}")
