@@ -30,6 +30,9 @@ type Key = tuple[str, str, str, int]
 type Findings = dict[Key, str]
 
 _SETTLE = 0.35
+# Under load, status took up to 96 ms. Allow a second scan for overlapping commands
+# and leave time for validation inside the client's 250 ms timeout.
+_GIT_WAIT = 0.16
 
 
 def _handing_in(command: str, cwd: Path) -> bool:
@@ -185,6 +188,8 @@ class Report:
     equals: str = ""
     rejected: bool = False
     existing: str = ""
+    checked_at: float = field(default_factory=time.time)
+    counted: bool = False
 
 
 def _decode(tool: str, code: int, out: bytes) -> Report:
@@ -439,10 +444,31 @@ class Work:
         cmd = f"harness listener --findings {self.more}"
         return [*rows[: space - 1], f"+{len(rows) - space + 1} more · {cmd}"]
 
-    def take(self) -> str:
+    def pending(self) -> bool:
+        """Silent and already reported findings do not count as answers waiting for a hook."""
+        r = self.ready
+        return bool(
+            r
+            and not self.paused
+            and (
+                self.removed
+                or r.existing
+                or set(r.unavailable) - self.warned
+                or not self.told.issuperset(self.visible)
+                or (r.tools and not self.visible and not r.unavailable)
+            )
+        )
+
+    def take(self, *, dated: bool = False) -> str:
         """At the actual reply. A timed-out question consumes nothing and no unversioned text enters the late mailbox."""
         report = self.ready
         if not report or self.paused:
+            return ""
+        if (
+            dated
+            and not (report.existing or self.visible or report.unavailable)
+            and report.tools
+        ):
             return ""
         bad = set(report.unavailable) - self.warned
         lines = (
@@ -480,6 +506,9 @@ class Work:
         self.last_checked.update(self.related)
         self.files.clear()
         self.ready = None
+        if dated and lines and (report.existing or self.visible):
+            when = time.strftime("%H:%M:%S UTC", time.gmtime(report.checked_at))
+            lines.insert(0, f"Findings as of {when}. Git is still checking for edits.")
         return "\n".join(lines)
 
 
@@ -638,13 +667,46 @@ class Checks:
     async def readable(self, work: Work) -> bool:
         return self.indexed(work, await asyncio.to_thread(_index, work.repo))
 
+    def overdue(self, now: float) -> None:
+        """Count even an agent that never asks again. Charge each answer only once."""
+        for work in self.by_agent.values():
+            if (
+                work.ready
+                and not work.ready.counted
+                and now - work.queued > 120
+                and work.pending()
+            ):
+                work.ready.counted = True
+                self.count("over_two_minutes")
+
+    async def replies(self, works: list[Work], deadline: float) -> str:
+        """Wait once for the scans of completed checks only. Never cancel a scan with the hook."""
+        repos = {w.repo for w in works if w.pending()}
+        scans = {w.scan for w in self.by_agent.values() if w.repo in repos and w.scan}
+        replies: list[str] = []
+        if scans:
+            deadline = max(deadline, time.monotonic() + _GIT_WAIT + 0.03)
+            await asyncio.wait(scans, timeout=_GIT_WAIT)
+        with suppress(TimeoutError):
+            async with asyncio.timeout(deadline - time.monotonic()):
+                for work in works:
+                    if text := await self.answer(work):
+                        replies.append(text)
+        return "\n\n".join(replies)
+
     async def answer(self, work: Work) -> str:
         if work.ready:
+            report = work.ready
             if await self.valid(work):
-                text = work.take()
+                dated = any(
+                    w.scan for w in self.by_agent.values() if w.repo == work.repo
+                )
+                text = work.take(dated=dated)
                 if text:
                     # Count the first reply, never the reminder at hand-in. It may be a later hour than the edit.
                     ms = round((time.monotonic() - work.queued) * 1000)
+                    if ms > 120_000 and not report.counted:
+                        self.count("over_two_minutes")
                     checks = self.costs.hour().setdefault("checks", {})
                     sent = checks.setdefault("delivery", {}).setdefault(
                         work.provider, [0, 0, 0]
@@ -673,13 +735,6 @@ class Checks:
         report = work.ready
         if not report:
             return False
-        gate = bool(report.equals or report.existing)
-        if gate and work.scan:
-            # Some providers scan at every opportunity to reply. Use only the hook's remaining
-            # deadline. Cancelling the wait must leave the scan and the pending reply intact.
-            await asyncio.wait([work.scan])
-            if work.ready is not report:
-                return False
         files = work.files | work.related
         try:
             now = await asyncio.to_thread(_versions, work.repo, files)
@@ -688,13 +743,11 @@ class Checks:
         if not await self.readable(work) or work.ready is not report:
             return False
         fresh = files == now
-        if gate:
+        if report.equals or report.existing:
             # A second writer in the same checkout can change a different file.
             for other in self.by_agent.values():
                 if other.repo != work.repo:
                     continue
-                if other.scan:
-                    return False
                 if other.edited > work.started:
                     fresh = False
         if fresh:
@@ -815,6 +868,7 @@ class Checks:
                 if "command" in work.entry:
                     report = part
                 else:
+                    report.checked_at = part.checked_at
                     report.tools.extend(part.tools)
                     report.findings.extend(part.findings)
                     report.unavailable.extend(part.unavailable)

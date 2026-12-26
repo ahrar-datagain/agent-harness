@@ -43,6 +43,8 @@ Register a function in `listener_work.PARTS` for each relevant provider. Put urg
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
 New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
 A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Stuck workers are replaced after ten seconds.
+Only a ready answer waiting for Git gets extra time. All its scans share 160 ms, with up to 30 ms
+more to verify the files. If Git is still busy, findings carry their check time and a clean reply waits.
 
 ## What only one machine wants
 
@@ -72,6 +74,7 @@ Each project gets one at a time by default. Set `jobs` to 2 or 3 to allow more a
 Optional `threads` selects writers. Omit it to include everyone. `harness listener` shows hourly queue times,
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
 the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.
+The hourly count of replies waiting over two minutes starts at the edit and includes answers still waiting for a hook.
 
 Unmerged Git entries pause checks for that checkout. The listener stops the running job, holds the edits
 and checks again once the last conflict clears, even when only the index changed.

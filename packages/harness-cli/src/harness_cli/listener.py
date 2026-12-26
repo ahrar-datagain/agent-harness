@@ -243,7 +243,8 @@ def _show(config: paths.HarnessPaths) -> int:
                 f"{counts.get('failed', 0)} incomplete, {counts.get('findings', 0)} findings, "
                 f"{counts.get('gone', 0)} gone at recheck, "
                 f"wait {wait:.0f} ms mean / {counts.get('max_wait_ms', 0)} max, "
-                f"{counts.get('over_minute', 0)} over a minute."
+                f"{counts.get('over_minute', 0)} over a minute, "
+                f"{counts.get('over_two_minutes', 0)} replies waiting over two minutes since edit."
             )
             for provider, (n, total, longest) in sorted(
                 counts.get("delivery", {}).items()

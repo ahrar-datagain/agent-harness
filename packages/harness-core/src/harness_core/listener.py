@@ -310,11 +310,9 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
-                        # Recheck at delivery, within the original deadline. An unfinished check stays in its own queue.
-                        for work in asked.checked:
-                            if checked := await self.checks.answer(work):
-                                break
         asked.answered = True
+        if asked.checked:
+            checked = await self.checks.replies(asked.checked, began + limit.soon)
         hour = self.costs.hour()
         elapsed = (time.monotonic() - began) * 1000
         hour["waited"] += elapsed
@@ -419,6 +417,7 @@ class Front:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
             await asyncio.sleep(LOOKS_S)
             now = time.monotonic()
+            self.checks.overdue(now)
             if watcher is not None:
                 # An unavailable observer must not interrupt hooks or the next release.
                 with suppress(OSError, HarnessError, RuntimeError):
