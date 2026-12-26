@@ -20,10 +20,12 @@
         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
       })) return null;
       const r = el.getBoundingClientRect();
-      // A pending image can start at the top or left edge with no size.
-      // The target itself still needs a positive visible area below.
-      const across = r.left < innerWidth && (r.right > 0 || r.left === 0);
-      const down = r.top < innerHeight && (r.bottom > 0 || r.top === 0);
+      // An unsized picture can grow inward from any edge. Allow fractional
+      // pixel rounding only while it is loading. Hit testing stays strict.
+      const pending = el instanceof HTMLImageElement && !el.complete && (!r.width || !r.height);
+      const margin = pending ? 1 : 0;
+      const across = r.left < innerWidth + margin && r.right > -margin;
+      const down = r.top < innerHeight + margin && r.bottom > -margin;
       return across && down ? r : null;
     }
 

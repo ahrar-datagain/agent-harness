@@ -68,12 +68,16 @@ cannot turn a partial match into a usable result.
 - For a button that changes state, use the button as the feedback cue.
   Its icon can load later. If the picture itself is the cue or the goal,
   select its exact `img`. It must finish loading with positive intrinsic
-  width. Verify it is the right picture.
+  width. Verify it is the right picture. The helper only checks HTML
+  `img` loads. If the result depends on a CSS background or an SVG
+  `image`, report its usable time as unknown even if its container matches.
 - For an action on a row, select the smallest enabled control that proves
   the result. Pictures inside `ready` count even inside a button or link.
   A broken icon can therefore withhold the usable time. The helper skips
   pictures hidden by display, visibility or opacity and those outside
-  the window. A thumbnail inside the window but clipped by a scrolling
+  the window. A loading picture without a width or height can grow into
+  view, so it still counts within a pixel of any edge.
+  A thumbnail inside the window but clipped by a scrolling
   or collapsed parent can still count. Avoid including unrelated pictures
   in the result. If that is impossible, note the limitation.
 - A frame, canvas or embedded viewer cannot establish when its contents
