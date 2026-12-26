@@ -35,6 +35,13 @@ from harness_core.desk import Ask, World
 from harness_core.who_hears import Hears
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+READY: Final = (
+    "--ready",
+    "--asked", "Open the list within one second.",
+    "--seen", 'The list opened in 0.2 s at 10:30, as in "/checks/Open list.png".',
+    "--not-done", "nothing",
+    "--different", "nothing",
+)  # fmt: skip
 
 
 class Desk:
@@ -56,6 +63,9 @@ class Desk:
 
     def say(self, *args: str) -> str:
         return self.run("say", *args)
+
+    def hand_in(self, text: str, *args: str) -> str:
+        return self.say(text, *READY, *args)
 
     def reads(self, begins: bool = False, room: int = 9000) -> str:
         """What this thread is told between two steps."""
@@ -127,7 +137,7 @@ def test_a_newer_state_takes_the_place_of_the_last_and_what_is_open_stays(
         *("--until-then", "I leave it in", "--dont", "Don't release before the walk"),
     )
     word, dont = dict.fromkeys(ids(said))
-    writer.say("The walk is through", "--ready", "--unchecked", "the full check")
+    writer.hand_in("The walk is through", "--unchecked", "the full check")
     lines = lead.run().splitlines()
     assert lines[0] == "On your desk: 2 open, 1 lines"
     assert "ORDERS NEEDS YOUR WORD" in lines[1] and "· until then: I leave it in" in lines[1]  # fmt: skip
@@ -135,9 +145,11 @@ def test_a_newer_state_takes_the_place_of_the_last_and_what_is_open_stays(
     tip = lead.on.git("rev-parse", "HEAD")[:12]
     assert lines[3] == (
         f"ready · ORDERS · main {tip} · 0 min ago · The walk is through"
-        " · not checked: the full check"
+        " · Asked: Open the list within one second."
+        ' · Seen: The list opened in 0.2 s at 10:30, as in "/checks/Open list.png".'
+        " · Not done: the full check · Different from the order: nothing"
     )
-    assert "half done" not in str(lines) and "0.2 s" not in str(lines)
+    assert "half done" not in str(lines) and "It loads in 0.2 s" not in str(lines)
     writer.run("close", dont)
     lead.run("answer", word, "Yes, it may go")
     assert lead.run().splitlines()[0] == "On your desk: 0 open, 1 lines"
@@ -158,7 +170,7 @@ def test_what_can_wait_comes_at_a_break_and_only_once(
     assert "Nearly done" in lead.reads()
     later(11 * MIN)
     assert lead.reads() == "", "read once"
-    writer.say("Done", "--ready")
+    writer.hand_in("Done")
     assert "ready · ORDERS" in lead.reads(begins=True), "a turn begins with all of it"
 
 
@@ -205,7 +217,7 @@ def test_a_lead_that_rests_is_woken_and_nobody_waits_in_vain(
 ) -> None:
     lead.on.runs("alpha", "completed")
     lead.on.look()
-    said = writer.say("Done", "--ready")
+    said = writer.hand_in("Done")
     assert 'This wakes them: `t3_thread_send(threadId="mcp:alpha", mode="auto"' in said
     assert "send nothing" in said
     # It worked when this was said, and has ended without another step.
@@ -213,7 +225,7 @@ def test_a_lead_that_rests_is_woken_and_nobody_waits_in_vain(
     later(11 * MIN)
     assert "Nobody has read your line on ORDERS for 11 min" in writer.reads()
     assert writer.reads() == ""
-    writer.say("Done, and tried", "--ready")
+    writer.hand_in("Done, and tried")
     lead.reads(begins=True)
     later(11 * MIN)
     assert writer.reads() == ""
@@ -228,7 +240,7 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     two = another("two")
     launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
     far = Desk(two, "gamma", capsys)
-    said = far.say("Counts fit", "--ready", "--word", "Round?", "--until-then", "I don't")  # fmt: skip
+    said = far.hand_in("Counts fit", "--word", "Round?", "--until-then", "I don't")
     assert f'environmentId="{lead.on.id}", threadId="mcp:alpha", mode="auto"' in said
     [id_] = set(ids(said))
     lead.on.look()
@@ -237,6 +249,7 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     later(2 * MIN)
     said = lead.reads()
     assert "STOCK NEEDS YOUR WORD" in said and "ready · STOCK" in said
+    assert '"/checks/Open list.png"' in said
     lead.run("answer", id_, "Up")
     later(90)
     lead.on.look()
@@ -254,7 +267,7 @@ def test_a_lead_that_has_moved_finds_its_desk_there(
 ) -> None:
     two = another("two")
     two.thread("delta", own=False)
-    writer.say("Done", "--ready", "--dont", "Not before noon")
+    writer.hand_in("Done", "--dont", "Not before noon")
     gone: dict[str, Any] = {"handoff": {"state": "departed", "environmentId": two.id, "threadId": "mcp:delta"}}  # fmt: skip
     lead.on.thread("alpha", own=False, **gone)
     if closed:
@@ -300,7 +313,7 @@ def test_an_agent_that_has_moved_keeps_its_lead_and_what_it_has_said(
     there = Desk(two, "delta", capsys)
     assert "Blue?" in there.run() and "Half done" in there.run()
     later(90)
-    there.say("All done", "--ready")
+    there.hand_in("All done")
     two.look()
     lead.on.meets(two)
     said = lead.run()
@@ -315,13 +328,13 @@ def test_an_agent_that_has_moved_keeps_its_lead_and_what_it_has_said(
 def test_a_line_that_is_dealt_with_comes_back_with_the_next_state(
     lead: Desk, writer: Desk
 ) -> None:
-    writer.say("Done", "--ready")
+    writer.hand_in("Done")
     writer.say("Pictures too", "--unit", "PICTURES")
     assert lead.run("take", "ORDERS") == "Dealt with: ORDERS.\n"
     said = lead.run()
     assert "PICTURES" in said and "ORDERS" not in said
     assert "dealt with" in writer.run()
-    writer.say("One more repair", "--ready")
+    writer.hand_in("One more repair")
     assert "One more repair" in lead.run()
     assert "No line on your desk is called NOBODY" in lead.run("take", "NOBODY", ok=False)  # fmt: skip
 
@@ -331,7 +344,7 @@ def test_a_line_that_is_dealt_with_comes_back_with_the_next_state(
     [
         (["--word", "Blue?"], "Say what you do until you have the answer"),
         ([], "Say what holds now"),
-        (["--ready"], "Say in one sentence"),
+        ([*READY], "Say in one sentence"),
         (["x" * 301], "to 300 letters"),
         (["The password is hunter2-Zebra99!"], "looks like a password"),
     ],
@@ -527,7 +540,7 @@ def test_a_damaged_part_takes_nothing_from_the_other_machines(
 ) -> None:
     two = another("two")
     launched(two, "gamma", "STOCK: counts", "mcp:alpha", lead.on.id)
-    Desk(two, "gamma", capsys).say("Counts fit", "--ready")
+    Desk(two, "gamma", capsys).hand_in("Counts fit")
     said = bad if isinstance(bad, bytes) else zlib.compress(json.dumps(bad).encode())
 
     def damaged(name: str) -> None:

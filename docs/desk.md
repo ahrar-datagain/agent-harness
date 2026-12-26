@@ -11,7 +11,10 @@ Nobody enrols. T3 knows who gave a thread its work. The machines tell each other
 
 ```sh
 harness desk say "The list loads in 0.2 s"                        # a report, which waits for a break
-harness desk say "The list loads at once" --ready --unchecked "the full check"
+harness desk say "The list loads at once" --ready \
+  --asked "Open the list within one second." \
+  --seen "The list opened in 0.2 s in the review copy at 10:30." \
+  --not-done "Nothing." --different "Nothing."
 harness desk say --word "May the old list go?" --until-then "I leave it in"
 harness desk say --stuck "The test server is gone"
 harness desk say --dont "Don't release before the walk is through"
@@ -21,6 +24,14 @@ harness desk                                                      # what your le
 
 - **A newer line takes the place of the last one of the same unit.** The unit is the name in front of your thread's title.
   `--unit NAME` names another one. The branch and its commit come from the folder you are in.
+- **A hand-in has four sentences.** With `--asked`, give the request in the words of whoever made it, or say nobody asked
+  and explain why. With `--seen`, say what you used, where, when, and what came out. You can include a picture path as text.
+  With `--not-done`, say what the order asked for that is still missing. With `--different`, say what you did otherwise and
+  why. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
+  `--unchecked` is another name for `--not-done`. A hand-in from an older machine can still show only what was unchecked.
+- **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, and `Different from the order:`.
+  The hook that adds [lessons to orders](memory.md#a-lesson-at-its-moment) also adds this form to new writing orders
+  that lack it. Orders marked as review or research keep their own form.
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
 - **A don't about a piece that is dropped or wrong** names it with `--unit`, and its thread with `--to`:

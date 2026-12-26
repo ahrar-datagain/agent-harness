@@ -112,7 +112,8 @@ _DDL: Final = """
 CREATE TABLE IF NOT EXISTS desk_lines(
   thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, ready INTEGER NOT NULL,
   text TEXT NOT NULL, unchecked TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, file TEXT NOT NULL,
-  at REAL NOT NULL, PRIMARY KEY(thread, unit)
+  at REAL NOT NULL, asked TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '', different TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_asks(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL,
@@ -221,6 +222,9 @@ class Line(NamedTuple):
     file: str
     at: float
     when: float
+    asked: str = ""
+    seen: str = ""
+    different: str = ""
 
     @property
     def key(self) -> str:
@@ -503,7 +507,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
     for row in said.get("lines", ()):
         whose: Row = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
         whose |= {"lead": address(row["lead"]), "ready": bool(row["ready"])}
-        about = row | whose
+        about = {"asked": "", "seen": "", "different": ""} | row | whose
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
@@ -869,12 +873,16 @@ def unit_of(title: str) -> str:
 # ---- What agents say ----------------------------------------------------------------------------------------------------
 
 
-def clean(text: str, what: str, most: int = LETTERS, more: str = "") -> str:
+def clean(
+    text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False
+) -> str:
     """One line that may go to all machines. `more` says where the rest belongs, which each command knows for itself."""
     from harness_core import credential_text
 
-    said = threads.one_line(text, most + 1)
-    if not said:
+    if literal and text and not text.isprintable():
+        raise No("desk_multiline", f"Keep {what} on one printable line.")
+    said = text if literal else threads.one_line(text, most + 1)
+    if not said.strip():
         raise No("desk_empty", f"Say {what} in a few words.")
     if len(said) > most:
         raise No("desk_too_long", f"Keep {what} to {most} letters. {more}".strip())
@@ -909,6 +917,9 @@ def say(
     text: str = "",
     ready: bool = False,
     unchecked: str = "",
+    asked: str = "",
+    seen: str = "",
+    different: str = "",
     branch: str = "",
     tip: str = "",
     file: str = "",
@@ -923,8 +934,15 @@ def say(
     ids: list[str] = []
     with writing(state, wait) as db:
         if text:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(desk_lines)")}
+            for name in ("asked", "seen", "different"):
+                if name not in columns:
+                    # harness: allow-loop-io at most three columns, added once under the write lock
+                    db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # fmt: skip
             db.execute(
-                "INSERT OR REPLACE INTO desk_lines VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO desk_lines "
+                "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread,
                     unit,
@@ -936,6 +954,9 @@ def say(
                     tip,
                     file,
                     now,
+                    asked,
+                    seen,
+                    different,
                 ),  # fmt: skip
             )
         for kind, (what, meanwhile) in (asks or {}).items():
@@ -1106,14 +1127,29 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
 # ---- What is shown ------------------------------------------------------------------------------------------------------
 
 
+def claims(asked: str, seen: str, unchecked: str, different: str) -> list[str]:
+    """What a writer says when handing in. Older lines name only what was unchecked."""
+    left = "Not done" if asked or seen or different else "Not checked"
+    return [
+        f"{label}: {text}"
+        for label, text in (
+            ("Asked", asked),
+            ("Seen", seen),
+            (left, unchecked),
+            ("Different from the order", different),
+        )
+        if text
+    ]
+
+
 def shown(line: Line, now: float, note: str = "") -> str:
     """`note` is what became of the commit since."""
     where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
-    left = f" · not checked: {line.unchecked}" if line.unchecked else ""
+    said = "".join(f" · {one}" for one in claims(line.asked, line.seen, line.unchecked, line.different))  # fmt: skip
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"
     read = f" · {note}" if note else ""
-    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{left}{file}"
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
 def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
@@ -1446,13 +1482,17 @@ def _nobody_read(world_: World, line: Line, now: float) -> str:
         who_hears.WAKE: "your lead rests. This wakes them",
         who_hears.LATER: "the last turn of your lead ended with an error. This may wake them",
     }.get(found.how, "it isn't known here whether your lead rests. This wakes them")
-    call = message(world_, found.whom, brings(line.unit, line.ready, line.text, line.short))  # fmt: skip
+    details = claims(line.asked, line.seen, line.unchecked, line.different)
+    call = message(world_, found.whom, brings(line.unit, line.ready, line.text, line.short, details))  # fmt: skip
     return f"{begin} {how}: {call}"
 
 
-def brings(unit: str, ready: bool, text: str, short: str) -> str:
+def brings(
+    unit: str, ready: bool, text: str, short: str, details: Collection[str] = ()
+) -> str:
     """The message that says the same as a line."""
-    return f"For your desk: {unit}, {'ready' if ready else 'report'}. {text} (harness desk, {short})"
+    head = f"For your desk: {unit}, {'ready' if ready else 'report'}. {text} (harness desk, {short})"
+    return "\n".join([head, *details])
 
 
 def why_not(passed: Collection[tuple[Address, str]]) -> str:

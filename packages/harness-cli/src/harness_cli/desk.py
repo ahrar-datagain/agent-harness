@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shlex
 import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -20,7 +21,8 @@ from harness_core.threads import Address
 _ABOUT = """\
 As an agent:
   harness desk say "What holds now, in one sentence"            a report, which waits for a break
-  harness desk say "What it does" --ready --unchecked "..."     handed in, with your branch and its commit
+  harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..."
+                                                                handed in, with your branch and its commit
   harness desk say --word "Question?" --until-then "What I do"  your lead's word is needed
   harness desk say --stuck "Why"                                you can't go on
   harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
@@ -86,9 +88,49 @@ def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Addre
 
 
 _FILE = "What needs more goes into a file: --file PATH."
+_CLAIMS = {
+    "asked": "the original request word for word, or 'nobody asked for it, because ...'",
+    "seen": "what you used, where, when, and what came out",
+    "not_done": "what the order asked for that is still missing",
+    "different": "what you did differently from the order and why",
+}
+
+
+def _hand_in(opts: argparse.Namespace) -> dict[str, str]:
+    """Read the writer's sentences, or print the form with the missing answers empty."""
+    answers: dict[str, str] = {}
+    for name, what in _CLAIMS.items():
+        text: str = getattr(opts, name)
+        literal = name in ("asked", "seen")
+        answers[name] = (
+            desk.clean(text, what, desk.LETTERS if literal else 160, literal=literal)
+            if text and (not opts.ready or threads.one_line(text))
+            else ""
+        )
+    missing = [name for name, text in answers.items() if not text]
+    if opts.ready and missing:
+        flags = ", ".join(f"--{name.replace('_', '-')}" for name in missing)
+        args = [
+            f"--{name.replace('_', '-')}={value}"
+            for name, value in (vars(opts) | answers).items()
+            if name not in ("action", "ready", "json", "text")
+            and (value or name in missing)
+        ]
+        command = ["harness", "desk", "say", "--ready", *args, "--", opts.text]
+        if opts.json:
+            command.insert(3, "--json")
+        raise desk.No(
+            "desk_missing_claims",
+            f"Missing {flags}. Fill in the empty answers. For --asked, quote the request or explain why nobody asked. "
+            f"For the other answers, use 'nothing' when it fits.\n{shlex.join(command)}",
+        )
+    return answers
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    claims = _hand_in(opts)
+    asked, seen = claims["asked"], claims["seen"]
+    unchecked, different = claims["not_done"], claims["different"]
     given = desk.address(opts.at or mine[0], opts.to) if opts.to else None
     title, lead = _lead(state, mine, given)
     asks: dict[str, tuple[str, str]] = {}
@@ -104,14 +146,13 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             "desk_until_then",
             'Say what you do until you have the answer: --until-then "...". Wait only if it can\'t be undone.',
         )
-    if not opts.text and (opts.ready or opts.unchecked or opts.file):
+    if not opts.text and (opts.ready or any(claims.values()) or opts.file):
         raise desk.No("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
     people = board.fits(opts.people) if opts.people else ""
     if not opts.text and not asks and not people:
         raise desk.No("desk_empty", 'Say what holds now: harness desk say "..."')
     unit = desk.clean(opts.unit or desk.unit_of(title) or mine[1], "the unit", 60)
     text = desk.clean(opts.text, "the line", more=_FILE) if opts.text else ""
-    unchecked = desk.clean(opts.unchecked, "what was not checked", 160) if opts.unchecked else ""  # fmt: skip
     file = desk.clean(opts.file, "the file", 200) if opts.file else ""
     branch, tip = _branch() if text else ("", "")
     other = people and board.describe(state, mine, unit, people, now)
@@ -125,6 +166,9 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         text=text,
         ready=opts.ready,
         unchecked=unchecked,
+        asked=asked,
+        seen=seen,
+        different=different,
         branch=branch,
         tip=tip,
         file=file,
@@ -138,7 +182,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     who_hears.fresh(world)
     found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
-    line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now)) if text else ""  # fmt: skip
+    details = desk.claims(asked, seen, unchecked, different)
+    line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
     held = desk.held(world, to) if found.whom else ""
     if asks:
         said = [
@@ -167,7 +212,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append(f"{desk.why_not(found.passed)}, so it goes to whoever leads them.")
     rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
-    about = {"text": text, "unchecked": unchecked, "file": file, "branch": branch, "tip": tip}  # fmt: skip
+    about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}  # fmt: skip
     for tell in READY if opts.ready else ():
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
@@ -348,7 +393,12 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("--ready", action="store_true", help="it is handed in")
     say.add_argument("--unit", default="", help="if not the name of this thread")
     say.add_argument("--people", default="", metavar="SENTENCE", help="what it is good for, in plain words, for the board")  # fmt: skip
-    say.add_argument("--unchecked", default="", metavar="WHAT")
+    say.add_argument("--asked", default="", metavar="SENTENCE", help=_CLAIMS["asked"])
+    say.add_argument("--seen", default="", metavar="SENTENCE", help=_CLAIMS["seen"])
+    say.add_argument("--not-done", "--unchecked", default="", metavar="SENTENCE", help=_CLAIMS["not_done"])  # fmt: skip
+    say.add_argument(
+        "--different", default="", metavar="SENTENCE", help=_CLAIMS["different"]
+    )
     say.add_argument("--file", default="", metavar="PATH", help="where more stands")
     say.add_argument("--word", default="", metavar="QUESTION")
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")

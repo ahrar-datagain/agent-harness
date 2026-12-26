@@ -8,7 +8,7 @@ name its moment in the first line of its text:
 What follows, up to ``**Why:**``, goes into every order for a new thread or helper, and into a message that gives a thread its
 next piece. ``Moment: reading.`` goes instead to whoever is to read what somebody else has made. It stays out where the title
 has one of the first words or the order one of the others. Whoever orders hears of it, and the count says whether the lesson
-has been learned.
+has been learned. An order to a new writer also gets the hand-in form if the order doesn't give it already.
 """
 
 import re
@@ -49,6 +49,23 @@ _BRIEF: Final = re.compile(r"\s*\[reading [0-9a-f]{8}\]")
 """So the brief begins that `harness desk say --ready` prints. It asks what its round needs (`readings.task`)."""
 _FIRST: Final = re.compile(
     r"Moment: (\w+)\.(?: Not for: ([^.]+)\.)?(?: Unless: ([^.]+)\.)?"
+)
+_HAND_IN: Final = (
+    "End your hand-in with four lines. Use 'nothing' where it fits.\n"
+    "Asked: Quote the request. If nobody asked, say why.\n"
+    "Seen: What you used, where, when, and what came out. A picture path is fine.\n"
+    "Not done: What is still missing from the order.\n"
+    "Different from the order: What you did differently and why."
+)
+_HAND_IN_FIELDS: Final = (
+    r"\basked\s*:|--asked(?![\w-])",
+    r"\bseen\s*:|--seen(?![\w-])",
+    r"\bnot\s+done\s*:|--(?:not-done|unchecked)(?![\w-])",
+    r"\bdifferent\s+from\s+the\s+order\s*:|--different(?![\w-])",
+)
+_READ_ONLY: Final = re.compile(
+    r"^\s*(?:[#*]+\s*)?(?:read[- ]only|review[- ]only|research(?:[- ]only)?)\s*(?:[.:·—]|$)",
+    re.I,
 )
 
 
@@ -126,6 +143,15 @@ def _moment(config: paths.HarnessPaths, call: Row, text: str, message: bool) -> 
     return READING if goes_on.reads(title) else ORDER if begins else "", title
 
 
+def _needs_hand_in(call: Row, title: str, text: str) -> bool:
+    """Use explicit reading or research instructions and recognize a form the order already gives."""
+    if call.get("role") == "research" or call.get("reviewPullRequest"):
+        return False
+    if _READ_ONLY.match(title) or _READ_ONLY.match(text):
+        return False
+    return not all(re.search(field, text, re.I) for field in _HAND_IN_FIELDS)
+
+
 def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | None:
     """The answer to an order that is about to go out: what is already changed in it (`said`), and the lessons it lacks."""
     inside = cast(Row, {**(said or {}).get("hookSpecificOutput", {})})
@@ -135,7 +161,8 @@ def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | N
     call = cast(Row, given)
     key = "task" if "task" in call else "message"
     text = str(call.get(key) or "")
-    message = str(payload.get("tool_name")).endswith(places.SEND)
+    tool = str(payload.get("tool_name") or "")
+    message = tool.endswith(places.SEND)
     moment, title = _moment(config, call, text, message)
     if not text.strip() or not moment:
         return said
@@ -143,7 +170,7 @@ def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | N
     try:
         known = lessons(config, Path(payload.get("cwd") or "."), moment)
     except HarnessError, OSError, ValueError:
-        return said  # an order never waits for a note
+        known = []  # the hand-in form still goes out if notes can't be read
     lacks: list[Lesson] = []
     for lesson in known:
         if any(word in title.lower() for word in lesson.not_for):
@@ -154,13 +181,27 @@ def order(config: paths.HarnessPaths, payload: Row, said: Row | None) -> Row | N
         if not there and len(lacks) < MOST:
             lacks.append(lesson)
     more = "\n\n".join([text, *(lesson.text for lesson in lacks)])
-    if not lacks or len(more) > LONGEST:
-        return said
+    if len(more) > LONGEST:
+        more, lacks = text, []
+    hand_in = (
+        moment == ORDER
+        and tool.endswith((places.LAUNCH, places.DELEGATE))
+        and len(text) + 2 + len(_HAND_IN) <= LONGEST
+        and _needs_hand_in(call, title, more)
+    )
+    if hand_in:
+        if len(more) + 2 + len(_HAND_IN) > LONGEST:
+            more, lacks = text, []
+        more = f"{more}\n\n{_HAND_IN}"
     lines = [
         f"Your order says nothing about this, so the harness has put it in as {lesson.name}: {lesson.description}. "
         "Next time think of it before you order."
         for lesson in lacks
     ]
+    if hand_in:
+        lines.append("The harness added the four hand-in lines to your order.")
+    if not lines:
+        return said
     inside |= {
         "hookEventName": "PreToolUse",
         "updatedInput": call | {key: more},

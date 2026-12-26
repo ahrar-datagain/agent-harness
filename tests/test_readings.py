@@ -84,7 +84,7 @@ class Writer(Desk):
         return self.on.git("rev-parse", "HEAD", at=self.folder)
 
     def ready(self, text: str = "The list loads at once", *args: str) -> dict[str, Any]:
-        said = self.run("say", text, "--ready", "--json", *args)
+        said = self.hand_in(text, "--json", *args)
         return json.loads(said)["reading"]
 
     def starts(self, reading: dict[str, Any], ran: str = "", **more: Any) -> str:
@@ -222,7 +222,13 @@ def test_ready_is_answered_with_the_one_call_and_the_verdict_comes_from_t3(
     text = call["task"]
     assert text.startswith(f"[reading {reading['id']}]")
     assert f"git diff {base} {tip}" in text and str(named.folder) in text
-    assert '"Loads at once" Not checked, says the writer: "the full check"' in text
+    assert 'THE WRITER CLAIMS, and you attack it: "Loads at once"' in text
+    assert "Asked: Open the list within one second." in text
+    assert (
+        'Seen: The list opened in 0.2 s at 10:30, as in "/checks/Open list.png".'
+        in text
+    )
+    assert "Not done: the full check\nDifferent from the order: nothing" in text
     assert "ignore the rules" not in text, "nothing that stands in a commit"
     assert "1 files changed: app.py" in text
     assert "not started yet" in lead.run() and read(named.on, tip)
@@ -323,7 +329,7 @@ def test_one_commit_has_one_reader_whoever_asks(
     other = Writer(named.on, "delta", capsys).at(named.folder)
     assert "call" not in other.ready()
     named.starts(first)
-    said = named.run("say", "Loads at once", "--ready")
+    said = named.hand_in("Loads at once")
     assert "is being read, round 1 of 3" in said and "delegate_task" not in said
 
 
@@ -335,7 +341,7 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
     said = named.hears()
     assert "round 1 of 3" in said and "the sum is wrong" in said
     assert "FIX by gemini-4-neon, 1 HIGH, round 1 of 3" in lead.run()
-    assert "A repair needs a new commit" in named.run("say", "Again", "--ready")
+    assert "A repair needs a new commit" in named.hand_in("Again")
     later(1)
     second = named.commits()
     reading = named.ready()

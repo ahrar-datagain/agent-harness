@@ -29,7 +29,7 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 
 ## As a writer
 
-1. Commit, and say `harness desk say "What it does" --ready --unchecked "..."`.
+1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
 2. Send the call that comes back, as it is. The reader is your child, so T3 wakes you when it has finished.
 3. **GO:** nothing more to do. The line of your unit says it.
 4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
@@ -44,6 +44,8 @@ along, because nobody can tell for sure that somebody has read it.
 - **A finished piece: "is it what the owner asked for?" comes first,** held against the owner's own sentence. The answer begins
   with one line, `IS IT THAT: yes`, or what is missing, or what it is instead. If it is "no", the reader looks for no faults
   and gives FIX with that one line. A part that is missing without a word of the writer is FIX too.
+  The `Asked:` line gives the writer's quotation of the request. The reader checks it against the original order and reads
+  the other three lines as the writer's claims.
 - **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
   points come as plain questions, without how grave somebody called them. The reader hunts for nothing new. What it sees besides
   counts only if it is about payments, one client's data in another's hands, or data lost for good.

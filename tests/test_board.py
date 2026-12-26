@@ -239,7 +239,7 @@ def test_what_is_out_stands_there_whatever_its_thread_does_next(
     """The thread is no piece. Its next part is one, as soon as somebody says what it is or hands it in."""
     piece = described(writer)
     tip = piece.commits()
-    piece.run("say", "Done", "--ready")
+    piece.hand_in("Done")
     piece.run("say", "It waits for its version")
     goes_out(shown, tip)
     # That word was about what is out now. Nobody has begun anything else, so nothing is missing.
@@ -261,7 +261,7 @@ def test_what_is_out_stands_there_whatever_its_thread_does_next(
     # What is out keeps its own words.
     assert rows == [(board.OUT, SAYS), (board.BUILT, "Orders of last year open as well")]  # fmt: skip
     piece.commits()
-    piece.run("say", "The second part", "--ready")
+    piece.hand_in("The second part")
     rows = [(one.state, one.says) for one in shown.look().pieces]
     assert rows == [(board.OUT, SAYS), (board.WAITS, "Orders of last year open as well")]  # fmt: skip
 
@@ -378,7 +378,7 @@ def test_what_cannot_be_read_never_becomes_a_page(
     breaks: Callable[..., str],  # fmt: skip
 ) -> None:
     tip = described(writer).commits()
-    writer.run("say", "Done", "--ready")
+    writer.hand_in("Done")
     goes_out(shown, tip)
     shown.run("publish")
     at = shown.on.config.state / "board" / "our-board.json"

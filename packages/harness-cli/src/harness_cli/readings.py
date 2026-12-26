@@ -109,7 +109,7 @@ def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list
         elif desk.state_of(its.world, to) in desk.WORKS:
             out.append(f"{line.unit} is ready already. Its writer hears of the reader between two steps.")  # fmt: skip
         else:
-            wakes = desk.message(its.world, to, f'A reader is named for {line.unit}. Say `harness desk say "..." --ready` once more, and you get the call.')  # fmt: skip
+            wakes = desk.message(its.world, to, f"A reader is named for {line.unit}. Hand it in once more with `harness desk say --ready` and the four sentences to get the call.")  # fmt: skip
             out.append(f"{line.unit} is ready already, and its writer rests. This wakes them: {wakes}")  # fmt: skip
     return out
 
@@ -164,7 +164,7 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
             desk.answer(state, its.world, lead, ask.id, said, now)
             to = its.world.now(ask.sender)
             if desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. Say `harness desk say "..." --ready` once more.')  # fmt: skip
+                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. Hand it in once more with `harness desk say --ready` and the four sentences.')  # fmt: skip
                 out.append(f"{ask.unit} rests. This wakes them: {wakes}")
     return out
 
@@ -323,7 +323,11 @@ def ready(
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip
     if not base:
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
-    piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
+    piece = Piece(
+        repo, own_changes.identity(repo), line["tip"], base, frozenset(older),
+        line["text"], line["unchecked"], line["file"],
+        asked=line.get("asked", ""), seen=line.get("seen", ""), different=line.get("different", ""),
+    )  # fmt: skip
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
