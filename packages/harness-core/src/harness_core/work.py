@@ -368,6 +368,15 @@ def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
         return {}
 
 
+def saved_project(config: paths.HarnessPaths, workspace: Path) -> str:
+    """What `harness work config --project` has saved for this folder. A store that can't be read has nothing."""
+    try:
+        with open_db(config, workspace) as db:
+            return _read_meta(db).get("project_key", "")
+    except sqlite3.Error, HarnessError:
+        return ""
+
+
 def _named_project(given: str) -> str:
     """A project a person named, as a key; empty when none was. One that cannot be a key is refused.
 

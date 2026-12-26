@@ -33,6 +33,7 @@ from harness_core import (
     ticket_marks,
     who_hears,
     words,
+    work,
 )
 from harness_core.colophon_tickets import TicketCallError
 from harness_core.errors import HarnessError
@@ -99,26 +100,34 @@ def _has_list() -> bool:
     return False
 
 
+def _project(at: Path) -> str:
+    """The project that somebody has said for this repository: in its settings, or once by a command."""
+    with suppress(HarnessError, OSError):
+        return colophon_tickets.discover_project(at, saved=work.saved_project(paths.resolve(), at))[0]  # fmt: skip
+    return ""
+
+
 def everywhere(state: Path) -> Row:
-    """What this machine tells the others. One without the list says nothing."""
+    """What this machine tells the others: the projects of the repositories that it has, and if it has the list, what there is to
+    say of the tickets."""
+    faulty = {fault["repo"][1] for fault in older.local(state).get("faults", {}).values() if "repo" in fault}  # fmt: skip
+    # harness: allow-loop-io once for each repository with older faults, and it reads two small files
+    named = {repo: key for repo, at in older.repositories(state).items() if repo in faulty and (key := _project(at))}  # fmt: skip
+    where: Row = {"projects": named} if named else {}
     if not _has_list():
-        return {}
+        return where
     found: dict[str, str] = {}
     for name, one in _kept(state).items():
         if older.ID.fullmatch(name):
             found |= {key: text for key, text in {name: one.get("says"), **one.get("held", {})}.items() if text}  # fmt: skip
-    return {"list": True, "said": found}
+    return {**where, "list": True, "said": found}
 
 
 def _boards(state: Path, world: desk.World) -> dict[str, Row]:
     """What each machine with the list says, the one first that writes."""
     others = {name: part.get("board", {}) for name, part in world.older.items() if name != world.here}  # fmt: skip
     found = {**others, world.here: everywhere(state)}
-
-    def silent(name: str) -> bool:
-        return name != world.here and world.at - world.listed.get(name, 0.0) > LONGEST_S  # fmt: skip
-
-    return {name: found[name] for name in sorted(found, key=lambda name: (silent(name), name)) if found[name].get("list")}  # fmt: skip
+    return {name: found[name] for name in sorted(found) if found[name].get("list")}
 
 
 def _writes(state: Path, world: desk.World) -> bool:
@@ -128,8 +137,13 @@ def _writes(state: Path, world: desk.World) -> bool:
 def said(state: Path, world: desk.World | None = None) -> dict[str, str]:
     """What the list has to say of a group or a fault, by its ID, in one sentence. Under "" stands what is for the whole list."""
     world = world or desk.world(state, threads.machine())
-    for board in _boards(state, world).values():
-        return board.get("said", {})
+    for name, board in _boards(state, world).items():
+        found: dict[str, str] = board.get("said", {})
+        heard = world.listed.get(name, 0.0)
+        if name != world.here and world.at - heard > LONGEST_S:
+            # Nobody writes in its place: what it has written stands only there.
+            found = found | {"": f"The machine that writes these tickets was last heard at {_clock(heard)}. They wait for it."}  # fmt: skip
+        return found
     return {"": "Nobody writes the tickets of these groups: no machine that this one has heard from has the list of private names."}  # fmt: skip
 
 
@@ -296,8 +310,11 @@ class _Run:
                 since = one.setdefault("failed", self.now)
                 one["says"] = f"The board hasn't taken its last change since {_clock(since)}: {why}"  # fmt: skip
             self.save(id_, "names", "place")
+        # Meanwhile somebody can have named another ticket for a group. Then theirs counts, and the next run moves to it.
+        there = older.groups(self.state, desk.world(self.state, self.world.here), time.time())  # fmt: skip
+        mine_ = {id_: said_ for id_, said_ in self.tickets.items() if id_ in there and there[id_].ticket in ("", said_["ticket"])}  # fmt: skip
         # All at once and with the time of now: an older one would push aside the look that is under way, once for each ticket.
-        older.say_many(self.state, {}, time.time(), groups=self.tickets)
+        older.say_many(self.state, {}, time.time(), groups=mine_)
         self.tell()
 
     def tell(self) -> None:
@@ -305,8 +322,9 @@ class _Run:
         late = [one for one in self.kept.values() if one.get("failed", self.now) <= self.now - LONGEST_S]  # fmt: skip
         if bool(late) != self.place.get("told", False):
             why = "For more than an hour a change of the older faults hasn't reached the board. `harness older` says of which groups, and why."  # fmt: skip
-            who_hears.matter(self.state, _PART, "OLDER FAULTS", why if late else "")
-            self.place["told"] = bool(late)
+            heard = who_hears.matter(self.state, _PART, "OLDER FAULTS", why if late else "")  # fmt: skip
+            # If nobody could be told, the next run tries again.
+            self.place["told"] = bool(late) and heard
             self.save("place")
 
     def there(self, keys: Sequence[str]) -> Row:
@@ -456,8 +474,12 @@ class _Run:
             if key:
                 return key.partition("-")[0]
         at = older.folder(self.state, group.repo)
-        if at and (found := colophon_tickets.discover_project(at)[0]):
+        if at and (found := _project(at)):
             return found
+        # The machine that has the repository knows what somebody has said there.
+        said_ = [board["projects"][group.repo] for _, part in sorted(self.world.older.items()) if group.repo in (board := part.get("board", {})).get("projects", {})]  # fmt: skip
+        if said_:
+            return said_[0]
         if self.place.get("asked", 0) <= self.now - _DAY:
             self.place |= {"projects": colophon_tickets.list_projects(), "asked": self.now}  # fmt: skip
         if at:
@@ -544,15 +566,18 @@ class _Run:
 
     def goes(self, group: Group, lines: list[Fault], kept: Row, rows: Row) -> bool:
         if not (project := self.project(group, kept)):
-            kept["says"] = "It isn't on a board: its repository has no project there."
+            kept["says"] = "It isn't on a board: nobody has said which project its repository has there, and no name fits. In its checkout: `harness work config --project KEY`."  # fmt: skip
             # Somebody may give it one, and nothing in the group changes with that.
             kept["again"] = self.now + _DAY
             return True
         if group.ticket and kept.get("key", group.ticket) != group.ticket:
             # Somebody has named another ticket for it.
-            old = {**kept, "left": group.ticket}
+            old: Row = {**kept, "left": group.ticket}
             with suppress(_Deleted):
-                self.steps(group, [], old, rows.get(kept["key"]))
+                gone = self.steps(group, [], old, rows.get(kept["key"]))
+                if not gone or not old.get("done") and any(not _somebodys(fault, old) for fault in _begun(old["wrote"])):  # fmt: skip
+                    # While its lines still stand there, the same fault would be on two tickets.
+                    raise TicketCallError("older_board_moved", f"its lines still stand in {kept['key']}.")  # fmt: skip
             kept.clear()
         if group.ticket:
             kept.setdefault("key", group.ticket)
@@ -623,11 +648,19 @@ class _Run:
         for key in [key for key, value in kept["theirs"].items() if key in want.fields and value == want.fields[key]]:  # fmt: skip
             # Both say the same now, so it is the program's again.
             kept["wrote"][key] = kept["theirs"].pop(key)
+        for key in [key for key, value in kept["theirs"].items() if value is None and key.endswith(("worker", ".conversation")) and want.fields.get(key) != kept["wrote"].get(key)]:  # fmt: skip
+            # Somebody has taken the agent off, and by now the group has another one.
+            kept["wrote"][key] = kept["theirs"].pop(key)
         done, hand = row.get("status_category") == "done", kept.get("hand", False)
+        kept["done"] = done
+        if "status" not in kept:
+            # Nobody here has seen it before. The ticket itself knows who made the last step.
+            hand = kept["hand"] = self.person(kept["key"])
+            kept |= {"status": row["status"], "closed": done}
         if row["status"] == kept.pop("moving", None):
             # The answer to the program's own step was lost.
             kept |= {"status": row["status"], "closed": done}
-        if row["status"] != kept.setdefault("status", "" if done else row["status"]):
+        if row["status"] != kept["status"]:
             hand = kept["hand"] = hand or done or kept.pop("closed", False) or self.person(kept["key"])  # fmt: skip
             kept["status"] = row["status"]
         open_ = [one for one in lines if one.state not in _THROUGH]
@@ -696,6 +729,9 @@ class _Run:
             there["description"] = part
         ids = {_id(fault, off.get(fault, 0)): fault for fault in {*_begun(want.fields), *_begun(wrote), *_begun(sent)}}  # fmt: skip
         there |= _flat(items, ids)
+        if fresh:
+            # A line that a person has taken off before this one looked. Colophon never takes its ID again.
+            theirs |= {fault: _OFF for fault in _begun(want.fields) - _begun(there) if f"{_id(fault)}.title" in touched}  # fmt: skip
         for fault in _begun(wrote) - _begun(there):
             for name in _LINE:
                 wrote.pop(f"{fault}.{name}", None)
@@ -709,11 +745,11 @@ class _Run:
             if (fresh and not whose & touched) or value == sent.get(key, want.fields.get(key)) or value == want.fields.get(key):  # fmt: skip
                 wrote[key] = value
                 theirs.pop(key, None)
-            elif value is None and key.endswith(("worker", ".conversation")):
-                # Colophon itself takes them away when the ticket goes to another person.
-                wrote.pop(key, None)
             elif value != wrote.get(key):
                 theirs[key] = value
+            elif fresh and value is None:
+                # A person has taken it off. What the group says now is what they have taken.
+                theirs[key], wrote[key] = None, want.fields.get(key)
         kept |= {"text": text, "version": row["version"]}
         kept.pop("sending", None)
         return row
@@ -722,7 +758,7 @@ class _Run:
         """What differs from what was written, in at most two calls."""
         wrote, theirs, off = kept["wrote"], kept["theirs"], kept["off"]
         differs = {key: value for key, value in want.fields.items() if not {key, key.partition(".")[0]} & theirs.keys() and value != wrote.get(key)}  # fmt: skip
-        differs |= {fault: _OFF for fault in want.left if not any(key.startswith(fault) for key in theirs)}  # fmt: skip
+        differs |= {fault: _OFF for fault in want.left if not _somebodys(fault, kept)}  # fmt: skip
         text = kept.get("text", "")
         if block := differs.get("description"):
             old = wrote.get("description", "")
@@ -763,9 +799,17 @@ class _Run:
         """The last line is through. Colophon closes nothing as done that still has something open in it."""
         row = self.view(kept["key"])
         live = sum(one.state == CLOSED for one in lines)
+        if not lines and not kept.get("mine"):
+            return
+        items = _pages("work", "list", kept["key"], of="items")[0]
+        if open_ := sum(one["kind"] == "todo" and one["state"] != "done" for one in items):  # fmt: skip
+            raise _Stays(f"{open_} other line{'s' * (open_ > 1)} in it {'are' if open_ > 1 else 'is'} open.")  # fmt: skip
+        # The program fulfils its own outcome, and in a ticket that it has opened those that the project gives to each one.
+        asks = [one for one in items if one["kind"] == "criterion"]
+        own = [one for one in asks if one["id"] == _id(f"{group.id} outcome") or (kept.get("mine") and one.get("origin"))]  # fmt: skip
+        if others := sum(one["state"] != "met" for one in asks if one not in own):
+            raise _Stays(f"{others} other outcome{'s' * (others > 1)} in it {'are' if others > 1 else 'is'} not met.")  # fmt: skip
         if not lines:
-            if not kept.get("mine"):
-                return
             to = f" They stand in {kept['left']} now." if kept.get("left") else " They belong to other groups now."  # fmt: skip
             self.moves(
                 group.id,
@@ -775,17 +819,14 @@ class _Run:
                 f"None of its faults is left here.{to}",
             )
             return
-        items = _pages("work", "list", kept["key"], of="items")[0]
-        if open_ := sum(one["kind"] == "todo" and one["state"] != "done" for one in items):  # fmt: skip
-            raise _Stays(f"{open_} other line{'s' * (open_ > 1)} in it {'are' if open_ > 1 else 'is'} open.")  # fmt: skip
-        asks = [one for one in items if one["kind"] == "criterion"]
         if not asks:
             raise _Stays("somebody has taken off its outcome, and Colophon closes none without one.")  # fmt: skip
-        if any(one.get("human_required") or (one.get("proof_required") and not one.get("evidence")) for one in asks if one["state"] != "met"):  # fmt: skip
+        if any(one["state"] == "failed" for one in own):
+            raise _Stays("somebody has set an outcome of it to failed.")
+        if any(one.get("human_required") or (one.get("proof_required") and not one.get("evidence")) for one in own if one["state"] != "met"):  # fmt: skip
             raise _Stays("it asks for a proof, or for a person's yes.")
         why = f"{_TICKED} {self.read(group, lines)}"
-        own = {one["id"] for one in asks if str(one.get("note") or _TICKED).startswith(_TICKED)}  # fmt: skip
-        ticks: list[Row] = [{"id": one["id"], "state": "met"} | ({"note": why} if one["id"] in own else {}) for one in asks if one["state"] != "met"]  # fmt: skip
+        ticks: list[Row] = [{"id": one["id"], "state": "met"} | ({"note": why} if str(one.get("note") or _TICKED).startswith(_TICKED) else {}) for one in own if one["state"] != "met"]  # fmt: skip
         if ticks:
             self.work(kept, ticks)
         none = len(lines) - live
@@ -828,7 +869,12 @@ class _Run:
         self.save(group)
         after = colophon_tickets.call([*args, "--kind", kinds[0]] if kinds else args)
         kept.pop("moving")
-        kept |= {"status": after["status"], "version": after["version"], "closed": to != "todo"}  # fmt: skip
+        kept |= {"status": after["status"], "version": after["version"], "closed": to != "todo", "done": to != "todo"}  # fmt: skip
+
+
+def _somebodys(fault: str, kept: Row) -> bool:
+    """Whether somebody else has said something in this line, so that it stays. That they took its agent off is nothing in it."""
+    return any(key.startswith(fault) and (value is not None or not key.endswith(".conversation")) for key, value in kept["theirs"].items())  # fmt: skip
 
 
 def _touched(past: Sequence[Row]) -> set[str]:

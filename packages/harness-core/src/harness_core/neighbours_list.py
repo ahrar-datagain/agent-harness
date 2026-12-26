@@ -677,6 +677,7 @@ def _older(said: Row) -> Row:
             "board": {
                 "list": board.get("list") is True,
                 "said": _table(board.get("said", {}), _id_or_none, _texts(1200)),
+                "projects": _table(board.get("projects", {}), _id, _texts(40)),
             }
             if board
             else {},

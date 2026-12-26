@@ -3,10 +3,8 @@
 import argparse
 import json
 import shlex
-import sqlite3
 import sys
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -65,20 +63,12 @@ def project_for(ws: Path, given: str, keys: Sequence[str]) -> str:
     find = colophon_tickets.discover_project
     found = (
         find(ws, explicit=given or (keys[0].rpartition("-")[0] if keys else ""))[0]
-        or find(ws, saved=_saved(ws))[0]
+        or find(ws, saved=work.saved_project(paths.resolve(), ws))[0]
         or find(ws, projects=colophon_tickets.list_projects())[0]
     )
     if not colophon_tickets.PROJECT_KEY_RE.fullmatch(found):
         raise pieces.No("piece_no_project", "Name the project: --project EX")
     return found
-
-
-def _saved(ws: Path) -> str:
-    """What `harness work config --project` has saved for this folder. A store that can't be read has nothing."""
-    with suppress(sqlite3.Error), work.open_db(paths.resolve(), ws, write=False) as db:
-        if db and (row := db.execute("SELECT value FROM meta WHERE key = 'project_key'").fetchone()):  # fmt: skip
-            return str(row[0])
-    return ""
 
 
 def _targets(given: Sequence[str], count: int) -> dict[int, str]:

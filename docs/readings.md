@@ -269,19 +269,23 @@ nothing has to be switched on. A change is on the board within ten minutes.
 - **A ticket that is there already** goes on with `harness older ticket ID KEY`. The lines go there. A ticket that was opened for
   the group before closes and says where they are now.
 - **What somebody else has set stays.** That includes a title, a day, an agent, words in the text, a tick or a line taken off. The program changes
-  only what it has written itself, and `harness older` says where it leaves something alone. Your own lines in the ticket are
-  safe too. As long as one of them is open the ticket stays open.
+  only what it has written itself, and `harness older` says where it leaves something alone. An agent that you have taken off stays
+  off until the group gets another one. As long as a line or an outcome of your own is open the ticket stays open, also when all
+  its faults have moved to other groups.
 - **A ticket that a person has closed or moved stays there.** One that an agent has moved to another open step goes on as usual.
 - **A line with a private name or a key in it** stands there as "a line that may not be shown" with its ID. `harness older` says
   which rule it has met.
-- **Each ticket requires every line to be ticked.** It and those that the project gives to every ticket are ticked when the ticket closes. The note names the readers who said GO to
-  the repairs, and says of how many lines no reading was found. If an outcome asks for a proof or for a person's yes, the ticket
-  stays open, and the list says so.
-- A repository without a project at Colophon has no tickets. The list says so, and nothing else changes.
+- **The ticket has one outcome of the program's own: every line is ticked.** Only that one is fulfilled when the ticket closes. The
+  note names the readers who said GO to the repairs, and says of how many lines no reading was found. If somebody has set it to
+  failed, or another outcome isn't met, the ticket stays open, and the list says so.
+- **Which project a repository has** is what `.harness.toml` or `harness work config --project KEY` says there, on whichever machine
+  it is. Otherwise it is the one project whose key, or every word of whose name, stands in the name of the folder. If none or
+  several fit, the group has no ticket, and the list names the command.
 
 **One machine writes all tickets, and only one that has the list of private names,** because a reader's sentence can have the name
 of a client in it. It writes them for the groups of all machines, and each list shows what it has to say. If no machine that has
-been heard from has that list, nobody writes, and the list says so at its top. If Colophon doesn't answer, it tries again later, at least once an
+been heard from has that list, nobody writes, and the list says so at its top. If the one that writes is silent, the
+tickets wait for it, because only it knows what it has written. If Colophon doesn't answer, it tries again later, at least once an
 hour, and the list says since when. After an hour the one who leads the harness hears of it, once.
 
 ## The days it has to hold

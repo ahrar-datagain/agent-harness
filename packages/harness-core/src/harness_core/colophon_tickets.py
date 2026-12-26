@@ -841,25 +841,23 @@ def read_workspace_config(workspace: Path) -> dict[str, Any]:
     return raw
 
 
-def _name_tokens(text: str) -> set[str]:
-    lowered = text.lower()
-    parts = {tok for tok in _TOKEN_SPLIT_RE.split(lowered) if len(tok) >= 3}
-    compact = _TOKEN_SPLIT_RE.sub("", lowered)
-    if len(compact) >= 3:
-        parts.add(compact)
-    return parts
-
-
 def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -> str:
-    """The one project whose key or name has a word of these names. Empty for none, and for several."""
-    tokens = {token for name in names for token in _name_tokens(name)}
-    matches: list[str] = []
-    for proj in projects:
-        key = str(proj.get("key", "")).strip().upper()
-        name = str(proj.get("name", "")).strip()
-        if key and tokens & (_name_tokens(key) | _name_tokens(name)):
-            matches.append(key)
-    return matches[0] if len(matches) == 1 else ""
+    """The one project whose key, or every word of whose name, stands in one of these names. Empty for none, and for several:
+    one word in common is no proof."""
+
+    def said(text: str) -> list[str]:
+        return [word for word in _TOKEN_SPLIT_RE.split(text.lower()) if word]
+
+    found: set[str] = set()
+    for name in names:
+        # Also written as one word, as in `AgentHarness`.
+        there = {*said(name), "".join(said(name))}
+        for project in projects:
+            key, called = (str(project.get(x, "")).strip() for x in ("key", "name"))
+            own = said(called)
+            if key and (key.lower() in there or (own and ({*own} <= there or "".join(own) in there))):  # fmt: skip
+                found.add(key.upper())
+    return found.pop() if len(found) == 1 else ""
 
 
 def discover_project(
