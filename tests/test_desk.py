@@ -761,6 +761,8 @@ CREATE INDEX orchestration_v2_projection_provider_threads_thread_idx ON orchestr
 CREATE INDEX {ITEMS}_run_ordinal_idx ON {ITEMS}(run_id, ordinal);
 CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
 CREATE INDEX {ITEMS}_thread_ordinal_idx ON {ITEMS}(thread_id, ordinal, turn_item_id);
+CREATE INDEX {ITEMS}_conversation_idx ON {ITEMS}(thread_id, ordinal, type, run_id)
+  WHERE type NOT IN ('command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool');
 CREATE INDEX {ITEMS}_usage_limit_idx ON {ITEMS}(thread_id) WHERE type = 'error' AND status = 'failed'
  AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.failure.class') = 'usage_limit' ELSE 0 END;
 """

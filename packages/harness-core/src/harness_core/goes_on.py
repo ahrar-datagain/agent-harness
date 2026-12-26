@@ -11,10 +11,11 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
@@ -129,6 +130,7 @@ _INDEXES: Final = {
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
     _ITEMS + "_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id"),
+    _ITEMS + "_conversation_idx": ("thread_id", "ordinal", "type", "run_id"),
     _ITEMS + "_usage_limit_idx": ("thread_id",),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
     _SESSIONS + "_thread_idx": ("thread_id",),
@@ -516,19 +518,31 @@ _HEAD: Final = 420
 """What it writes in front of each of them, in bytes."""
 _OUTPUT: Final = 2000
 _COMMANDS: Final = 60
-_TALK: Final = f"""
+_TALKS: Final = "user_message", "assistant_message", "proposed_plan", "error"
+
+
+def _talk(kinds: Collection[str], order: Literal["", "DESC"]) -> str:
+    """The conversation in its order, the oldest or the newest first. In the words of T3's index for it, or that would not be used.
+    So whoever stops after a few rows has read no more than those."""
+    return f"""
     SELECT i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, ''),
            coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
-      FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = ? AND i.type IN ('user_message', 'assistant_message', 'proposed_plan', 'error') ORDER BY i.ordinal
+      FROM {_ITEMS} i INDEXED BY {_ITEMS}_conversation_idx
+     WHERE i.thread_id = ? AND i.type NOT IN ('command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool')
+       AND i.type IN ({", ".join(f"'{one}'" for one in kinds)}) ORDER BY i.ordinal {order}
 """
+
+
 _DONE: Final = f"""
     SELECT {_json("i", "input")}, substr({_json("i", "output")}, -{_OUTPUT}),
            coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT {_COMMANDS}
 """
-_HASH: Final = re.compile(r"[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_HASH: Final = re.compile(
+    r"(?:(?:mcp|thread):(?:[a-z-]+:)?)?(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+)
+"""Also with what stands before it in the address of a thread."""
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
 """What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
@@ -551,25 +565,23 @@ _WHERE: Final = {
 }
 
 
-def handed_on(talk: Sequence[Part], done: Sequence[Part]) -> list[Part]:
-    """What T3 hands to another provider: the last word of each side and the first one, the last command, and then as much of
-    the conversation as fits, the newest first. Commands take what is left. `done` has the newest first."""
-    left, got = _BUDGET, dict[int, Part]()
+def handed_on(firm: Iterable[Part], talk: Iterable[Part], done: Iterator[Part]) -> list[Part]:  # fmt: skip
+    """What T3 hands to another provider: first what is `firm`, the last word of each side and the first one, then the last command,
+    and then as much of the conversation as fits, the newest first. Commands take what is left. Both have the newest first and are
+    read only until nothing fits any more: all of a long one takes ten seconds on a slow disk."""
+    left, got = _BUDGET, dict[Part, None]()
 
-    def add(n: int, one: Part) -> None:
+    def add(one: Part) -> None:
         nonlocal left
         size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
-        if n not in got and size <= left:
-            got[n], left = one, left - size
+        if one not in got and size <= left:
+            got[one], left = None, left - size
 
-    says = [n for n, one in enumerate(talk) if one.kind == "user_message"]
-    answers = [n for n, one in enumerate(talk) if one.kind == "assistant_message"]
-    for n in (*says[-1:], *answers[-1:], *says[:1]):
-        add(n, talk[n])
-    commands = [*enumerate(done, len(talk))]
-    for n, one in (*commands[:1], *((n, talk[n]) for n in reversed(range(len(talk)))), *commands):  # fmt: skip
-        add(n, one)
-    return [*got.values()]
+    for one in chain(firm, islice(done, 1), talk, done):
+        if left <= _HEAD:
+            break
+        add(one)
+    return [*got]
 
 
 def secret(text: str) -> str:
@@ -593,11 +605,17 @@ def conversation(thread: str) -> tuple[bool, str]:
     """Whether a thread is short, and what secret would go to another provider with it, and where that stands. Without what waits
     for it, because that changes while it stands still (`waits_with`)."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        talk = [Part(*one) for one in db.execute(_TALK, (thread,))]
-        done = [Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,))]  # fmt: skip
-    said = [one.text for one in talk if one.kind in ("user_message", "assistant_message")]  # fmt: skip
-    short = len(said) < FEW and sum(map(len, said)) < LETTERS
-    return short, _found(handed_on(talk, done))
+
+        def talk(order: Literal["", "DESC"], *kinds: str) -> Iterator[Part]:
+            return (Part(*one) for one in db.execute(_talk(kinds, order), (thread,)))
+
+        sides = "user_message", "assistant_message"
+        said = [one.text for one in islice(talk("", *sides), FEW)]
+        short = len(said) < FEW and sum(map(len, said)) < LETTERS
+        ends = (*(talk("DESC", one) for one in sides), talk("", sides[0]))
+        firm = [one for each in ends for one in islice(each, 1)]
+        done = (Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,)))  # fmt: skip
+        return short, _found(handed_on(firm, talk("DESC", *_TALKS), done))
 
 
 def waits_with(thread: str) -> str:
