@@ -36,7 +36,7 @@ everything that was said before. Nobody orders it, and no rule mentions it. It h
 
 | Moment | How it is known | How the message gets there |
 | --- | --- | --- |
-| Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit"), and the helper has [handed in](desk.md#as-an-agent) | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
+| Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit", "New piece: …"), and the helper has [handed in](desk.md#as-an-agent) | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
 | A reader's findings come back after the hand-in, whatever its length | The same, or the answer of [its own reader](readings.md) says `FIX` | From the lead as above. From its own reader at the reader's last hook, because T3 waits for that before it reports the end |
 
 **With the order it gets a packet of at most 3,000 words** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A

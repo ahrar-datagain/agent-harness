@@ -109,7 +109,7 @@ _PERSON: Final = f"""
 """
 _LAST: Final = f"""
     SELECT r.status, r.requested_at, {_json("r", "providerInstanceId")} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE r.thread_id = ? ORDER BY r.ordinal DESC LIMIT 1
+     WHERE r.thread_id = ? AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1
 """
 _OPEN: Final = f"""
     SELECT 1 FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -181,10 +181,11 @@ def _rests(db: sqlite3.Connection, thread: str, but: str = "") -> Helper | None:
 
 # ---- Which moment it is, and which piece --------------------------------------------------------------------------------
 
-_KIND: Final = r"(?:piece|task|unit|job)"
+_KIND: Final = r"(?:piece|task|unit(?! tests?\b)|job|order)"
 _GIVES: Final = re.compile(
-    rf"\byour (?:new|next) {_KIND}\b|\b(?:new|next) {_KIND}(?: of work)? for you\b|\b(?:this is|gives you|here is) a new {_KIND}\b",
-    re.I,
+    rf"\byour (?:new|next) {_KIND}\b|\b(?:new|next) {_KIND}(?: of work)? for you\b|\b(?:this is|gives you|here is) a new {_KIND}\b"
+    rf"|^\W*(?:the )?(?:new|next) {_KIND}\b",
+    re.I | re.M,
 )
 _LATER: Final = re.compile(
     rf"\badds?\b.{{0,20}}\bnext {_KIND}\b|\bcomes? first\b|\bnext {_KIND},? (?:after|once|when)\b|\bkeep it for later\b",
@@ -209,11 +210,17 @@ _FEW: Final = 700
 def moment(text: str) -> str:
     """Which of the two moments a message to a helper is, by how it begins. Empty for everything else."""
     top = _plain(text)[:_FEW]
-    if (gives := _GIVES.search(top)) and not _LATER.search(top):
+    if (gives := _GIVES.search(top)) and not _LATER.search(_paragraph(top, gives)):
         return NEW if not readings.marked(top[: gives.end()]) else ""
     if _READ.search(top) and _WEIGHED.search(text) and not _GO.search(text):
         return FOUND
     return ""
+
+
+def _paragraph(text: str, at: re.Match[str]) -> str:
+    """The one in which it stands. What comes after it can speak of anything."""
+    begins, ends = text.rfind("\n\n", 0, at.start()), text.find("\n\n", at.end())
+    return text[begins + 1 : ends if ends >= 0 else None]
 
 
 def _called(text: str) -> tuple[str, str]:

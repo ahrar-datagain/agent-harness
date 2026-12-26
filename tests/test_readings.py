@@ -444,6 +444,9 @@ def test_a_new_piece_begins_anew_and_the_order_is_in_it_word_for_word(helper: Ma
     assert not goes_out(helper, f"Your present unit comes first. Your next unit: {TICKET}.")  # fmt: skip
     assert not goes_out(helper, order, sender="mcp:somebody")
     assert not goes_out(helper, order, mode="steer")
+    # A message that was taken out of the queue has never been a turn, and the last turn before it counts.
+    helper.sql(f"INSERT INTO {P}runs VALUES('run:2', 'mcp:helper', 2, 'cancelled', ?, NULL, '{{}}')", stamp(time.time() - 30))  # fmt: skip
+    assert goes_out(helper, f"New piece: {TICKET}, the last part.\n\nThe same question comes first here.")  # fmt: skip
 
 
 TALK = f"UPDATE {P}provider_threads SET payload_json = json_set(payload_json, "

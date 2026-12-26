@@ -547,6 +547,9 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 05:20.** Three helpers began their next piece with 285,000 to 361,000 tokens on their backs, although the packet was on: "New piece: X" was none of the known phrases, "comes first" in the next paragraph
+  read as "not yet", and a message that had been taken out of the queue counted as a turn that broke off. Nothing said so, because "as it was" is how it fails. Follows: whatever steps aside
+  without a word counts how often, and somebody looks at the first ten cases.
 - **27 Dec, 05:12.** The map's maker was ended by the clean-up as soon as an agent's command came back, so no map was ever made anew from there. Twenty at once had been tried, but started by a program, not by an agent. All
   19 places that start something in the background had the same fault. Follows: what goes on after a command is tried from an agent's own shell, and looked at once more afterwards.
 - **27 Dec, 04:45.** Four helpers were told a dozen times to settle with each other that they change the same place: it was this list, to which each of them adds a line. Follows: a notice about a clash
