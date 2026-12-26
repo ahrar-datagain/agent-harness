@@ -29,8 +29,7 @@ invariants mechanically in `sensors.py` and `verify-changed`.
 - **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
 - **Before you open a ticket, or when a reader's report is there:** `harness work add FILE` puts each finding [into the ticket where it belongs](docs/work-tickets.md#what-was-found-harness-work-add).
 - **Before you ask a person** for a password, a key or a fact: `harness vault list`. [They may have given it already](docs/vault.md).
-- **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md). What was said, word for word: `harness history find`,
-  and with `--owner` what the owner typed on any machine.
+- **Before you decide something again:** `harness memory find QUESTION` with [a few related words](docs/memory.md).
 - **A new migration:** `harness migration next` gives [the number](docs/migrations.md). Never count yourself.
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).

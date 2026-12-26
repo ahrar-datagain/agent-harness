@@ -67,7 +67,7 @@ readers = ["any"]               # who may search. Without this line: claude and 
 ```
 
 `readers` says who gets an answer from `find`, sees what `forget` would remove, reads in `status` which sources have
-gaps, and hears of the text at session start, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
+gaps, and hears at session start when it is not kept up, by the [same names as for notes](memory.md#who-gets-what). `shell` is a person at a terminal. The text
 holds what was said for every client. An installation that writes this file lets every provider read it. This decides what the
 command hands out, not who can open the files: every agent runs as the same user.
 
@@ -168,7 +168,7 @@ the list of known secrets is lost, or if T3 stores its messages in another shape
 
 The timer belongs to the systemd of this user. It has the lowest priority and a limit of two hours. If T3
 is busy, the run ends with status 75 and is tried again after 20 minutes, three times. With another
-scheduler, such as launchd on a Mac, call `harness history write` once a night. The line at session start is there too.
+scheduler, such as launchd on a Mac, call `harness history write` once a night. If it isn't kept up, session start says so there too.
 
 ## What the text may hold
 

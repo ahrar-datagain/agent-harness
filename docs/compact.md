@@ -31,7 +31,7 @@ Ordinary steps do no extra bookkeeping. The existing listener registration cover
 
 Claude Code compacts a conversation when its context reaches a fixed
 threshold, often in the middle of a task. `harness compact` makes every
-compaction keep and restore working state, and tells the agent when a
+summary keep the working state, and outside T3 tells the agent when a
 finished task or a commit at large context is a good point to compact.
 
 It never ends a turn and never blocks a compaction. It sends nothing anywhere, but
@@ -45,10 +45,10 @@ turns), not to this hook.
 
 | Event | Behavior |
 | --- | --- |
-| After each step, asked of [the listener](listener.md) | Records the last commit or finished task. At a verified logical point with context at or above the advice threshold, adds advice for the agent; once per step of further growth. |
-| PreCompact | Adds fixed summary instructions (what to keep and drop) and the checkpoint counts. Never blocks. |
+| After each step, asked of [the listener](listener.md) | Records the last commit or finished task. At a verified logical point with context at or above the advice threshold, adds advice for the agent, once per step of further growth. Not in T3. |
+| PreCompact | Adds fixed summary instructions (what to keep and drop, and word for word the lines that the next steps need) and the checkpoint counts. Never blocks. |
 | PostCompact | Resets the advice baseline for that native session. |
-| SessionStart (`compact`) | Restores the checkpoint, labelled as historical, and asks the agent to re-read the task list and `git status`/`git log -1`. |
+| SessionStart (`compact`) | Counts edits from zero again. It says nothing to the agent. |
 
 A logical point is one of:
 
@@ -72,8 +72,8 @@ ignores samples older than the last compaction. When it cannot tell, it
 gives no advice.
 
 In a plain terminal the advice also shows to the person as "a good time to
-run /compact". Inside T3 Code (`T3CODE_THREAD_ID` set) only the agent sees
-it. In a native subagent the advice suggests ending with a short hand-off
+run /compact". Inside T3 Code (`T3CODE_THREAD_ID` set) there is none: T3 sums
+up by itself. In a native subagent the advice suggests ending with a short hand-off
 report if more of its assignment remains.
 
 ## Data it keeps

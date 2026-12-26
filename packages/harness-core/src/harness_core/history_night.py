@@ -155,27 +155,22 @@ def judge(config: Settings, state: State | None, now: datetime | None = None) ->
 
 
 def line(*, now: datetime | None = None) -> str:
-    """One line for the start of every session and for a hand-off, or nothing where there are no settings or the text is
-    not for whoever asks. Settings that cannot be read are said. What starts the nightly run does not matter: on a Mac
-    it is not systemd."""
+    """What is wrong with the daily text, for the start of every session and for a hand-off. Nothing while it is kept up, where
+    there are no settings, or if the text is not for whoever asks. Settings that cannot be read are said. What starts the
+    nightly run does not matter: on a Mac it is not systemd.
+
+    That the text exists is not said here: `harness --help` has it, and nobody has to go there to begin."""
     with suppress(HarnessError):
         if not settings().may_read():
             return ""
     found = health(now)
-    if found.state in ("off", "new"):
-        return ""
-    since = f" up to {found.good:%-d %b %H:%M}" if found.good else ""
-    text = (
-        f"History: what was said in T3, Codex and Claude is plain text{since}. Look there before you ask your user again: "
-        '`harness history find "a phrase" word`. With `--owner` it has what they typed on any of our machines, up to now.'
-    )
     if found.state == "unknown":
-        return f"{text} {found.what} If other sessions say so too, tell your user."
+        return f"History: {found.what} If other sessions say so too, tell your user."
     if not found.bad:
-        return text
+        return ""
     if found.asks:
-        return f"{text} {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
-    return f"{text} {found.what} The next run tries again."
+        return f"History: {found.what} Tell your user: what Claude deletes before the next good run is lost. `harness history status` says more."
+    return f"History: {found.what} The next run tries again."
 
 
 # --- the timer -----------------------------------------------------------------------------------------------------

@@ -48,9 +48,12 @@ LATE_S = 5  # so late a hook may start on a busy machine
 SHOWS = frozenset(("--dry-run", "-h", "--help", "--short", "--long", "--porcelain"))
 KEEP = (
     "When summarizing, keep: the goal and plan, finished items, the item in progress and the next item, "
-    "file paths touched, decisions and their reasons, failing checks and errors, and commands to re-run. "
-    "Drop tool output that was already acted on and superseded drafts."
+    "decisions and their reasons, failing checks and errors, commands to re-run, and what was checked with its result. "
+    "For each file that is still in work: its path, its line numbers, and word for word the lines and signatures that "
+    "the next steps need. Drop tool output that was already acted on, superseded drafts and what only finished items needed."
 )
+"""Read by whoever writes the summary. In its first 15 steps after one an agent read about 55,000 tokens more than usual, three
+quarters of its reading in files that it had read before (26 Dec 2026). What stands in the summary need not be read again."""
 DONE = {"task": "finished a task", "commit": "made a commit"}
 
 
@@ -623,32 +626,9 @@ def handle(
         return None
 
     if event == "SessionStart":
-        if data.get("source") != "compact":
-            return None
-        # Capture and reset under one lock so concurrent edits belong to one interval.
-        text = ""
-
-        def restore(old: files.JSON) -> files.JSON:
-            nonlocal text
-            point = _dict(old)
-            text = describe(point)
-            if point:
-                point["edits"] = 0
-            return point
-
-        _update(checkpoint, restore)
-        lead = (
-            f"Checkpoint before this compaction (historical, may be stale; the summary and the person's latest words win): {text}. "
-            if text
-            else ""
-        )
-        return {
-            "hookSpecificOutput": {
-                "hookEventName": event,
-                "additionalContext": lead
-                + "Before continuing, re-read the task or todo list and run `git status` and `git log -1` to confirm where work stands.",
-            }
-        }
+        if data.get("source") == "compact":
+            _update(checkpoint, lambda old: {**_dict(old), "edits": 0} if old else {})
+        return None
 
     tool, response = data.get("tool_name"), data.get("tool_response")
     sha = None
@@ -694,9 +674,12 @@ def _advise(
     step: int,
     roots: list[Path],
 ) -> dict[str, Any] | None:
-    """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens."""
+    """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens. Not in T3: it sums
+    up by itself, and the agent can't do it there."""
     if committed:
         _observe(data, state, "commit")
+    if os.environ.get("T3CODE_THREAD_ID"):
+        return None
     fd = transcript(data, roots)
     if fd is None:
         return None
@@ -741,14 +724,10 @@ def _advise(
         "state the remaining items and verification status in your next message. If the work is complete, give your "
         "final report as usual."
     )
-    reply: dict[str, Any] = {
-        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
+    return {
+        "hookSpecificOutput": {"hookEventName": event, "additionalContext": text},
+        "systemMessage": f"Logical point at {size}: a good time to run /compact.",
     }
-    if not os.environ.get("T3CODE_THREAD_ID"):
-        reply["systemMessage"] = (
-            f"Logical point at {size}: a good time to run /compact."
-        )
-    return reply
 
 
 def roots_from(installed: str) -> list[Path]:
