@@ -35,6 +35,8 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours_look import ALL_S
+from harness_core.numbers import days as numbers_days
+from harness_core.numbers import table
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -927,3 +929,43 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
         tip = decide(target={**target, "environmentId": two.id, "projectId": "x"})
         assert "no room left on its account of codex until" in tip["additionalContext"]
         assert "updatedInput" not in tip
+
+
+def test_the_numbers_of_two_machines_look_no_better_than_they_are() -> None:
+    """Changes that both have seen, and days that one of them hasn't told yet: each of them would say "better"."""
+    all_, end = [numbers_days.later("2026-12-26", -n) for n in range(13, -1, -1)], 1798300000.0  # fmt: skip
+
+    def said(tokens: int, seen: int, told: int = 14) -> table.Machine:
+        some, hours = all_[:told], [0, 0, 10, *[0] * 15]
+        row = {
+            **{"until": some[-1], "since": some[0], "spent": {}, "acted": {}},
+            "projects": {
+                "p": {
+                    "name": "shop",
+                    "repos": ["r"],
+                    "days": {day: [20, 5, 0, tokens] for day in some},
+                }
+            },  # fmt: skip
+            "repos": {
+                "r": {
+                    "name": "shop",
+                    "days": {day: [seen, 10, 10, 1, hours] for day in some},
+                }
+            },  # fmt: skip
+            "examples": {"p": {some[-1]: {"objections": [["thread", "1798200000"]]}}},
+        }
+        # What another machine gets of it is all of it.
+        assert neighbours_list.plain(neighbours_list.NUMBERS, row) == row
+        return table.Machine("one", end, row)
+
+    def tokens(busy: table.Machine) -> table.Number:
+        other = said(1_000_000, 2)._replace(name="other")
+        (project,) = table.together({"a": busy, "b": other})
+        # Ten changes a day, however many machines have seen them.
+        assert table.number(project, "hours").cases == 10 * (7 - len(project.missing["one"]))  # fmt: skip
+        return table.number(project, "tokens")
+
+    both = tokens(said(99_000_000, 3))
+    assert (both.value, both.verdict) == (10, table.OPEN)
+    late = tokens(said(99_000_000, 1, told=10))
+    assert (late.value, late.before, late.verdict) == (10, 10, table.OPEN)

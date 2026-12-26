@@ -250,18 +250,21 @@ agent's next step, so nobody waits for it.
 
 **For what:** the person sees in one line whether it's getting better, and we stop guessing.
 
-**What gets built:** once a night, on each machine, by a program:
+**What gets built:** once a night, on each machine, by a program ([how they are counted](numbers.md)):
 
 1. of 100 answers of the person, how many say that the agent went wrong (the labels of piece 1),
-2. tokens for one finished piece,
-3. hours from the wish to the moment when people can use it, the middle value,
-4. of 100 pieces that went live, how many had to be repaired or taken back within two days. This one needs no model and no person.
+2. tokens of everybody in the project for a change that went out,
+3. hours from made to on the published main line, the middle value. "From the wish to use" was the aim, and no program can know it: a
+   wish can't be tied to a change. When piece 7 says what is live, the end of it moves there,
+4. of 100 changes that went out, how many had to be repaired or taken back within two days. This one needs no model and no person.
 
-For each project and each version of the harness. If one number is a fifth worse on two days in a row after a version, the lead gets
-one line with the name of the version and what was in it. `harness numbers` shows them, and the board has one line.
+For each project over all machines, this week against the week before, and "better" or "worse" only if it's more than chance. If a number is worse
+on two days in a row than in the two weeks before, by more than chance, and a version went out, the lead gets one line with the version, what
+was in it and three examples. "A fifth worse" was the first rule. With real days in random order it rang in 33 of 100 nights, this one in 1 or 2.
+`harness numbers` shows them, and `--json` is what the page of piece 11 draws.
 
-**Where:** `harness_core/numbers.py`. Tokens come from the providers' own records, wishes from `words.py`, "live" from piece 7 or from the
-ticket. A project that says nothing about "live" gets the others.
+**Where:** `harness_core/numbers/`. Tokens come from T3's own count for each turn, changes from Git's log of the main line, labels from
+piece 1. The exchange between the machines takes the sums along.
 
 **How we see that it helps:** a change that made things worse is found within two days, not by the person.
 
@@ -549,9 +552,14 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most
   used parts. But our own reminder had asked for it: when that went, the calls fell from 150 an hour to 3, with as much work going on. The one lead who really handed over wrote a page and ran
   `harness desk take-over`. Follows for piece 9: a call is no use yet. Look first who asked for it, and what somebody did with the answer.
+- **27 Dec, 03:50.** The first table of the finished numbers called a small project "better" in tokens, 320 before and 0.1 now: others had done its work from another project. And
+  the one bad day we knew of rang nothing, because the project was too young to have a week before. Follows: a new measure is held against days we know before anybody gets it. A version reaches
+  all projects at once, so what a person says in all of them together is heard first.
 - **27 Dec, 03:45.** All general rules stand in one file now, and seven machines had theirs eight seconds after it was put there. While comparing, one computer turned out to
   work by rules of August and October that had long been replaced: its file had once been marked "their own, hands off", and so nobody looked again. Follows:
   an exception for one machine says why and until when, like a rule.
+- **27 Dec, 03:40.** A verdict on one week that draws the days again and again spoke up in 13 to 16 of 100 weeks in which nothing had happened, and the plan's own "a fifth worse on two
+  days" in 33 of 100 nights. Follows for each rule that rings: let it run over real days in random order first, and count how often it rings for nothing.
 - **27 Dec, 03:35.** One question to a small model over all 97 rules (11,000 tokens in, 3,000 out) named four pairs that said opposite things. All four were real, and agents had read them
   every day without a word. But which one holds only the person's words can say. Follows: a model may name a contradiction, a program or a person settles it.
 - **27 Dec, 03:20.** Of 23 finished repairs two were worth taking in, 8 were in already, 13 went. Eight of these 13 repaired the same idea: each machine keeps its own copy of
@@ -566,6 +574,8 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 03:15.** The line above that said which pieces are built was wrong after three hours. Follows: where something stands is written in one place only, its ticket.
 - **27 Dec, 03:00.** Four helpers sat for twelve minutes on a machine whose account was empty. T3 had said "running" to each, and the harness knew better and only spoke of the load. Now
   it's said at once. Follows for every part: "accepted" is not "begun", as "sent" is not "live". Whoever starts something is told when it hasn't begun.
+- **27 Dec, 02:50.** "Which changes had to be repaired" can't be read from the text of commits: "fix" finds 5 of 57. Any line touched again says five times too many. Which lines a small change
+  takes from another one finds 34 of 38. Follows: what Git says about lines counts, not what agents write about them.
 - **27 Dec, 02:46.** The parts of three programs of different kinds were found by a program and named by a small model in six seconds each. A person would have
   taken an afternoon, and nobody would have kept it up to date. Follows for the picture: no part is ever drawn or named by hand. And because a person learns such a picture by heart, the parts of
   tomorrow have to be recognised as those of today.
@@ -575,12 +585,14 @@ The newest first. One or two lines each: what happened, and what follows for the
   make sense. Follows for the person's map: at most 20 parts. A program finds and draws them, a small model names them, once.
 - **27 Dec, 02:35.** Two versions passed their check and never reached a machine. A new script had taken the name of the one that installs, and nothing said that a green version had not
   arrived. Follows for piece 7: what counts is not "sent" but "seen running", and whoever sent it hears after ten minutes if it isn't.
+- **27 Dec, 02:30.** No program can say from which wish a change came: orders quote sentences of a person that are weeks old, and only one commit in four leads back to its thread.
+  Follows for pieces 7 and 11: the wish has to stand in the ticket, and the ticket in the commit.
+- **27 Dec, 02:25.** The map as a tool saved 8 %, which can be chance. The same map's answer, put into the order by a program, saved 23 %, in every project.
+  Follows, also for other parts: what a program can look up beforehand is handed over from the start. A tool to ask is the second choice.
 - **27 Dec, 02:20.** The person saw at once what I hadn't: a page that a program publishes every few minutes makes thousands of versions, and what many agents write to breaks.
   Follows: what changes often is data with one writer, never a page and never a file in the repository.
 - **27 Dec, 02:20.** Maps of code are made by ready tools, and widely used ones: [Graphify](https://github.com/Graphify-Labs/graphify) and [CodeGraph](https://github.com/colbymchenry/codegraph), both free to use, both without a model.
   I had tried my own first. Follows: before a trial of something of our own, look who does it already, and try that on the same work.
-- **27 Dec, 02:25.** The map as a tool saved 8 %, which can be chance. The same map's answer, put into the order by a program, saved 23 %, in every project.
-  Follows, also for other parts: what a program can look up beforehand is handed over from the start. A tool to ask is the second choice.
 - **27 Dec, 02:10.** LEAN took out 19,300 of 273,500 lines without taking anything that was used. The first nightly copy of unfinished work took 43 minutes, the
   second 4. Follows: the largest saving in our own code was what had no user, not better writing.
 - **27 Dec, 02:05.** This plan had no word about Colophon, although the person had spoken of it on 17 days in December. I had held the plan against

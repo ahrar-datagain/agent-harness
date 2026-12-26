@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 11
+DOOR: Final = 12
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -39,6 +39,8 @@ REPOSITORY: Final = "repo:"
 READ: Final = "read"
 READ_BEFORE: Final = "read-before"
 """What readers have said, today and before. Only whoever asks for it reads these two. See `who_read`."""
+NUMBERS: Final = "numbers"
+"""What each day has brought in each project (`numbers.days`). It is new once a night, and only whoever asks for it reads it."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -62,6 +64,7 @@ GOES_ON: Final = ", the last ones go on"
 SETTINGS: Final = "the settings of "
 """How such a line begins, and no other one. A long line is cut at its end."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
+_DAY: Final = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 _WAY: Final = re.compile(r"[\w.-]+/[\w.:/-]+(?: [\w-]+=[\w.-]+)*", re.ASCII)
 _ENDS: Final = re.compile(r"[0-9a-f]{7,40}(\.\.[0-9a-f]{7,40})?")
@@ -595,6 +598,46 @@ def _whose(said: Any) -> list[str]:
     return []
 
 
+def _numbers(said: Row) -> Row:
+    """What a machine has counted, or nothing if it hasn't yet. An example is the ID of a thread, or of one or two commits."""
+
+    def day(key: str) -> str:
+        if not _DAY.fullmatch(key):
+            raise ValueError("no day")
+        return key
+
+    def went(row: Any) -> list[Any]:
+        *counts, hours = row
+        return [*map(_number, counts), [*map(_number, hours)]]
+
+    def project(row: Row) -> Row:
+        rows = _table(row["days"], day, lambda one: [*map(_number, one)])
+        return {"name": _texts(80)(row["name"]), "repos": _ids(row["repos"]), "days": rows}  # fmt: skip
+
+    def repository(row: Row) -> Row:
+        return {"name": _texts(80)(row["name"]), "days": _table(row["days"], day, went)}
+
+    def examples(rows: Any) -> dict[str, Any]:
+        return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))  # fmt: skip
+
+    def acted(row: Any) -> list[Any]:
+        at, what = row
+        return [_time(at), _texts(200)(what)]
+
+    if not said.get("until"):
+        return {}
+    return {
+        **{key: day(said[key]) for key in ("until", "since")},
+        "projects": _table(said["projects"], _id, project),
+        "repos": _table(said["repos"], _id, repository),
+        "examples": _table(
+            said["examples"], _id, lambda one: _table(one, day, examples)
+        ),  # fmt: skip
+        "spent": _table(said["spent"], day, _number),
+        "acted": _table(said["acted"], _id, acted),
+    }
+
+
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -614,6 +657,8 @@ def plain(name: str, said: Row) -> Row:
                 "why": _texts(200)(said.get("why", "")),
                 "words": _list(said.get("words", []), said_of),
             }
+        if name == NUMBERS:
+            return _numbers(said)
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -939,7 +984,7 @@ def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
         f"SELECT machine, name, number, at, said FROM parts WHERE name {'' if names else 'NOT'} IN (SELECT value FROM json_each(?))",
-        (json.dumps(names or (READ, READ_BEFORE)),),
+        (json.dumps(names or (READ, READ_BEFORE, NUMBERS)),),
     ).fetchall():
         said, why = _known(name, raw)
         if why:

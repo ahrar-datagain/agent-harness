@@ -53,6 +53,7 @@ from harness_core.neighbours_list import (
     DOOR,
     GOES_ON,
     HANDED,
+    NUMBERS,
     READ,
     READ_BEFORE,
     REPOSITORY,
@@ -90,6 +91,7 @@ from harness_core.neighbours_meet import (
     quietly,
     second,
 )
+from harness_core.numbers import days
 from harness_core.stays import exchanged
 from harness_core.threads import Address
 
@@ -1161,8 +1163,13 @@ def _say_all(
     new |= {
         name: {}
         for name in before.keys()
-        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED}
+        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS}
     }
+    with suppress(HarnessError, OSError, ValueError):
+        counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
+        # New once a night. Every other look leaves it at that.
+        if counted.get("until") and {**counted, "made": 0} != {**last, "made": 0}:
+            new[NUMBERS] = counted
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
@@ -1207,7 +1214,7 @@ def _say_all(
     full = bool(said.get("full"))
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
     mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, HANDED: quiet})  # fmt: skip
-    news = bool(changed - {THREADS, HANDED}) or mark != migration_view.kept(
+    news = bool(changed - {THREADS, HANDED, NUMBERS}) or mark != migration_view.kept(
         db, "mark"
     ).get("mark")
     keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})

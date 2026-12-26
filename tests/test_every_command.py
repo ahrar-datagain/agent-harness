@@ -71,6 +71,13 @@ STEPS: Final[dict[str, list[_Step]]] = {
         ("check-the-judge", 1, "There is no such trial"),
         ("halves reader --since 2026-12-27", 0, "Objections for 100 answers"),
     ],
+    "numbers": [
+        ("", 0, "Nothing has been counted yet"),
+        ("count", 0, "Worse than before on two days: 0."),
+        ("--json", 0, '"projects": []'),
+        ("why", 0, "Nothing was worse"),
+        ("did hours smaller", 0, "Noted for: Hours"),
+    ],
     "routes": [("", 0, "/prices")],
     "stats": [("", 0, "Harness Scoreboard (shop")],
     "eval": [("list", 1, "evals_cases_not_found")],
