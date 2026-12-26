@@ -423,10 +423,16 @@ or change to a tracked file makes the next run start fresh.
 
 The store and workspaces live under `~/harness-places` on the chosen machine. In `--report`,
 `workplace.warm` says whether the folder was reused, `sent_bytes` counts the Git pack,
-and `files_ms` and `packages_ms` give the time to prepare each. If the store or workspace fails
-before the command starts, the caller tries a fresh copy on that machine. A failing command
-does not trigger this retry. Named machines, hand-ins, releases, `--parts` and `--prepare`
-always use a fresh copy.
+and `files_ms` and `packages_ms` give the time to prepare each. An empty store receives the whole
+tree. If the store fails before setup, the caller tries a fresh copy on the same machine.
+A failing preparation or command does not trigger this retry. Named machines, hand-ins,
+releases and `--parts` always use a fresh copy without the store.
+
+**With `--prepare` an automatic check uses the store only for transfer.** It gets a fresh folder
+with its own Git objects and runs every preparation there. The report lists preparation time
+under `prepare`. The answer can return with `cleanup` set to `pending` and `removed` false.
+The machine keeps the folder locked and its disk reserved until deletion. `harness machines`
+lists the run number while removal is pending or failed. The next trip retries a failed removal.
 
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and

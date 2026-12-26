@@ -739,8 +739,9 @@ def test_auto_when_the_winner_disappears(
 
 
 @pytest.mark.parametrize("where", ["sender", "receiver"])
+@pytest.mark.parametrize("prepared", [False, True])
 def test_auto_without_a_store_uses_one_fresh_copy(
-    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, prepared: bool
 ) -> None:
     monkeypatch.chdir(world.repo)
     paths.resolve().host_toml.write_text(ROOM + "\n[machines]\n")
@@ -754,21 +755,11 @@ def test_auto_without_a_store_uses_one_fresh_copy(
         # It was there at the offer, gone at checkout.
         there_too(monkeypatch, "trip.workplace.has=lambda *args: True")
     report, log = world.base / "report", world.base / "ran"
-    code = cli.run(
-        [
-            "--on",
-            "auto",
-            "--limit",
-            "10s",
-            "--report",
-            str(report),
-            "--",
-            "sh",
-            "-c",
-            f"cat file >> {log}; exit 6",
-        ]
-    )
-    assert code == 6 and log.read_text() == "content\n"
+    args = ["--on", "auto", "--limit", "10s", "--report", str(report)]
+    if prepared:
+        args += ["--prepare", f"sh -c 'echo prep >> {log}'"]
+    code = cli.run([*args, "--", "sh", "-c", f"cat file >> {log}; exit 6"])
+    assert code == 6 and log.read_text() == ("prep\n" if prepared else "") + "content\n"
     assert "workplace" not in results.read_report(report)
     wait_for(world.nothing_left)
 
@@ -907,6 +898,12 @@ def test_auto_has_the_same_private_git_checkout_as_a_fresh_trip(world: World) ->
         )
         assert done.outcome.exit_code == 0 and not done.changed
         assert done.place and done.place["warm"] is warm
+    prepare = [["test", "!", "-e", ".git/objects/info/alternates"]]
+    done = world.go("git fsck --full && git tag private", reuse=reuse, prepare=prepare)
+    assert done.outcome.exit_code == 0 and done.cleaning and not done.outcome.removed
+    assert done.place and not done.place["warm"] and not done.place["sent_bytes"]
+    wait_for(world.nothing_left)
+    assert not world.room.cleaning(())
 
 
 @pytest.mark.parametrize("name", TALKS)

@@ -481,8 +481,8 @@ def _travel(
 
     heard = _early()
     reuse = None
-    if unasked and args.purpose == "check" and not args.parts and not args.prepare:
-        # Worktrees of the same repository share packages. A namesake on another host does not.
+    if unasked and args.purpose == "check" and not args.parts:
+        # Worktrees share a source store. Explicit preparations still get a fresh copy.
         project = newest.name_of(os.uname().nodename, str(content.common(repo)))
         reuse = (project, commit)
 
@@ -511,6 +511,7 @@ def _travel(
         if (
             reuse
             and ran.outcome.never_began
+            and not ran.prepare
             and ran.outcome.reason == "workplace_unavailable"
             and not stop.is_set()
         ):
@@ -593,7 +594,9 @@ def _travel(
         _say("a test has failed, though the command returned 0. So this returns 1")
     if came.back:
         _say(f"what it has left in $HARNESS_OUT did not come back ({came.back})")
-    if not came.outcome.removed:
+    if came.cleaning:
+        _say(f"cleanup pending for {came.outcome.run}. See harness machines")
+    elif not came.outcome.removed:
         _say("no word that its folder there was removed. The next run there clears it.")
     return came.outcome, {
         "machine": args.on or machines_.AUTO,
@@ -607,6 +610,7 @@ def _travel(
         "temp_in_memory": args.temp_in_memory,
         **({"brought": came.brought} if args.bring else {}),
         **({"workplace": came.place} if came.place else {}),
+        **({"cleanup": "pending"} if came.cleaning else {}),
         **({"machines": ends} if shared else {}),
         **({"went_away": left} if left else {}),
     }
@@ -890,6 +894,8 @@ def _show(view: Mapping[str, Any]) -> None:
         )
     waiting = view["waiting"]
     print(f"Waiting: {', '.join(waiting) if waiting else 'nobody'}")
+    for run, status in view.get("cleanup", {}).items():
+        print(f"Cleanup {status} for {run}. Its disk is still reserved.")
     if view["leftovers"]:
         print(
             f"Left behind in {len(view['leftovers'])} folder(s). They hold no room. "

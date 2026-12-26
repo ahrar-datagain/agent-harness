@@ -671,6 +671,15 @@ def _written(store: Path, tree: str, top: Path, index: Path) -> None:
     _git(store, f"--work-tree={top}", "read-tree", "--reset", "-u", tree, env=env)
 
 
+def fresh(root: Path, project: str, commit: str, tree: str, into: Path) -> None:
+    """Use the store only for transport. Release it before the first preparation can run."""
+    store, actual = _find(root, project, commit)
+    if tree != actual:
+        raise HarnessError("workplace_wrong_tree")
+    with _lock(store.with_suffix(".lock"), fcntl.LOCK_SH):
+        content.unpack(store, into, tree)
+
+
 def _free(pool: Path) -> tuple[int, Path] | None:
     """The first place that nobody has, with its lock. Up to one for every four processors."""
     pool.mkdir(parents=True, exist_ok=True)

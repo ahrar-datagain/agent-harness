@@ -45,7 +45,7 @@ from harness_core import content, disk_said, fs, parts, paths, results, tools, w
 from harness_core._room_worker import Steps
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
-from harness_core.room import Room
+from harness_core.room import Cleanup, Room
 from harness_core.room import look as look_here
 from harness_core.run_service import (
     LEAST,
@@ -220,6 +220,7 @@ class Arrival:
     """Why the files that the command has left did not come back. Empty if they did, or nobody asked for them."""
     brought: bool = False
     place: Mapping[str, Any] | None = None
+    cleaning: bool = False
 
 
 class Gone(Exception):
@@ -507,6 +508,10 @@ def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> in
             raise ValueError
     if there["has"]:
         return 0
+    if not there["known"]:
+        print(
+            "harness run: no base in the store. Sending the whole tree", file=sys.stderr
+        )
     tree = source()
     sent = 0
     for bases in (there["known"], ()):
@@ -586,7 +591,7 @@ def travel(
     is worth is for whoever has `shared` them out (`harness_core.spread`).
     """
     outside()
-    if reuse and (purpose != "check" or count or prepare or shared):
+    if reuse and (purpose != "check" or count or shared):
         raise HarnessError("workplace_needs_single_check")
     job = {
         "argv": list(argv),
@@ -714,12 +719,14 @@ def travel(
                     raise ValueError
                 if not results.ready(ready, outcome):
                     raise ValueError
-            removed = False
+            removed = cleaning = False
             with suppress(Gone):
                 line.send(b"k")
             with suppress(Gone):
                 # Also when we have closed our side, to cancel it.
-                removed = line.receive(_REPLY_S)[0] == b"d"
+                final = line.receive(_REPLY_S)[0]
+                removed = final == b"d"
+                cleaning = final == b"y" and bool(reuse and prepare)
             if (
                 back
                 and not answer["back"]
@@ -747,6 +754,7 @@ def travel(
         back=wrong,
         brought=files.brought,
         place=place,
+        cleaning=cleaning,
     )
     outcome = replace(outcome, removed=removed)
     if wrong and outcome.outcome == "finished" and not outcome.exit_code:
@@ -905,29 +913,76 @@ def _packed(repo: Path, tree: str, stop: Stop) -> Generator[bytes]:
 # --- there ----------------------------------------------------------------------------------------------------------
 
 
+_CLEAN: Final = """
+import signal,sys
+signal.alarm(int(sys.argv[4]))
+sys.path.insert(0,sys.argv[1]+'/code')
+from harness_core import trip
+trip.finish_cleanup(sys.argv[1],sys.argv[2],int(sys.argv[3]))
+"""
+
+
+def finish_cleanup(folder: str, marker: str, hold: int) -> None:
+    """The inherited descriptor holds the original folder lock. Leave the reservation on failure."""
+    own = Path(folder)
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        _remove(area, own.name, os.fstat(hold))
+    Path(marker).unlink(missing_ok=True)
+
+
+def _later(own: Path, hold: int, marker: Path) -> None:
+    """Carry the lock across exec without keeping the caller's connection open."""
+    args = [str(own), str(marker), str(hold), str(int(_LOOK_S))]
+    subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", _CLEAN, *args],
+        pass_fds=(hold,),
+        start_new_session=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 def serve(folder: str, hold: int) -> int:
-    """The other end. Whatever happens, its folder is gone before it says so."""
+    """Only d confirms removal. A y leaves the disk reservation visible until removal is proved."""
     sink = os.dup(1)
     os.dup2(2, 1)  # What commands print is no message.
-    own, kept = Path(folder), threading.Event()
+    own, kept, cleanup = Path(folder), threading.Event(), Cleanup()
     line = Line(0, sink, Stop())
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        handed = False
         try:
-            line.send(b"r", json.dumps(_answer(line, own, kept)).encode())
+            answer = _answer(line, own, kept, cleanup)
+            line.send(b"r", json.dumps(answer).encode())
             # Until the caller has it or is gone. It may still be sending. Not longer than it would wait for us.
             kept.wait(_REPLY_S)
+            if cleanup.marker and answer["prepare"] and answer["outcome"]["ended"]:
+                try:
+                    _later(own, hold, cleanup.marker)
+                except OSError as error:
+                    print(
+                        f"harness run: waiting for cleanup ({error})", file=sys.stderr
+                    )
+                else:
+                    handed = True
+                    line.send(b"y")
         except Gone:
             pass
         finally:
             # What cannot be removed is left for the next trip, and not reported as removed.
-            with suppress(Gone, HarnessError, OSError):
-                _remove(area, own.name, os.fstat(hold))
-                line.send(b"d")
+            if not handed:
+                with suppress(Gone, HarnessError, OSError):
+                    _remove(area, own.name, os.fstat(hold))
+                    if cleanup.marker:
+                        cleanup.marker.unlink(missing_ok=True)
+                    line.send(b"d")
     line.close()
     return 0
 
 
-def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
+def _answer(
+    line: Line, own: Path, kept: threading.Event, cleanup: Cleanup
+) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
     if job.get("watch"):
@@ -1016,7 +1071,7 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     threading.Thread(target=listen, daemon=True).start()
     try:
         with ExitStack() as active:
-            done = _run(line, own, job, stop, trouble, turn, active)
+            done = _run(line, own, job, stop, trouble, turn, active, cleanup)
     except (HarnessError, OSError) as error:
         # Nothing leaves the room as an error once the command can have begun.
         done = never_made(error)
@@ -1080,6 +1135,7 @@ def _run(
     trouble: Sequence[str],
     turn: parts.Turn | None,
     active: ExitStack,
+    cleanup: Cleanup,
 ) -> Outcome:
     """Get a place, then ask for the content. The rest is done by one service, with its limits and its end.
 
@@ -1128,11 +1184,21 @@ def _run(
     ) -> Outcome:
         size, purpose, wait = Size(*job["size"]), job["purpose"], job["wait"]
         try:
-            done = Room(paths.resolve(), needs=job["can"]).run(
+            room = Room(paths.resolve(), needs=job["can"])
+            for run, (_, state) in room.cleaning(()).items():
+                if state == "failed":
+                    print(
+                        f"harness run: folder of {run} was left behind. Retrying cleanup",
+                        file=sys.stderr,
+                    )
+                    _clear(own)
+                    break
+            done = room.run(
                 Ask(work, own, size, purpose, wait, label),
                 stop=stop,
                 tell=lambda reason: line.send(b"s", reason.encode()),
                 begun=begun,
+                cleanup=cleanup if job["reuse"] and job["prepare"] else None,
             )
         except HarnessError as error:
             if said := way_out(error):
@@ -1162,7 +1228,7 @@ def _run(
     ready = (ours("content"), ours("environment"), *prepare, ours("comparison"))
     if not job["count"]:
         more = observed if job["tests"] else {}
-        if job["reuse"]:
+        if job["reuse"] and not prepare:
             # The place and its direct child stay in one service step. A descriptor cannot cross systemd-run.
             step = replace(ours("workplace"), env=env | more)
             # The same process waits for permission and then takes the place. Keep both preparation budgets.
@@ -1170,7 +1236,11 @@ def _run(
             return _checked(own, place(work, label, ask))
         command = Step("command", argv, source, env | more)
         work = Work(command, limit, ready, _PREPARE_S, (ours("look"),), _LOOK_S)
-        return place(work, label, ask)
+        done = place(work, label, ask)
+        if job["reuse"] and done.reason == "content_failed":
+            # Only this step precedes all setup. Never retry a preparation or a command.
+            return replace(done, reason="workplace_unavailable")
+        return done
 
     def part(
         name: str,
@@ -1213,13 +1283,17 @@ def _run(
     )
 
 
-def _wait_for_content(own: Path) -> None:
-    """Wait for the final marker. A store hit by itself never authorizes starting a command."""
-    until = time.monotonic() + _PREPARE_S
+def _clear(own: Path) -> None:
     with fs.SafeDir.open(own.parent, root=own.parent) as area:
         fcntl.flock(area.fd, fcntl.LOCK_EX)
         clear(area, _FOLDER, (), _remove)
         fcntl.flock(area.fd, fcntl.LOCK_UN)
+
+
+def _wait_for_content(own: Path) -> None:
+    """Wait for the final marker. A store hit by itself never authorizes starting a command."""
+    until = time.monotonic() + _PREPARE_S
+    _clear(own)
     while not (own / "content").exists():
         if time.monotonic() > until:
             raise TimeoutError
@@ -1232,10 +1306,20 @@ def step(folder: str, name: str, into: str) -> int:
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
     if name == "content":
         _wait_for_content(own)
-        with (own / "content").open("rb") as stream:
-            content.unpack(stream, source, job["tree"])
+        since = time.monotonic()
+        if job.get("reuse"):
+            project, commit = job["reuse"]
+            workplace.fresh(Path(job["root"]), project, commit, job["tree"], source)
+        else:
+            with (own / "content").open("rb") as stream:
+                content.unpack(stream, source, job["tree"])
         (own / "content").unlink()
         files = content.listing(source, job["tree"])
+        if job.get("reuse"):
+            ms = round((time.monotonic() - since) * 1000)
+            (own / "place").write_text(
+                json.dumps({"warm": False, "files_ms": ms, "packages_ms": 0})
+            )
         rows = {name.hex(): [mode.decode(), id.decode()] for name, (mode, id) in files.items()}  # fmt: skip
         want.write_text(json.dumps(rows))
         return 0

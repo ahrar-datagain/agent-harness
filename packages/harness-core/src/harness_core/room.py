@@ -2,7 +2,7 @@
 
 One decision at a time is made under the gate, a file lock that is held only while one caller decides. The
 decision charges cores, memory and disk together against a ceiling that belongs to the machine. What holds
-the room afterwards is the run itself (`harness_core.run_service`), for exactly as long as it lives.
+the room afterwards is the run itself. A private checkout being removed still holds its disk.
 """
 
 import errno
@@ -78,6 +78,7 @@ _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
 _TICKET: Final = re.compile(r"([012])-(\d{12})-[0-9a-f]{16}")
+_CLEANING: Final = re.compile(r"cleaning-([0-9a-f]{16})-(\d+)")
 _LABEL: Final = re.compile(r"[A-Za-z0-9 ._:/@+-]{0,80}")
 
 
@@ -343,6 +344,7 @@ def obstacle(
     before: Reading,
     now: Reading,
     minute: float | None = None,
+    cleaning: int = 0,
 ) -> str:
     """Why this run may not start now, or an empty text. All of it is charged in one decision.
 
@@ -356,7 +358,8 @@ def obstacle(
         return "cores_taken"
     if sum(run.size.memory for run in held) + ask.memory > limits.size.memory:
         return "memory_taken"
-    if sum(run.size.disk for run in held) + ask.disk > limits.size.disk:
+    disk = sum(run.size.disk for run in held) + cleaning + ask.disk
+    if disk > limits.size.disk:
         return "disk_taken"
     # What a run uses of its memory and disk already is counted twice. That errs on the full side.
     if (
@@ -365,7 +368,7 @@ def obstacle(
     ):
         return "memory_in_use"
     # Also what runs on another file system were promised: two that look different can share their free space.
-    if now.disk - sum(run.size.disk for run in held) - ask.disk < limits.keep_disk:
+    if now.disk - disk < limits.keep_disk:
         return "disk_in_use"
     # The one-minute load has seen a run of this age only in part.
     unseen = sum(run.size.cores * math.exp(-run.age / 60) for run in held)
@@ -442,6 +445,22 @@ def _unreadable(path: Path, error: OSError) -> HarnessError:
         paths=[path],
         detail={"errno": errno.errorcode.get(error.errno or 0, "E0")},
     )
+
+
+@dataclass
+class Cleanup:
+    """A reservation for a private folder. Only the trip knows how to remove the folder."""
+
+    marker: Path | None = None
+
+    def reserve(self, room: Path, run: str, ask: Ask) -> None:
+        path = room / f"cleaning-{run}-{ask.size.disk}"
+        try:
+            path.symlink_to(ask.folder.absolute())
+        except OSError as error:
+            print(f"harness run: waiting for cleanup ({error})", file=sys.stderr)
+        else:
+            self.marker = path
 
 
 class Room:
@@ -637,6 +656,26 @@ class Room:
 
     # --- one run --------------------------------------------------------------------------------------------------
 
+    def cleaning(self, runs: Sequence[Run]) -> dict[str, tuple[int, str]]:
+        """Count the disk once, even when a service ends during the reading. Never delete through a marker."""
+        active = {run.name for run in runs if run.alive}
+        found: dict[str, tuple[int, str]] = {}
+        for name in os.listdir(self.folder):
+            match = _CLEANING.fullmatch(name)
+            if not match or match[1] in active:
+                continue
+            marker = self.folder / name
+            try:
+                path = marker.readlink()
+                state = "failed" if unheld(path) else "pending"
+                path.lstat()
+            except FileNotFoundError:
+                # The next trip can finish an interrupted cleanup.
+                marker.unlink(missing_ok=True)
+                continue
+            found[match[1]] = int(match[2]), state
+        return found
+
     def run(
         self,
         ask: Ask,
@@ -644,6 +683,7 @@ class Room:
         stop: Stop | None = None,
         tell: Callable[[str], None] = lambda _reason: None,
         begun: Callable[[], None] = lambda: None,
+        cleanup: Cleanup | None = None,
     ) -> Outcome:
         """Wait for a place, then run. `begun` is called right after the one moment."""
         outside()
@@ -669,6 +709,8 @@ class Room:
         waited = elapsed(asked)
         if not held[0].refused:
             try:
+                if cleanup is not None:
+                    cleanup.reserve(self.folder, held[0].name, ask)
                 begun()
             except Exception:
                 stop.set()  # Nobody is there any more to whom it matters.
@@ -736,7 +778,8 @@ class Room:
                 # The first look was at other processors.
                 return "measuring", now
             minute = self._minute(now, before, runs) if self.limits.keep_idle else None
-            reason = obstacle(ask.size, self.limits, runs, before, now, minute)
+            disk = sum(size for size, _ in self.cleaning(runs).values())
+            reason = obstacle(ask.size, self.limits, runs, before, now, minute, disk)
             if now.at - before.at >= WINDOW_S:
                 before = now
             if reason == "run_unknown":
@@ -772,7 +815,11 @@ class Room:
         except HarnessError as error:
             first = error.code
         minute = self._minute(now, before, runs, keep=False)
-        reason = first or obstacle(size, self.limits, runs, before, now, minute)
+        cleaning = self.cleaning(runs)
+        reserved = sum(amount for amount, _ in cleaning.values())
+        reason = first or obstacle(
+            size, self.limits, runs, before, now, minute, reserved
+        )
         if hint:
             # A hint ranks machines for any size. Only _decide can grant a place, with the actual tools and filesystem.
             ceiling = self.limits.size
@@ -786,7 +833,7 @@ class Room:
                 "free": [
                     min(cores, idle_cores(before, now)),
                     memory - sum(run.size.memory for run in held),
-                    disk - sum(run.size.disk for run in held),
+                    disk - sum(run.size.disk for run in held) - reserved,
                 ],
                 "can": sorted(self.limits.can),
                 "tools": sorted(cast(dict[str, Any], names))
@@ -804,8 +851,11 @@ class Room:
             "taken": {
                 "cores": sum(run.size.cores for run in held),
                 "memory_gb": round(sum(run.size.memory for run in held) / GIB, 2),
-                "disk_gb": round(sum(run.size.disk for run in held) / GIB, 2),
+                "disk_gb": round(
+                    (sum(run.size.disk for run in held) + reserved) / GIB, 2
+                ),
             },
+            "cleanup": {name: state for name, (_, state) in cleaning.items()},
             "machine": {
                 "cores": now.cpus,
                 "idle_cores": round(idle_cores(before, now), 1),
