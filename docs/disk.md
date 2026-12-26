@@ -139,6 +139,31 @@ The timer says after each run what it has removed and left, as `temporary-folder
 [programs that clean up](#programs-that-clean-up-say-so). So if it can't work for days, somebody hears of it. Without
 the timer, nobody waits for it. Two never work at once.
 
+## When T3 can't clear its write log
+
+T3 writes into a log beside its store (`statev2.sqlite-wal`) and clears it whenever nobody reads. On 26 December 2026 three programs
+whose ssh connection was gone read the whole store for 18 minutes. The log grew to 1.4 GB, and T3 answered up to 4.6 seconds late.
+
+Each look asks for the size of that log, and for nothing else. Over 300 MB it finds out once a minute who is reading at that moment.
+Whoever has read for two minutes without a break is named on the desk of whoever leads the machines:
+
+> On MACHINE T3's write log is over 300 MB, so T3 answers late. `python3 -` (process 4711, from OTHER, since 11:31 IST) read without a
+> break, and nobody waited for it: ENDED.
+
+**It ends a program only if all of this is so.** Everything else is only named, with the reason:
+
+- It belongs to the same user, and its parent is gone. So nobody waits for it.
+- It was started over ssh, in a login session. A service, for example a backup, also has no parent.
+- It has the store open for reading only. With the log that says nothing: SQLite opens that for writing also for a mere reader.
+- It is the same process and still reads, looked at again right before the end. First it is asked to go, ten seconds later it has to.
+
+T3 itself and what it has started itself never count. Whoever only has the store open holds up nobody, and isn't named either. If the
+log is over 500 MB and nobody is seen reading, the line says that. It goes away by itself once the log is small again, after ten minutes
+at the earliest. What looks like a secret in a command is left out.
+
+Neither the store nor the log is opened for this. Who reads stands in `/proc/locks`. A Mac has no such list, so there only the line
+about 500 MB can come.
+
 ## What it costs
 
 A look is one process at the lowest priority. It took 48 seconds for 2.9 million files on a busy machine and ends after 20

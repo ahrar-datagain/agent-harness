@@ -41,6 +41,7 @@ from harness_core import (
     threads,
     waiting,
     words,
+    write_log,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
@@ -1180,6 +1181,7 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest) -> bool:
             if now >= ready and not old:
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
+                    write_log.look(state)
                     stopped.tells(state, time.time())
                     handed.at_look(state)
                     last = time.monotonic()
