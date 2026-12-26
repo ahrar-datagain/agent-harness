@@ -121,7 +121,7 @@ _LINKED: Final = f"""
      WHERE coalesce(many, '[]') <> '[]' OR one IS NOT NULL
 """
 _QUOTES: Final = str.maketrans('`"', "''")
-_TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
+TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
 
 
 class Thread(NamedTuple):
@@ -202,7 +202,7 @@ def _seconds(text: object) -> float:
 def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
     name, title, project, root, _, _, updated, state, began, ended = row
     folder, branch, parent, kind = about
-    known = _TICKET.search(str(title or ""))
+    known = TICKET.search(str(title or ""))
     return Thread(
         id=name,
         title=one_line(title),

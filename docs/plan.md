@@ -513,17 +513,8 @@ hours on three machines on 26 December.
 state, steps, outputs and who is at work, but only what an agent types in. Counted on 27 December: of 32 tickets in work in three projects 8 said what was
 going on, all in the one project whose lead asks for it. Of its last 100 finished ones it was 11. The harness's own ten said nothing.
 
-**What gets built in the harness:** what agents say and do anyway goes into the ticket by itself, every few minutes. No model, and not a word in any
-conversation.
-
-| What happens anyway | What the ticket then shows |
-| --- | --- |
-| A thread gets an order that names a ticket | In work, by whom, with a link to the thread |
-| The steps in the record of the piece get their ticks | The same steps with the same ticks |
-| `harness desk say` | Done, going on, held up by, what's next |
-| The reader's verdict | With the reader, and each finding as a point |
-| A page or a walk is published for it | Among its outputs |
-| Its commit is in a version, and the version is live | Done, with the version and the time |
+**What the harness does:** what agents say and do anyway goes into the ticket by itself, at once if a person wants to know it and else within half an hour. No model,
+and not a word in any conversation. [What shows when, and whose words are whose](work-tickets.md#what-happens-shows-on-the-ticket-by-itself).
 
 - *Nothing is published again and again.* Each publish makes a new version of a page, and that has already filled Colophon up once. What changes often is
   data that Colophon keeps once for each project and draws when somebody opens it: how far each piece is, the four numbers (3), what is live, the
@@ -531,14 +522,17 @@ conversation.
 - *Only one writes.* No agent edits a map, a page or the state of a ticket. One program for each project does it, from the code on the main line and from what
   the harness knows. It names the version of the ticket it has read, so it never overwrites what a person has just written. What a
   person or an agent writes themselves stands apart from what the program fills in.
-- *The other way round:* what a person writes, answers or decides in a ticket reaches the agent that works on it, as a word of the person. A
-  person who sets a ticket to "start" has started an agent.
+- *The other way round:* what a person writes, answers or decides in a ticket reaches the agent that works on it within seconds, as a word of the person. If
+  they set a ticket to "start", the lead has that on their desk, and what they answer stands in the ticket. That it starts an agent by itself comes later.
 
 **What gets built in Colophon itself:** the starting page of a project that is drawn from this data, with its map. Everything else that people need is there
 and gets filled first. Then we see what they still miss.
 
-**Where:** the queue to the ticket program (`colophon_tickets.py`, `harness work sync`), the desk, the readings, `harness ui publish`. Colophon has the
-calls for all of it: `context update`, `work update`, `issue move`, `issue edit --working-in`, `changes --follow`.
+**Where:** `ticket_of.py` says which ticket a thread works on, `ticket_facts.py` gathers what is known, `ticket_shows.py` makes the words, `ticket_writer.py` is the one writer,
+`ticket_back.py` brings a person's words back, and `ticket_stays.py` keeps it going. None of them needs `board_page.py`, `board_send.py` or `board_timer.py`, so those can go with the board.
+
+**What Colophon lacks for it:** one call for the words, the steps and the status together, which would make one row in the history of what are three now. A conversation field that takes the
+number of a helper's thread, so that its link needn't stand in the text. In the history of the words, that a program wrote them.
 
 **How we see that it helps:** every ticket in work says what is going on, and no agent typed it for that. And the person asks less often what is
 happening.
@@ -552,6 +546,10 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 04:20.** The reader that looks at finished work by itself had never begun in most projects. The check before it measured every project by the rules of this public
   repository, where an e-mail address in a commit is a leak: of 17 other projects it would have refused all 17. Nobody noticed, because "refused" went to the desk as one line among many.
   Found only when a finished piece had waited 14 hours. Follows: a part counts as done when it has worked once in a second project that isn't like ours.
+- **27 Dec, 04:15.** None of our own four finished pieces counted as live: a lead puts them together anew, so their commits are on no main line. Their lines are, more than 95 % of them, and
+  of a piece that never came at most 26 %. Follows: whoever asks "is it in?" compares what was written, not only the number of a commit.
+- **27 Dec, 04:15.** 3 of 46 open threads knew their ticket, although the order of nearly each had named it. Read from the order, the record and the title it was 15 of 42, and none wrong. An order that names
+  three tickets gives none. Follows: an order names one ticket as its own, and the others as something else.
 - **27 Dec, 04:05.** A person had paused all agents. An older program for accounts saw free room and told 33 of them to go on: it didn't know that somebody had pressed Stop. Follows: a pause
   is one state in one place, not a row of single stops, and every program that starts or wakes agents asks there first.
 - **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most

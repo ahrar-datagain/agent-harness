@@ -97,6 +97,11 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "history": [("status", 1, "history_zone_unset")],
     "commits": [("status", 1, "No machine is the place")],
     "ways": [("", 0, "This project names no ways yet")],
+    "tickets": [
+        ("", 0, "Nobody writes the tickets"),
+        ("leave shop", 0, "SHOP are left alone"),
+        ("show SHOP-1", 1, "Nobody works on SHOP-1"),
+    ],
     "listener": [("status", 1, "The listener does not answer")],
     "reader": [("", 0, "no turn has ended here")],
     "memory": [("find price", 0, "No note matched."), ("status", 0, "project notes")],

@@ -384,6 +384,43 @@ The pending create of a closed item is still its owner's: `harness work start --
 the option there too. The command that closes an item (`work done`) accepts another thread on a closed item without the
 option, as earlier builds do, and that change is recorded like any other thread's.
 
+## What happens shows on the ticket by itself
+
+A person opens a ticket and sees who works on it, how far it is, what holds it up and what came out. Nobody types that, no agent gets a message for it, and
+no model has a part in it. It is taken from what agents say and do anyway. It is on for every project that Colophon has. Where there is none, nothing happens.
+
+| What happens | What the ticket shows, and when |
+| --- | --- |
+| A thread begins on it | In work, by whom, with the link to the conversation. At once |
+| A step in the record of the piece gets its tick | The same step with the same tick. With the next change, after half an hour at the latest |
+| An agent says something with `harness desk say` | What it said, what it waits for, what is next. A question or an obstacle at once, all else like a step |
+| It hands in | Finished, how it was tried, what is not done, what is different from the order. At once |
+| A reader has read it | Who and when, and each finding as a point. What the next verdict doesn't name again gets its tick. At once |
+| A walk is published with `harness ui publish`, or the hand-in links a page | Among its outputs. A newer version of the page takes the place of the older one |
+| It is on the live line | Live, since when and as which version. If nothing else is open there, the ticket closes |
+| Its thread ended without a word, was stopped, waits for an answer or for room | That, in one sentence, and since when |
+
+- **Which ticket is a thread's?** `ticket_of.py` is the one place that says so, and the packet for a new piece asks it too. An order that gives a ticket (`ticket ABC-12`, or the only one
+  in its first line), the title, the record of the piece, an open work item and the branch count. The one that spoke last wins, so a thread takes its ticket along to the
+  next piece. A helper without a ticket of its own belongs to that of its lead. An order that names several gives none: then nobody is asked, and nothing is written.
+- **Only sentences that a person understands** go there. One with the number of a commit, a path, a command or the name of a machine is left out. Every text passes the leak screen
+  last, and a private sentence becomes "One sentence is left out here, because it has something private in it".
+- **One program writes,** on the one machine that has the list of private names, from what all machines have told (`ticket_writer.py`). Its words stand first in a field and end with
+  `— written by itself, ` and the time. **What anybody else has written stands below, letter for letter.** It names the version that it has read. If somebody was there in between,
+  Colophon refuses it, and it reads everything again.
+- **People stay in charge.** A status that somebody sets after the last event stays. A step that somebody has renamed or taken off stays so, and a step that a person typed gets its tick but is never
+  taken off. The objective, the reason, the title and the comments are never touched.
+- **Nothing twice, nothing lost.** What is about to go out is noted first, so after a break the program finds there what has arrived. What Colophon doesn't take is tried again, after an
+  hour at the latest, and whoever leads the project hears of it once.
+- **Live** means here: the commit is on the live line of its repository, or, if a lead has put the piece together anew, nine tenths of the lines it added are.
+
+**What a person writes there reaches the agent.** A comment, an answer to a question, a changed text or a step comes into the conversation of whoever works on the ticket, as a word of that person with the
+link. If it is the person whose account the machine uses, it counts like a word in the conversation itself, and that of anybody else as a colleague's. It took 7.5 seconds in the trial. If nobody works on it, or it hasn't arrived after ten minutes, it lies on the desk of whoever leads the project. If a person sets a ticket to start and nobody has it,
+the desk says "wants ABC-12 to start now", and the lead's answer stands in the ticket.
+
+`harness tickets` shows whether something hasn't arrived, and `harness tickets show ABC-12` what the program would write there now. `harness tickets leave ABC` leaves a whole project alone, on the
+machine that writes, until `harness tickets take ABC`. It works from a checkout before the version is installed.
+
 ## What was found: `harness work add`
 
 What somebody finds is mostly a part of a ticket that is there already. So it goes into the list of that ticket, as one more

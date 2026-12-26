@@ -2,11 +2,13 @@
 
 import json
 import os
+import shutil
 import stat
 import sys
 import threading
 import time
 from collections.abc import Callable, Generator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -30,8 +32,13 @@ from harness_core import (
     board,
     board_send,
     calm_git,
+    colophon_tickets,
     desk,
     paths,
+    ticket_of,
+    ticket_shows,
+    ticket_stays,
+    ticket_writer,
     walks,
 )
 from harness_core.errors import HarnessError
@@ -136,6 +143,8 @@ def shown(one: Machine, queue: Queue, tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(program))
     monkeypatch.setenv("COLOPHON_API", colophon.address)
     monkeypatch.setattr(walks.Service, "pause", _no_wait)
+    # The program for the tickets would go on for minutes after the test.
+    monkeypatch.setattr(ticket_stays, "look", partial(_says, None))
     one.here()
     keep(KEY.encode())
     names = paths.resolve().leak_denylist
@@ -428,7 +437,136 @@ def test_in_a_quiet_time_nothing_is_touched(writer: Writer, shown: Board) -> Non
     assert before == after and not shown.colophon.calls and not shown.colophon.ran
 
 
-# ---- The page of a project ----------------------------------------------------------------------------------------------
+# ---- What happens stands on its ticket by itself ------------------------------------------------------------------------
 
 
-# ---- Settings, command and timer ----------------------------------------------------------------------------------------
+class Ticket:
+    """One ticket in Colophon: its words, its list, and a version that only whoever has read it last may change."""
+
+    def __init__(self) -> None:
+        self.version, self.words, self.items = 1, dict[str, str](), dict[str, Any]()
+        self.writes, self.past = 0, list[Any]()
+        self.meanwhile: Callable[[], None] | None = None
+        """What somebody else does between the reading and the writing."""
+
+    def call(self, args: list[str], *, stdin: str = "", **_: Any) -> Any:
+        what, said = " ".join(args[:2]), json.loads(stdin or "null")
+        if what == "issue history":
+            return [{**one, "version": one["issue_version"]} for one in self.past[::-1]]
+        if "--if-version" in args:
+            if meanwhile := self.meanwhile:
+                self.meanwhile = None
+                meanwhile()
+            if int(args[args.index("--if-version") + 1]) != self.version:
+                raise colophon_tickets.TicketCallError("colophon_call_failed", "Somebody has changed it.")  # fmt: skip
+            self.version, self.writes = self.version + 1, self.writes + 1
+        if what == "context update":
+            self.words |= said["context"]
+            self.past.append({"issue_version": self.version, "context": dict(self.words), "actor": {"agent": {"session": "harness-tickets"}}})  # fmt: skip
+        elif what == "work update":
+            for its in said:
+                id_ = its["id"]
+                if its.pop("remove", False):
+                    del self.items[id_]
+                else:
+                    self.items[id_] = {"note": None, **self.items.get(id_, {}), **its}
+        return {
+            **{"version": self.version, "issue_version": self.version},
+            **{"status": "work", "status_category": "in_progress", "transitions": []},
+            **{"context": dict(self.words), "history": self.past, "artifacts": []},
+            **{"items": [dict(its) for its in self.items.values()], "next": None},
+        }
+
+    def person(self, name: str, text: str) -> None:
+        self.words[name] = f"{text}\n\n{self.words.get(name, '')}".strip()
+        self.version += 1
+
+
+def _says(what: Any, *_: object) -> Any:
+    return what
+
+
+@pytest.fixture
+def ticket(shown: Board, monkeypatch: pytest.MonkeyPatch) -> Ticket:
+    found = Ticket()
+    monkeypatch.setattr(colophon_tickets, "call", found.call)
+    monkeypatch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
+    monkeypatch.setattr(ticket_writer, "writes", partial(_says, True))
+    return found
+
+
+def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bool]], text: str = "") -> dict[str, str]:  # fmt: skip
+    """What an agent has told by now, and what becomes of it on its ticket."""
+    who, now = ("here", "mcp:alpha"), now + 1_000_000
+    of = {"ticket": "GARDEN-7", "since": 1_001_000.0, "helps": False, "steps": steps}
+    world = desk.World("here", now)
+    world.tickets["here"] = 0.0, {"threads": {who[1]: of}}
+    world.titles[who], world.states[who], world.last[who] = ("ORDERS · at once", now), "running", now  # fmt: skip
+    if text:
+        world.lines.append(desk.Line(who, "ORDERS", desk.NOBODY, False, text, "", "", "", "", now, now))  # fmt: skip
+    monkeypatch.setattr(desk, "world", partial(_says, world))
+    return ticket_writer.bring(paths.resolve(), now)
+
+
+def test_a_ticket_keeps_every_word_of_a_person_and_is_written_only_when_something_happens(
+    ticket: Ticket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    theirs = {"id": "p", "kind": "todo", "title": "Tell the gardener", "state": "open"}
+    alike = {"id": "q", "kind": "todo", "title": "Read all orders", "state": "open"}
+    ticket.items = {"p": {**theirs, "note": None}, "q": {**alike, "note": None}}
+    ticket.words = {"update": "Typed by hand."}
+    ticket.meanwhile = lambda: ticket.person("update", "Written in the same second.")
+    steps = [("Read all orders", False), ("Show them at once", False)]
+    assert works(monkeypatch, 2000, steps)
+    mine = "ORDERS works on it"
+    first = dict(ticket.words)
+    assert first["update"].endswith("\n\nWritten in the same second.\n\nTyped by hand.")
+    # Without anything new nothing is written, however often it looks, also once it has forgotten all it knew.
+    writes = ticket.writes
+    for at in (2001, 9000, 90_000):
+        assert not works(monkeypatch, at, steps)
+    shutil.rmtree(ticket_writer.store(paths.resolve().state).parent)
+    works(monkeypatch, 90_001, steps)
+    assert ticket.words == first and len(ticket.items) == 3
+    # What a person writes above, below or into the words of the program stays, and those stand there once.
+    ticket.person("update", "Please keep the old order.")
+    ticket.words["in_progress"] = first["in_progress"].replace(mine, "ORDERS is slow with it")  # fmt: skip
+    ticket.version += 1
+    assert works(monkeypatch, 95_000, [("Read all orders", True)], "All are read.")
+    assert "Please keep the old order." in ticket.words["update"]
+    assert ticket.words["update"].endswith("Typed by hand.")
+    assert ticket.words["update"].count(ticket_shows.SIGN) == 1
+    assert "ORDERS is slow with it" in ticket.words["in_progress"]
+    # A step that a person typed gets its tick from the agent. No step of theirs is ever taken off, and one that they took off stays off.
+    assert ticket.items["q"]["state"] == "done" and ticket.items["p"]["state"] == "open"
+    works(monkeypatch, 99_000, [("Something else", False)])
+    assert {"p", "q"} <= ticket.items.keys()
+    [new] = [one for one, its in ticket.items.items() if its["title"] == "Something else"]  # fmt: skip
+    del ticket.items[new]
+    ticket.version += 1
+    works(monkeypatch, 105_000, [("Something else", True)], "It goes on.")
+    assert new not in ticket.items
+    assert ticket.writes - writes < 10
+    assert "Show them at once" not in {one["title"] for one in ticket.items.values()}
+
+
+def test_nothing_private_goes_onto_a_ticket(
+    ticket: Ticket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps = [(f"Ask {PRIVATE} for the list", False), ("Read all orders", False)]
+    works(monkeypatch, 2000, steps, f"{PRIVATE} has 40 orders. All others are read.")
+    out = json.dumps([ticket.words, ticket.items])
+    assert PRIVATE not in out and "All others are read." in out
+    assert "something private" in out and "Read all orders" in out
+
+
+def test_a_thread_has_a_ticket_only_if_its_order_gives_it_one(tmp_path: Path) -> None:
+    keys, given = {"GARDEN"}, ticket_of.given
+    assert given("You build the list, ticket GARDEN-7, for all.", keys) == "GARDEN-7"
+    assert given("Take ticket GARDEN-7, in your own folder.", keys) == "GARDEN-7"
+    assert given("GARDEN-7 · the list\nNot like GARDEN-5.", keys) == "GARDEN-7"
+    for text in (
+        *("Look at `GARDEN-5..9`.", "Tickets GARDEN-5 and GARDEN-7 are yours."),
+        *("Go on.\nIt is like GARDEN-5.", "Read UTF-8 in ticket SHA-256."),
+    ):
+        assert not given(text, keys), text

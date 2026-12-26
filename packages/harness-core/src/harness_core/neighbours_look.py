@@ -41,6 +41,7 @@ from harness_core import (
     readings,
     stopped,
     threads,
+    ticket_of,
     waiting,
     who_read,
     words,
@@ -648,10 +649,13 @@ class _Look:
         forgotten = kept.get("pulls", (0.0, {}))[1]
         pulls_ = {row["url"] for row in forgotten.get("of", ())}
         versions_: Row = {}
+        projects_: set[str] = set()
         with neighbours.writing(state) as db:
             for machine, *_, said in parts(db):
                 if machine == seen.machine:
                     versions_ = said.get("versions", versions_)
+                else:
+                    projects_.update(said.get("tickets", {}).get("keys", ()))
                 pulls_ |= {row["url"] for row in said.get("pulls", {}).get("of", ())}
                 for id_, tips in said.get("lines", {}).items():
                     told[id_].update(tips if machine != seen.machine else ())
@@ -786,6 +790,12 @@ class _Look:
             more["board"] = board.everywhere(self.config, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what the board shows (see `harness desk board`)")
+        try:
+            more["tickets"] = ticket_of.everywhere(
+                self.config, seen.threads, projects_, now
+            )
+        except (*neighbours.broken(), TypeError, LookupError):
+            broken.add("could not read which tickets the threads work on")
         with suppress(OSError):
             more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
         try:
@@ -1117,6 +1127,7 @@ def _older(state: Path, here: str, now: float) -> list[str]:
         ("older_board", "bring older faults to the board"),
         ("older_given", "give out older faults"),
         ("same_day", "take in what is due the same day"),
+        ("ticket_stays", "bring what has happened to the tickets"),
     ):
         try:
             import_module(f"harness_core.{name}").look(state, world, now)
@@ -1173,6 +1184,7 @@ def _say_all(
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
+    tickets: Row = more.get("tickets", {}).get("threads", {})
 
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
@@ -1182,9 +1194,10 @@ def _say_all(
             for folder in there
             for _, git in work.folders.get(folder, {}).get("checkouts", ())
         ]
-        same = "title project branch parent ticket finished state last".split()
+        same = "title project branch parent finished state last".split()
         return {
             **{key: getattr(t, key) for key in same},
+            "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
             "repos": sorted({ids[git] for git in in_ if git in ids}),
         }
@@ -1213,7 +1226,9 @@ def _say_all(
     # That a disk is too full is news. How many GB are left is not. The same goes for what somebody has read.
     full = bool(said.get("full"))
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
-    mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, HANDED: quiet})  # fmt: skip
+    # That a step is ticked goes along with the next exchange as well.
+    named = {id_: one["ticket"] for id_, one in tickets.items()}
+    mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
     news = bool(changed - {THREADS, HANDED, NUMBERS}) or mark != migration_view.kept(
         db, "mark"
     ).get("mark")

@@ -16,7 +16,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +31,7 @@ from harness_core import (
     readings,
     t3_runs,
     threads,
+    ticket_of,
 )
 from harness_core.errors import HarnessError
 
@@ -199,7 +200,6 @@ _WEIGHED: Final = re.compile(
     r"\b(?:CRITICAL|HIGH|MEDIUM|LOW)\b|\bREFUTED\b|\bVERDICT\b[^\n]{0,60}\bFIX\b"
 )
 _GO: Final = re.compile(r"\bVERDICT [0-9a-f]{8} GO\b")
-_TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
 _LARGE: Final = 4 << 20
 """Of a larger file only the size is said. Its lines aren't counted while somebody waits."""
 _FEW: Final = 700
@@ -216,13 +216,30 @@ def moment(text: str) -> str:
     return ""
 
 
-def _named(text: str) -> str:
-    """What the piece is called that an order gives: its ticket, or else the words with which it is named. An order can speak of another
-    one before it comes to that, so what stands after a colon or in bold counts first."""
+def _called(text: str) -> tuple[str, str]:
+    """What an order says after it has said that it gives a piece, and in it what stands after a colon or in bold. An order can speak
+    of another piece before it comes to that."""
     gives = _GIVES.search(text)
     rest = text[gives.end() :][:_FEW] if gives else text[:_FEW]
     told = re.search(r"(?::\s*|\*\*)([^\n]+)", rest)
-    if ticket := (_TICKET.search(told[1]) if told else None) or _TICKET.search(rest):
+    return rest, told[1] if told else ""
+
+
+def new_ticket(text: str, keys: Collection[str]) -> str:
+    """The ticket of the new piece that an order gives, of the projects with these `keys`. Empty if it names none, or several where
+    none of them stands out."""
+    rest, told = _called(_plain(text))
+    for part in (told, rest):
+        named = [one for one in dict.fromkeys(ticket_of.KEY.findall(part)) if one.rpartition("-")[0] in keys]  # fmt: skip
+        if named and (part is told or len(named) == 1):
+            return named[0]
+    return ""
+
+
+def _named(text: str) -> str:
+    """What the piece is called that an order gives: its ticket, or else the words with which it is named."""
+    rest, told = _called(text)
+    if ticket := ticket_of.KEY.search(told) or ticket_of.KEY.search(rest):
         return ticket[0]
     return threads.one_line(re.split(r"[.\n]", rest.strip(" *:,·-\n"))[0], 60)
 
@@ -242,8 +259,10 @@ def _at_hand(state: Path, who: Helper) -> Piece:
         return Piece(row[0], _iso(row[1]))
     # Its first piece. The name on the desk is the helper's own, and the title that of whoever began it.
     line = _line(state, who.thread)
-    ticket = _TICKET.search(f"{line.get('unit', '')} {who.title}")
-    return Piece(ticket[0] if ticket else str(line.get("unit") or desk.unit_of(who.title)), who.began)  # fmt: skip
+    of = ticket_of.of(state, who.thread)
+    ticket = ticket_of.KEY.search(f"{line.get('unit', '')} {who.title}")
+    known = of.ticket if of.ticket and not of.helps else ticket[0] if ticket else ""
+    return Piece(known or str(line.get("unit") or desk.unit_of(who.title)), who.began)
 
 
 def _line(state: Path, thread: str) -> Row:
@@ -630,7 +649,7 @@ def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: R
             said += [f"- Your own record of this piece: `{at}`"]
     if asked := str(line.get("asked") or ""):
         said.append(f"- As you quoted it at the hand-in: {_cut(asked, 120)}")
-    if _TICKET.fullmatch(piece):
+    if ticket_of.KEY.fullmatch(piece):
         with suppress(Exception):
             named = re.compile(rf"\b{re.escape(piece)}\b")
             rows = [row for _, row in shared_words.everywhere(config, visits=False).rows if named.search(row.text)]  # fmt: skip

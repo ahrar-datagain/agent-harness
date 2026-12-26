@@ -54,6 +54,7 @@ _UTILITY_COMMANDS = {
     "history": ("harness_cli.history", "run"),
     "commits": ("harness_cli.commits", "run"),
     "ways": ("harness_cli.ways", "run"),
+    "tickets": ("harness_cli.tickets", "run"),
     "listener": ("harness_cli.listener", "run"),
     "reader": ("harness_cli.reader", "run"),
     "memory": ("harness_cli.memory", "run"),
@@ -112,6 +113,7 @@ def _usage() -> str:
         f"  copies      Keep all unfinished work of this machine as text that anyone can open, with a list of what is missing\n"
         f"  commits     Every commit goes to one place by itself: what is there, and send it now (status, send)\n"
         f"  ways        Go the main ways of this project on the old and on the new version, and say what is different (run)\n"
+        f"  tickets     What a ticket would show now of the work on it, and what hasn't arrived there (show, leave, take)\n"
         f"  listener    What our own checks cost for each step of an agent, and whether the program that does them answers\n"
         f"  reader      Ends of turns that a fresh model has read in the person's place, what it cost and what came of it\n"
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"

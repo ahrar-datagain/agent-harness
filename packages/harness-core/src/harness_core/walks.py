@@ -14,11 +14,13 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import os
 import re
 import secrets
 import sqlite3
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -36,6 +38,7 @@ from harness_core import (
     leak,
     paths,
     receipts,
+    ticket_of,
     walk_due,
     workspace_policy,
 )
@@ -449,6 +452,11 @@ def publish(call: Call) -> dict[str, Any]:
         said = _reason(error)
     if service and result["state"] == "proven":
         # The walk is proven by now, and no fault from here on changes that.
+        if thread := os.environ.get("T3CODE_THREAD_ID"):
+            try:
+                ticket_of.published(call.config.state, thread, result["link"], time.time())  # fmt: skip
+            except HarnessError, OSError, sqlite3.Error:
+                say("It was not noted for the ticket of this thread. Link it there yourself.")  # fmt: skip
         try:
             runs = receipts.walks(call.config, call.workspace)[subject]
             found = walk_due.look(service, {subject: runs})

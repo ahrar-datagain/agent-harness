@@ -1126,15 +1126,21 @@ class _Run:
         if not steps:
             raise _Stays("its workflow has no such step that a program may take")
         step = steps[0]
-        flows: list[Row] = self.setup(kept["key"].partition("-")[0])["workflows"]
-        rules: list[Row] = [rule for flow in flows for one in flow["transitions"] if one["id"] == step["id"] for rule in one.get("conditions", ())]  # fmt: skip
-        kinds: list[str] = [rule["comment_required"]["kind"] for rule in rules if "kind" in (rule.get("comment_required") or ())]  # fmt: skip
+        kind = comment_kind(self.setup(kept["key"].partition("-")[0]), step["id"])
         args = ["issue", "move", kept["key"], step["name"], "--if-version", str(kept["version"]), f"--comment={why}", "--json"]  # fmt: skip
-        after = colophon_tickets.call([*args, "--kind", kinds[0]] if kinds else args)
+        after = colophon_tickets.call([*args, "--kind", kind] if kind else args)
         # If this answer is lost, it counts as somebody else's step.
         kept |= {"before": row["status"], "version": after["version"], "done": to != "todo"}  # fmt: skip
         kept["moved"] = [*kept.get("moved", ()), after["version"]]
         self.save(group)
+
+
+def comment_kind(setup: Row, step: str) -> str:
+    """The kind of comment that a project asks for with this step of its workflow. Empty if it asks for none."""
+    flows: list[Row] = setup["workflows"]
+    rules: list[Row] = [rule for flow in flows for one in flow["transitions"] if one["id"] == step for rule in one.get("conditions", ())]  # fmt: skip
+    kinds: list[str] = [rule["comment_required"]["kind"] for rule in rules if "kind" in (rule.get("comment_required") or ())]  # fmt: skip
+    return kinds[0] if kinds else ""
 
 
 def _somebodys(fault: str, kept: Row) -> bool:

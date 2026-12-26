@@ -74,7 +74,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Daily text of what was said: [docs/history.md](docs/history.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
-- Work items, required ticket fields and refused ticket calls: [docs/work-tickets.md](docs/work-tickets.md)
+- Work items, required ticket fields and refused ticket calls, and what a ticket shows by itself: [docs/work-tickets.md](docs/work-tickets.md#what-happens-shows-on-the-ticket-by-itself)
 - What a close is worth and who is independent of an item: [docs/work-close.md](docs/work-close.md)
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)
 - Everybody's migrations, what is red and what to do: [docs/migrations.md](docs/migrations.md)

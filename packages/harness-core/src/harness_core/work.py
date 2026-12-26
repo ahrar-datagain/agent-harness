@@ -5752,6 +5752,26 @@ def _open_rows(
     ).fetchall()
 
 
+def begun_tickets(
+    config: paths.HarnessPaths, workspace: Path, threads: Iterable[str]
+) -> dict[str, list[tuple[str, float]]]:
+    """The tickets of the open items in this project that each of these threads has begun, and when."""
+    names = {name: id_ for id_ in threads for name in radar.owner_ids(id_)}
+    found: dict[str, list[tuple[str, float]]] = {}
+    rows: list[Any] = []
+    with open_db(config, workspace) as conn:
+        if conn:
+            rows = conn.execute(
+                """SELECT w.thread_id, w.colophon_key, w.created_at
+                 FROM json_each(?1) j CROSS JOIN work_items w ON w.thread_id = j.value
+                WHERE w.status NOT IN ('done', 'landed', 'closed_unverified') AND w.colophon_key != ''""",
+                (json.dumps(sorted(names)),),
+            ).fetchall()
+    for name, ticket, at in rows:
+        found.setdefault(names[name], []).append((str(ticket), float(at)))
+    return found
+
+
 def open_names(
     config: paths.HarnessPaths, store: Path, threads: Iterable[str]
 ) -> list[tuple[str, str, list[str]]]:

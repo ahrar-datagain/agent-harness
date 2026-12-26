@@ -11,8 +11,10 @@ from typing import Final, Literal, NamedTuple
 from harness_core import paths
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
+from harness_core.installation import runs_from_installed
 
 __all__ = [
+    "Stays",
     "Timer",
     "asks",
     "environment",
@@ -89,6 +91,80 @@ def lasting(files: Mapping[str, str]) -> dict[str, list[str]]:
         name: [x for x in text.splitlines() if not x.startswith("Environment=")]
         for name, text in files.items()
     }
+
+
+class Stays(NamedTuple):
+    """One program of ours that systemd keeps running. It ends by itself every few minutes and is started again, so a new harness
+    comes to something."""
+
+    unit: str
+    mark: str
+    about: str
+    command: str
+    memory: str
+    not_ours: str
+    not_installed: str
+    still_on: str
+
+    def text(self) -> str:
+        """It calls the installed program, so an update needs no new file."""
+        harness = quoted(str(paths.resolve().home / ".local/bin/harness"))
+        return (
+            f"{self.mark}\n[Unit]\nDescription=Harness: {self.about}\n"
+            "StartLimitIntervalSec=0\n\n[Service]\n"
+            f"ExecStart={harness} {self.command}\n{environment()}"
+            "Restart=always\nRestartSec=5\n"
+            f"Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax={self.memory}\n\n"
+            "[Install]\nWantedBy=default.target\n"
+        )
+
+    def there(self) -> str:
+        """Our file, if it is there. One of the same name that we did not write is never touched."""
+        at = folder() / self.unit
+        try:
+            text = at.read_text()
+        except FileNotFoundError:
+            return ""
+        if not text.startswith(self.mark):
+            raise HarnessError(self.not_ours, paths=[at])
+        return text
+
+    def state(self) -> Literal["none", "old", "off", "on"]:
+        text = self.there()
+        if not text:
+            return "none"
+        if lasting({self.unit: text}) != lasting({self.unit: self.text()}):
+            return "old"
+        active = asks("active", self.unit) in ("active", "activating")
+        return "on" if active and asks("enabled", self.unit) == "enabled" else "off"
+
+    def apply(self) -> None:
+        """Write the service and switch it on. Again changes nothing but to bring it up to date."""
+        if not runs_from_installed(paths.resolve(), Path(__file__)):
+            raise HarnessError(self.not_installed)
+        before = self.there()
+        # Without a manager for this user nothing is written. The program alone can be there without one.
+        systemctl("daemon-reload")
+        at = folder()
+        at.mkdir(parents=True, exist_ok=True)
+        if before != self.text():
+            atomic_write(at / self.unit, self.text().encode(), mode=0o644)
+        systemctl("daemon-reload")
+        systemctl("enable", self.unit)
+        # Also if it runs already: what is new in the file holds only from its next start.
+        systemctl("restart", self.unit)
+
+    def remove(self) -> bool:
+        """Switch it off and remove it. Returns whether there was one. The file stays until systemd says that nothing runs."""
+        if not self.there():
+            return False
+        systemctl("disable", "--now", self.unit, check=False)
+        if asks("active", self.unit) not in ("inactive", "failed", "unknown"):
+            raise HarnessError(self.still_on)
+        # harness: allow-private-unlink This file carries our mark, which was read just before.
+        (folder() / self.unit).unlink(missing_ok=True)
+        systemctl("daemon-reload")
+        return True
 
 
 def places(files: Mapping[str, str]) -> dict[str, list[str]]:

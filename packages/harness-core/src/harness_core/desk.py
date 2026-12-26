@@ -329,6 +329,10 @@ class World:
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    # On which tickets the threads of each machine work, and by how much its clock differs. `ticket_of` knows what it means.
+    tickets: dict[str, tuple[float, Row]] = field(
+        default_factory=dict[str, tuple[float, Row]]
+    )
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
@@ -657,6 +661,7 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     if said.get("older"):
         found.older[machine] = said["older"]
     found.boards[machine] = shift, said.get("board", {})
+    found.tickets[machine] = shift, said.get("tickets", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
         found.repos[machine, id_] = row["repos"]

@@ -195,6 +195,9 @@ cores = 3
   "packages/harness-core/tests/skills/test_move.py",
 ]
 "packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py"]
+"packages/harness-core/src/harness_core/ticket_of.py" = ["tests/test_board.py"]
+"packages/harness-core/src/harness_core/ticket_shows.py" = ["tests/test_board.py"]
+"packages/harness-core/src/harness_core/ticket_writer.py" = ["tests/test_board.py"]
 "packages/harness-core/src/harness_core/ui_proof.py" = ["tests/test_damaged_names.py"]
 "packages/harness-core/src/harness_core/vault.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_take.py"]
 "packages/harness-core/src/harness_core/vault_list.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_rules.py"]

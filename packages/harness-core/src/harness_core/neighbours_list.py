@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 12
+DOOR: Final = 13
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -688,10 +688,20 @@ def plain(name: str, said: Row) -> Row:
                 "board": _board(said.get("board", {})),
                 "called": _table(said.get("called", {}), _texts(40), _time),
                 "versions": which_versions(said.get("versions", {})),
+                "tickets": _tickets(said.get("tickets", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
     raise ValueError("no such part")
+
+
+def _tickets(said: Any) -> Row:
+    """In another form it says nothing: the threads there count all the same."""
+    from harness_core import ticket_of
+
+    with suppress(*ODD):
+        return ticket_of.plain(said, _texts, _id, _time) if said else {}
+    return {}
 
 
 UNKNOWN: Final = "Not in a form that is known here: "
