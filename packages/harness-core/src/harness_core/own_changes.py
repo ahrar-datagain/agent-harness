@@ -675,10 +675,10 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
     return None if newest is None else Since(newest, True, 0)
 
 
-def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], bool]:
+def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
     """After which commit everything has to be read, and all commits of the branch that are not published yet. If there are
-    some but no commit before them, nothing here is published. And whether this branch has made the last one itself: in a
-    folder of several it can be anybody's.
+    some but no commit before them, nothing here is published. And in which second this branch has first made the last one
+    itself, or 0: in a folder of several it can be anybody's. Who has made it, it doesn't say.
 
     What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
     that somebody else has read it."""
@@ -687,7 +687,7 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], bool]:
     lines_, _ = published(repo, lines_of(repo), ())
     open_ = commits(repo, [tip], lines_)
     if not open_:
-        return "", set(), False
+        return "", set(), 0
     logs = [read_log(parity.ref_moves(repo, "HEAD"))]
     if branch:
         logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))  # fmt: skip
@@ -705,7 +705,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], bool]:
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
-    return base, {*open_}, alone and open_[tip].key in keys
+    first = [when for log in logs for oid, when in log.made.items() if (one := open_.get(oid) or gone.get(oid)) and one.key == open_[tip].key]  # fmt: skip
+    return base, {*open_}, min(first, default=0) if alone else 0
 
 
 def identity(repo: Path) -> str:

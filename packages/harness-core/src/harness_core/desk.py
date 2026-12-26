@@ -22,7 +22,7 @@ import re
 import sqlite3
 import time
 import zlib
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -1130,24 +1130,30 @@ def _itself(line: Line) -> str:
     return f"own:{line.key}.{line.tip}"
 
 
-def made(state: Path, line: Line, itself: bool, now: float) -> None:
-    """Note whether whoever hands this commit in has made it, and it isn't published yet. Else it has something else to say."""
-    _set(state, [(_itself(line), now, 0.0 if itself else now, "", now)])
+def made(state: Path, line: Line, repo: str, now: float) -> None:
+    """Note in which repository whoever hands this commit in has made it. Empty if they haven't, if nobody knows it, or if it is
+    published already. Then they have something else to say, and that stays until somebody has read it."""
+    _set(state, [(_itself(line), now, 0.0 if repo else now, repo, now)])
 
 
-def went_live(state: Path, lines: Mapping[str, Sequence[str]], seen: Row, now: float) -> Row:  # fmt: skip
-    """Take a hand-in off the desk once every commit of it is on the published line, as it is or as the same change under another
-    number. `lines` says where the lines of each repository stand. It is asked again only when they have moved or something new
-    was handed in, and `seen` is what this returned the last time."""
+def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> Row:
+    """Take a hand-in off the desk once every commit of it is on the published line of its repository, as it is or as the same
+    change under another number. `repos` says what each is called and where its lines stand. A hand-in is asked about again only
+    when they have moved, and `seen` is what this returned the last time."""
     from harness_core import older_git, own_changes, parity, who_has
 
     found = world(state, threads.machine())
-    waits = [x for x in found.lines if x.ready and x.tip and found.mark(x.key).over < x.at]  # fmt: skip
-    waits = [x for x in waits if (its := found.mark(_itself(x))).seen > its.over]
-    now_: Row = {git: [[*at], sorted(x.short for x in waits)] for git, at in lines.items()}  # fmt: skip
-    for git, (at, _) in now_.items():
-        last, known = seen.get(git, ([], []))
-        new = [x for x in waits if at != last or x.short not in known]
+    waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
+    for x in found.lines:
+        its = found.mark(_itself(x))
+        if x.ready and x.tip and its.said and its.seen > its.over and found.mark(x.key).over < x.at:  # fmt: skip
+            waits[its.said][x.short] = x
+    now_: Row = {}
+    for git, about in repos.items():
+        mine = waits.get(about["id"], {})
+        now_[git] = [[*about["lines"]], sorted(mine)]
+        at, known = seen.get(git, ([], []))
+        new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         # harness: allow-loop-io once for each repository whose line has moved
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip

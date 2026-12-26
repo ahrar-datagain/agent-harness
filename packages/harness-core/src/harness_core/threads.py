@@ -434,6 +434,16 @@ def own_worktree(thread: str) -> tuple[Path, int] | None:
     return Path(folder).resolve(), int(_seconds(created))
 
 
+def born(thread: str) -> float:
+    """When this thread of this machine began, or 0 if T3 doesn't say it."""
+    try:
+        with t3_runs.table_reader({_THREADS: {"thread_id": "TEXT", "created_at": "TEXT"}}, {}, functions=()) as db:  # fmt: skip
+            row = db.execute(f"SELECT created_at FROM {_THREADS} WHERE thread_id = ?", (thread,)).fetchone()  # fmt: skip
+    except OSError, sqlite3.Error, HarnessError:
+        return 0
+    return _seconds(row[0]) if row else 0
+
+
 def edited(thread: str) -> list[str]:
     """Paths of this thread's own successful edits, most recent first. A tool of a native helper has another parent.
 

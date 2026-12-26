@@ -347,15 +347,19 @@ def ready(
         return {"why": "no commit"}, ["There is no commit here, so there is nothing to read."]  # fmt: skip
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
-    base, open_, itself = own_changes.began(repo, line["branch"], line["tip"])
-    desk.made(state, mine_[-1], itself, now)
+    base, open_, first = own_changes.began(repo, line["branch"], line["tip"])
+    called = own_changes.identity(repo)
+    # Whoever reads in the writer's folder hands in the same commit, but later than the writer, and began after it was made.
+    before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)  # fmt: skip
+    own = first and not before and 0 < threads.born(mine[1]) <= first
+    desk.made(state, mine_[-1], called if own else "", now)
     older = open_ - {line["tip"]}
     if open_ and not base:
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip
     if not base:
         return {"why": "published"}, ["This commit is published already, so no reader begins."]  # fmt: skip
     piece = Piece(
-        repo, own_changes.identity(repo), line["tip"], base, frozenset(older),
+        repo, called, line["tip"], base, frozenset(older),
         line["text"], line["unchecked"], line["file"],
         asked=line.get("asked", ""), seen=line.get("seen", ""), different=line.get("different", ""),
     )  # fmt: skip
