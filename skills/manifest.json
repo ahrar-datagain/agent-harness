@@ -328,9 +328,9 @@
         "sha256": "f3112d5122c580fc979b188ea676003caf6841eb6ce630d8a91e1183a9379659"
       },
       {
-        "bytes": 9375,
+        "bytes": 10275,
         "path": "references/action.md",
-        "sha256": "890c6892c752b3e95ea4bcce4a4769158305540ca2f254ca0f546aadb1d3bd76"
+        "sha256": "3a9f993fecec1a411aa30bf49324d2a644377f071570772e86a5ddb95fd1aec3"
       },
       {
         "bytes": 3059,
@@ -388,9 +388,9 @@
         "sha256": "c0e3c4b27b97871c39edc69e7569c05e739fba15ed8528d4d3603a9d07fab8e3"
       },
       {
-        "bytes": 16025,
+        "bytes": 16995,
         "path": "scripts/action.js",
-        "sha256": "bd8aac6139a99c33a89de44dde8a5c9643bda817d6ed28adf50f5b58f9fc2333"
+        "sha256": "80165f008e65a70c69563f3b01d9e8af5d0d490754f57bbdbd1c586cfd84b85f"
       },
       {
         "bytes": 7170,

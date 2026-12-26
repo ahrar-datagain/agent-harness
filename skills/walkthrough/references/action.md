@@ -65,11 +65,24 @@ cannot turn a partial match into a usable result.
   action. Pick an area that stays mounted and a newly usable result
   inside it. Choose a visible, enabled control that distinguishes the
   intended result from stale content. If you cannot, say so.
-- For a picture, target the exact `img` required. The helper waits for the
-  image and any images inside a result to finish loading with a positive
-  intrinsic width. Verify it is the right picture. Avoid targeting a whole
-  gallery where an unrelated thumbnail could hold the observation open.
-  A frame, canvas or embedded viewer cannot establish when its contents
+- For a button that changes state, use the button as the feedback cue.
+  Its icon can load later. If the picture itself is the cue or the goal,
+  select its exact `img`. It must finish loading with positive intrinsic
+  width. Verify it is the right picture. The helper only checks HTML
+  `img` loads. If the result depends on a CSS background or an SVG
+  `image`, report its usable time as unknown even if its container matches.
+- For an action on a row, select the smallest enabled control that proves
+  the result. Pictures inside `ready` count even inside a button or link.
+  A broken icon can therefore withhold the usable time. The helper skips
+  pictures hidden by display, visibility or opacity and those outside
+  the window. A loading picture can grow into view. The helper allows
+  one pixel at the left and right edges only while its width is zero,
+  and at the top and bottom only while its height is zero. If it grows
+  away from the window, the estimate can include an unnecessary wait.
+  A thumbnail inside the window but clipped by a scrolling
+  or collapsed parent can still count. Avoid including unrelated pictures
+  in the result. If that is impossible, note the limitation.
+- A frame, canvas or embedded viewer cannot establish when its contents
   appeared. Name a separate visible cue such as the selected button.
   Report its first response, leave the usable time unknown and verify the
   contents separately. Do not substitute an adjacent toolbar.
