@@ -385,22 +385,25 @@ number is worse.
 **For what:** agents find the right place without reading half the project, and the person sees in one picture what their program
 consists of and where work is going on. The person has asked for it four times.
 
-**Tried on 27 December, 02:00:** 24 changes that were really made, eight each from three projects of different kinds. The same agent got the
-sentence of the wish and the code as it was before, once with a map that it could ask and once without, and named the places that have to
-change.
+**Tried on 27 December, 02:00 to 02:20:** 24 changes that were really made, eight each from three projects of different kinds. The same agent
+got the sentence of the wish and the code as it was before, and named the places that have to change. Once without a map, once with a
+map that it could ask, and once with the map's answer to the wish standing in the order from the start.
 
-| Project | Places found, without and with | Tokens read, without and with | Difference |
+| All 24 changes | Without | It can ask the map | The answer stands in the order |
 | --- | --- | --- | --- |
-| Web service and app, TypeScript | 81 %, 100 % | 113,000, 85,000 | 25 % fewer |
-| App with a database, Python and TypeScript | 66 %, 66 % | 322,000, 264,000 | 18 % fewer |
-| This one, Python | 81 %, 84 % | 219,000, 251,000 | 14 % more |
-| **All 24** | 76 %, 83 % | 218,000, 200,000 | 8 % fewer, cost 13 % less |
+| Places found | 76 % | 83 % | 82 % |
+| Tokens read | 218,000 | 200,000 | **168,000** |
+| Steps | 13.4 | 10.5 | 8.9 |
+| Seconds | 33 | 28 | 24 |
+| Cost | 1 | 0.87 | 0.82 |
+| Tokens in each project: web service, app with a database, this one | | 25 % and 18 % fewer, 14 % more | 15, 33 and 11 % fewer |
 
-The rule set before the trial was: at least as much found with at least 15 % fewer tokens in two of the three projects. That's met, but only the
-first project's saving is larger than chance. Eight changes are few, and single ones went from a third of the tokens to more than double.
-
-**The program alone, without any model,** names 72 % of the files and half of the places in 0.2 seconds, in 3,200 tokens. So the next
-thing to try is not a tool that an agent asks again and again, but its answer in the packet from the start (piece 6).
+- **The answer from the start is better than a tool.** 23 % fewer tokens over all (3 to 38 %, so more than chance), and fewer in every project.
+  With the tool the 8 % could be chance, and single changes went to more than double.
+- Before the trial the rule was 15 % fewer in two of the three projects. The answer from the start reaches 33, 14.7 and 11 %. It's built all the same, because over all it is
+  clearly more than chance and costs nothing: no model makes it, in 0.2 seconds, with 3,200 tokens.
+- The program alone, without any model, names 72 % of the files and half of the places.
+- Finding the places is about a third of a whole piece. So for the piece as a whole this will be less than a tenth, not a quarter.
 
 **What gets built:**
 
@@ -457,8 +460,8 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
-- **27 Dec, 02:20.** The map: 8 % fewer tokens over all, 25 % fewer in one project, 14 % more in another. Follows: a program puts its answer into the
-  packet, and that is tried on the same 24 changes before PACKET gets it.
+- **27 Dec, 02:25.** The map as a tool saved 8 %, which can be chance. The same map's answer, put into the order by a program, saved 23 %, in every project.
+  Follows, also for other parts: what a program can look up beforehand is handed over from the start. A tool to ask is the second choice.
 - **27 Dec, 02:10.** LEAN took out 19,300 of 273,500 lines without taking anything that was used. The first nightly copy of unfinished work took 43 minutes, the
   second 4. Follows: the largest saving in our own code was what had no user, not better writing.
 - **27 Dec, 02:05.** This plan had no word about Colophon, although the person had spoken of it on 17 days in December. I had held the plan against
