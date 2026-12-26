@@ -74,7 +74,8 @@ else is FIX, except a piece that isn't what was asked for.
   Where: `app/orders.py:74` in 0123456789ab
   When: every order that is cancelled after it was counted
   ```
-- **Words, colours and layout** need no reader. If that is all a piece changes, the reader says so and gives GO.
+- **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece
+  is only that, and never its writer. A reader who still gets such a piece says so and gives GO.
 - **None of it is lost.** The line with the verdict says how many are due today and how many are older, for the writer and for
   the lead. The writer files them with `harness work add FILE --to ...`, which first shows the tickets that fit, and gets the
   finished message for the lead if an older one is CRITICAL, because it may be live. One that came with another piece isn't, so
@@ -93,7 +94,8 @@ HIGH orders.py:12 · the sum is wrong · every order with two lines
 ````
 
 It has one line for each fault that may stop the piece, and nothing else. Whoever names one has not said GO, whatever the word
-before it is. FIX without such a line stays FIX, and the writer reads "nothing named".
+before it is. FIX without such a line is no verdict, because nobody can repair what has no name: the same reader is asked again
+about the same commit, and after two answers in a row without a verdict the lead decides.
 
 Everything above it is for people. The brief says how each finding is written there, so that
 [`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. What stands under
