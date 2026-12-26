@@ -196,6 +196,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
                 more["text"] += f". Its user has written to it at {desk.clock(at)}, and nobody has read that yet"  # fmt: skip
             more["ways"], more["word"] = [*its.ways], True
             news += "\nways" if its.opened else ""
+            news += f"\nsaid {its.answers}" if its.answers else ""
         rows.append(
             {
                 # Why it waits is no news of its own. That there is a way for a reader is, the first time.

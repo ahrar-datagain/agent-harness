@@ -322,8 +322,9 @@ class Stop(NamedTuple):
     # most often long gone, and only T3 still has a note of it. And since when the thread stands still.
     behind: Literal["", "old", "fresh"] = ""
     stood: float = 0
-    # With which provider its lead has said that it goes on.
+    # With which provider its lead has said that it goes on, and when.
     word: str = ""
+    worded: float = 0
     # The providers that this machine keeps for readers, if it is none. It goes to none of them by itself.
     kept: tuple[str, ...] = ()
 
@@ -699,50 +700,70 @@ def step(
         return Step(ALONE)
     if stop.stays == _NAMED and not has(stop.now):
         # Whoever leads it hears that at once, because nobody else does anything about it.
-        return Step(WAITS, 0, _NAMED)
+        said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, but " if stop.word else ""
+        return Step(WAITS, 0, f"{said_}{_NAMED}")
     if now < stop.at + WAIT_S:
         return Step(SOON, stop.at + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
     waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.at > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
-    if sum(at > stop.well for _, at in before) >= TIMES:
-        return waits._replace(until=0, why="it has stopped again after each of three starts, so you decide how it goes on")  # fmt: skip
-    lately = {instance for instance, at in before if at > now - AGAIN_S}
+    cannot = ""
+
+    def stays(why: str, ways: Sequence[Way] = ()) -> Step:
+        """Its lead hears as well why it doesn't go on as they have said."""
+        if stop.word:
+            said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, "
+            why = f"{said_}{cannot}, and {why}" if cannot else f"{said_}but {why}"
+        return waits._replace(why=why, ways=tuple(ways))
+
+    # What was tried before its lead has said something counts no more.
+    if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
+        return stays("it has stopped again after each of three starts, so you decide how it goes on")._replace(until=0)  # fmt: skip
+    lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
     if stop.now.instance not in lately and has(stop.now):
         return Step(SENT, stop.at + LATE_S, way=stop.now)
-    if stop.word and stop.stays not in (_NAMED, _UNREAD_RULE):
-        # Only its lead knows who wrote what it reads.
-        stop = stop._replace(stays="")
+    never_ = stop.stays in (_NAMED, _UNREAD_RULE)
+    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
+    wanted = [way for way in free if way.instance == stop.word and not never_]
+    if stop.word and not wanted and not never_:
+        cannot = "whose filter has stopped it before" if stop.word in stop.filtered else "with which it has stopped again" if stop.word in lately else "which has no room now"  # fmt: skip
+    elif wanted and stop.word == GEMINI and not looks(stop)[0]:
+        wanted, cannot = [], "for which its conversation is too long"
+        free = [way for way in free if way.instance != GEMINI]
+    if wanted and stop.stays:
+        # Only its lead knows who wrote what it reads. So it goes there and nowhere else.
+        stop, free = stop._replace(stays=""), wanted
+    elif wanted:
+        free.sort(key=lambda way: way.instance != stop.word)
     if stop.stays and stop.stays != _READER:
-        return waits._replace(why=stop.stays)
-    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way) and stop.word in ("", way.instance)]  # fmt: skip
+        return stays(stop.stays)
     if stop.stays:
         # Until nothing of it runs in the background T3 refuses another provider, and the calls would fail.
         short, holds = looks(stop) if free and not stop.behind else (False, "-")
         may = [way for way in free if not holds and (short or way.instance != GEMINI)]
         why = f", and {_HOLDS.format(holds)}" if holds not in ("", "-") else ""
-        return waits._replace(why=stop.stays + why, ways=tuple(may))
+        return stays(stop.stays + why, may)
     kept = [
         way for way in free if way.instance in stop.kept and way.instance != stop.word
     ]
     free = [way for way in free if way not in kept]
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
-            return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
+            return stays("something of it still runs in the background, which another provider would end")  # fmt: skip
         if _finishes(stop, now):
             return Step(SOON, stop.at + LATE_S)
     if not free and not kept:
         out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
-        return waits._replace(why=f"no other provider has room that may take it{its}")
+        return stays(f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
     if holds:
-        return waits._replace(why=_HOLDS.format(holds))
+        return stays(_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.at + LATE_S, way=way)
     if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:  # fmt: skip
-        return waits._replace(why=KEPT.format(" and ".join(may)))
-    return waits._replace(why="only Gemini has room, and its conversation is too long for that")  # fmt: skip
+        return stays(KEPT.format(" and ".join(may)))
+    return stays("only Gemini has room, and its conversation is too long for that")
 
 
 def _finishes(stop: Stop, now: float) -> bool:
@@ -820,6 +841,7 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
         return took.rowcount == 1
 
 
+SAID: Final = "its lead has said "
 KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"  # fmt: skip
 _WAS_KEPT: Final = re.compile(
     re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?")
@@ -851,7 +873,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
     if way.instance != stop.by and reads(stop.title):
         behind += f" {_GIVES_BACK}"
     if waited:
-        behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word else ''}"
+        behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
     return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
@@ -1031,7 +1053,7 @@ def look(state: Path, world: World, now: float) -> float:
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
     named = _never(found) if found else {}
-    words_ = {ask.sender[1]: world.mark(desk.goes(ask.id)).said for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
+    words_ = {ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood) for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found}  # fmt: skip
     leading = {world.now(lead) for lead in world.led.values()}
     only_readers = _only_readers() if found else ()
 
@@ -1055,12 +1077,13 @@ def look(state: Path, world: World, now: float) -> float:
             has, began = room(), time.monotonic()
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
-        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=words_.get(stop.thread, ""), kept=() if reads(stop.title) else only_readers)  # fmt: skip
+        word, worded = words_.get(stop.thread, ("", 0.0))
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)  # fmt: skip
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
         what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))  # fmt: skip
-        if what.way and old and _WAS_KEPT.match(old["why"]):
+        if what.way and old and (kept_ := _WAS_KEPT.search(old["why"])):
             # It may have to wait its turn, and reads the reason once it goes on.
-            what = what._replace(why=old["why"])
+            what = what._replace(why=kept_[0])
         todo.append((stop, what))
     news |= _note(state, of, todo, now)
     # harness: allow-loop-io five in a minute at most, and none after LONG_S
@@ -1113,8 +1136,9 @@ class Said(NamedTuple):
     why: str
     goes: bool
     ways: Sequence[str] = ()
-    # Whether there was a way at any time. That is news once.
+    # Whether there was a way at any time. That is news once. And to which word of its lead this is the answer, which is news too.
     opened: bool = False
+    answers: str = ""
 
 
 def said(state: Path) -> dict[str, Said]:
@@ -1122,7 +1146,14 @@ def said(state: Path) -> dict[str, Said]:
     what a reader could."""
     return {
         row["run"]: Said(
-            row["until"], why, row["how"] != ALONE, [x for x in ways if x], bool(ways)
+            *(
+                row["until"],
+                why,
+                row["how"] != ALONE,
+                [x for x in ways if x],
+                bool(ways),
+            ),
+            why.removeprefix(SAID).partition(",")[0] if why.startswith(SAID) else "",
         )  # fmt: skip
         for row in _rows(state)
         if row["how"] != OVER

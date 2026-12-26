@@ -288,7 +288,10 @@ or ten minutes after the first at the latest:
 > - ORDERS: no other provider has room that may take it.
 
 Their own machine lets them go on then, at its pace. A thread that its project has named stays all the same, and so does one whose
-history holds something like a secret.
+history holds something like a secret. **A lead's word opens that provider and closes no other.** For a reader it holds as long as that
+provider has room, and with nobody else. If it has none, the other ways are offered again. Whoever writes goes on with whoever has
+room. Whenever a thread can't go on as its lead has said, the lead hears that and why, once for each such word. What was tried before
+the word counts no more, so it also lets a thread go on that has stopped after three starts.
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
 themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.
