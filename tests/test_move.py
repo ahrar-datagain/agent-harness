@@ -6,6 +6,7 @@ way T3 does: it refuses what T3 refuses, and makes the folder and the thread on 
 
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import Mapping
 from contextlib import closing
@@ -36,10 +37,52 @@ from harness_core import (
     move,
     move_code,
     move_projects,
+    move_there,
     radar,
 )
 from harness_core.actor import Actor
 from harness_core.move_there import No
+
+
+def test_a_leftover_launcher_needs_a_live_server(world: World) -> None:
+    data = world.home() / ".t3/userdata"
+    (data / "server-runtime.json").write_text(f'{{"pid": {os.getpid()}}}')
+    launcher = world.home() / ".t3/bin/t3"
+    launcher.parent.mkdir()
+    launcher.touch(mode=0o700)
+    typed = world.base / "tools/t3"
+
+    # The saved number now belongs to this test process.
+    assert move_there.t3_program() == str(typed)
+    with closing(sqlite3.connect(data / "server-owner.sqlite")) as owner:
+        owner.execute("BEGIN EXCLUSIVE")
+        assert move_there.t3_program() == str(launcher)
+        owner.rollback()
+        assert move_there.t3_program() == str(typed)
+
+
+def test_an_update_does_not_turn_a_service_into_a_desktop_app(world: World) -> None:
+    data = world.home() / ".t3/userdata"
+    (data / "server-runtime.json").write_text('{"pid": 123}')
+    launcher = world.home() / ".t3/bin/t3"
+    launcher.parent.mkdir()
+    launcher.touch(mode=0o700)
+    service = world.home() / "t3"
+    service.touch(mode=0o700)
+    name = str(service)
+
+    def executable(path: str) -> str:
+        assert path == "/proc/123/exe"
+        return name
+
+    world.patch.setattr(sys, "platform", "linux")
+    world.patch.setattr(os, "readlink", executable)
+    with closing(sqlite3.connect(data / "server-owner.sqlite")) as owner:
+        owner.execute("BEGIN EXCLUSIVE")
+        assert move_there.t3_program() == str(service)
+        # Linux keeps the old name with this suffix even after a new file takes its place.
+        name = f"{service} (deleted)"
+        assert move_there.t3_program() == str(world.base / "tools/t3")
 
 
 def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(

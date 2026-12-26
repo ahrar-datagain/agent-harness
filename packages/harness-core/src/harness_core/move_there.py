@@ -332,26 +332,47 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
     }
 
 
+def t3_owns_store(place: Path) -> bool:
+    """Whether a T3 holds the store in this folder. It keeps this lock as long as it runs, and a client that gets it may
+    change the store (`serverOwnership.ts`). It is only looked at, as T3's own `isServerOwnershipHeld` does."""
+    lock = (place / "server-owner.sqlite").resolve().as_uri() + "?mode=ro"
+    try:
+        with contextlib.closing(sqlite3.connect(lock, uri=True, timeout=0)) as db:
+            db.execute("SELECT 1 FROM sqlite_schema").fetchone()
+    except sqlite3.OperationalError as exc:
+        return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    return False
+
+
 def running_t3() -> str:
     """The program file of the T3 that runs for this home. Empty if none runs or nobody can say which it is.
 
-    Only a file called `t3` counts. As an app T3 runs in a program that would open another window, so its command counts, which the
-    app writes anew each time it starts. The number can belong to something else by now. And if an update has just taken the
-    file away, Linux writes that behind its name."""
+    A standalone server is its own command. For the desktop app use the launcher it writes at startup, since running
+    the app itself would open another window. Linux marks an executable removed during an update as deleted."""
+    home = _t3()
+    data = home / "userdata"
+    pid = read(data / "server-runtime.json").get("pid")
+    if type(pid) is not int or pid <= 0:
+        return ""
     try:
-        said = json.loads((_t3() / "userdata/server-runtime.json").read_bytes())
-        pid = int(said["pid"])
         if sys.platform == "linux":
             name = os.readlink(f"/proc/{pid}/exe")
         else:
             ask = ["ps", "-o", "comm=", "-p", str(pid)]
-            done = subprocess.run(ask, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)  # fmt: skip
+            done = subprocess.run(ask, stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True)  # fmt: skip
             name = done.stdout.decode(errors="replace").strip()
-    except OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError:
+        if not name or name.endswith(" (deleted)"):
+            return ""
+        if Path(name).name != "t3":
+            # A leftover launcher and a reused process number alone say nothing about this home.
+            if not t3_owns_store(data):
+                return ""
+            name = str(home / "bin/t3")
+    except OSError, ValueError, sqlite3.Error, subprocess.SubprocessError:
         return ""
-    if Path(name).name != "t3" and name:
-        name = str(_t3() / "bin/t3")
-    return name if os.path.isabs(name) and os.access(name, os.X_OK) else ""
+    if os.path.isabs(name) and os.path.isfile(name) and os.access(name, os.X_OK):
+        return name
+    return ""
 
 
 def t3_program() -> str:
