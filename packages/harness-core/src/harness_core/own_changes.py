@@ -19,6 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
+from harness_core import threads
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import git, lines
 
@@ -110,7 +111,8 @@ def place_in(path: str, said: str) -> str:
         return ""
     if named := _NAMED.search(said):
         return named[1]
-    return " ".join(said.lstrip("#").split())[:60]
+    # Written as other machines get it, or the same place has two names.
+    return threads.one_line(" ".join(said.lstrip("#").split())[:60])
 
 
 def path_in(line: str) -> str:

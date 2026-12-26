@@ -1112,6 +1112,9 @@ def _older(state: Path, here: str, now: float) -> list[str]:
             ArithmeticError,
         ) as exc:
             trouble.append(f"could not {what} ({type(exc).__name__})")
+    with suppress(*neighbours.broken()):
+        half = import_module("harness_core.older").left_out(state, world)
+        trouble += [f"could not use {one}" for one in half]
     return trouble
 
 

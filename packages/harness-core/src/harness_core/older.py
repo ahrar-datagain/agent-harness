@@ -263,6 +263,7 @@ class _View:
     )
     menders: list[Mender] = field(default_factory=list[Mender])
     nearby: dict[tuple[str, str], set[str]] | None = None
+    half: dict[str, str] = field(default_factory=dict[str, str])
 
 
 def _view(world: desk.World) -> _View:
@@ -289,26 +290,38 @@ def folder(state: Path, repo: str) -> Path | None:
     return Path(last) if last and Path(last).is_dir() else None
 
 
-def _combine(all_: Row, kind: str) -> dict[str, Row]:
-    """Keep the reader's copy ahead of a forwarded copy, even when their clocks differ."""
+_WHOLE: Final = {
+    "faults": {*Fault._fields} - {*Fault._field_defaults} - {"id"},
+    "groups": {*Group._fields} - {*Group._field_defaults} - {"id"},
+}
+
+
+def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
+    """Keep the reader's copy ahead of a forwarded copy, even when their clocks differ. `left_out` gets every record of which
+    nobody has the whole, with the machine that it is from."""
     dates: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
     latest: dict[str, Row] = defaultdict(dict)
     homes: dict[str, tuple[bool, bool, float, str]] = {}
-    for part in all_.values():
+    half: dict[tuple[str, str], None] = {}
+    for machine, part in all_.items():
         for key, fields in part.get(kind, {}).items():
             if "home" in fields and "at" in fields:
+                # Half a record that names itself the home would take the place of a whole one.
+                if _WHOLE[kind] - fields.keys():
+                    half[key, machine] = None
+                    continue
                 home = fields["home"][1]
                 forwarded = "reader" in fields and fields["reader"][1][0] != home
                 # Intake and assignment share a timestamp. An empty copy of
                 # the group must not discard the assignment made at intake.
-                empty = kind == "groups" and not fields.get("who", (0, None))[1]
+                empty = not fields.get("who", (0, None))[1]
                 first = forwarded, empty, fields["at"][1], home
                 homes[key] = min(first, homes.get(key, first))
     for machine, part in sorted(all_.items()):
         for key, fields in part.get(kind, {}).items():
             # Another machine can have taken in the same report before the two met. Ignore its
             # initial values but keep later answers and ticket changes.
-            duplicate = (
+            duplicate = (key, machine) in half or (
                 "home" in fields and key in homes and fields["home"][1] != homes[key][3]
             )
             for name, (stamp, value) in fields.items():
@@ -326,8 +339,25 @@ def _combine(all_: Row, kind: str) -> dict[str, Row]:
                 row[name] = (value[0], value[1])
         if "passed" in row:
             row["passed"] = tuple((m, t) for m, t in row["passed"])
+        if "place" in row:
+            # As every place is written since the exchange and this machine agree on it.
+            row["place"] = threads.one_line(row["place"])
+            row["names"] = [[path, threads.one_line(at)] for path, at in row["names"]]
         result[key] = row
+    left_out |= {key: machine for key, machine in half if key not in homes}
     return result
+
+
+def left_out(state: Path, world: desk.World) -> list[str]:
+    """What nobody can read must stop none of the others, and somebody has to hear of it."""
+    if not (half := _view(world).half):
+        return []
+    with neighbours.opened(state) as db:
+        names = dict(db.execute("SELECT id, name FROM machines")) if db else {}
+    return [
+        f"the record of {key} from {names.get(at, 'another machine')} (only a part of it is there)"
+        for key, at in sorted(half.items())
+    ]
 
 
 def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
@@ -421,9 +451,18 @@ def _snapshot(state: Path, world: desk.World, now: float) -> _View:
     view.menders = sorted(crew.values(), key=lambda m: (m.at, m.who))
     if editions[1] and (last := _last.get(editions)):
         view.faults, view.units, view.events = last.faults, last.units, last.events
+        view.half = last.half
         return view
-    view.faults = {key: Fault(**row) for key, row in _combine(all_, "faults").items()}
-    view.units = {key: Group(**row) for key, row in _combine(all_, "groups").items()}
+
+    def made[T: (Fault, Group)](kind: type[T], name: str) -> dict[str, T]:
+        # A newer version can say more than this one knows.
+        return {
+            key: kind(**{one: row[one] for one in kind._fields if one in row})
+            for key, row in _combine(all_, name, view.half).items()
+        }
+
+    view.half = {}
+    view.faults, view.units = made(Fault, "faults"), made(Group, "groups")
     view.events = {
         (at, key): kind
         for _, part in sorted(all_.items())

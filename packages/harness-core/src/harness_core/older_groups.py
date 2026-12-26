@@ -53,7 +53,8 @@ def changes[T: (Fault, Group)](
     for key, item in after.items():
         if item != before.get(key):
             row = item._asdict()
-            if old := before.get(key):
+            # Whoever becomes the home of it has to have the whole, since the others are only asked for what changed later.
+            if (old := before.get(key)) and old.home == item.home:
                 row = {k: v for k, v in row.items() if v != getattr(old, k)}
             result[key] = row
     return result

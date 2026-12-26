@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import time
+import traceback
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import datetime
@@ -166,6 +167,8 @@ def _list(book: Book, full: bool) -> Answer:
         )
     )
     out.extend(problems)
+    half = older.left_out(state, world)
+    out.extend(f"Left out: {one}." for one in half)
     return {
         **totals,
         "groups": [g._asdict() for g in groups.values()],
@@ -175,6 +178,7 @@ def _list(book: Book, full: bool) -> Answer:
         "judged": judged,
         "trouble": world.trouble,
         "problems": problems,
+        "left_out": half,
     }, out
 
 
@@ -337,6 +341,9 @@ def run(argv: Sequence[str]) -> int:
             if isinstance(exc, desk.No)
             else pieces.failed(exc, None)["message"]
         )
+        if isinstance(exc, (TypeError, LookupError, AttributeError)):
+            at = traceback.extract_tb(exc.__traceback__)[-1]
+            error = f"The harness itself broke in {Path(at.filename).name}:{at.lineno} ({type(exc).__name__})."
         data, out = {"ok": False, "message": error}, [error]
     print(json.dumps({"ok": True, **data}) if args.json else "\n".join(out))
     return 0 if data.get("ok", True) else 3

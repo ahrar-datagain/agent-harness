@@ -281,9 +281,11 @@ def _merge(
             ),
             None,
         )
+        if not old and f.id in book.faults:
+            f = f._replace(id=digest([f.id, mark, f.line])[:8])
+            # Another machine has given it the same second number, so it is the same report.
+            old = book.faults.get(f.id)
         if not old:
-            if f.id in book.faults:
-                f = f._replace(id=digest([f.id, mark, f.line])[:8])
             if near := next(
                 (
                     key
