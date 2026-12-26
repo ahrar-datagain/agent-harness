@@ -10,6 +10,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -20,6 +21,7 @@ from harness_core import (
     neighbours_list,
     threads,
     who_hears,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
@@ -84,6 +86,7 @@ class Group(NamedTuple):
     at: float
     over: float
     reopened: float = 0
+    why: str = ""
 
 
 class Mender(NamedTuple):
@@ -99,6 +102,9 @@ CREATE TABLE IF NOT EXISTS older(
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS older_groups(
     id TEXT PRIMARY KEY, fields TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS older_days(
+    id TEXT NOT NULL, at REAL NOT NULL, state TEXT NOT NULL, PRIMARY KEY(id, at)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS menders(
     who TEXT PRIMARY KEY, lead TEXT NOT NULL, repo TEXT NOT NULL, at REAL NOT NULL
@@ -130,11 +136,13 @@ def everywhere(state: Path, now: float) -> Row:
             return {}
         rows = db.execute("SELECT id, fields FROM older").fetchall()
         groups_ = db.execute("SELECT id, fields FROM older_groups").fetchall()
+        events = db.execute("SELECT id, at, state FROM older_days").fetchall()
         people = db.execute("SELECT who, lead, repo, at FROM menders").fetchall()
     return {
         "faults": {key: json.loads(data) for key, data in rows},
         "groups": {key: json.loads(data) for key, data in groups_},
         "menders": people,
+        "events": events,
     }
 
 
@@ -153,6 +161,17 @@ def _put(
             raise HarnessError("older_bad_change")
         rows.extend([key, k, [now, v]] for k, v in change.items() if k != "id")
     if rows:
+        if not grouping:
+            events = [
+                [key, item.get("at", now), item["state"]]
+                for key, item in changes.items()
+                if "state" in item
+            ]
+            if events:
+                db.execute(
+                    "INSERT OR REPLACE INTO older_days SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)",
+                    (json.dumps(events),),
+                )
         db.execute(
             f"""
             WITH changes AS (SELECT value ->> 0 id, value ->> 1 name, value -> 2 datum FROM json_each(?))
@@ -271,6 +290,11 @@ def menders(state: Path, world: desk.World) -> list[Mender]:
     return _view(world).menders
 
 
+def work(world: desk.World) -> neighbours_list.World:
+    """The open changes already read by known."""
+    return _view(world).work
+
+
 def _there(world: desk.World, one: Fault, whole: bool) -> list[tuple[Address, float]]:
     work = _view(world).work
     found: dict[Address, float] = {}
@@ -308,3 +332,80 @@ def with_writer(state: Path, world: desk.World, one: Fault) -> Address | None:
     if who := _view(world).writers.get(one.id, {}).get("with"):
         return world.now((who[0], who[1]))
     return None
+
+
+class Daily(NamedTuple):
+    at: float
+    yesterday: int
+    new: int
+    mended: int
+    none: int
+    open: int
+    growing: bool
+
+
+def days(
+    state: Path, world: desk.World, now: float, count: int, *, by_lead: bool = False
+) -> dict[Address, list[Daily]]:
+    """Replay state changes at local 21:00 boundaries. Late arrivals belong to the day they happened."""
+    zone = words.zone() or UTC
+    end = datetime.fromtimestamp(now, zone).replace(
+        hour=21, minute=0, second=0, microsecond=0
+    )
+    if end.timestamp() > now:
+        end -= timedelta(days=1)
+    faults = known(state, world, now)
+    units = groups(state, world, now)
+    events: dict[tuple[float, str], str] = {}
+    for _, part in sorted(
+        ({**world.older, world.here: everywhere(state, now)}).items()
+    ):
+        for key, at, kind in part.get("events", ()):
+            events[at, key] = kind
+    each = defaultdict[Address, list[tuple[float, str, str]]](list)
+    if not by_lead:
+        each[desk.NOBODY] = []
+    leads: dict[str, Address] = {}
+    for key, one in faults.items():
+        if one.state == LIES:
+            continue
+        group = units.get(one.group)
+        lead = (group and group.lead) or subject(state, world, one) if by_lead else None
+        if not by_lead or lead:
+            leads[key] = world.now(lead) if lead else desk.NOBODY
+    for (at, key), kind in sorted(events.items()):
+        if key in leads:
+            each[leads[key]].append((at, key, kind))
+    result: dict[Address, list[Daily]] = {}
+    for lead, history in each.items():
+        opened = set[str]()
+        rows = list[Daily]()
+        i = 0
+        for offset in range(count + 1, -1, -1):
+            cutoff = (end - timedelta(days=offset)).timestamp()
+            yesterday = len(opened)
+            new = mended = none = 0
+            while i < len(history) and history[i][0] <= cutoff:
+                _, key, kind = history[i]
+                i += 1
+                if kind in (NOT, CLOSED):
+                    if key in opened:
+                        opened.remove(key)
+                        none += int(kind == NOT)
+                        mended += int(kind == CLOSED)
+                elif kind in (OPEN, MENDED) and key not in opened:
+                    opened.add(key)
+                    new += 1
+            growing = bool(rows and len(opened) > yesterday > rows[-1].yesterday)
+            rows.append(
+                Daily(cutoff, yesterday, new, mended, none, len(opened), growing)
+            )
+        result[lead] = rows[2:]
+    return result
+
+
+def daily(state: Path, world: desk.World, now: float) -> dict[Address, Daily]:
+    return {
+        lead: rows[-1]
+        for lead, rows in days(state, world, now, 1, by_lead=True).items()
+    }

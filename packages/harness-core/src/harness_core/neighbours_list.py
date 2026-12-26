@@ -664,6 +664,10 @@ def _older(said: Row) -> Row:
             "groups": _table(
                 said.get("groups", {}), _id, partial(change, keys=older.Group._fields)
             ),
+            "events": [
+                [_id(key), _time(at), _texts(20)(kind)]
+                for key, at, kind in said.get("events", ())
+            ],
             "menders": people,
         }
     return {}
