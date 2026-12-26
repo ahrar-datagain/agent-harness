@@ -197,7 +197,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):
                 more["text"] += f". Its user has written to it at {desk.clock(at)}, and nobody has read that yet"  # fmt: skip
-            more["ways"], more["word"] = [*its.ways], True
+            more["ways"], more["word"] = [*its.ways], its.goes
             news += "\nways" if its.opened else ""
             news += f"\nsaid {its.answers}" if its.answers else ""
         rows.append(

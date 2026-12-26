@@ -33,6 +33,7 @@ from harness_core import (
 )
 from harness_core.desk import World
 from harness_core.errors import HarnessError
+from harness_core.threads import Address
 from harness_core.words import TYPED
 
 if TYPE_CHECKING:
@@ -1198,7 +1199,11 @@ def all_the_same(text: str, *ids: str) -> str:
     return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""  # fmt: skip
 
 
-OLDER: Final = "its machine has an older harness, so give it another provider yourself with `t3_thread_configure`, and then write to it with `t3_thread_send`"  # fmt: skip
+def older(*threads: Address) -> str:
+    """How to let these go on by hand, because their machine has a harness that doesn't know the word of a lead."""
+    which = " and ".join(f'threadId="{id_}", environmentId="{machine}"' for machine, id_ in threads)  # fmt: skip
+    whose = "its machine has" if len(threads) == 1 else "their machine has"
+    return f"{whose} an older harness, so do it yourself with `t3_thread_configure` (another provider) and then `t3_thread_send`, for {which}"  # fmt: skip
 
 
 def one_answer(names: Sequence[str], *ids: str) -> str:

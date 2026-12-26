@@ -424,13 +424,13 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
 def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     whose = {name.lower(): (instance, name) for instance, name in goes_on.NAMES.items()}
     instance, name = whose[opts.with_]
-    asks = desk.go_on(state, _world(state, mine), mine, opts.ids, instance, now)
+    asks, not_ = desk.go_on(state, _world(state, mine), mine, opts.ids, instance, now)  # fmt: skip
     desk.spread(state, now)
     units = ", ".join(dict.fromkeys(ask.unit for ask in asks))
     out = f"{units}: from their own machine, at most {goes_on.MOST} in a minute, with {name}. If it has no room, or a conversation holds something like a secret, your desk says so."
     # The same word once more is no news later, so this is said here.
     again = [f"{ask.unit} could not when that was said before: {ask.text}." for ask in asks if f"{goes_on.SAID}{name}," in ask.text]  # fmt: skip
-    return {"ok": True, "ids": [ask.id for ask in asks], "with": instance}, [out, *again]  # fmt: skip
+    return {"ok": True, "ids": [ask.id for ask in asks], "with": instance}, [out, *again, *(f"Not {one}" for one in not_)]  # fmt: skip
 
 
 def _anybody() -> Address:

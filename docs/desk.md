@@ -264,7 +264,8 @@ provider. The name under a commit doesn't say it for sure: a thread that has cha
 So their line has the finished call with the provider that has room now: `harness desk let-go-on ID --with claude`. The reader's own
 machine then looks for a secret once more, gives it the provider with the same effort, starts it and takes along what waits for it. It
 also tells the reader to give back what its new provider has written, because a reader often has orders from several writers. A machine
-with an older harness doesn't know that call, and the line says so. If Codex is among the ways, the line says for what it is
+with an older harness doesn't know that call, so its line names the two calls for T3 with the thread instead. If the lead names several
+and some of them can't go on that way, the others do, and the answer says who can't and why. If Codex is among the ways, the line says for what it is
 no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
 like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
 says of what kind it is and in which message or command it stands, never the text. What waits in its queue is searched again at
