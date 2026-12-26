@@ -18,6 +18,7 @@ from harness_core import (
     migration_view,
     neighbours,
     neighbours_list,
+    threads,
     who_hears,
 )
 from harness_core.errors import HarnessError
@@ -63,6 +64,26 @@ class Fault(NamedTuple):
     group: str = ""
     repeat: str = ""
     similar: str = ""
+    source: str = ""
+
+
+class Group(NamedTuple):
+    id: str
+    home: str
+    repo: str
+    name: str
+    cause: str
+    rest: bool
+    lead: Address | None
+    who: Address | None
+    since: float
+    due: float
+    asked: float
+    under: str
+    ticket: str
+    at: float
+    over: float
+    reopened: float = 0
 
 
 class Mender(NamedTuple):
@@ -74,6 +95,9 @@ class Mender(NamedTuple):
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS older(
+    id TEXT PRIMARY KEY, fields TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS older_groups(
     id TEXT PRIMARY KEY, fields TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS menders(
@@ -105,26 +129,36 @@ def everywhere(state: Path, now: float) -> Row:
         if db is None:
             return {}
         rows = db.execute("SELECT id, fields FROM older").fetchall()
+        groups_ = db.execute("SELECT id, fields FROM older_groups").fetchall()
         people = db.execute("SELECT who, lead, repo, at FROM menders").fetchall()
-    return {"faults": {key: json.loads(data) for key, data in rows}, "menders": people}
+    return {
+        "faults": {key: json.loads(data) for key, data in rows},
+        "groups": {key: json.loads(data) for key, data in groups_},
+        "menders": people,
+    }
+
+
+type Changes = Mapping[str, Mapping[str, Any]]
 
 
 def _put(
-    db: sqlite3.Connection, changes: Mapping[str, Mapping[str, Any]], now: float
+    db: sqlite3.Connection, changes: Changes, now: float, *, grouping: bool = False
 ) -> None:
     """One statement for the whole reading or assignment. A late writer cannot overwrite a newer field."""
+    table = "older_groups" if grouping else "older"
+    keys = set(Group._fields if grouping else Fault._fields)
     rows: list[list[Any]] = []
     for key, change in changes.items():
-        if not ID.fullmatch(key) or change.keys() - set(Fault._fields):
+        if not ID.fullmatch(key) or change.keys() - keys:
             raise HarnessError("older_bad_change")
         rows.extend([key, k, [now, v]] for k, v in change.items() if k != "id")
     if rows:
         db.execute(
-            """
+            f"""
             WITH changes AS (SELECT value ->> 0 id, value ->> 1 name, value -> 2 datum FROM json_each(?))
-            INSERT INTO older
+            INSERT INTO {table}
             SELECT c.id, json_group_object(c.name, json(c.datum))
-              FROM changes c LEFT JOIN older o ON o.id=c.id
+              FROM changes c LEFT JOIN {table} o ON o.id=c.id
              WHERE coalesce(json_extract(o.fields, '$.' || c.name || '[0]'), 0) <= c.datum ->> 0
              GROUP BY c.id
             ON CONFLICT(id) DO UPDATE SET fields=json_patch(fields, excluded.fields)
@@ -133,15 +167,23 @@ def _put(
         )
 
 
-def say_many(state: Path, changes: Mapping[str, Mapping[str, Any]], now: float) -> None:
-    if changes:
+def say_many(
+    state: Path, changes: Changes, now: float, *, groups: Changes | None = None
+) -> None:
+    if changes or groups:
         with writing(state) as db:
             _put(db, changes, now)
+            if groups:
+                _put(db, groups, now, grouping=True)
         desk.spread(state, now)
 
 
 def say(root: Path, id_: str, now: float, **changed: Any) -> None:
     say_many(root, {id_: changed}, now)
+
+
+def say_group(state: Path, id_: str, now: float, **changed: Any) -> None:
+    say_many(state, {}, now, groups={id_: changed})
 
 
 @dataclass
@@ -172,19 +214,13 @@ def folder(state: Path, repo: str) -> Path | None:
     return _repos(state).get(repo)
 
 
-def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
-    """Combine the fields of each machine. Equal timestamps have the same winner everywhere."""
-    all_ = {**world.older, world.here: everywhere(state, now)}
+def _combine(all_: Row, kind: str) -> dict[str, Row]:
+    """The newest word per field. The earliest home wins even if two machines began the same group."""
     dates: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
     latest: dict[str, Row] = defaultdict(dict)
     homes: dict[str, tuple[float, str]] = {}
-    crew: dict[Address, Mender] = {}
     for machine, part in sorted(all_.items()):
-        for name, lead, repo, at in part.get("menders", ()):
-            who = world.now(neighbours.address(name))
-            if who not in crew or at > crew[who].at:
-                crew[who] = Mender(who, world.now(neighbours.address(lead)), repo, at)
-        for key, fields in part.get("faults", {}).items():
+        for key, fields in part.get(kind, {}).items():
             if "home" in fields and "at" in fields:
                 first = fields["at"][1], fields["home"][1]
                 homes[key] = min(first, homes.get(key, first))
@@ -192,6 +228,31 @@ def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
                 if (stamp, machine) > dates[key].get(name, (-1, "")):
                     dates[key][name] = stamp, machine
                     latest[key][name] = value
+    result: dict[str, Row] = {}
+    for key, (at, home) in homes.items():
+        row = latest[key]
+        row.update(id=key, home=home, at=at)
+        for name in ("reader", "who", "read", "lead"):
+            if value := row.get(name):
+                row[name] = (value[0], value[1])
+        result[key] = row
+    return result
+
+
+def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
+    all_ = {**world.older, world.here: everywhere(state, now)}
+    return {key: Group(**row) for key, row in _combine(all_, "groups").items()}
+
+
+def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
+    all_ = {**world.older, world.here: everywhere(state, now)}
+    latest = _combine(all_, "faults")
+    crew: dict[Address, Mender] = {}
+    for part in all_.values():
+        for name, lead, repo, at in part.get("menders", ()):
+            who = threads.follow(world.moves, neighbours.address(name))
+            if who not in crew or at > crew[who].at:
+                crew[who] = Mender(who, world.now(neighbours.address(lead)), repo, at)
     if latest and world.older_view is None:
         with neighbours.opened(state) as db:
             work = neighbours_list.active(db) if db else neighbours_list.World({})
@@ -201,15 +262,7 @@ def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
             )
         world.older_view = _View(work, authors)
     _view(world).menders = list(crew.values())
-    result: dict[str, Fault] = {}
-    for key, (at, home) in homes.items():
-        row = latest[key]
-        row.update(id=key, home=home, at=at)
-        for name in ("reader", "who", "read"):
-            if value := row.get(name):
-                row[name] = (value[0], value[1])
-        result[key] = Fault(**row)
-    return result
+    return {key: Fault(**row) for key, row in latest.items()}
 
 
 def menders(state: Path, world: desk.World) -> list[Mender]:

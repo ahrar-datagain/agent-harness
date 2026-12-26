@@ -624,12 +624,12 @@ def plain(name: str, said: Row) -> Row:
 def _older(said: Row) -> Row:
     from harness_core import older
 
-    def change(row: Row) -> Row:
+    def change(row: Row, *, keys: tuple[str, ...]) -> Row:
         names: Row = {}
         for name, (when, value) in row.items():
-            if name not in older.Fault._fields or name == "id":
+            if name not in keys or name == "id":
                 continue
-            if name in ("who", "read", "reader"):
+            if name in ("who", "read", "reader", "lead"):
                 if name == "reader" and value is None:
                     raise ValueError("no reader")
                 if value is not None:
@@ -639,11 +639,11 @@ def _older(said: Row) -> Row:
                 value = [[_time(at), _id(m), _id(t)] for at, m, t in value]
             elif name == "names":
                 value = [[_texts(400)(p), _texts(80)(f)] for p, f in value]
-            elif name in ("at", "since", "due", "over", "asked", "told"):
+            elif name in ("at", "since", "due", "over", "asked", "told", "reopened"):
                 value = _time(value)
             elif name == "line":
                 value = _number(value)
-            elif name == "gone":
+            elif name in ("gone", "rest"):
                 value = bool(value)
             elif name in ("home", "repo", "base"):
                 value = _id(value)
@@ -657,7 +657,15 @@ def _older(said: Row) -> Row:
             [_addresses(who), _addresses(lead), _id(repo), _time(at)]
             for who, lead, repo, at in said.get("menders", ())
         ]
-        return {"faults": _table(said["faults"], _id, change), "menders": people}
+        return {
+            "faults": _table(
+                said["faults"], _id, partial(change, keys=older.Fault._fields)
+            ),
+            "groups": _table(
+                said.get("groups", {}), _id, partial(change, keys=older.Group._fields)
+            ),
+            "menders": people,
+        }
     return {}
 
 
