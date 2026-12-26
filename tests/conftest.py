@@ -76,6 +76,8 @@ CREATE TABLE orchestration_v2_projection_messages(
  created_at TEXT, updated_at TEXT, payload_json TEXT);
 CREATE INDEX orchestration_v2_projection_messages_thread_created_idx
  ON orchestration_v2_projection_messages(thread_id, created_at, message_id);
+CREATE INDEX orchestration_v2_projection_messages_latest_user_idx
+ ON orchestration_v2_projection_messages(thread_id, updated_at, message_id);
 CREATE TABLE orchestration_v2_projection_turn_items(
  turn_item_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
  updated_at TEXT, payload_json TEXT);
@@ -86,6 +88,8 @@ CREATE TABLE orchestration_v2_projection_subagents(
 CREATE TABLE orchestration_v2_projection_runtime_requests(
  runtime_request_id TEXT PRIMARY KEY, thread_id TEXT, node_id TEXT, kind TEXT, status TEXT,
  created_at TEXT, resolved_at TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_runtime_requests_thread_status_idx
+ ON orchestration_v2_projection_runtime_requests(thread_id, status);
 CREATE INDEX orchestration_v2_projection_turn_items_thread_type_idx
  ON orchestration_v2_projection_turn_items(thread_id, type, status);
 CREATE TABLE orchestration_v2_projection_provider_threads(

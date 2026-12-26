@@ -11,7 +11,7 @@ somebody retires it keeps one small file of its own, and removes that file again
 | The question | Ask |
 |---|---|
 | What do we know about this? What did we decide? How is it done here? | `harness memory find`: a note is kept on purpose, short and dated |
-| What was said, word for word, by whom and when? | [`harness history find`](history.md): the text of every conversation, one file per thread and day |
+| What was said, word for word, by whom and when? | [`harness history find`](history.md): the text of every conversation, one file per thread and day. With `--owner`: [what they typed on any machine](history.md#what-the-owner-has-typed-on-all-machines) |
 
 A decision that is only in the daily text is found by whoever knows that it was made. If others need it, record a note.
 

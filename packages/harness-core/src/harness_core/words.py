@@ -101,21 +101,25 @@ def _json(row: str, *names: str) -> str:
 # comes in with a thread from another machine stands there as the owner's, from the source `server`. An answer on a card
 # that T3 has shown, and a prompt that comes by a schedule, are the owner's as well, some of them even from the source
 # `web`. Whoever asked has the answer already, and nobody has typed the prompt just now.
-_TYPED: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "createdBy")}, 'user') = 'user'
+TYPED: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "createdBy")}, 'user') = 'user'
        AND coalesce({_json("m", "creationSource")}, 'web') NOT IN ('server', 'mcp', 'provider')
        AND NOT (m.message_id GLOB 'async-answer:*' OR m.message_id GLOB 'approval-feedback:*'
                 OR m.message_id GLOB 'scheduled-task-message:*' OR {_json("m", "scheduledTaskId")} IS NOT NULL)"""
+BROUGHT: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "createdBy")}, 'user') = 'user'
+       AND {_json("m", "creationSource")} = 'server'
+       AND NOT (m.message_id GLOB 'async-answer:*' OR m.message_id GLOB 'approval-feedback:*')"""
+"""What came in with a thread from another machine. T3 no longer says whose it is."""
 _BY_AGENT: Final = f"""coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")},
        {_json("m", "delegatedCompletion")}) IS NOT NULL"""
 # By when a message came in, because its own time is that of the owner's device.
 _NEW: Final = f"""
-    SELECT m.updated_at, m.created_at, {_TYPED}, {_json("m", "text")}, {_BY_AGENT}
+    SELECT m.updated_at, m.created_at, {TYPED}, {_json("m", "text")}, {_BY_AGENT}
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.updated_at >= ? AND m.role = 'user' ORDER BY m.updated_at
 """
 _EARLIER: Final = f"""
     SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ? AND m.role = 'user' AND {_TYPED} ORDER BY m.updated_at DESC LIMIT ?
+     WHERE m.thread_id = ? AND m.role = 'user' AND {TYPED} ORDER BY m.updated_at DESC LIMIT ?
 """
 # Only once for each thread, and only the last ones: a long conversation can have thousands.
 _WROTE: Final = f"""
@@ -398,6 +402,22 @@ def _files() -> dict[str, str]:
     return {}
 
 
+def plain(text: str) -> tuple[str, str]:
+    """A word without T3's own addresses in it, and what it quotes. The quoted text stands in such an address, written in a
+    way in which no rule would find a password."""
+    from urllib.parse import parse_qs, urlsplit
+
+    quoted: list[str] = []
+
+    def link(found: re.Match[str]) -> str:
+        if found[2].startswith("t3-citation:"):
+            quoted.extend(parse_qs(urlsplit(found[2]).query).get("text", ()))
+            return "[quotation]"
+        return "[picture]" if "/image/" in found[2] else f"[file {found[1]}]"
+
+    return _LINK.sub(link, text).strip(), "\n".join(quoted)
+
+
 def _shown(
     text: str,
     attached: Sequence[Mapping[str, Any]],
@@ -420,12 +440,7 @@ def _shown(
         lying = f"[It {f'lay on {on}' if on else 'lies'} in the vault as {lying}]"
     lies: Mapping[str, str] = files_() if attached else {}
 
-    def link(found: re.Match[str]) -> str:
-        if found[2].startswith("t3-citation:"):
-            return "[quotation]"
-        return "[picture]" if "/image/" in found[2] else f"[file {found[1]}]"
-
-    plain = _LINK.sub(link, text).strip()
+    said, _ = plain(text)
     named: list[str] = []
     for one in attached:
         id_, kind = str(one.get("id") or ""), one.get("type")
@@ -434,8 +449,8 @@ def _shown(
         what = "Picture" if kind == "image" else "File"
         named.append(f"[{what}{on and f' on {on}'}: {at or 'T3 no longer has it'}]")
     alone = "[picture]" if any("[Picture" in one for one in named) else "[file]"
-    begins = threads.one_line(plain, 90) or (alone if named else "(empty)")
-    return _Text(plain, "\n".join(filter(None, [lying, *named])), begins, size)
+    begins = threads.one_line(said, 90) or (alone if named else "(empty)")
+    return _Text(said, "\n".join(filter(None, [lying, *named])), begins, size)
 
 
 def credential_text_without(text: str) -> str:

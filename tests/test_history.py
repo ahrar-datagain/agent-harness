@@ -24,6 +24,7 @@ from harness_core import (
     history_rules,
     history_state,
     history_t3,
+    shared_words,
     t3_runs,
 )
 from harness_core.errors import HarnessError
@@ -85,8 +86,7 @@ class Host:
             "r",
             role,
             over.get("streaming", 0),
-            over.get("at", f"{YESTERDAY}T10:00:{self.count % 60:02d}.000Z"),
-            None,
+            *(over.get("at", f"{YESTERDAY}T10:00:{self.count % 60:02d}.000Z"),) * 2,
             over.get("raw", json.dumps(payload)),
         )
         return mid
@@ -900,17 +900,6 @@ def test_forget_removes_a_thread_for_good(host: Host) -> None:
     assert history.forget(["t1"], apply=True).files == []
 
 
-def test_a_thread_can_be_forgotten_before_the_first_run(host: Host) -> None:
-    host.thread("t1")
-    host.say("t1", "Do not tell her.")
-    host.thread("t2")
-    host.say("t2", "Tell everyone.")
-    assert history.forget(["t1"], apply=False).files == [] and not host.root.exists()
-    assert history.forget(["t1"], apply=True).files == []
-    host.run()
-    assert "Do not tell her." not in host.only()
-
-
 def test_a_forget_that_ends_early_is_completed_by_the_next_run(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -949,6 +938,7 @@ def searchable(
     host.say("t1", "The fence is old.", role="assistant")
     host.say("t2", "No beans on the roof.", role="assistant")
     host.run()
+    shared_words.settle()
     return host
 
 

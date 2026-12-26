@@ -7,16 +7,17 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import unicodedata
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
-from harness_core import history_night
+from harness_core import history_night, paths
 from harness_core.errors import HarnessError
 from harness_core.history_days import UNREAD, Damaged, Days, bytes_of, day_of
 from harness_core.history_known import Known, Redactor
@@ -37,11 +38,15 @@ class Hit(NamedTuple):
     who: str
     text: str
     line: int
-    path: Path
+    # None for what the owner has typed: that comes from the lists of all machines, and not from a file of the text.
+    path: Path | None
     where: str
     thread: str
     # How many entries of this source could not be read. A later word can be among them.
     unread: int = 0
+    # For a word of the owner: the sentence that it answers, and on which other machine it was typed.
+    before: str = ""
+    machine: str = ""
 
 
 class Page(NamedTuple):
@@ -54,6 +59,8 @@ class Page(NamedTuple):
     unread: Mapping[str, int] = MappingProxyType({})
     # Whether a run was writing meanwhile. Then some of it is newer than the rest, and what is new can have gaps not told yet.
     updating: bool = False
+    # For words of the owner: how far the answer goes on each machine, in words for a person.
+    asked: Sequence[str] = ()
 
 
 def _fold(text: str) -> str:
@@ -124,14 +131,58 @@ def find(
     limit: int = 20,
 ) -> Page:
     """Messages that hold every one of ``words``, newest first. A word may be a phrase; case and line breaks do not
-    matter. A thread whose title matches is one hit. ``owner`` takes only what the owner typed, and needs no words."""
+    matter. A thread whose title matches is one hit. ``owner`` takes only what the owner typed, on any of our machines and up
+    to some minutes ago, and needs no words."""
     terms = [term for term in map(_flat, words) if term]
     if not terms and not owner:
         raise HarnessError("history_words_missing")
     config = settings()
     look_for = _Search(config, terms, owner, _flat(project or ""), limit, since)
+    if owner:
+        return _typed(look_for)
     found = answer(config, look_for.page)
     return found[0]._replace(updating=found[1]) if found else Page([], False)
+
+
+def _typed(look_for: _Search) -> Page:
+    """What the owner has typed, from the lists of all machines. As long as this one has no list, the text stands for it."""
+    from harness_core import shared_words
+
+    config = look_for.config
+    if not config.may_read():
+        raise HarnessError("history_not_for_caller")
+    all_ = shared_words.everywhere(paths.resolve())
+    hits: list[Hit] = []
+    with suppress(HarnessError):
+        if not all_.ages[0].at and (found := answer(config, look_for.page)):
+            hits += found[0].hits
+    most = len(hits) + look_for.limit
+    state = look(config)
+    redact = Redactor(Known(config.secrets, state.secrets if state else None))
+    seen: set[tuple[str, str, str]] = set()
+    for machine, row in sorted(all_.rows, key=lambda one: one[1].at, reverse=True):
+        when = datetime.fromisoformat(row.at).astimezone(config.zone)
+        if len(hits) > most or when.date() < (look_for.since or date.min):
+            break
+        where = f"{row.project} / {row.title}"
+        flat = _flat(row.text)
+        same = row.at[:19], flat, row.before
+        # A thread that has moved can have the same word on both machines.
+        if (
+            same in seen
+            or look_for.project not in _flat(where)
+            or any(term not in flat for term in look_for.terms)
+        ):
+            continue
+        seen.add(same)
+        text, before = redact(row.text), redact(row.before)
+        day, clock = f"{when:%Y-%m-%d}", f"{when:%H:%M:%S}"
+        rest = redact(where), row.thread, 0, before, machine
+        hits.append(Hit(day, clock, "Owner", text, 0, None, *rest))
+    hits.sort(key=lambda hit: (hit.day, hit.clock), reverse=True)
+    more = len(hits) > look_for.limit
+    asked = shared_words.shown(all_.ages, time.time())
+    return Page(hits[: look_for.limit], more, asked=asked)
 
 
 class _Search(NamedTuple):

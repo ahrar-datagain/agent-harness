@@ -21,6 +21,8 @@ import pytest
 from harness_cli import commits
 from harness_core import (
     files,
+    history,
+    history_find,
     machines,
     migration_view,
     neighbours,
@@ -31,8 +33,10 @@ from harness_core import (
     shared_send,
     shared_tidy,
     shared_wake,
+    shared_words,
 )
 from harness_core.errors import HarnessError
+from harness_core.history_sessions import Homes
 
 pytestmark = [
     pytest.mark.usefixtures("isolated_agent_environment"),
@@ -937,6 +941,56 @@ def test_the_place_sends_its_own_commits_elsewhere_and_nothing_else_changes(
 
 
 # --- what a person sees -------------------------------------------------------------------------------------------------
+
+
+def test_what_the_owner_typed_is_found_on_every_machine(
+    world: World, t3_tables: str
+) -> None:
+    def say(who: Machine, ago: int, text: str, role: str = "user", **more: str) -> None:
+        at, said = shared_words._utc(time.time() - ago), {"text": text, **more}
+        row = (os.urandom(4).hex(), "t", None, role, 0, at, at, json.dumps(said))
+        with closing(sqlite3.connect(who.db)) as db, db:
+            into = "INSERT INTO orchestration_v2_projection_messages"
+            db.execute(f"{into} VALUES(?,?,?,?,?,?,?,?)", row)
+
+    world.introduce()
+    for one in (world.a, world.b, world.c):
+        with closing(sqlite3.connect(one.db)) as db, db:
+            db.executescript("DROP TABLE projection_projects;" + t3_tables)
+            into = "INSERT INTO orchestration_v2_projection_threads"
+            db.execute(f"{into} VALUES('t', NULL, 'Beds', '1', NULL, '{{}}')")
+        one.config.history_toml.write_text('time_zone = "UTC"\n')
+        say(one, 90, "It is up. Shall I paint it? I would.", "assistant")
+        say(one, 177 - ord(one.name), f"typed on {one.name}")
+        say(one, 70, "said by a script", creationSource="mcp")
+        say(one, 70, "came with a thread", creationSource="server")
+        world.patch.setenv("HOME", str(one.home))
+        history.write(Homes(one.home / "x", one.home / "y"))
+        shared_words.settle()
+    say(world.b, 9, "use Xk7" + "vQ9zLm2" + "TtR4")
+    say(world.b, 8, "password: Xk7" + "vQ9zLm2" + "TtR4")
+    say(world.b, 7, "Pq8w" + "E3nBv6")
+    for one in (world.c, world.b, world.c):
+        world.patch.setenv("HOME", str(one.home))
+        shared_words.visit(one.config, shared.place(one.config) or pytest.fail())
+    hits = history_find.find((), owner=True).hits
+    assert [(hit.text.replace("possible ", ""), hit.machine) for hit in hits] == [
+        *(("password: [password removed]", "b"), ("use [password removed]", "b")),
+        *((f"typed on {x}", x * (x != "c")) for x in "cba"),
+    ]
+    assert hits[-1].before == "Shall I paint it?"
+    # A machine that can't be asked is named, and one that only takes runs gets nothing.
+    seen = world.c.config.state / "said/seen.json"
+    seen.write_text(seen.read_text().replace('"at": 1', '"at": -1'))
+    world.cut("255")
+    asked = history_find.find((), owner=True).asked
+    assert asked[1].startswith("NOT in it: what was typed on a since")
+    known = (toml := world.a.config.host_toml).read_text()
+    toml.write_text(known.replace("s.c]\n", "s.c]\nno_vault = true\n"))
+    with pytest.raises(shared.No, match="only takes runs"):
+        shared_words.visit(
+            world.c.config, shared.place(world.c.config) or pytest.fail()
+        )
 
 
 def neighbours_keep(db: Any, name: str) -> None:

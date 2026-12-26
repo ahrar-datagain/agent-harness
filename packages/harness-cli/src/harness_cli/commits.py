@@ -214,6 +214,10 @@ def run(argv: Sequence[str]) -> int:
         from harness_core import shared_notes
 
         return shared_notes.give(config)
+    if [*argv] == ["words"]:
+        from harness_core import shared_words
+
+        return shared_words.give(config)
     if [*argv] == ["secret"]:
         return shared.hold(config)
     if [*argv] == ["stay"]:

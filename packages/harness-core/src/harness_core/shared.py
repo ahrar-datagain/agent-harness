@@ -312,6 +312,16 @@ def hear(fd: int) -> Row:
     raise No("no answer")
 
 
+def exactly(fd: int, size: int) -> bytes:
+    """What comes right after a line, as it is."""
+    data = bytearray()
+    while len(data) < size:
+        if not (some := os.read(fd, min(size - len(data), 1 << 20))):
+            raise No("the line broke off")
+        data += some
+    return bytes(data)
+
+
 def plain(said: object) -> str:
     """What another machine has said, as it may stand in a line that people and agents read. A secret is taken out."""
     return screen.line(said)

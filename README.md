@@ -123,7 +123,7 @@ More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)
 | Where does everything stand? | `harness brief` | Ten lines at the start of a session |
 | What is open, and who has it? | `harness work status` | Work items and their tickets |
 | What did we decide, and why? | `harness memory find "export format"` | Short dated notes, and which of them still hold |
-| Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed |
+| Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed. With `--owner`: what the owner typed on any of the machines |
 | How does the next agent take over? | `harness work handoff` | A short packet for a new session |
 
 All of this stays on your own machines. Tickets and published pages are on Colophon.

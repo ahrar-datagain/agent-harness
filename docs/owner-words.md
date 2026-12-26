@@ -70,4 +70,5 @@ came, and by that they are told apart. A command such as `/compact` is no word.
 ## What it doesn't do
 
 It never decides what became of a word, and stops nobody. It is kept in `~/.local/state/agent-harness/words/`. Other
-machines get numbers and the name of the project, never a word and never the title of a matter.
+machines get from it only numbers and the name of the project, never the title of a matter. The words themselves are found on
+every machine with [`harness history find --owner`](history.md#what-the-owner-has-typed-on-all-machines).

@@ -109,7 +109,11 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
         allow_abbrev=False,
     )
     find.add_argument("words", nargs="*", metavar="WORD", help='quote a "whole phrase"')
-    find.add_argument("--owner", action="store_true", help="only what the owner typed")
+    find.add_argument(
+        "--owner",
+        action="store_true",
+        help="only what the owner typed, on all our machines and up to some minutes ago. Without a word: the newest",
+    )
     find.add_argument("--since", type=_day, metavar="DAY")
     find.add_argument("--project", metavar="NAME")
     find.add_argument("--limit", type=_positive, default=20)
@@ -136,16 +140,16 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _snippet(text: str, words: Sequence[str]) -> str:
+def _snippet(text: str, words: Sequence[str], most: int = _SNIPPET) -> str:
     flat = " ".join(text.split())
     low = flat.lower()
     at = min(
         (i for w in words if (i := low.find(" ".join(w.split()).lower())) >= 0),
         default=0,
     )
-    start = max(0, at - 60) if len(flat) > _SNIPPET else 0
-    cut = flat[start : start + _SNIPPET]
-    return ("…" if start else "") + cut + ("…" if start + _SNIPPET < len(flat) else "")
+    start = max(0, at - 60) if len(flat) > most else 0
+    cut = flat[start : start + most]
+    return ("…" if start else "") + cut + ("…" if start + most < len(flat) else "")
 
 
 @contextmanager
@@ -229,20 +233,28 @@ def _find(args: argparse.Namespace) -> int:
         limit=args.limit,
     )
     if args.json:
-        hits = [{**hit._asdict(), "path": str(hit.path)} for hit in page.hits]
+        hits = [
+            {**hit._asdict(), "path": str(hit.path) if hit.path else None}
+            for hit in page.hits
+        ]
         found = {
             "note": history_find.CONTENT_NOTE,
             "good": page.good,
             "more": page.more,
             "updating": page.updating,
+            "asked": page.asked,
         }
         print(json.dumps({**found, "unread": dict(page.unread), "hits": hits}))
         return 0
     print(history_find.CONTENT_NOTE)
     for hit in page.hits:
         print(f"\n{hit.day} {hit.clock}  {hit.who}  {hit.where}")
-        print(f"  {_snippet(hit.text, args.words)}")
-        print(f"  {hit.path}:{hit.line}  thread {hit.thread}")
+        if hit.before:
+            print(f"  (to: {hit.before})")
+        print(f"  {_snippet(hit.text, args.words, 700 if args.owner else _SNIPPET)}")
+        at = f"{hit.path}:{hit.line}  " if hit.path else ""
+        on = f" on {hit.machine}" if hit.machine else ""
+        print(f"  {at}thread {hit.thread}{on}")
         if hit.unread:
             print(
                 f"  {hit.unread} entries of this source could not be read. A later word can be among them."
@@ -254,6 +266,9 @@ def _find(args: argparse.Namespace) -> int:
         print(
             "Nothing found. That does not prove that nothing was said. What a project knows or has decided: harness memory find."
         )
+    if page.asked:
+        print("\n".join(page.asked))
+        return 0
     print(_night(page.good))
     if page.updating:
         print(

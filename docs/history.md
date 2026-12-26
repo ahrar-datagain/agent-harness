@@ -7,7 +7,8 @@ days. Its text stays.
 ```sh
 harness history find "whole phrase" word    # messages that hold all of it, newest first
 harness history find word --since 30d --project NAME
-harness history find --owner --since 1d     # everything the owner typed; words are optional here
+harness history find --owner WORDS          # what the owner typed on any of our machines, up to some minutes ago
+harness history find --owner --since 1d     # all of it since then; without words, the newest
 harness history status                      # up to when the text goes, and what could not be read
 harness history write                       # bring it up to date now
 harness history forget THREAD...            # says what would go; --apply removes it for good
@@ -16,6 +17,41 @@ harness history nightly                     # shows the timer; --apply writes it
 
 **This text is for reading and searching. Something can be missing in it.** The source has the last word:
 T3, or the session's file while it exists. Finding nothing does not prove that nothing was said.
+
+## What the owner has typed, on all machines
+
+`harness history find --owner` doesn't look into the text of this machine alone. It finds what the owner has typed on every
+machine of ours on which agents work, newest first: day and time, project and thread, on which machine, and the sentence of an
+agent before it that they answered (`to: …`). Nothing has to be set up or switched on for it.
+
+The last lines of each answer say how far it goes. If a machine can't be asked, it is named, since when, and why:
+
+```text
+Asked: alpha, beta. What was typed there up to 4 min ago is in it.
+NOT in it: what was typed on gamma since 3 hours (no connection).
+```
+
+| Typed | Found on the same machine | Found on the others |
+| --- | --- | --- |
+| In T3, also on a card that asks for a choice or a word | at once | with the next visit: at most 5 minutes later, or as soon as somebody searches there |
+| In a terminal or an editor, and in threads that are gone from T3 | after the next night | after the next night |
+
+**Only their own words count.** Not in it: messages of agents, also where T3 has them as the user's, schedules, approvals with a
+click, answers on a card in a helper's thread (T3 doesn't say who gave them), and what came along with a thread from another
+machine. That is found under the machine on which it was typed. Sessions that T3 took over from before its time aren't in it
+either: much of them is from agents, and T3 can't say what. `harness history find` without `--owner` has them.
+
+**A password doesn't leave the machine on which it was typed.** Each word goes through the [rules and the known
+secrets](#what-the-text-may-hold) of that machine before it is kept or cut, the quoted sentence too. What goes into a card for a
+password or a key isn't read at all. No rule sees a password that nobody has named, so a message of up to three words with
+something in it that looks like one is found only on its own machine. As long as no night has gone through everything there, a
+machine gives nothing.
+
+Each machine keeps one list, of its own words, and leaves it at the [place for all](commits.md) when it goes there for the notes.
+There it takes those of the others along. A list has two parts, up to the last night and since then. Each goes as a whole and
+only if it has changed, so nothing is merged. What somebody forgets on one machine is gone from all with their next visits. The
+lists lie in `said/` in the harness's state folder (0600). A machine that only takes runs (`no_vault = true`, or one that
+stands only in `[helpers]`) gives none and gets none.
 
 ## Its settings
 
@@ -253,7 +289,9 @@ thread started another one that stands by itself, so nobody can name those.
 - **`t3_thread_search`** knows this minute and links to the thread, but looks in one project unless another
   is named.
 - **The daily text** goes up to the last good night, over all projects and programs, with dates, and also
-  has what is gone elsewhere.
+  has what is gone elsewhere. It has only what was said on this machine.
+- **`harness history find --owner`** has what the owner typed [on all machines](#what-the-owner-has-typed-on-all-machines),
+  up to some minutes ago.
 - **[Notes](memory.md)** say what a project knows or has decided. They are short and kept on purpose:
   `harness memory find`.
 

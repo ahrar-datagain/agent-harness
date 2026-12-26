@@ -531,7 +531,7 @@ def _bring(
     found: dict[str, Path] = {}
     try:
         for one in sends:
-            data = _exactly(line.stdout.fileno(), one.size)
+            data = shared.exactly(line.stdout.fileno(), one.size)
             if folders.sha256(data) != one.sha:
                 raise No("what came is not what it has screened")
             found[one.sha] = coming / one.sha
@@ -539,15 +539,6 @@ def _bring(
     finally:
         late.cancel()
     return found
-
-
-def _exactly(fd: int, size: int) -> bytes:
-    data = bytearray()
-    while len(data) < size:
-        if not (some := os.read(fd, min(size - len(data), 1 << 20))):
-            raise No("the line broke off")
-        data += some
-    return bytes(data)
 
 
 def _switch(

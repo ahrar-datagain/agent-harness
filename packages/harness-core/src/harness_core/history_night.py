@@ -167,7 +167,7 @@ def line(*, now: datetime | None = None) -> str:
     since = f" up to {found.good:%-d %b %H:%M}" if found.good else ""
     text = (
         f"History: what was said in T3, Codex and Claude is plain text{since}. Look there before you ask your user again: "
-        '`harness history find "a phrase" word`.'
+        '`harness history find "a phrase" word`. With `--owner` it has what they typed on any of our machines, up to now.'
     )
     if found.state == "unknown":
         return f"{text} {found.what} If other sessions say so too, tell your user."
