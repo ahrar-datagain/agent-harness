@@ -584,13 +584,16 @@ def handed_on(*all_: Iterable[tuple[str, Part]]) -> list[Part]:
 
 def _machine(value: str) -> bool:
     """Whether this is what one of our machines is called, also without the beginning: "checks-4" of "acme-checks-4". Beside it can
-    be what makes it bold or ends the sentence."""
+    be what makes it bold or ends the sentence. Digits alone are no name, or the end of "office-4829" would let a PIN through."""
     value = value.strip("*_.,:;()")
+    if not any(map(str.isalpha, value)):
+        return False
     try:
-        names = [*host.settings(paths.resolve()).get("machines", {})]
+        machines: object = host.settings(paths.resolve()).get("machines", {})
     except HarnessError:
-        names = []
-    return bool(value) and any(f"-{name}".endswith(f"-{value}") for name in (*names, platform.node()))  # fmt: skip
+        machines = {}
+    names = [platform.node(), *(cast(dict[str, object], machines) if isinstance(machines, dict) else ())]  # fmt: skip
+    return any(f"-{name}".endswith(f"-{value}") for name in names)
 
 
 def secret(text: str) -> str:
