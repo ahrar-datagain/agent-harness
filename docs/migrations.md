@@ -274,8 +274,13 @@ One file for each repository in `~/.local/state/agent-harness/migrations`, share
 migration says, by its Git ID, and the last map. So only what is new is parsed again. If this file is broken, the next
 reading makes it anew. A turn reads only its checkout's summary and asks Git nothing. One background reader per machine
 collects requests for maps over three minutes old and starts at most once in three minutes. It has a minute to work.
-It reuses the committed migration trees of unchanged tips and checks files on disk again. A turn points out local changes
-since that reading. For the current map use `harness migration status`. Allocation always checks the repository itself.
+Branches with the same migration folder share one reading of it. The reader checks the files on disk again, asks Git
+for the changes in new commits and reuses comparisons whose inputs still agree. A branch that went away no longer
+contributes a warning. Its numbers stay taken. Both `next` and `status --all` still count every local branch.
+
+An unchanged summary stays in place. The reader records when it last checked the map separately. It removes summaries
+of worktrees that are gone. Only the background reader compacts the database, and only when more than half the pages
+are free and there is room for the temporary files. A turn never does this work.
 
 The first `status` or `next` in a repository begins the map. A turn begins it by itself only where the folder is at the
 top of the repository.
@@ -284,8 +289,8 @@ With `harness radar` switched off the turns say nothing from the next reading on
 
 ## What it costs
 
-Git is asked five times for any number of branches, and for each folder once more to read its files, and once more if a
-number is not explained. In an invented repository with 164 branches, 82 worktrees and 588 published migrations, on a
+Git reads the branch tips and the new folder IDs in batches. A changed published line requires another look at which
+commits are reachable. In an invented repository with 164 branches, 82 worktrees and 588 published migrations, on a
 machine with much other work, the first look took 2.5 seconds, the next ones 0.6 and `next` about 1. A turn takes about
 50 ms longer than without migrations. If its text is not there after half a second, the turn goes on without it.
 

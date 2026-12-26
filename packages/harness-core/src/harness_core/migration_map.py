@@ -2,7 +2,7 @@
 
 It shows and warns. It never stops, refuses or locks anybody.
 
-Git is asked five times, whatever the number of branches, and once more where a number is not explained. What a file says
+Git is asked in batches, whatever the number of branches. What a file says
 is kept by its Git ID. In a worktree only files are read whose name is on no line, so a published migration that somebody
 changes without a commit is not seen. Of all others the name counts."""
 
@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import time
@@ -21,6 +22,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
+from itertools import batched, chain
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -273,6 +275,8 @@ class _Look:
     )
     places: list[_Place] = field(default_factory=list[_Place])
     history: dict[str, _Commit] = field(default_factory=dict[str, _Commit])
+    past: Row = field(default_factory=dict[str, Any])
+    comparisons: Row = field(default_factory=dict[str, Any])
     # What this look needed. All other facts are forgotten.
     used: set[str] = field(default_factory=set[str])
 
@@ -326,11 +330,14 @@ def _find_places(look: _Look, refs: Mapping[str, str], trees: Sequence[Row]) -> 
             look.away.add(tip)
 
 
-def _log(look: _Look, *asked: str, tips: Iterable[str]) -> dict[str, _Commit]:
+def _log(
+    look: _Look, *asked: str, tips: Iterable[str], exact: bool = False
+) -> dict[str, _Commit]:
     """Commits with their parents, and what each did to the migrations that are asked for."""
     raw = parity.read(
         look.repo,
-        *("-c", "core.quotePath=false", "log", "--stdin", "--topo-order"),
+        *("-c", "core.quotePath=false", "log", "--stdin"),
+        "--no-walk=unsorted" if exact else "--topo-order",
         # A merge that lost a file or changed one says so only with these.
         *("--full-history", "-c", "--raw", "--no-renames", "--no-abbrev"),
         *("--no-color", "--no-show-signature", "--format=%H %at %P", *asked),
@@ -355,6 +362,78 @@ def _log(look: _Look, *asked: str, tips: Iterable[str]) -> dict[str, _Commit]:
             changes = []
             found[commit] = _Commit(int(when), parents, changes)
     return found
+
+
+def _history(look: _Look, folders: set[str]) -> None:
+    """Git decides what is still reachable. Only read file changes for commits we have not read in these folders."""
+    tips = {p.commit for p in look.places} - {""}
+    if not tips:
+        return
+    ends = [tip for *_, tip in look.lines]
+    tips |= {"^" + tip for tip in ends}
+    names = sorted(folders)
+    past = look.kept.get("history", {})
+    if past.get("folders") == names:
+        old: Row = past["changes"]
+        previous = set[str](past["tips"])
+        if tips == previous:
+            look.history = {oid: _Commit(*row) for oid, row in old.items()}
+            look.past = past
+            return
+        # Only a change to a published line can change the boundary for old tips. Otherwise walk the new ones
+        # and discard everything that no branch can reach any more, even after a rewrite.
+        same = not any(tip.startswith("^") for tip in tips ^ previous)
+        roots = tips - previous - old.keys() if same else tips
+        graph: dict[str, list[str]] = {}
+        if roots:
+            raw = parity.read(
+                look.repo,
+                "rev-list",
+                "--topo-order",
+                "--parents",
+                "--stdin",
+                data=lines(sorted(roots | {"^" + tip for tip in ends})),
+            )
+            graph = {
+                oid: parents
+                for oid, *parents in (
+                    line.split() for line in raw.decode().splitlines()
+                )
+            }
+            for oid in parity.overlooked(look.repo, graph, ends):
+                del graph[oid]
+        new = [oid for oid in graph if oid not in old]
+        fresh = (
+            _log(look, "--sparse", "--", *names, tips=new, exact=True) if new else {}
+        )
+        if fresh.keys() == set(new):
+            if same:
+                live: set[str] = set()
+                todo = list(tips)
+                while todo:
+                    oid = todo.pop()
+                    if oid not in live:
+                        live.add(oid)
+                        if oid in old:
+                            todo.extend(old[oid][1])
+                        elif oid in fresh:
+                            todo.extend(fresh[oid].parents)
+                # The new commits precede their parents, as they do in Git's topological order.
+                look.history = fresh | {
+                    oid: _Commit(*row) for oid, row in old.items() if oid in live
+                }
+            else:
+                look.history = {
+                    oid: fresh[oid] if oid in fresh else _Commit(*old[oid])
+                    for oid in graph
+                }
+            look.past = dict(tips=sorted(tips), folders=names, changes=look.history)
+            return
+    look.history = _log(look, "--sparse", "--", *names, tips=tips)
+    above = {commit: about.parents for commit, about in look.history.items()}
+    for commit in parity.overlooked(look.repo, above, ends):
+        del look.history[commit]
+    look.past = dict(tips=sorted(tips), folders=names, changes=look.history)
 
 
 def _written_on(look: _Look) -> dict[str, Home]:
@@ -439,7 +518,25 @@ def _on_disk(
         found[name] = oid
         if place.held.get(name) != oid:
             place.loose[name] = int(when)
-    place.files = found
+    place.files = place.held if found == place.held else found
+
+
+def _tree_ids(look: _Look, folder: str, past: Row) -> dict[str, str]:
+    """Many commits have the same folder. Look up its Git ID once per new tip, all in one request."""
+    commits = (
+        {p.commit for p in look.places} | look.away | {tip for _, _, tip in look.lines}
+    )
+    known = {oid: past[oid] for oid in sorted(commits) if oid in past}
+    new = sorted(commits - known.keys() - {""})
+    if new:
+        data = b"".join(os.fsencode(f"{oid}:{folder}\0") for oid in new)
+        form = "--batch-check=%(objecttype) %(objectname)"
+        raw = parity.read(look.repo, "cat-file", form, "-Z", data=data)
+        for oid, answer in zip(new, raw.split(b"\0")[:-1], strict=True):
+            if answer.startswith(b"tree "):
+                known[oid] = answer[5:].decode("ascii")
+        return dict(sorted(known.items()))
+    return known
 
 
 def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
@@ -449,7 +546,8 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
     base: Files = past.get("base", {})
     tips: Row = past.get("tips", {})
     current: Row = {}
-    look.trees[folder] = {"base": base, "tips": current}
+    ids = _tree_ids(look, folder, past.get("ids", {}))
+    look.trees[folder] = {"base": base, "tips": current, "ids": ids}
     texts: dict[str, bytes] = {}
     with object_batch(look.repo) as batch:
 
@@ -459,28 +557,29 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
             return raw if answer and answer[0] == kind else None
 
         def tree(commit: str) -> Files:
-            if commit not in trees:
-                if commit in tips:
-                    diff = current[commit] = tips[commit]
-                    trees[commit] = None if diff is None else base
+            key = ids.get(commit, commit)
+            if key not in trees:
+                if key in tips:
+                    diff = current[key] = tips[key]
+                    trees[key] = None if diff is None else base
                     if diff:
                         changed, gone = diff
                         other = base | changed
                         for name in gone:
                             other.pop(name, None)
-                        trees[commit] = other
+                        trees[key] = other
                 else:
-                    raw = ask(f"{commit}:{folder}", "tree")
-                    if raw is None and ask(commit, "commit") is None:
+                    raw = ask(key, "tree") if commit in ids else None
+                    if raw is None and (commit in ids or ask(commit, "commit") is None):
                         raise HarnessError("leak_git_failed", detail={"reason": "gone"})
-                    found = trees[commit] = (
+                    found = trees[key] = (
                         None if raw is None else _tree(raw, len(commit) // 2)
                     )
-                    current[commit] = None
+                    current[key] = None
                     if found is not None:
                         if not base and not tips and len(current) == 1:
                             base.update(found)
-                        current[commit] = (
+                        current[key] = (
                             []
                             if found == base
                             else [
@@ -488,7 +587,7 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
                                 sorted(base.keys() - found.keys()),
                             ]
                         )
-            return trees[commit] or {}
+            return trees[key] or {}
 
         held = {label: tree(commit) for label, _, commit in look.lines}
         published = {name for found in held.values() for name in found}
@@ -501,14 +600,21 @@ def _fill(look: _Look, folder: str) -> tuple[dict[str, Files], set[str]]:
                     at = Path(place.checkout, folder)
                     _on_disk(look, place, at, published, texts)
             except FileNotFoundError, NotADirectoryError:
-                without += [place.name] if trees[place.commit] is None else []
+                without += (
+                    [place.name]
+                    if trees[ids.get(place.commit, place.commit)] is None
+                    else []
+                )
             except OSError:
                 look.shut(f"the folder of {place.name}")
         if without:
             look.unread.append(f"no folder {folder} on {view.listed(without)}")
-        for tip in look.away:
+        for tip in sorted(look.away):
             tree(tip)
-        all_ = [*trees.values(), *(place.files for place in look.places)]
+        all_ = [
+            *trees.values(),
+            *(p.files for p in look.places if p.files is not p.held),
+        ]
         every = {item for found in all_ if found for item in found.items()}
         wanted = {oid for _, oid in every}
         look.used |= wanted
@@ -566,13 +672,15 @@ class _Folder:
             for oid, fact in look.facts.items()
             if fact.number
         }
-        self.people = {
-            p.name: dict(
-                people[p.name],
-                heads=view.ends(nodes[oid] for oid in p.files.values() if oid in nodes),
-            )
-            for p in look.places
-        }
+        heads: dict[int, list[str]] = {}
+        self.people: dict[str, Row] = {}
+        for p in look.places:
+            key = id(p.files)
+            if key not in heads:
+                heads[key] = view.ends(
+                    nodes[oid] for oid in p.files.values() if oid in nodes
+                )
+            self.people[p.name] = dict(people[p.name], heads=heads[key])
         self.known: dict[str, State] = {}
         # What a line means, where a state is on one.
         self.line: dict[State, str] = {}
@@ -642,17 +750,23 @@ class _Folder:
     def _states(self) -> None:
         look = self.look
         for label, held in self.held.items():
-            for file, oid in held.items():
+            for file, oid in sorted(held.items()):
                 self.line.setdefault(self._state(file, oid), label)
                 if problem := look.facts[oid].problem:
                     look.unread.append(f"{file} on the line: {problem}")
         published = {oid for held in self.held.values() for oid in held.values()}
         problems: dict[str, list[str]] = defaultdict(list)
+        changed: dict[int, list[tuple[str, str]]] = {}
         for place in look.places:
-            for file, oid in place.files.items():
+            key = id(place.files)
+            if key not in changed:
+                changed[key] = sorted(
+                    (file, oid)
+                    for file, oid in place.files.items()
+                    if oid not in published and (oid in self.new or file in place.loose)
+                )
+            for file, oid in changed[key]:
                 loose = file in place.loose
-                if oid in published or not (oid in self.new or loose):
-                    continue
                 state, about = self._state(file, oid), look.facts[oid]
                 before = place.held.get(file, "")
                 if loose and before in self.new and self._state(file, before) == state:
@@ -743,7 +857,7 @@ class _Folder:
         about = dict(kind=kind, red=red, number=row["number"], name=row.get("name", ""))
         self.warnings.append({**about, "places": sorted({*places}), **more})
 
-    def compare(self, given: Mapping[str, Row]) -> list[Row]:
+    def compare(self, given: Mapping[str, Row], last: Row) -> list[Row]:
         """What does not fit together. Each one names every place it concerns."""
         named = {s[1]: s for s in self.line if s[1]}
         taken = {n: named[p["name"]] for n, p in given.items() if p["name"] in named}
@@ -753,16 +867,65 @@ class _Folder:
                 # The line gave it another number, and this is what it had before that.
                 self.links[state].add(taken[state[0]])
         self.later = {state: _reach(self.links, state) for state in self.of}
+        # A new commit need not change any migration. Compare again only when a state, its relatives, the people
+        # who hold it or its assigned number changed. Warnings from reservations are always made anew.
+        index = {s: i for i, s in enumerate(self.of)}
+        relatives = [
+            sorted(index[v] for v in self.later[s] if v in index) for s in self.of
+        ]
+        participants = [
+            (
+                s,
+                row["group"],
+                row["placeholder"],
+                row["places"],
+                row["where"],
+                row.get("owner"),
+                self.said[s].acts,
+            )
+            for s, row in self.of.items()
+        ]
+        key = hashlib.sha256(
+            json.dumps([participants, relatives, to]).encode()
+        ).hexdigest()
+        old = self.look.kept.get("comparisons", {}).get(self.folder)
+        self.look.comparisons[self.folder] = [key, len(self.warnings)]
+        if old and old[0] == key and len(last.get("migrations", ())) == len(self.rows):
+            for row, prior in zip(self.rows, last["migrations"], strict=True):
+                row["out"] = prior["out"]
+            return self.warnings + last["warnings"][old[1] :]
+        # Follow an unambiguous stretch of published history once, from each entry point. Stop as soon as
+        # which version of a parent to follow can depend on the branch.
+        fixed = {s[0]: s for s in self.line if len(self.by_number[s[0]]) == 1}
+        up = {n: set(s[3]) for n, s in fixed.items()}
+        joins = {p for s in self.of if s[0] not in fixed for p in s[3] if p in fixed}
+        self.common: dict[str, tuple[set[State], set[str]]] = {}
+        for n in joins:
+            path = {n} | _reach(up, n)
+            self.common[n] = (
+                {fixed[x] for x in path & fixed.keys()},
+                path - fixed.keys(),
+            )
         self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
         before = to.copy()
+        possible: dict[int, set[State]] = defaultdict(set)
+        for published in self.line:
+            possible[self.groups[published]].add(published)
         for state in self.open:
             row = self.of[state]
-            for twin in self.line:
-                other = twin[0] != state[0] and not row["out"]
-                if other and self._twins(state, twin) and self._copy(state, twin):
+            matches = possible[self.groups[state]] | (
+                self.line.keys() & self.later[state]
+            )
+            for twin in sorted(matches, key=index.__getitem__):
+                if (
+                    twin[0] != state[0]
+                    and self._twins(state, twin)
+                    and self._copy(state, twin)
+                ):
                     row["out"] = to[state[0]] = twin[0]
                     where = self.line[twin]
                     self.warn("out", row, row["places"], to=twin[0], where=where)
+                    break
         still = [s for s in self.open if not self.of[s]["out"]]
         if to != before:
             self.above = {s: {x[0] for x in self._before(s)} for s in self.open}
@@ -774,8 +937,16 @@ class _Folder:
             if len(sides) > 1 and any(s in self.open for s in sides):
                 self._versions(sides)
         self._several(still)
+        by_place: dict[str, list[Row]] = defaultdict(list)
+        for row in rows:
+            for where in row["places"]:
+                by_place[where].append(row)
+        rings: dict[int, list[str]] = {}
         for place in self.look.places:
-            if ring := view.ring(r for r in rows if place.name in r["places"]):
+            key = id(place.files)
+            if key not in rings:
+                rings[key] = view.ring(by_place[place.name])
+            if ring := rings[key]:
                 self.warn("ring", {"number": ring[0]}, [place.name], ring=ring)
         for row in rows:
             for parent in row["parents"]:
@@ -825,6 +996,10 @@ class _Folder:
             if number in seen:
                 continue
             seen.add(number)
+            if common := self.common.get(number):
+                found.update(common[0])
+                ahead.extend(common[1])
+                continue
             fresh = near(number)
             if not fresh and number not in self.to.values():
                 fresh.update(self.by_number.get(number, ()))
@@ -864,8 +1039,20 @@ class _Folder:
     def _several(self, still: list[State]) -> None:
         """Several numbers for one migration, for one content or for one name."""
         found: dict[tuple[str, object], dict[str, Row]] = defaultdict(dict)
+        # Only a shared name, content or group can match. Preserve the original order within those candidates.
+        candidates: dict[object, set[int]] = defaultdict(set)
+        states = [*self.line, *still]
+        for i, state in enumerate(states):
+            candidates[self.groups[state]].add(i)
+            if state[1]:
+                candidates[("name", state[1])].add(i)
+            candidates[("logic", state[2])].add(i)
         for a in still:
-            for b in (*self.line, *still):
+            possible = candidates[self.groups[a]] | candidates[("name", a[1])]
+            if self.said[a].acts:
+                possible |= candidates[("logic", a[2])]
+            for i in sorted(possible):
+                b = states[i]
                 if not self._apart(a, b):
                     continue
                 one = self._one(a, b) and b in self.open
@@ -1060,11 +1247,18 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     copy: Row = {"at": 0, "slots": [], "next": {}, "numbers": {}}
     try:
         with view.opened(store) as db:
-            rows_ = view.kept(db, "look", "giver") if db else {}
+            rows_ = (
+                view.kept(db, "look", "giver", "history", "trees", "logs") if db else {}
+            )
             # One of an older harness does not have everything.
             copy |= rows_.get("giver", {})
             kept = rows_.get("look", {})
-            kept = kept if kept.get("reader") == view.READER else {}
+            if kept.get("version") == view.READER:
+                kept.update(
+                    {k: rows_[k] for k in ("history", "trees", "logs") if k in rows_}
+                )
+            elif kept.get("reader") != view.READER:
+                kept = {}
             asked = "SELECT oid, said FROM facts WHERE reader = ?"
             for oid, said in db.execute(asked, (view.READER,)) if db else ():
                 number, parents, *rest = json.loads(said)
@@ -1084,21 +1278,18 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
     trees = parity.worktrees(repo)
     _find_lines(look, refs, trees[0])
     _find_places(look, refs, trees)
-    if parity.history_cut(repo):
+    shallow = parity.history_cut(repo)
+    if shallow:
         unread.append("the history here is cut off, so who came first can be wrong")
+        look.kept.pop("history", None)
     folders = {also, *map(sensors.migration_folder, _published(look))}
     checkouts = [place.checkout for place in look.places if place.checkout]
     folders |= {one_name(Path(c), name) for c in checkouts for name in view.FOLDERS}
     if not (folders := folders - {""}):
         return []
-    # Plain folders. With a pattern Git looks into every folder of every commit, which takes thirty times as long.
-    if tips := {p.commit for p in look.places} - {""}:
-        ends = [tip for *_, tip in look.lines]
-        tips |= {"^" + tip for tip in ends}
-        look.history = _log(look, "--sparse", "--", *sorted(folders), tips=tips)
-        above = {commit: about.parents for commit, about in look.history.items()}
-        for commit in parity.overlooked(repo, above, ends):
-            del look.history[commit]
+    _history(look, folders)
+    if shallow:
+        look.past = {}
     people = _people(config, ws, look)
     key = radar.repo_key(repo, ws)
     slots: list[Row] = []
@@ -1206,7 +1397,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             writing=[
                 f"{r['number']} ({view.at(r)})" for r in folder.rows if r.get("loose")
             ],
-            warnings=folder.compare(given),
+            warnings=folder.compare(given, last),
             migrations=folder.rows,
             given=given,
             dropped=_dropped(folder.rows, people.keys(), last, began),
@@ -1284,29 +1475,52 @@ def _keep(
         rows["reserved"] = {
             m["folder"]: [s for s in m["reserved"] if not s["now"]] for m in maps
         }
+        # The clock moves even if no file did. A small row for that keeps a refresh from rewriting every worktree.
+        at = maps[0]["at"]
+        # An older reader only sees the time inside a summary. Give it a conservative date during the upgrade.
+        since = look.kept.get("since", at)
+        for key, parts in rows.items():
+            if key.startswith("at:"):
+                for part in parts:
+                    part["at"] = since
+        rows["read"] = at
         rows["look"] = dict(
-            maps=maps, logs=look.logs, trees=look.trees, reader=view.READER
+            maps=[m | {"at": since} for m in maps],
+            since=since,
+            version=view.READER,
+            comparisons=look.comparisons,
         )
+        rows.update(logs=look.logs, trees=look.trees, history=look.past)
+        fresh = [(name, at, json.dumps(value)) for name, value in rows.items()]
         facts_ = [(view.READER, oid, json.dumps(look.facts[oid])) for oid in look.used]
         with view.writing(config.state, store) as db:
-            newer = "SELECT 1 FROM kept WHERE name = 'look' AND at > ?"
-            if db.execute(newer, (maps[0]["at"],)).fetchone():
-                # Another one has begun later and was faster.
+            newer = "SELECT 1 FROM kept WHERE name IN ('look', 'read') AND at > ?"
+            if db.execute(newer, (at,)).fetchone():
                 return ""
-            db.execute("DELETE FROM facts")
-            db.executemany(
-                "INSERT INTO facts(reader, oid, said) VALUES(?, ?, ?)", facts_
+            db.execute(
+                "DELETE FROM facts WHERE reader != ? OR oid NOT IN (SELECT value FROM json_each(?))",
+                (view.READER, json.dumps([*look.used])),
             )
-            view.replace_map(db)
+            size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 3
+            for group in batched(facts_, size):
+                values = ",".join(["(?,?,?)"] * len(group))
+                # harness: allow-loop-io each batch uses up to the connection's limit of bound values
+                db.execute(
+                    f"""INSERT INTO facts(reader, oid, said) VALUES {values}
+                       ON CONFLICT(reader,oid) DO UPDATE SET said=excluded.said WHERE facts.said!=excluded.said""",
+                    tuple(chain.from_iterable(group)),
+                )
+            view.replace_map(db, rows.keys())
             if not maps[0]["giver"]:
                 db.execute("DELETE FROM kept WHERE name = 'giver'")
-            db.executemany(
-                "INSERT INTO kept(name, at, said) VALUES(?, ?, ?)",
-                [
-                    (name, maps[0]["at"], json.dumps(said))
-                    for name, said in rows.items()
-                ],
-            )
+            for batch in batched(fresh, size):
+                values = ",".join(["(?,?,?)"] * len(batch))
+                # harness: allow-loop-io one statement for each batch of worktrees
+                db.execute(
+                    f"""INSERT INTO kept(name, at, said) VALUES {values}
+                       ON CONFLICT(name) DO UPDATE SET at=excluded.at, said=excluded.said WHERE kept.said!=excluded.said""",
+                    tuple(chain.from_iterable(batch)),
+                )
     except _ERRORS as exc:
         return f"this map could not be kept ({_code(exc)}), so the next look reads everything again"
     return ""
@@ -1351,6 +1565,18 @@ def each(
     return [m for some in found.values() for m in some], broken
 
 
+def _compact(store: Path) -> None:
+    """Only the background reader can spare the time and temporary room for a second copy."""
+    if not store.is_file():
+        return
+    with files.connection(store, 0, write=True) as db:
+        pages = db.execute("PRAGMA page_count").fetchone()[0]
+        free = db.execute("PRAGMA freelist_count").fetchone()[0]
+        size = db.execute("PRAGMA page_size").fetchone()[0]
+        if 2 * free > pages and shutil.disk_usage(store).free > 2 * pages * size:
+            db.execute("VACUUM")
+
+
 def reader() -> None:
     """Read one repository again, in a process of its own that a turn has started. One at a time, and never for long."""
 
@@ -1381,6 +1607,8 @@ def reader() -> None:
                     each(
                         config, radar.resolve_workspace(folder, config=config), git=git
                     )
+                    with suppress(sqlite3.OperationalError, OSError):
+                        _compact(view.store(config.state, git))
     except HarnessError as exc:
         # Another one reads already.
         if exc.code != "state_lock_busy":

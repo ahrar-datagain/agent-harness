@@ -105,14 +105,16 @@ def kept(db: sqlite3.Connection, *names: str) -> Row:
     }
 
 
-def replace_map(db: sqlite3.Connection) -> None:
-    """Clear only the previous map, inside its writer's transaction.
+def replace_map(db: sqlite3.Connection, names: Collection[str] = ()) -> None:
+    """Remove only the parts that are no longer in the map, inside its writer's transaction.
 
     A WITHOUT ROWID lookup of 'reserved' can read the entire adjacent 'look' value just to compare keys.
     Give migration maps a separate name index when refreshed. Keep the receipts and issuer data in place.
     """
     db.execute(
-        "DELETE FROM kept WHERE name GLOB 'at:*' OR name IN ('look', 'ledger', 'reserved')"
+        """DELETE FROM kept WHERE (name GLOB 'at:*' OR name IN ('look','ledger','reserved','history','logs','trees','read'))
+           AND name NOT IN (SELECT value FROM json_each(?))""",
+        (json.dumps([*names]),),
     )
     if db.execute(
         "SELECT wr FROM pragma_table_list WHERE schema='main' AND name='kept'"
@@ -778,10 +780,13 @@ def _told(
     mine = f"at:{at.resolve()}"
     try:
         with opened(store(state, git), 0.1) as db:
-            found = kept(db, mine, "at:", "ledger", "reserved", who) if db else {}
+            found = (
+                kept(db, mine, "at:", "ledger", "reserved", "read", who) if db else {}
+            )
         parts: list[Row] | None = found.get(mine, found.get("at:"))
         seen = numbers(Path(found["ledger"])) if parts else {}
         for m in parts or ():
+            m["at"] = max(m["at"], found.get("read", 0))
             m["next"] = suggestion(m, seen[m["folder"]])
             m["reserved"] = found["reserved"][m["folder"]]
         return parts, found.get(who, {})
