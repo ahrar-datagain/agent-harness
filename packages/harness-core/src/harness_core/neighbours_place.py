@@ -16,8 +16,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import migration_view, neighbours, neighbours_list, own_changes
+from harness_core import (
+    actor,
+    migration_view,
+    neighbours,
+    neighbours_list,
+    own_changes,
+)
 from harness_core.errors import HarnessError
+from harness_core.machines import AUTO
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import GOES_ON, SETTINGS, World
 from harness_core.paths import HarnessPaths
@@ -338,6 +345,11 @@ def place(
     able = [row["id"] for row in answer["machines"] if not row["not"]]
     beside = [one["environment"] for one in answer["held"][:1]]
     if able:
+        if asked["by"] and actor.agents() == frozenset(("claude",)):
+            # The hook needs the caller's project id and base. It maps them at the moment of launch.
+            if local := project_of(all_.offers.get(here, {}), ids):
+                answer["start"] = _start(AUTO, local, answer["held"], asked)
+                return answer
         # Two that change the same are best on one machine.
         at = next((id_ for id_ in beside if id_ in able), able[0])
         project = project_of(all_.offers[at], ids)
@@ -515,11 +527,14 @@ def render(answer: Row, now: float) -> str:
     if cannot := [f"{r['name']}: {r['not']}" for r in machines.values() if r["not"]]:
         out.append(f"Not {'; '.join(cannot)}.")
     if start:
-        name = machines[start["environmentId"]]["name"]
-        same = bool(held) and held[0]["environment"] == start["environmentId"]
-        where = f"{name}, where the first one is" if same else name
+        at = start["environmentId"]
+        where = "with automatic placement"
+        if at != AUTO:
+            where = f"on {machines[at]['name']}"
+            if held and held[0]["environment"] == at:
+                where += ", where the first one is"
         own = "As a thread of its own" if held else "To begin it"
-        out.append(f"{own}, on {where}: `t3_thread_launch` with a model of your choice")
+        out.append(f"{own}, {where}: `t3_thread_launch` with a model of your choice")
         out.append(json.dumps(start, indent=2, ensure_ascii=False))
         if "baseRef" not in start["workspaceStrategy"]:
             out.append(

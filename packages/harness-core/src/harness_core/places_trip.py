@@ -1,7 +1,7 @@
 """Send the files named in a task and prepare its starting commit.
 
 New threads use a temporary ref for a day. T3 chooses the base for helpers, so check it before sending files.
-Never overwrite a different file unless it came from here and nobody has touched it since."""
+Auto leaves every different file intact, even a previous copy. Other calls can refresh an untouched copy."""
 
 import io
 import os
@@ -38,6 +38,7 @@ from harness_core.places_files import (
     LARGEST,
     File,
     Parcel,
+    Skipped,
     Stays,
     has_secret,
     mark,
@@ -51,6 +52,8 @@ type Row = dict[str, Any]
 VERSION: Final = 1
 HELPER: Final = 2
 """Older receivers must refuse a helper. They would take its files without checking where T3 starts it."""
+ROOT: Final = 3
+"""An explicit auto in the project's main folder. Check the project and take only its named files."""
 COMMAND: Final = "places-there"
 START: Final = "refs/harness/start/"
 DAY_S: Final = 86_400
@@ -85,10 +88,18 @@ def go(
     """Bring everything there. `asked` has the project there, the branch that is to be made, and by repository the commit to
     begin from. Returns the home folder there and the name to begin from. Raises `No` with the reason if anything is missing."""
     goods = [*parcel.files, *parcel.own]
-    said: Row = {
-        **{"v": VERSION, **asked, "folders": parcel.folders},
-        "files": [[one.name, one.mark, one in parcel.own] for one in goods],
-    }
+    manifest = [
+        [one.name, one.mark, n >= len(parcel.files)] for n, one in enumerate(goods)
+    ]
+    said: Row = {"v": VERSION, **asked, "files": manifest, "folders": parcel.folders}
+    if parcel.skipped is not None:
+        # An old receiver must see an empty parcel. It might replace a previous copy.
+        said.update(
+            optional=[manifest, parcel.folders],
+            files=[],
+            folders=[],
+            settings=parcel.settings,
+        )
     end = time.monotonic() + limit
     with _line(way, "take", limit) as line, ThreadPoolExecutor() as some:
         # Whoever doesn't even answer is given up much sooner than one that is at work.
@@ -102,6 +113,13 @@ def go(
             if answer.get("checking"):
                 shared.say(sink, {"left": end - time.monotonic()})
                 answer = _heard(name, line)
+            if parcel.skipped is not None and not answer.get("optional"):
+                for path in [*(one.name for one in goods), *parcel.folders]:
+                    parcel.skipped[path] = "older receiver"
+            if answer.get("ready") and asked.get("v") == ROOT:
+                if parcel.skipped is not None:
+                    parcel.skipped.update(answer.get("skipped", {}))
+                return answer
             if asked.get("v") == HELPER and not answer.get("same"):
                 raise No(f"{name}: it could not confirm the helper's starting commit")
             for id_, ref in answer.get("verify", {}).items():
@@ -113,15 +131,22 @@ def go(
                         f"the helper would start from a different commit in {stores[id_].name}"
                     )
             # Before anything is there: with a password in one of them nothing goes.
-            raw = _packed([goods[int(n)] for n in answer["wants"]])
-            bring = partial(_bring, config, name, way, asked, stores, limit)
+            raw = _packed(
+                [goods[int(n)] for n in answer["wants"]], parcel.skipped is not None
+            )
+            bring = partial(
+                _bring, config, name, way, asked, stores, end - time.monotonic()
+            )
             # Each of them is another repository, so they don't meet.
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
             shared.say(sink, {"size": len(raw)})
             with suppress(BrokenPipeError):
                 files.write_all(sink, raw)
-            return answer | _heard(name, line)
+            result = _heard(name, line)
+            if parcel.skipped is not None and result.get("skipped"):
+                parcel.skipped.update(result["skipped"])
+            return answer | result
         except (OSError, KeyError, IndexError, TypeError) as exc:
             raise No(f"{name}: {shared.broke(line, exc)}") from None
         finally:
@@ -187,17 +212,20 @@ def _heard(name: str, line: subprocess.Popen[bytes]) -> Row:
     return said
 
 
-def _packed(some: list[File]) -> bytes:
-    """The files in one piece. Raises `Stays` if a password or a key stands in one of them, and says only in which."""
+def _packed(some: list[File], checked: bool) -> bytes:
+    """Auto scanned each file before offering it. Otherwise check just those the peer needs."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w:gz", compresslevel=1) as tar:
         for n, one in enumerate(some):
-            data = one.at.read_bytes()
-            if has_secret(data):
+            if not checked and has_secret(one.data):
                 raise Stays(f"a password or a key stands in {one.name[-80:]}")
-            about = tar.gettarinfo(one.at, arcname=str(n))
-            about.size = len(data)
-            tar.addfile(about, io.BytesIO(data))
+            about = tarfile.TarInfo(str(n))
+            about.size, about.mode, about.mtime = (
+                len(one.data),
+                one.info.st_mode,
+                one.info.st_mtime,
+            )
+            tar.addfile(about, io.BytesIO(one.data))
     return raw.getvalue()
 
 
@@ -377,7 +405,7 @@ def _asked(
     config: paths.HarnessPaths, asked: Row
 ) -> tuple[dict[str, Path], dict[str, str], str]:
     """The repositories of the project here, the commit to begin from in each, and what it is to be called."""
-    if asked.get("v") not in (VERSION, HELPER):
+    if asked.get("v") not in (VERSION, HELPER, ROOT):
         raise No("its harness has another version")
     folder = dict(threads.for_work()[0]).get(str(asked["project"]))
     if not folder or not os.path.isdir(folder):
@@ -391,9 +419,17 @@ def _asked(
         raise No("it names no commit")
     if start.keys() - repos.keys():
         raise No("a repository of the project is not there")
-    if asked["v"] == HELPER:
-        if not places_files.rules(config).take:
-            raise No("it takes no agents of others")
+    if not places_files.rules(config).take:
+        raise No("it takes no agents of others")
+    if asked["v"] == ROOT:
+        if (
+            start
+            or asked["branch"]
+            or not asked["repos"]
+            or set(asked["repos"]) - repos.keys()
+        ):
+            raise No("the main folder has a different set of repositories")
+    elif asked["v"] == HELPER:
         root = Path(folder).resolve()
         layout = {id_: str(repo.relative_to(root)) for id_, repo in repos.items()}
         if not start or start.keys() != repos.keys() or layout != asked["layout"]:
@@ -427,15 +463,41 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     if branch and any(_has(repos[id_], branch) for id_ in start):
         raise No(f"there is a branch {shared.plain(branch)} already")
     home = Path.home()
-    ways = [_way(str(name), home) for name, *_ in asked["files"]]
-    came = shared_state(config)
-    wants = [
-        n
-        for n, (way, (_, sign, own)) in enumerate(
-            zip(ways, asked["files"], strict=True)
-        )
-        if _wants(way, str(sign), bool(own), came)
-    ]
+    optional = "optional" in asked
+    manifest, folders = asked.get("optional", (asked["files"], asked["folders"]))
+    skipped: Skipped = {} if optional else None
+    if skipped is not None:
+        for item in asked.get("settings", ()):
+            if places_files.setting(item) and not _way(item, home).is_file():
+                skipped[item] = "settings file missing there"
+    if asked["v"] == ROOT and not manifest and not folders:
+        # Most readers need just the project. No archive and no update to the list of copied files.
+        return {
+            "ready": True,
+            "home": str(home),
+            "optional": optional,
+            "skipped": skipped,
+        }
+    came = {} if optional else shared_state(config)
+    wants: list[int] = []
+    ways: dict[int, tuple[str, Path]] = {}
+    for n, (path, sign, own) in enumerate(manifest):
+        try:
+            way = _way(path, home)
+            if skipped is not None and way.is_file() and way.stat().st_size > LARGEST:
+                skipped[path] = "different contents there"
+                continue
+            if _wants(way, sign, own and not optional, came):
+                ways[len(wants)] = path, way
+                wants.append(n)
+        except (No, OSError) as exc:
+            if skipped is None:
+                raise
+            skipped[path] = (
+                "different contents there"
+                if isinstance(exc, No)
+                else "cannot read there"
+            )
     lacks = [
         id_ for id_, oid in start.items() if not own_changes.here(repos[id_], [oid])
     ]
@@ -444,6 +506,7 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
         {
             "lacks": lacks,
             "wants": wants,
+            "optional": optional,
             "home": str(home),
             "same": helper,
             "verify": verify,
@@ -452,11 +515,17 @@ def _take(config: paths.HarnessPaths, asked: Row) -> Row:
     size = shared.hear(0).get("size")
     for id_, oid in start.items():
         _begin(repos[id_], name, oid)
-    for one in asked["folders"]:
-        _way(str(one), home).mkdir(0o700, parents=True, exist_ok=True)
-    _unpack(size, {n: ways[n] for n in wants}, came)
-    keep_state(config, came)
-    return {"base": name}
+    for one in folders:
+        try:
+            _way(one, home).mkdir(0o700, parents=True, exist_ok=True)
+        except No, OSError:
+            if skipped is None:
+                raise
+            skipped[one] = "cannot create folder there"
+    _unpack(size, ways, came, skipped)
+    if skipped is None:
+        keep_state(config, came)
+    return {"base": name, "skipped": skipped}
 
 
 LIMIT_S: Final = 60.0
@@ -526,7 +595,9 @@ def _wants(way: Path, sign: str, own: bool, came: Row) -> bool:
     return True
 
 
-def _unpack(size: object, ways: Mapping[int, Path], came: Row) -> None:
+def _unpack(
+    size: object, ways: Mapping[int, tuple[str, Path]], came: Row, skipped: Skipped
+) -> None:
     if type(size) is not int or not 0 <= size <= 2 * LARGEST:
         raise No("the files are too large")
     raw = bytearray()
@@ -536,11 +607,23 @@ def _unpack(size: object, ways: Mapping[int, Path], came: Row) -> None:
         raw += some
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as tar:
         for one in tar:
-            way = ways[int(one.name)]
+            path, way = ways[int(one.name)]
             stream = tar.extractfile(one)
             assert stream
             data = stream.read(LARGEST + 1)
-            way.parent.mkdir(0o700, parents=True, exist_ok=True)
-            files.atomic_write(way, data, mode=0o700 if one.mode & 0o100 else 0o600)
-            os.utime(way, (one.mtime, one.mtime))
-            came[str(way)] = [mark(way), time.time()]
+            try:
+                way.parent.mkdir(0o700, parents=True, exist_ok=True)
+                mode = 0o700 if one.mode & 0o100 else 0o600
+                if not files.atomic_write(
+                    way, data, mode=mode, replace=skipped is None
+                ):
+                    assert skipped is not None
+                    skipped[path] = "a file appeared there"
+                    continue
+                os.utime(way, (one.mtime, one.mtime), follow_symlinks=False)
+                if skipped is None:
+                    came[str(way)] = [mark(way), time.time()]
+            except HarnessError, OSError:
+                if skipped is None:
+                    raise
+                skipped[path] = "cannot write there"

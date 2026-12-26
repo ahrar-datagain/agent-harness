@@ -202,9 +202,9 @@ it is, free memory and disk, and which machines it is linked with. Of those that
 room comes first, and before it the one where the first holder is, because two that change the same are best on one
 machine. Every other one is named with the reason. Whether an account is used up is not looked at.
 
-**The call** for `t3_thread_launch` is finished, with the addresses of the holders in its message. What others have named
-stands there in quotes and is no instruction. The model is left to whoever starts it. No machine that can't take the
-thread ever gets a call.
+**The call** for `t3_thread_launch` includes the addresses of the holders in its message. Quoted names are data.
+Choose the model when you start it. For Claude in T3 the call uses `auto` and the local project, so the hook can
+check room again at launch. Other callers get the concrete machine and its project.
 
 **`notifyOnCompletion` wakes you once, when the first turn of the thread ends, and never again.** For all that comes later
 the thread has to say something, and if it can't, [the desk notices](desk.md#seen-from-outside).
@@ -213,41 +213,58 @@ What is left unpublished on the branch of a settled thread is not in it.
 
 ### A new thread goes to the machine with the most room
 
-When a Claude agent opens a thread with `t3_thread_launch` or asks for a helper with `delegate_task`, the harness looks for a
-machine with room. The agent reads one line about where the work went and why. An explicit choice of machine always stands.
+In Claude with the harness hook, ask for `auto` to let the harness choose the machine and its project at launch.
+Omit `projectId` for the current project, or use an ID from any known machine. The harness matches the project by its
+repositories and uses the chosen machine's ID, including on local fallback. A launch can keep its `delegatedFrom`.
 
-**A helper needs its own checkout** (`isolation: "worktree"`). If the caller left out `target.environmentId`, the harness can
-fill in that field and `target.projectId`. T3 still owns the task. The parent sees the helper in Lineage and receives its answer
-or failure. Use the original `taskId` here for `task_status` or `task_cancel`. A waiting call still waits as requested.
+| Tool | Example input for work in the project's main folder | For a checkout of its own, add |
+| --- | --- | --- |
+| `t3_thread_launch` | `{"title":"Read the change","message":"Review the change","environmentId":"auto"}` | `"workspaceStrategy":{"type":"worktree"}` |
+| `delegate_task` | `{"task":"Review the change","target":{"environmentId":"auto"}}` | `"isolation":"worktree"` |
 
-T3 starts a remote helper from the other project's default branch. Before sending the files, the harness checks that this
+With `auto`, a machine with `light = true` in `[listener]` sends the work away whenever another machine can take it.
+If it stays here, the hook removes `auto` and explains why. Recent placements count for 60 seconds, including work
+in the main folder. Reuse the same `clientRequestId` to retry a call. The harness remembers the last 300 decisions
+for up to a week.
+
+**Without the Claude hook** (including Codex and Antigravity), or if it answers too late, T3 refuses the unlinked
+environment `auto` and starts nothing. Use the concrete call from `harness work place` with the files named above.
+
+**Without an environment ID**, only work with a checkout of its own can move. Naming a machine always wins.
+If a named peer has clearly more to do than another, the caller hears about `auto` at most once an hour.
+Explicitly naming this machine is silent.
+
+**A shared helper** works in the project's main folder on the chosen peer. It cannot see edits in the caller's checkout.
+T3 still owns the helper. The parent sees it in Lineage and receives its answer or failure.
+Use the original `taskId` here for `task_status` or `task_cancel`. A waiting call still waits as requested.
+
+T3 starts a remote helper **with its own worktree** from the other project's default branch. Before sending files the harness checks that this
 would give it the same commit as a local helper in each repository. A different or unknown start keeps it here. The branch
 can still move between this check and T3's fetch. If the peer fetches from the caller's exact SSH address and repository,
 the caller checks its branch directly. Other remotes share the time left in the 11-second trip after the peer answers.
 
-A helper on an unpublished branch can therefore stay here even when another machine has room. Once an hour at most,
-the caller hears why. For independent work, `t3_thread_launch` with a worktree can send an exact starting commit.
-In a project with several repositories, the helper can leave out a repository excluded by `not_here` if the task
-doesn't name it. Every remaining repository must be present with the same starting commit.
+A helper on an unpublished branch can therefore stay here even when another machine has room. With `auto`, the caller
+hears why each time. Without an environment ID, the explanation comes at most once an hour.
+For independent work, `t3_thread_launch` with a worktree can send an exact starting commit.
+In a project with several repositories, a repository excluded by `not_here` stays behind. Every remaining repository
+must be present with the same starting commit for a worktree helper.
 
 | It goes to | It stays where it is called |
 | --- | --- |
-| The machine with the least to do for each of its processors: how long programs wait there, and how many agents run. What was put there in the last minute counts | A call with `environmentId`: whoever names a machine means it |
-| Only where the project is, T3 is linked, 4 GB of memory and 10 GB of disk are free, and the provider is signed in with less than 97 % of its limit used. From 90 % on another machine is preferred | A thread without a checkout of its own (`workspaceStrategy` is not `worktree`): it is to work in this very folder |
-| Only if that machine has clearly less to do than this one | A task that names files which are in no commit, somebody's worktree, settings of this machine, or more than 20 MB or 2,000 files |
+| The machine with the least work per processor, measured by how long programs wait and how many agents run | The call names this machine |
+| A linked machine with the project, 4 GB of free memory, 10 GB of free disk and the provider signed in with less than 97 % of its limit used. From 90 % on another machine is preferred | A shared checkout without `auto` or a named destination |
+| A machine with clearly less to do than this one, unless the local account is full or the light-host rule applies | Scratch work, a specific existing checkout or an explicit list of repositories |
 
-**What it needs goes along**, over ssh and mostly within a second:
+**What travels over SSH**
 
-- For a new thread, the commit that it would begin from here. There it is called `refs/harness/start/…` for a day.
-- The files outside of the repositories that the message names, such as a brief in `/dev/shm` or in the home folder, to the same place.
-  If the home folder has another name there, the message is changed to fit. A file that is there with something else in it is never
-  written over: then the thread stays. Only the rules and tools of the project and of the home folder may differ, and there each machine
-  keeps its own.
+- For a new thread with its own worktree, the commit that it would begin from here. There it is called `refs/harness/start/…`
+  for a day. The main folder stays on its own branch. To bring a commit mentioned in a message, use
+  `harness radar who --commit COMMIT --get` there.
+- Files the message names outside the repositories, such as a brief in `/dev/shm` or the home folder.
+  The harness adjusts home paths for the destination.
 - What the new thread writes there stays there. It says in a message what it has found.
 
-If anything is missing or takes longer than 15 seconds, the call goes out as it was written.
-
-**Codex and Antigravity** don't let a hook change a call. Their agents ask `harness work place`.
+The hook has 15 seconds. A call without `auto` goes out as written if the hook is missing or too late.
 
 **A machine that is to get no agents of others** says so in its own `host.toml`, and one with an older harness gets none either:
 
@@ -267,9 +284,21 @@ go to sleep. `not_here` in `[machines.NAME]` holds here too: a project named the
 "~/Documents/shop/PASSWORDS.md" = []
 ```
 
-A thread whose message names something of that stays, also if it names the whole folder or a link that leads in there. The same holds
-for `.env` files and for a file in which a password or a key stands. The line says which file without quoting its contents.
-These rules apply to every provider. If `[places]` has something in it that can't be understood, nobody goes.
+**With `auto`**, the task can travel without a file. The harness leaves behind closed paths and links to them, `.env`
+files, passwords or keys, uncommitted changes and files beyond the total of 20 MB. A different file already at the
+destination stays untouched. The whole call has three seconds to check up to 2,000 files. A folder that exceeds
+either budget stays behind as a unit. Files already checked from other folders can still go.
+
+Name the brief or its specific folder. The harness skips the home folder, its top-level folders, project roots and
+folders containing repositories. Each machine keeps its own settings. When you name a settings file, the peer checks
+only whether it exists. The caller hears about it only if it is missing.
+
+The placement hint fits in 600 characters. It names at most three requested paths with reasons, groups skipped
+children by folder and counts any further paths. Git-ignored files are silent unless named directly.
+
+**Without `auto`**, an unpinned task stays with a file that cannot travel. Untouched earlier copies can be refreshed
+and each machine keeps its own local rules and tools. The file rules apply to every provider. Invalid `[places]`
+settings stop automatic placement.
 
 ## What counts as the same place
 
