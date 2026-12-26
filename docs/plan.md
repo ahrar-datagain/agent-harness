@@ -4,7 +4,8 @@ This page is enough to build from. You need no conversation and no memory for it
 
 - **Take a piece:** each one below has a ticket. `harness work start --ticket KEY` binds it to you.
 - **State stands in the tickets,** never here. This page says what, why, where and how we see that it helps.
-- **When a trial changes a number or a decision here,** change the line in the same commit.
+- **What you learn goes in here in the same hour,** under [Learned while building](#learned-while-building), before you go on. When it
+  changes a number or a decision, change that line too. What only stands in a conversation is gone after the next summary.
 
 ## What the harness is for
 
@@ -46,6 +47,10 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | 732 runs with a rule that was no longer true: agents followed it, worked around it, and never repaired the file. To correct such a line helps more than to delete it | [When Instruction Files Go Stale](https://arxiv.org/abs/2611.09802) |
 | A note that is linked to what it came from is checked before it's followed. Without that link more notes do harm | [Evidence-Linked Memory](https://arxiv.org/abs/2611.14320) |
 | 500,000 developers: agents bring 240 % more commits, but only 30 % more releases. The rest waits behind people | [Writing Code vs. Shipping Code](https://www.nber.org/papers/w35275) |
+| Claude Code with a map of the repository that it can ask: as many tasks solved as without, 17 to 26 % fewer tokens for repairs, 25 to 39 % fewer for finding a fault and more faults found. More tokens for writing tests. Tried with a small model | [How Should Agents See Code?](https://arxiv.org/abs/2611.07286) |
+| Another map in the same agent with a larger model: 8 to 12 % dearer, no better. Asking a language server: 19 % more tokens. So it depends on the form, and has to be tried here | [Cost-Inefficient Behaviors](https://arxiv.org/abs/2609.30725), [Does a Language Server Save Tokens?](https://arxiv.org/abs/2608.13568) |
+| Two thirds of all tokens come after the first edit, for reading again, looking at differences and testing. An agent that first says what will change, and stops when a program has seen exactly that change, needs 24 to 54 % less | [FlowPlan](https://arxiv.org/abs/2611.13241) |
+| 41,090 paths named in 3,602 files for agents: 5 % lead nowhere. Of 184 rules about what may use what, 18 % were broken on the day they were written, and stayed so | [Does the Agent's Map Match the Territory?](https://arxiv.org/abs/2611.29916) |
 | Old and new version run side by side, and a model that knows the wish says which difference was meant: 24 real faults in 400 changes, 62 % of its warnings right, 9 minutes each | [PatchGuru](https://arxiv.org/abs/2602.05270), after [Testora](https://arxiv.org/abs/2503.18597) |
 
 ### Measured here, on 27 December 2026
@@ -101,8 +106,8 @@ From the harness itself and the providers' records:
 
 ## The pieces
 
-Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5 and 7 don't depend on
-anything. 8 uses the file of 7. 9 needs 1 to 3. The exact forms that several pieces share stand [at the end](#exact-forms).
+Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5, 7 and 8 don't depend on
+anything. 9 needs 1 to 3, and 10 its trial. The exact forms that several pieces share stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
 
@@ -344,6 +349,51 @@ chance goes back by itself.
 number is worse.
 
 **When it goes:** if in 60 days nothing it proposed has passed.
+
+### 10. A map of the code that draws itself
+
+**For what:** agents find the right place without reading half the project, and the person sees in one picture what their program
+consists of and where work is going on. The person has asked for it four times.
+
+**First a trial, running since 27 December, 02:00:** 24 changes that were really made, eight each from three projects of different kinds.
+The same agent gets the sentence of the wish and the code as it was before, once with the map and once without, and names the places
+that have to change. Counted are the places found, tokens, steps and seconds.
+
+**It's built only if** the agents with the map find at least as much with at least 15 % fewer tokens, in at least two of the three projects.
+Otherwise the numbers go in here and the part for agents is dropped.
+
+**What gets built then:**
+
+- *For agents:* one command. A few words, and it names the places that fit, with their code, who uses them and what they use. The map is made
+  from the commit itself in 4 to 15 seconds and answers in 0.2, so it is never out of date. Nothing is put into a conversation unasked.
+- *For the person:* a page for each project, drawn from the same map each night: the parts of the program and how they hang together,
+  where agents are at work now, what changed this week, what is live. It hangs on the project's board.
+
+**Where:** `harness_core/reach.py` already reads every place of a program in Python, TypeScript and JavaScript and what it uses. The map is a search
+over that. Other languages come when a project needs them.
+
+**How we see that it helps:** fewer tokens until the first edit, measured on every second thread.
+
+**When it goes:** if a provider brings one that does as well on the same 24 changes, or if agents don't ask it.
+
+## Learned while building
+
+The newest first. One or two lines each: what happened, and what follows for the next piece.
+
+- **27 Dec, 02:03.** The find about maps stood only in a conversation until the person asked why it wasn't here. Follows: the line at the top of
+  this page, "in the same hour".
+- **27 Dec, 01:55.** A map had been asked for four times and was missing from this plan. Follows: before a plan is called complete, it's held against
+  the list of what the person has said (`harness desk open`), one by one.
+- **27 Dec, 01:55.** A finished repair had been lying about for 14 hours because nobody had decided on it. Of seven finished pieces two were worth
+  it. Follows: decide on each finished piece within the hour, by the five questions: in, or gone.
+- **27 Dec, 01:50.** This plan had given each project a second settings file, although `.harness.toml` is there. Follows: before a new file, command or
+  store, look for the one that exists.
+- **27 Dec, 01:45.** "Nothing twice" is live. In the first ten minutes on one machine agents read 34 words from us for each step instead of 75. A whole day
+  has to confirm it.
+- **27 Dec, 01:42.** Four of nine machines had worked by rules that were three days old, because a script had left them out. Nobody had noticed. Follows: whatever
+  is sent to all machines says by itself who hasn't got it (piece 5).
+- **27 Dec, 01:15.** The first design of the reader came from the largest company that has one and was no better than a coin. Follows: no part is ordered before a
+  trial of an hour on real work.
 
 ## What stays as it is
 
