@@ -4,7 +4,7 @@ import os
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
@@ -27,6 +27,7 @@ from harness_core import (
 )
 from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
+from harness_core.late import day
 from harness_core.neighbours_list import World
 from harness_core.places_files import Stays
 from harness_core.processes import finish_group
@@ -129,18 +130,14 @@ def decide(
         with neighbours.opened(config.state) as db:
             if not db:
                 raise Stays("there is no list of machines yet")
-            kept = migration_view.kept(db, "here", "placed", "auto_hint")
+            kept = migration_view.kept(db, "here", "placed")
             placed: list[Row] = kept.get("placed", [])
             if not named and (one := _previous(placed, request)):
                 return _answer(call, one, auto)
             here: str = kept.get("here", {}).get("id", "")
             if not here:
                 raise Stays("the caller's machine is not known yet")
-            if (
-                route == here
-                or named
-                and now - kept.get("auto_hint", {}).get(thread, -AGAIN_S) < AGAIN_S
-            ):
+            if route == here:
                 return None
             all_, _ = neighbours_list.world(db, here)
             if auto and (project := destination.get("projectId")):
@@ -188,6 +185,8 @@ def decide(
             else f"could not check placement ({type(exc).__name__})",
         }
     if named:
+        if waits := row.get("waits"):
+            return _context(waits)
         if (hint := row.get("hint")) and time.monotonic() < deadline:
             with (
                 suppress(*neighbours.broken()),
@@ -306,9 +305,8 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
 # --- which machine ----------------------------------------------------------------------------------------------------
 
 
-def _used(said: Row, instance: str, model: str, now: float) -> float:
-    """How much of its account is used there, by the limit that is nearest for this model."""
-    most = 0.0
+def _limits(said: Row, instance: str, model: str, now: float) -> Iterator[tuple[float, float]]:  # fmt: skip
+    """How much of its account is used there, and until when, for each limit that holds for this model."""
     for id_, (used, until) in said["used"].get(instance, {}).items():
         # Some limits hold for one family of models alone, and say so at the beginning or the end.
         first, last = id_.split("-")[0], id_.rpartition("_")[2]
@@ -320,8 +318,12 @@ def _used(said: Row, instance: str, model: str, now: float) -> float:
         )
         other |= id_.startswith("seven_day_") and last not in model
         if not other and (not until or until > now):
-            most = max(most, used)
-    return most
+            yield used, until
+
+
+def _used(said: Row, instance: str, model: str, now: float) -> float:
+    """By the limit that is nearest."""
+    return max((used for used, _ in _limits(said, instance, model, now)), default=0.0)
 
 
 def loads(
@@ -390,9 +392,23 @@ def _place(
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
+    model = (
+        _helper_model(strategy, model)
+        if parent
+        else cast(Row, call.get("modelSelection") or model)
+    )
+    instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
     wanted = str((strategy if parent else call).get("projectId") or own)
     auto = route == machines.AUTO
     named = bool(route) and not auto
+    if named and (offer := all_.offers.get(route)):
+        limits = _limits(offer, instance, name, now)
+        if out := [until for used, until in limits if used >= FULL]:
+            until = f" until {day(max(out))}" if all(out) else ""
+            return {
+                "waits": f"{all_.machines[route][0]} has no room left on its account of {instance}{until}. T3 begins nothing there before, and says "
+                'nothing about it. Stop this one, and give it environmentId "auto" or a machine that has room.'
+            }
     if named and wanted != own:
         # Explicit destinations use the project id over there, not the local id.
         remote = next(
@@ -415,12 +431,6 @@ def _place(
     folder = projects.get(wanted)
     if not mine or not mine["repos"] or not folder:
         raise Stays("nobody knows here which project it is for")
-    model = (
-        _helper_model(strategy, model)
-        if parent
-        else cast(Row, call.get("modelSelection") or model)
-    )
-    instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
     if not instance:
         raise Stays("nobody knows here with which model it works")
     ids = {*mine["repos"]}

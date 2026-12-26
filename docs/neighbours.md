@@ -233,6 +233,8 @@ environment `auto` and starts nothing. Use the concrete call from `harness work 
 
 **Without an environment ID**, only work with a checkout of its own can move. Naming a machine always wins.
 If a named peer has clearly more to do than another, the caller hears about `auto` at most once an hour.
+**If the account of a named peer is used up, the caller hears it each time.** T3 accepts such a helper, holds it until the
+account has room again, and says nothing.
 Explicitly naming this machine is silent.
 
 **A shared helper** works in the project's main folder on the chosen peer. It cannot see edits in the caller's checkout.

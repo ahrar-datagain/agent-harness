@@ -11,7 +11,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -816,7 +816,7 @@ def test_a_new_thread_goes_where_there_is_room_with_all_it_needs(
 
 
 def test_a_helper_keeps_its_parent_and_needs_the_same_start(
-    one: Machine, room_elsewhere: Machine
+    one: Machine, room_elsewhere: Machine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     two = room_elsewhere
     brief = one.home / "notes/BRIEF.md"
@@ -911,3 +911,19 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
     assert there.read_text() == "changed"
     one.git("commit", "-q", "--allow-empty", "-m", "new work", at=parent)
     assert not decide()
+    # T3 lets a helper wait on a machine whose account is empty, and says nothing. So it is said here, each time.
+    cache = two.home / ".t3/caches/codex.json"
+    now = datetime.now(UTC)
+    empty = {"kind": "weekly", "usedPercent": 100}
+    empty["resetsAt"] = (now + timedelta(days=3)).isoformat()
+    limits = {"checkedAt": now.isoformat(), "windows": [empty]}
+    cache.write_text(
+        json.dumps(json.loads(cache.read_text()) | {"usageLimits": limits})
+    )
+    monkeypatch.setattr(neighbours_look, "ALL_S", 0.001)
+    two.look()
+    one.meets(two)
+    for _ in range(2):
+        tip = decide(target={**target, "environmentId": two.id, "projectId": "x"})
+        assert "no room left on its account of codex until" in tip["additionalContext"]
+        assert "updatedInput" not in tip

@@ -526,6 +526,8 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 03:00.** Four helpers sat for twelve minutes on a machine whose account was empty. T3 had said "running" to each, and the harness knew better and only spoke of the load. Now
+  it's said at once. Follows for every part: "accepted" is not "begun", as "sent" is not "live". Whoever starts something is told when it hasn't begun.
 - **27 Dec, 02:46.** The parts of three programs of different kinds were found by a program and named by a small model in six seconds each. A person would have
   taken an afternoon, and nobody would have kept it up to date. Follows for the picture: no part is ever drawn or named by hand. And because a person learns such a picture by heart, the parts of
   tomorrow have to be recognised as those of today.
