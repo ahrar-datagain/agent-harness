@@ -1,6 +1,6 @@
 ---
 name: "walkthrough"
-description: "Use for a browser walk, a slow interaction or a change to how people complete a task on screen. Also to record a workflow video, review footage for split-second defects or verify a requested walkthrough upload. Replaces video-walkthrough and workflow-ux. Skip a typo in one label, ordinary checks without a walk, a single screenshot, the harness ui walkthrough command and backend-only edits."
+description: "Use for a browser walk, a slow interaction or frontend work that changes how people complete a task: steps, lists, tables, choices, or buttons that are hard to tell apart. Also to record a workflow video, review footage for split-second defects or verify a requested walkthrough upload. Replaces video-walkthrough and workflow-ux. Skip a typo in one label, ordinary checks without a walk, a single screenshot, the harness ui walkthrough command and backend-only edits."
 ---
 
 # Walkthrough
@@ -13,7 +13,7 @@ review or deliver the walk to it. Do only the job that was asked for.
 | Job | Read, in this order | Not needed |
 | --- | --- | --- |
 | Correct one label or text | Nothing more here. Check the affected label in its actual context. | A plan, a walk, a recording |
-| Walk a running screen or investigate a slow interaction | [Time the actions](references/action.md) during the existing walk. | A second run, a recording or an upload |
+| Walk a running screen or investigate a slow interaction | [Time the actions](references/action.md) during the existing walk. | A recording or an upload. Repeat only if a delay remains unexplained and permission covers it. |
 | Change how people complete a task | [Plan](references/plan.md), [build](references/build.md), [review as a person](references/review-person.md). [Measure](references/measure.md) before and after if you claim less effort. | A recording, unless requested |
 | Record a workflow | [Plan](references/plan.md), first section only. [Browser choice](references/hosts/session.md) before touching any browser. [Record](references/record.md), then [review the frames](references/review-frames.md). | Build, measure |
 | Review a supplied recording | [Review the frames](references/review-frames.md) | A browser question, a live site, a rerun |

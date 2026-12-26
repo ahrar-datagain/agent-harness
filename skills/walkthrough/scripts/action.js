@@ -1,8 +1,9 @@
 // The same function runs in a preview tab and in a browser controlled by a walk.
 (() => {
   function arm({event = "click", buttons, target, area, feedback, ready, timeoutMs}) {
-    if ("walkTiming" in window) throw Error("Finish the previous action first");
-    if (!Element.prototype.checkVisibility) throw Error("Visibility check unavailable");
+    // Only these fixed setup messages may leave the document, never a selector error.
+    if ("walkTiming" in window) return "Finish the previous action first";
+    if (!Element.prototype.checkVisibility) return "Visibility check unavailable";
 
     // Wall time covered by one or more intervals, clipped to the action.
     function covered(spans, start, end) {
@@ -27,36 +28,55 @@
         el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
     }
 
-    if (!["click", "keydown", "beforeinput", "input", "change", "pointermove", "wheel"].includes(event))
-      throw Error("Choose the trusted event that starts this action");
+    if (!["click", "pointerdown", "keydown", "beforeinput", "input", "change", "pointermove", "wheel"].includes(event))
+      return "Choose the trusted event that starts this action";
     if (event === "pointermove" ? ![0, 1].includes(buttons) : buttons !== undefined)
-      throw Error("Only pointer movement needs buttons (0 for a sweep, 1 for a drag)");
+      return "Only pointer movement needs buttons (0 for a sweep, 1 for a drag)";
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647)
-      throw Error("Supply the walk's remaining timeout in milliseconds");
+      return "Supply the walk's remaining timeoutMs in milliseconds";
     if ([target, area, ready].some(rule => typeof rule !== "string" || !rule.trim()))
-      throw Error("Supply structural selectors for the target, area and result");
+      return "Supply structural selectors for the target, area and result";
+    for (const [name, rule] of Object.entries({target, area, ready, feedback})) {
+      if (rule === undefined) continue;
+      try {
+        if (typeof rule !== "string") return "Expected a CSS selector for " + name;
+        document.querySelector(rule);
+      } catch {
+        return "Invalid CSS selector for " + name;
+      }
+    }
     const control = document.querySelector(target);
     const region = document.querySelector(area);
-    if (!control || !region || document.hidden) throw Error("Check the target and area in a visible tab");
+    if (!control) return "Target missing";
+    if (!region) return "Area missing";
+    if (document.hidden) return "Tab hidden";
     function match(rule, usable) {
       const el = document.querySelector(rule);
       return visible(el, usable) && (!usable || region.contains(el)) ? el : null;
     }
     const old = match(ready, true);
     const prior = feedback && match(feedback, false);
-    let sawFeedback = false, reading = false;
-    let startAt, first, result, candidate, frame, changes = 0, outside = 0;
+    let sawFeedback = false, priorFeedback = false, reading = false;
+    let startAt, first, result, candidate, frame, outsideAtResult, changes = 0, outside = 0;
     let overhead = 0, delay, finished, readFrame, wake;
     const observers = [], requests = [], tasks = [], frames = [];
     const supported = window.PerformanceObserver?.supportedEntryTypes ?? [];
-    const mutations = new MutationObserver(records => {
+    // A reused control can be clickable well before its rows are current. Keep
+    // observing until verification, but sleep between changes once it matches.
+    function observeChanges(records) {
       const now = performance.now();
+      const before = changes;
       for (const record of records) {
         if (region.contains(record.target)) changes++;
         else outside++;
       }
+      if (changes !== before) {
+        result = candidate = null;
+        if (frame == null) frame = requestAnimationFrame(sample);
+      }
       overhead += performance.now() - now;
-    });
+    }
+    const mutations = new MutationObserver(observeChanges);
 
     function observe(type, collect) {
       if (!supported.includes(type)) return;
@@ -70,7 +90,7 @@
 
     function stop(reason) {
       if (finished) return;
-      clearTimeout(timer);
+      if (reason) result = null;
       cancelAnimationFrame(frame);
       cancelAnimationFrame(readFrame);
       wake?.();
@@ -95,34 +115,38 @@
       const haveTasks = supported.includes("longtask");
       finished = {
         first_ms: elapsed(first), usable_ms: elapsed(result), observed_ms: elapsed(end),
-        confidence: result == null ? "incomplete" : "frame estimate, one observation",
-        reason, input_delay_ms: Math.round(delay),
+        confidence: result == null || first == null ? "incomplete" : "frame estimate, one observation",
+        reason: reason || (priorFeedback ? "feedback preceded input" : ""),
+        input_delay_ms: Math.round(delay),
         data: haveData ? {
-          count: data.length, ms: Math.round(network), first_start_ms: elapsed(data[0]?.[0])
+          count: data.length, ms: Math.round(network), first_start_ms: elapsed(data[0]?.[0]),
+          pending: "unknown"
         } : null,
         long_tasks: haveTasks ? {count: work.length, ms: Math.round(busy)} : null,
         long_frames: supported.includes("long-animation-frame") ? {
           count: frames.filter(inWindow).length, ms: Math.round(covered(frames, startAt, end))
         } : null,
         both_ms: haveData && haveTasks ? Math.round(network + busy - union) : null,
-        other_ms: Math.round(end - startAt - union),
-        changes: {inside: changes, outside}, sampling_ms: Math.round(overhead * 10) / 10
+        other_ms: haveData && haveTasks && result != null ? Math.round(end - startAt - union) : null,
+        changes: {inside: changes, outside: result == null ? outside : outsideAtResult},
+        sampling_ms: Math.round(overhead * 10) / 10
       };
       requests.length = tasks.length = frames.length = 0;
     }
 
     function sample() {
+      frame = null;
       const now = performance.now();
       try {
         if (!region.isConnected || document.hidden) return stop("area or tab lost");
         const el = match(ready, true);
-        if (sawFeedback && first == null) first = now;
-        sawFeedback = el || (feedback && match(feedback, false));
+        if (!priorFeedback && sawFeedback && first == null) first = now;
+        sawFeedback = el || (feedback && !priorFeedback && match(feedback, false));
         // A callback precedes paint. Confirm the same usable result on the next frame.
         if (el && candidate === el) {
           result = performance.now();
+          outsideAtResult = outside;
           overhead += result - now;
-          stop("");
           return;
         }
         candidate = el;
@@ -133,7 +157,15 @@
       }
     }
 
-    function hidden() { stop("tab hidden or document replaced"); }
+    function release() {
+      clearTimeout(timer);
+      if (window.walkTiming === read) delete window.walkTiming;
+    }
+
+    function hidden() {
+      stop("tab hidden or document replaced");
+      release();
+    }
     function begin(e) {
       if (!e.isTrusted || !e.composedPath().includes(control)) return;
       if (event === "pointermove" && e.buttons !== buttons) return;
@@ -150,7 +182,7 @@
       const now = performance.now();
       delay = now - startAt;
       if (old || match(ready, true)) return stop("result already usable before input");
-      if (feedback && (prior || match(feedback, false))) return stop("feedback preceded input");
+      priorFeedback = Boolean(prior || (feedback && match(feedback, false)));
       mutations.observe(document, {subtree: true, attributes: true, childList: true, characterData: true});
       observe("resource", entries => {
         for (const r of entries) {
@@ -168,7 +200,10 @@
       overhead += performance.now() - now;
     }
 
-    const timer = setTimeout(() => stop(startAt == null ? "target input missing" : "result not observed"), timeoutMs);
+    const timer = setTimeout(() => {
+      stop(startAt == null ? "target input missing" : "observation deadline reached");
+      release();
+    }, timeoutMs);
     window.addEventListener(event, begin, true);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("pagehide", hidden);
@@ -178,59 +213,94 @@
       if (reading) throw Error("This action has already been read");
       reading = true;
       try {
-        if (!finished && startAt != null && !document.hidden) {
+        if (!finished) observeChanges(mutations.takeRecords());
+        const verifiedAt = changes;
+        if (!finished && startAt != null && result == null && verified === true && !document.hidden) {
           await new Promise(resolve => {
             wake = resolve;
             readFrame = requestAnimationFrame(() => { readFrame = requestAnimationFrame(resolve); });
           });
         }
-        stop(startAt == null ? "target input missing" : "result not confirmed");
-        if (result != null) {
-          const valid = verified === true && !document.hidden && match(ready, true) === candidate;
-          if (!valid) return {...finished, usable_ms: null, confidence: "incomplete",
-            reason: "result lost or not verified"};
+        if (!finished) {
+          observeChanges(mutations.takeRecords());
+          if (startAt == null) stop("target input missing");
+          else if (verified !== true) stop("result not verified");
+          else if (changes !== verifiedAt) stop("area changed after verification");
+          else if (result == null || document.hidden || match(ready, true) !== candidate)
+            stop("result lost or not confirmed");
+          else stop("");
         }
         return finished;
       } finally {
         stop("cancelled");
-        if (window.walkTiming === read) delete window.walkTiming;
+        release();
       }
     }
     Object.defineProperty(window, "walkTiming", {configurable: true, value: read});
     return read;
   }
 
-  // In a tab, evaluate this file once, then call beginWalkTiming(spec) before the input.
+  // A preview tab or a bridge without a module loader evaluates the file here.
   if (typeof window !== "undefined") {
     if ("beginWalkTiming" in window) throw Error("Timing helper already installed");
-    Object.defineProperty(window, "beginWalkTiming", {configurable: true, value: spec => { arm(spec); }});
-  } else {
-    // Setup or observation failure must neither skip nor repeat the real step.
-    module.exports = async function timed(page, spec, step) {
-      const missing = {first_ms: null, usable_ms: null, confidence: "unavailable"};
-      let reader, verified = false, record;
+    Object.defineProperty(window, "beginWalkTiming", {configurable: true, value(spec) {
+      const outcome = arm(spec);
+      if (typeof outcome === "string") throw Error(outcome);
+    }});
+    return;
+  }
+
+  // Keep the observer's deadline in the driver too. A blocked document cannot
+  // fire its own timer. The walk retains ownership of the action and its errors.
+  async function timed(page, spec, step) {
+    const missing = reason => ({first_ms: null, usable_ms: null, confidence: "unavailable", reason});
+    const budget = spec?.timeoutMs;
+    if (!Number.isFinite(budget) || budget <= 0 || budget > 2147483647) {
+      await step();
+      return missing("Supply the walk's remaining timeoutMs in milliseconds");
+    }
+    let timer, expired = false;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => { expired = true; resolve(null); }, budget);
+    });
+    async function prepare() {
       try {
-        reader = await page.evaluateHandle(arm, spec);
+        const handle = await page.evaluateHandle(arm, spec);
+        if (!expired) return handle;
+        await handle.dispose();
       } catch {
-        record = {...missing, reason: "could not arm this target"};
+        return null;
       }
+    }
+    async function collect(handle, verified) {
+      try {
+        const value = await handle.evaluate((read, ok) =>
+          typeof read === "string" ? read : read(ok), verified === true);
+        return typeof value === "string" ? missing(value) : value;
+      } finally {
+        await handle.dispose();
+      }
+    }
+    try {
+      const handle = await Promise.race([deadline, prepare()]);
+      let verified = false, record;
       try {
         verified = await step();
       } finally {
-        if (reader) {
+        if (handle) {
           try {
-            record = await reader.evaluate((read, ok) => read(ok), verified === true);
+            record = await Promise.race([deadline, collect(handle, verified)]);
           } catch {
-            record = {...missing, reason: "document or observation lost"};
-          }
-          try {
-            await reader.dispose();
-          } catch {
-            record = {...missing, reason: "browser handle cleanup failed"};
+            record = missing("document or observation lost");
           }
         }
       }
-      return record;
-    };
+      return record ?? missing(expired ? "observation deadline reached" : "could not reach this document");
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  // A driver can use this expression directly even without a module loader.
+  if (typeof module !== "undefined") module.exports = timed;
+  return timed;
 })();
