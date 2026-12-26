@@ -1078,8 +1078,9 @@ class Checks:
             return Report([], [], [tool])
         stop = threading.Event()
         seconds = work.entry.get("seconds", 90)
-        # A quick look at idle weight would wait on a full machine for the whole ones.
-        more = {"weight": "100"} if quick else {}
+        # At idle weight a quick look would wait on a full machine for the whole ones. A light machine has none, and people
+        # work there, so nothing of ours takes anything from them.
+        more = {"weight": "100"} if quick and work.whole else {}
         job = asyncio.create_task(
             asyncio.to_thread(
                 listener_service.check,
