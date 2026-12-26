@@ -609,6 +609,7 @@ def plain(name: str, said: Row) -> Row:
                 "waits": _waits(said.get("waits", {})),
                 "desk": _desk(said.get("desk", {})),
                 "readings": _readings(said.get("readings", {})),
+                "older": _older(said["older"]) if said.get("older") else {},
                 "words": _words(said.get("words", {})),
                 "full": _texts(200)(said.get("full", "")),
                 "board": _board(said.get("board", {})),
@@ -618,6 +619,46 @@ def plain(name: str, said: Row) -> Row:
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
     raise ValueError("no such part")
+
+
+def _older(said: Row) -> Row:
+    from harness_core import older
+
+    def change(row: Row) -> Row:
+        names: Row = {}
+        for name, (when, value) in row.items():
+            if name not in older.Fault._fields or name == "id":
+                continue
+            if name in ("who", "read", "reader"):
+                if name == "reader" and value is None:
+                    raise ValueError("no reader")
+                if value is not None:
+                    machine, thread = value
+                    value = [_id(machine), _id(thread)]
+            elif name == "seen":
+                value = [[_time(at), _id(m), _id(t)] for at, m, t in value]
+            elif name == "names":
+                value = [[_texts(400)(p), _texts(80)(f)] for p, f in value]
+            elif name in ("at", "since", "due", "over", "asked", "told"):
+                value = _time(value)
+            elif name == "line":
+                value = _number(value)
+            elif name == "gone":
+                value = bool(value)
+            elif name in ("home", "repo", "base"):
+                value = _id(value)
+            else:
+                value = _texts(1200)(value)
+            names[name] = [_time(when), value]
+        return names
+
+    with suppress(*ODD):
+        people = [
+            [_addresses(who), _addresses(lead), _id(repo), _time(at)]
+            for who, lead, repo, at in said.get("menders", ())
+        ]
+        return {"faults": _table(said["faults"], _id, change), "menders": people}
+    return {}
 
 
 def greeting(said: Row) -> Row:
@@ -858,6 +899,11 @@ class World:
             self.linked.setdefault(url, []).extend(ways)
         for url, when in linked.get("over", {}).items():
             self.over[url] = max(when + shift, self.over.get(url, 0.0))
+
+
+def active(db: Any) -> World:
+    """Who changes each function, without computing all the pairs of overlapping edits."""
+    return _world({}, parts(db))
 
 
 def world(db: Any, here: str) -> tuple[World, Found]:

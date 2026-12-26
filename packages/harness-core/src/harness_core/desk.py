@@ -321,6 +321,8 @@ class World:
     readings: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    older: dict[str, Row] = field(default_factory=dict[str, Row])
+    older_view: Any = field(default=None, repr=False, compare=False)
     # The same of what it says for the board, and what the open threads are called and when they were at work last.
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
@@ -647,6 +649,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.moved[machine, old] = neighbours.address(to)
     shift = at - said["made"]
     found.readings[machine] = shift, said.get("readings", {})
+    if said.get("older"):
+        found.older[machine] = said["older"]
     found.boards[machine] = shift, said.get("board", {})
     for id_, row in said["threads"].items():
         found.states[machine, id_] = row["state"]
