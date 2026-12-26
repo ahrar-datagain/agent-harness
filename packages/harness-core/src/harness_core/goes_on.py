@@ -496,8 +496,9 @@ class Room:
             instance, _, line = selector.partition("/")
             if instance == own or instance in found:
                 continue
-            said = self.catalog.resolve(instance, line, effort or None)
-            if said["ok"]:
+            tried = (self.catalog.resolve(instance, line, x) for x in (effort or None, "max"))  # fmt: skip
+            # An effort that only the other one has becomes the highest that both know.
+            if said := next((x for x in tried if x["ok"]), None):
                 its = said["target"]
                 options = tuple(f"{k}={v}" for k, v in its.get("options", {}).items())
                 found[instance] = Way(instance, its["model"], options)
@@ -600,22 +601,30 @@ def _rows(state: Path) -> list[sqlite3.Row]:
         return db.execute("SELECT * FROM desk_limits").fetchall()
 
 
-def _why(step_: Step) -> str:
-    """Why it waits, and behind that each way that is open to whoever waits for it."""
-    return "\t".join((step_.why, *(" ".join((f"{x.instance}/{x.model}", *x.options)) for x in step_.ways)))  # fmt: skip
+def _why(step_: Step, opened: bool) -> str:
+    """Why it waits, and behind that each way that is open to whoever waits for it. If one was open before and none is now, an
+    empty one says so."""
+    ways = [" ".join((f"{x.instance}/{x.model}", *x.options)) for x in step_.ways]
+    return "\t".join((step_.why, *(ways or ([""] if opened else []))))
 
 
 def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:  # fmt: skip
     """Write down what is new. True if whoever waits for one of them is to hear something else than before."""
+
+    def opened(stop: Stop) -> bool:
+        """Whether there was a way for this thread at any time since a turn of it ended well last."""
+        rows = (x for x in kept.values() if x["thread"] == stop.thread)
+        return any("\t" in x["why"] and x["stopped"] > stop.well for x in rows)
+
     new = [
-        (stop, step_)
+        (stop, step_, why)
         for stop, step_ in found
-        for old in [kept.get(stop.run)]
+        for old, why in [(kept.get(stop.run), _why(step_, opened(stop)))]
         # What was started stays so until T3 shows it.
         if old is None
         or old["how"] != SENT
         and (old["how"], old["until"], old["why"])
-        != (step_.how, step_.until, _why(step_))  # fmt: skip
+        != (step_.how, step_.until, why)  # fmt: skip
     ]
     if new:
         with desk.writing(state, also=_DDL) as db:
@@ -631,9 +640,9 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
                         s.resets,
                         SOON if x.how == SENT else x.how,
                         x.until,
-                        _why(x),
+                        why,
                     )
-                    for s, x in new
+                    for s, x, why in new
                 ],  # fmt: skip
             )
             db.execute("DELETE FROM desk_limits WHERE stopped < ?", (now - KEPT_S,))
@@ -881,13 +890,17 @@ class Said(NamedTuple):
     why: str
     goes: bool
     ways: Sequence[str] = ()
+    # Whether there was a way at any time. That is news once.
+    opened: bool = False
 
 
 def said(state: Path) -> dict[str, Said]:
     """Of each stop that is still open, until when nobody need hear of it, why it waits, whether it goes on by itself, and with
     what a reader could."""
     return {
-        row["run"]: Said(row["until"], why, row["how"] != ALONE, ways)
+        row["run"]: Said(
+            row["until"], why, row["how"] != ALONE, [x for x in ways if x], bool(ways)
+        )  # fmt: skip
         for row in _rows(state)
         if row["how"] != OVER
         for why, *ways in [row["why"].split("\t")]

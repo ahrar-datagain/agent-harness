@@ -218,7 +218,8 @@ moving, readers that the harness has started, and T3's own children, because T3 
 provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
 So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
 `t3_thread_send`, with the thread, its machine, the model and the effort. If nobody has room, if its conversation holds something
-like a secret, or if something of it still runs in the background, the line only says until when it waits. For readings that
+like a secret, or if something of it still runs in the background, the line only says until when it waits. If a way opens later, that is news once more, and not again if it
+comes and goes. For readings that
 the harness has started itself, [the writer gets the call for another reader](readings.md#the-days-it-has-to-hold).
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it

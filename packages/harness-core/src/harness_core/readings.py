@@ -114,10 +114,14 @@ _ASKED: Final = f"""
      ORDER BY c.started_at
 """
 _HELPED: Final = f"""
-    SELECT CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.title') END,
-           CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.providerInstanceId') END
+    SELECT CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.title', '$.providerInstanceId',
+                '$.executedModel', '$.childThreadId', '$.remoteChild.threadId') END
       FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ? AND c.origin = 'app_owned'
 """
+_MENDS: Final = re.compile(
+    r"\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?)\b", re.IGNORECASE
+)
+"""In the first part of a title it says that this one writes, also if it is called a review."""
 UNNAMED: Final = "unnamed "
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
 _VERDICT: Final = re.compile(r"VERDICT ([0-9a-f]{8}) (GO|FIX) ([0-9a-f]{40,64})")
@@ -539,10 +543,8 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
     # thread that has begun the reader, so after a move, or for another writer, a new one takes over.
     had = [one for one in before if one.writer == mine and one.reader[1]]
     had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why == NOTHING)]  # fmt: skip
-    had = [one for one in had if one.model.partition("/")[0] not in barred]
-    if target_ != plan.target:
-        # The one that has read before is the one whose account is empty, or it has read in its place already.
-        had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
+    # Whoever goes on is of the provider that is chosen now. One that was only there in its place may be empty by now itself.
+    had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
     goes_on = had[-1] if had and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
     return Step(
         *("", None, target_, goes_on),
@@ -901,13 +903,29 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
-def helped(mine: Address) -> set[str]:
-    """The providers of all helpers that this thread has begun and that don't only read."""
-    from harness_core import goes_on
+def helped(mine: Address) -> set[str] | None:
+    """The providers with which the helpers of this thread have really worked, but for those that only read. A helper can have
+    gone on with another one than it was begun with. None if nobody can say it of one of them."""
+    from harness_core import goes_on, receipts
 
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
-        rows = db.execute(_HELPED, (mine[1],)).fetchall()
-    return {str(by) for title, by in rows if not goes_on.reads(str(title or ""))}
+        rows = [json.loads(about or "[]") or [None] * 5 for (about,) in db.execute(_HELPED, (mine[1],))]  # fmt: skip
+    found, here = set[str](), set[str]()
+    for title, by, ran, thread, there in rows:
+        name = str(title or "")
+        if goes_on.reads(name) and not _MENDS.search(name.partition("·")[0]):
+            continue
+        if not there:
+            here.add(str(thread or ""))
+        # Of one on another machine T3 only says which model has worked in the end.
+        elif ran and receipts.resolve_model_families(str(by), model=str(ran)):
+            found.add(str(by))
+        else:
+            return None
+    models = t3_runs.models_of(here)
+    if any(not models.get(name) or None in models[name] for name in here):
+        return None
+    return found | {one.instance for its in models.values() for one in its if one}
 
 
 def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip

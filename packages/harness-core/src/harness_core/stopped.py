@@ -183,16 +183,18 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             first, at = run, when
         at_ = _seconds(at) or open_[thread].last
         more: Row = {}
+        news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
             # Before anybody has decided about it, it may still go on by itself.
             its = told.get(row[0][0]) or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             more["ways"] = [*its.ways]
+            news += "\nways" if its.opened else ""
         rows.append(
             {
-                # Why it waits is no news of its own.
-                "id": desk.key(f"{thread}\n{first}", f"{text}\n{resets // 3600}")[:6],
+                # Why it waits is no news of its own. That there is a way for a reader is, the first time.
+                "id": desk.key(f"{thread}\n{first}", news)[:6],
                 "thread": thread,
                 "unit": desk.unit_of(open_[thread].title),
                 **{"kind": kind, "text": text, "resets": resets, "at": at_, **more},

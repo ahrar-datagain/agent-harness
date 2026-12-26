@@ -215,22 +215,29 @@ def _refused(repo: Path, policy: consult.ReviewPolicy, target: Row, names: Seque
 
 
 _SIGNED: Final = {"anthropic.com": "claudeAgent", "openai.com": "codex", "google.com": "antigravity"}  # fmt: skip
-_UNSIGNED: Final = "codex"
-"""Only Codex mostly signs nothing."""
+_UNSIGNED: Final = frozenset(("codex", "antigravity"))
+"""Codex mostly signs nothing, and Gemini never does."""
 
 
 def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[str]:
     """The providers that have written this piece. Empty if that can't be said for sure: all that have ever worked in this thread
     count, all its helpers, and each name under a commit."""
-    ran = t3_runs.models_since(mine[1], 0)
+    ran, names = t3_runs.models_since(mine[1], 0), readings.helped(mine)
     # What it did on another machine nobody can read here.
-    if not ran or None in ran or mine in {world.now(old) for old in world.moved}:
+    if not ran or None in ran or names is None or mine in {world.now(old) for old in world.moved}:  # fmt: skip
         return set()
-    said = parity.read(repo, "log", "--format=%x00%(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
-    signed = [re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", one) for one in said.decode(errors="replace").split("\0")[1:]]  # fmt: skip
-    names = {_SIGNED[at] for one in signed for at in one if at in _SIGNED}
-    names |= {_UNSIGNED for one in signed if not {*one} & _SIGNED.keys()}
-    return names | {one.instance for one in ran if one} | readings.helped(mine)
+    names |= {one.instance for one in ran if one}
+    said = parity.read(repo, "log", "--format=%x00%at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
+    unsigned: list[tuple[str, float]] = []
+    for one in said.decode(errors="replace").split("\0")[1:]:
+        at, _, under = one.partition(" ")
+        signed = {_SIGNED[x] for x in re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", under) if x in _SIGNED}  # fmt: skip
+        names |= signed
+        unsigned += [] if signed else [(mine[1], float(at))]
+    # One that this very thread made while it was on Codex is Codex's. Of any other nobody can say which of the two it is.
+    for made in t3_runs.models_at(unsigned).values():
+        names |= {made.instance} if made and made.instance == "codex" else _UNSIGNED
+    return names
 
 
 def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target: Row, barred: Collection[str]) -> Row:  # fmt: skip
