@@ -174,6 +174,7 @@ class Machine:
     folder: str
     silence: float = 0
     shell: str = ""
+    bundle: bytes = field(default=b"", compare=False, repr=False)
 
     def start(self) -> str:
         return "exec " + shlex.join([self.python, "-I", "-c", _START, self.folder])
@@ -332,6 +333,12 @@ def _code() -> bytes:
     return packed.getvalue()
 
 
+def together(machines: Mapping[str, Machine]) -> dict[str, Machine]:
+    """Share one verified copy of the caller's code across the probes and the trip of this invocation."""
+    code = _code()
+    return {name: replace(machine, bundle=code) for name, machine in machines.items()}
+
+
 def _released(here: Path, files: Mapping[str, bytes]) -> bool:
     """Whether these are the bytes that the installed release brought."""
     try:
@@ -349,7 +356,7 @@ def _released(here: Path, files: Mapping[str, bytes]) -> bool:
 @contextmanager
 def _connected(machine: Machine, stop: Stop, prints: int) -> Generator[Line]:
     """The line to the other end, which has our code by then. `prints` is where its commands print."""
-    code = _code()
+    code = machine.bundle or _code()
     process = subprocess.Popen(
         machine.argv(),
         stdin=subprocess.PIPE,
@@ -401,57 +408,63 @@ def look(
 
 
 def bring(
-    repo: Path, commit: str, machine: Machine, project: str, stop: Stop | None = None
+    repo: Path,
+    commit: str,
+    machine: Machine | Line,
+    project: str,
+    stop: Stop | None = None,
 ) -> int:
-    """Take the files of a commit into the store of that machine, straight from here, and say how many bytes that took.
-
-    Only what is not there yet travels. Two may do that at once, also for the same commit. If the store there is damaged,
-    it is filled anew, once. Raises `Gone` if the other end does not answer."""
+    """Bring a tree on the run's own line, or on a private connection for a standalone transfer."""
     outside()
     stop = stop or Stop()
     paths.safe_name(project, what="project")
     if content.commit_of(repo, commit) != commit:
         raise HarnessError("workplace_commit_required")
-    tree, reason = content.tree_of(repo, commit), ""
+    tree = content.tree_of(repo, commit)
+    if isinstance(machine, Line):
+        return _supply(machine, repo, tree, stop)
+    with _connected(machine, stop, prints=2) as line:
+        job = {"store": [project, commit, tree], "silence": SILENCE_S}
+        line.send(b"j", json.dumps(job).encode())
+        sent = _supply(line, repo, tree, stop)
+        line.send(b"k")
+        if line.receive(_REPLY_S)[0] != b"r":
+            raise Gone("not_understood")
+        with suppress(Gone):
+            line.receive(_LEAVE_S)
+        return sent
+
+
+def _supply(line: Line, repo: Path, tree: str, stop: Stop) -> int:
+    """A pack ends with an empty b. Only a later empty c, after permission is checked again, can start a run."""
+    kind, answer = line.receive(_REPLY_S)
+    with _understood():
+        there = json.loads(answer)
+        if kind != b"w" or not exactly(there, {"has": True, "known": [""]}):
+            raise ValueError
+    if there["has"]:
+        return 0
     sent = 0
-    for again in (False, True):
+    for bases in (there["known"], ()):
         if stop.is_set():
             raise Gone("cancelled")
-        with _connected(machine, stop, prints=2) as line:
-            job = {"store": [project, commit, tree], "again": again}
-            line.send(b"j", json.dumps(job | {"silence": SILENCE_S}).encode())
-            kind, answer = line.receive(_REPLY_S)
-            with _understood():
-                there = json.loads(answer)
-                if kind == b"r":
-                    raise HarnessError(
-                        "workplace_not_brought", detail={"reason": there["reason"]}
-                    )
-                if (
-                    kind != b"s"
-                    or type(there["has"]) is not bool
-                    or not isinstance(there["known"], list)
-                ):
-                    raise ValueError
-            if not there["has"]:
-                with closing(workplace.packed(repo, tree, there["known"])) as blocks:
-                    for block in blocks:
-                        if stop.is_set():
-                            raise Gone("cancelled")
-                        line.send(b"c", block)
-                        sent += len(block)
-            if not line.last(b"c", stop):
-                raise Gone("cancelled")
-            kind, answer = line.receive(_PREPARE_S)
-            with _understood():
-                reason = json.loads(answer)["reason"]
-                if kind != b"r" or type(reason) is not str:
-                    raise ValueError
-            with suppress(Gone):
-                line.receive(_LEAVE_S)
-        if not reason:
+        line.send(b"w")
+        with closing(workplace.packed(repo, tree, bases)) as blocks:
+            for block in blocks:
+                if stop.is_set():
+                    raise Gone("cancelled")
+                line.send(b"b", block)
+                sent += len(block)
+        if not line.last(b"b", stop):
+            raise Gone("cancelled")
+        kind, answer = line.receive(_PREPARE_S)
+        if kind != b"w":
+            raise Gone("not_understood")
+        if not answer:
             return sent
-    raise HarnessError("workplace_not_brought", detail={"reason": reason})
+    raise HarnessError(
+        "workplace_not_brought", detail={"reason": answer.decode(errors="replace")}
+    )
 
 
 def travel(
@@ -579,7 +592,7 @@ def travel(
                         project, commit = reuse
                         try:
                             sent_bytes = workplace.bring(
-                                repo, commit, machine, project, stop
+                                repo, commit, line, project, stop
                             )
                         except (Gone, HarnessError, OSError) as error:
                             if not stop.is_set():
@@ -867,7 +880,12 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
             return {"unreachable": error.code, "obstacle": error.code, "disk": full}
     if job.get("store"):
         kept.set()  # Whoever brings something waits for no result of a command.
-        return _stored(line, own, job)
+        _offer(line, *job["store"])
+        while (kind := line.receive()[0]) == b"w":
+            _stored(line, own, *job["store"])
+        if kind != b"k":
+            raise Gone("not_understood")
+        return {}
     trouble, stop = list[str](), Stop()
     turn: parts.Turn | None = None
     if job["shared"]:
@@ -888,6 +906,10 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
                 while (message := line.receive())[0] != b"k":
                     if turn and message[0] in (b"n", b"m", b"o"):
                         turn.hear(*message)
+                        continue
+                    if message[0] == b"w" and job["reuse"]:
+                        project, commit = job["reuse"]
+                        _stored(line, own, project, commit, job["tree"])
                         continue
                     if message[0] != b"c" or trouble:
                         continue
@@ -940,30 +962,33 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     return {"outcome": done.to_dict(), **more}
 
 
-def _stored(line: Line, own: Path, job: Mapping[str, Any]) -> dict[str, Any]:
-    """Say what is there, take the rest, and say what was wrong with it, if anything was."""
-    (project, commit, tree), root = job["store"], workplace.ROOT.expanduser()
-    try:
-        # Retry with every object. Never discard the names that other queued runs depend on.
-        has = not job["again"] and workplace.has(root, project, commit, tree)
-        known = [] if has or job["again"] else workplace.known(root, project)
-        line.send(b"s", json.dumps({"has": has, "known": known}).encode())
-        with (own / "pack").open("w+b") as stream:
-            while True:
-                kind, block = line.receive(_PREPARE_S)
-                if kind != b"c":
-                    raise Gone("not_understood")
-                if not block:
-                    break
-                stream.write(block)
-            stream.flush()
-            if not has:
-                workplace.put(root, project, commit, tree, stream)
-    except HarnessError as error:
-        return {"reason": ":".join([error.code, *map(str, error.detail.values())])}
-    except OSError as error:
-        return {"reason": type(error).__name__}
-    return {"reason": ""}
+def _offer(line: Line, project: str, commit: str, tree: str) -> None:
+    """Send the hints with the request for content. A hit costs no extra round trip."""
+    root = workplace.ROOT.expanduser()
+    has = workplace.has(root, project, commit, tree)
+    known = [] if has else workplace.known(root, project)
+    line.send(b"w", json.dumps({"has": has, "known": known}).encode())
+
+
+def _stored(line: Line, own: Path, project: str, commit: str, tree: str) -> None:
+    """Take a pack on the one reader of this line. A damaged base gets one retry with all objects."""
+    with tempfile.TemporaryFile(dir=own) as stream:
+        while True:
+            kind, block = line.receive(_PREPARE_S)
+            if kind != b"b":
+                raise Gone("not_understood")
+            if not block:
+                break
+            stream.write(block)
+        stream.flush()
+        try:
+            workplace.put(workplace.ROOT.expanduser(), project, commit, tree, stream)
+        except HarnessError as error:
+            line.send(b"w", error.code.encode())
+        except OSError as error:
+            line.send(b"w", type(error).__name__.encode())
+        else:
+            line.send(b"w")
 
 
 def _run(
@@ -1044,6 +1069,9 @@ def _run(
             )
         )
         line.send(b"s", b"content")
+        if job["reuse"]:
+            project, commit = job["reuse"]
+            _offer(line, project, commit, job["tree"])
 
     if turn and not Room(paths.resolve()).limits.shared_sets:
         raise HarnessError(NOT_SHARED)

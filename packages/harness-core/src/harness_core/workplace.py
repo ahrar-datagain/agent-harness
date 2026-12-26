@@ -38,7 +38,7 @@ from harness_core.run_service import GIB
 
 if TYPE_CHECKING:
     from harness_core.run_service import Stop
-    from harness_core.trip import Machine
+    from harness_core.trip import Line, Machine
 
 ROOT: Final = Path("~/harness-places")
 _DAY_S: Final = 86_400
@@ -88,14 +88,17 @@ class Place:
 
 
 def bring(
-    repo: Path, commit: str, machine: Machine, project: str, stop: Stop | None = None
+    repo: Path,
+    commit: str,
+    machine: Machine | Line,
+    project: str,
+    stop: Stop | None = None,
 ) -> int:
-    """Send a commit to the chosen machine before taking a place. Return the number of pack bytes sent."""
-    # Only the sender has the machine settings. The receiver gets a small part of the harness.
-    from harness_core import machines, trip
+    """Send a commit to the chosen machine or its open line. Return the number of pack bytes sent."""
+    from harness_core import trip
 
     safe_name(project, what="project")
-    return trip.bring(repo, commit, machines.kept(machine), project, stop)
+    return trip.bring(repo, commit, machine, project, stop)
 
 
 def _git(

@@ -507,6 +507,31 @@ class Room:
         with files.exclusive_lock(self.folder / "gate", timeout_s=6 * START_S):
             yield
 
+    def _earlier(self, now: Reading) -> Reading | None:
+        """Only reuse the start of a measurement, never a decision, and only on the very same processors."""
+        try:
+            boot, cpus, rows = json.loads((self.folder / "sample").read_bytes())
+            if cpus != sorted(self.cpus) or boot != _BOOT.read_text():
+                return None
+            for at, idle, usage in rows:
+                if WINDOW_S <= now.at - at <= STALE_S and 0 <= idle <= now.idle:
+                    if isinstance(usage, dict):
+                        measured = cast(dict[str, int], usage)
+                        if all(type(n) is int and n >= 0 for n in measured.values()):
+                            return Reading(at, idle, now.cpus, 0, 0, 0, measured)
+        except OSError, ValueError, TypeError, OverflowError:
+            return None
+        return None
+
+    def _remember(self, before: Reading, now: Reading) -> None:
+        # The newest is often too young when a caller follows a probe on a nearby machine.
+        rows = [(r.at, r.idle, r.usage) for r in (now, before)]
+        try:
+            data = json.dumps([_BOOT.read_text(), sorted(self.cpus), rows])
+            files.atomic_write(self.folder / "sample", data.encode(), durable=False)
+        except OSError, HarnessError:
+            return  # A caller without this hint simply measures its own window.
+
     def _minute(
         self,
         now: Reading,
@@ -655,7 +680,8 @@ class Room:
         """Wait in line until a service of ours is in `held`, or say why there is none."""
         # The first look is taken on joining the line, so the front need not start by measuring.
         # Without a manager this also refuses at once, before anybody waits.
-        before = self.read(ask.folder, self.services.runs())
+        first = self.read(ask.folder, self.services.runs())
+        before = self._earlier(first) or first
         asked, late = time.monotonic(), False
         with self._ticket(ask.purpose) as ticket:
             while True:
@@ -723,9 +749,13 @@ class Room:
     def view(self, size: Size = LEAST) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
         runs = self.services.runs()
-        before = self.read(self.folder, runs)
-        time.sleep(WINDOW_S)
         now = self.read(self.folder, runs)
+        before = self._earlier(now)
+        if before is None:
+            before = now
+            time.sleep(WINDOW_S)
+            now = self.read(self.folder, runs)
+        self._remember(before, now)
         held = [run for run in runs if run.alive]
         waiting = sorted(
             (match[1], name)

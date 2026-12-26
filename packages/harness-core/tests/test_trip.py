@@ -319,9 +319,6 @@ def test_only_a_capable_machine_runs_and_returns_even_a_failed_checks_files(
 # --- one case for each moment at which a side can go. The moments are in docs/room.md ---------------------------------
 
 
-# --- others on that machine -------------------------------------------------------------------------------------------
-
-
 def rows(*pairs: tuple[str, str]) -> str:
     return "".join(json.dumps(pair) + "\n" for pair in (*pairs, ("over", "")))
 
@@ -749,11 +746,13 @@ def test_auto_without_a_store_uses_one_fresh_copy(
     paths.resolve().host_toml.write_text(ROOM + "\n[machines]\n")
 
     def unavailable(*_: object) -> int:
-        if where == "sender":
-            raise HarnessError("workplace_not_brought")
-        return 0  # The receiver can no longer find that tree.
+        raise HarnessError("workplace_not_brought")
 
-    monkeypatch.setattr(workplace, "bring", unavailable)
+    if where == "sender":
+        monkeypatch.setattr(workplace, "bring", unavailable)
+    else:
+        # It was there at the offer, gone at checkout.
+        there_too(monkeypatch, "trip.workplace.has=lambda *args: True")
     report, log = world.base / "report", world.base / "ran"
     code = cli.run(
         [
@@ -868,6 +867,18 @@ def test_an_unstartable_command_keeps_its_place_without_retrying(
     assert results.read_report(report)["workplace"]["warm"]
 
 
+def test_a_workplace_pack_alone_never_starts_a_command(world: World) -> None:
+    reuse = ("demo", content.commit_of(world.repo, "HEAD"))
+    ran = world.base / "ran"
+    done = world.go(f"touch {ran}", "before-the-end", reuse=reuse)
+    assert done.outcome.outcome in ("lost", "not_started")
+    wait_for(world.nothing_left)
+    assert not ran.exists()
+    again = world.go("exit 7", reuse=reuse)
+    assert again.place and again.place["sent_bytes"] == 0
+    assert again.outcome.exit_code == 7
+
+
 def test_reusing_a_place_never_reuses_a_writers_changes(world: World) -> None:
     reuse = ("demo", content.commit_of(world.repo, "HEAD"))
     first = world.go("touch leftover; setsid sleep 30 &", reuse=reuse)
@@ -963,12 +974,6 @@ def test_a_failed_test_never_passes(world: World) -> None:
     done = world.go(f"{pytest_run}; exit 0", tests=True)
     assert ended(done) == ("finished", "tests_failed")
     assert done.outcome.exit_code == 1
-
-
-# --- tools and preparations -------------------------------------------------------------------------------------------
-
-
-# --- a set of tests in parts ------------------------------------------------------------------------------------------
 
 
 # --- what goes there --------------------------------------------------------------------------------------------------

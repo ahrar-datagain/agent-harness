@@ -634,6 +634,7 @@ def _anywhere(
 
     A release is told that it is lost. For all others the same content gives the same answer, so running it twice is no harm.
     """
+    machines = trip.together(machines)
     left, before = dict[str, str](), args.wait
     until = time.monotonic() + args.wait
     while True:

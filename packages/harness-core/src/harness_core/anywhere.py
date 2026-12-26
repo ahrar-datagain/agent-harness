@@ -89,6 +89,7 @@ def look(
         said[name] = _ask(machines[name], size, needs, can)
 
     # A command of a second should not wait at its end for a machine that is far away.
+    started = time.monotonic()
     threads = [threading.Thread(target=ask, args=(n,), daemon=True) for n in machines]
     for thread in threads:
         thread.start()
@@ -96,7 +97,8 @@ def look(
     while any(thread.is_alive() for thread in threads) and time.monotonic() < until:
         if not all(one.why for one in [*said.values()]):
             # Those that are about as near answer now as well. The slowest one is most often far away.
-            until = min(until, time.monotonic() + _SOON_S)
+            now = time.monotonic()
+            until = min(until, now + min(_SOON_S, now - started))
         time.sleep(0.02)
     # One that has not answered may have room all the same, and is asked later with the others.
     seen = {name: Seen("in_line") for name in machines} | dict(said)

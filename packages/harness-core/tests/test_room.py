@@ -488,6 +488,33 @@ def test_the_work_of_waiting_does_not_grow_with_the_line(
     assert counted[0] == counted[1]
 
 
+def test_only_the_measurement_survives_a_probe(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand = Stand()
+    readings = iter([look(at, at * 8) for at in (1.0, 1.6, 1.7, 1.8, 12.0, 12.1)])
+
+    def read(_folder: Path, _runs: Sequence[Run]) -> Reading:
+        return next(readings)
+
+    def changed(_pid: int) -> set[int]:
+        return set(range(1, 9))
+
+    place = room.Room(config, services=stand, read=read)
+    assert not place.view(ONE)["obstacle"]
+    # Joining immediately uses the older of the two samples, with fresh reservations.
+    heard: list[str] = []
+    assert ask(place, wait=0, tell=heard.append).exit_code == 0
+    assert "measuring" not in heard
+    assert place._earlier(look(2, 16)) is not None  # pyright: ignore[reportPrivateUsage]
+    assert place._earlier(look(12, 96)) is None  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(os, "sched_getaffinity", changed)
+    place.settle()
+    assert place._earlier(look(2, 16)) is None  # pyright: ignore[reportPrivateUsage]
+    stand.fixed = [held(4)]
+    assert ask(place, wait=0).reason == "cores_taken"
+
+
 def test_no_room_and_too_large_are_said_apart(config: paths.HarnessPaths) -> None:
     stand = Stand()
     stand.fixed = [held(4)]
