@@ -118,6 +118,9 @@ In every list what breaks when the program runs stands before what is only untid
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
 the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.
 The hourly count of replies waiting over two minutes starts when the look was due and includes answers still waiting for a hook.
+A step normally waits 12 ms for its parts. Only if a finished check lies there for whoever asks does it wait for the part
+that knows what they have just edited, 100 ms at most, because nothing older may be said without that. How many steps went
+by all the same is counted too.
 For each kind of look it shows the pause, the queue, the time asking and the wait for the next step. It compares each whole
 look with the quick one before it if both saw the same files, and counts each mistake once: named by both, by one, or missed.
 

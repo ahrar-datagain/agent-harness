@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -437,6 +438,8 @@ def told(counts: Row) -> list[str]:
             + (f" · {get['failed']} times no answer" if get["failed"] else "")
             + (f", {get['given_up']} given up" if get["given_up"] else "")
         )
+    if passed := counts.get("passed_by"):
+        lines.append(f"{passed} steps went by while a finished answer lay there")
     if same := counts.get("compared"):
         rules: dict[str, int] = same.get("missed_rules", {})
         most = ", ".join(f"{rule} {n}" for rule, n in Counter(rules).most_common(6))
@@ -632,6 +635,8 @@ class Checks:
     def __init__(self, costs: Costs) -> None:
         self.costs = costs
         self.by_agent: dict[tuple[str, ...], Work] = {}
+        # Under which name the front knows whoever asks. It has that before a worker has read the question.
+        self.asker: dict[tuple[str, str], set[tuple[str, ...]]] = {}
         self.waiting: dict[Work, float] = {}
         self.active: set[Work] = set()
         self.quick_waiting: dict[Work, float] = {}
@@ -651,10 +656,17 @@ class Checks:
         for name, n in more.items():
             row[name] = row.get(name, 0) + n
 
-    def offer(self, request: Row) -> Work | None:
+    def holds(self, who: tuple[str, str]) -> bool:
+        """Whether a finished answer lies here for whoever asks. Without it no step waits for anything."""
+        works = (self.by_agent.get(key) for key in self.asker.get(who, ()))
+        return any(w and (w.pending() or w.quick.ready) for w in works)
+
+    def offer(self, request: Row, who: tuple[str, str] = ("", "")) -> Work | None:
         if self.closed:
             return None
         key = (*request["agent"], request["repo"])
+        if who[0]:
+            self.asker.setdefault(who, set()).add(key)
         old = self.by_agent.get(key)
         if old and old.entry != request["entry"]:
             self.drop(key)
@@ -824,16 +836,19 @@ class Checks:
                 work.ready.counted = True
                 self.count("over_two_minutes")
 
-    async def replies(self, works: list[Work], deadline: float) -> str:
-        """Wait once for the scans of completed checks only. Never cancel a scan with the hook."""
+    async def replies(
+        self, works: list[Work], deadline: float, latest: float = math.inf
+    ) -> str:
+        """Wait once for the scans of completed checks only. Never cancel a scan with the hook. After `latest` nobody hears it."""
         repos = {w.repo for w in works if w.pending() or w.quick.ready}
         scans = {w.scan for w in self.by_agent.values() if w.repo in repos and w.scan}
         replies: list[str] = []
         if repos:
             wait = _HAND_OVER + (_GIT_WAIT if scans else 0)
-            deadline = max(deadline, time.monotonic() + wait)
+            deadline = min(max(deadline, time.monotonic() + wait), latest)
         if scans:
-            await asyncio.wait(scans, timeout=_GIT_WAIT)
+            left = max(0, latest - _HAND_OVER - time.monotonic())
+            await asyncio.wait(scans, timeout=min(_GIT_WAIT, left))
         with suppress(TimeoutError):
             async with asyncio.timeout(deadline - time.monotonic()):
                 for work in works:
@@ -1271,6 +1286,9 @@ class Checks:
         for key, work in list(self.by_agent.items()):
             if work.last < old:
                 self.drop(key)
+        for who, keys in list(self.asker.items()):
+            if keys.isdisjoint(self.by_agent):
+                del self.asker[who]
 
     def stop(self) -> None:
         self.closed = True

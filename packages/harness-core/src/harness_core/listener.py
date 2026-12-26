@@ -46,6 +46,12 @@ STEP: Final = "PostToolBatch"
 """Claude: once after all calls that ran side by side. What our checks cost is counted for each of these."""
 
 
+_NAMED_S: Final = 0.1
+"""If a finished check lies here for whoever asks, the step waits so long for the part that says what they have just edited."""
+_GONE_S: Final = 0.22
+"""By then it has its answer. The small program that asks for some providers goes on after 250 ms, and what comes later is lost."""
+
+
 class Limit(NamedTuple):
     # So long an agent waits at most. What isn't ready by then is said at its next step.
     soon: float = 0.012
@@ -169,6 +175,8 @@ class Asked:
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    # What they have just edited is known. Nothing that was checked before may be said without it.
+    looked: asyncio.Event = field(default_factory=asyncio.Event)
     checked: list[listener_checks.Work] = field(
         default_factory=list[listener_checks.Work]
     )
@@ -245,6 +253,7 @@ class Front:
                         continue
                     if "end" in row:
                         asked.ready.set()
+                        asked.looked.set()
                         self.costs.hour()["ms"] += row["end"]
                         if row.get("goes"):
                             break
@@ -266,11 +275,13 @@ class Front:
                     self.costs.part(row["part"], row["ms"], late)
                     for request in row.get("checks", []):
                         try:
-                            work = self.checks.offer(request)
+                            work = self.checks.offer(request, asked.who)
                             if work and asked.limit.says and not asked.answered:
                                 asked.checked.append(work)
                         except OSError, TypeError, ValueError:
                             self.checks.count("scan_failed")
+                    if "checks" in row:
+                        asked.looked.set()
                     if "said" not in row:
                         continue
                     if late and asked.who[0] and row["said"] and row["part"] != "clock":
@@ -312,6 +323,7 @@ class Front:
         asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body)  # fmt: skip
         late = True
         checked = ""
+        says_checks = limit.says and event not in ("PreToolUse", "PreCompact")
         if self.waiting < CROWD:
             self.begin(asked)
             if limit.soon:
@@ -319,9 +331,17 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
+            if says_checks and not asked.looked.is_set() and self.checks.holds(who):
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
+                        await asked.looked.wait()
         asked.answered = True
         if asked.checked:
-            checked = await self.checks.replies(asked.checked, began + limit.soon)
+            checked = await self.checks.replies(
+                asked.checked, began + limit.soon, began + _GONE_S
+            )
+        if says_checks and not checked and self.checks.holds(who):
+            self.checks.count("passed_by")
         hour = self.costs.hour()
         elapsed = (time.monotonic() - began) * 1000
         hour["waited"] += elapsed
