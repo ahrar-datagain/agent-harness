@@ -155,9 +155,9 @@ If an unpublished piece caused the fault, its writer hears which piece must wait
 the person editing that function now, then the person who wrote those lines in the last seven days. Each can have
 three open faults. A thread that has stopped or a child that has finished gets no new work.
 
-When the same report reaches two machines, the reader's machine assigns it. A forwarded copy waits for
-news from that machine. If it lacks the repository or cannot be reached for ten minutes, the machine that
-received the copy assigns it.
+When the same report reaches two machines, the reader's machine assigns it first. The machine that received
+a forwarded copy takes over if the reader lacks the repository, or at the latest ten minutes after the copy
+came in if the report still has no assignment.
 
 The rest go to the project's menders, one group at a time. A mender's worktree must have all the repositories in
 the group. A critical fault goes first, even in the middle of another repair. Then come groups with the most high

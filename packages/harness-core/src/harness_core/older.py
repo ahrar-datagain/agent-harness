@@ -355,9 +355,7 @@ def locations(world: desk.World) -> dict[str, set[str]]:
 
 
 def reader_until(world: desk.World, one: Fault) -> float:
-    machine = one.reader[0]
-    heard = 0 if world.machines.get(machine) else world.listed.get(machine, 0)
-    return max(heard, arrived(world, one)) + READER_S
+    return arrived(world, one) + READER_S
 
 
 def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
@@ -369,14 +367,14 @@ def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
         reader = one.reader[0]
         if one.home == reader or one.since or one.who or one.state != OPEN:
             continue
+        if now >= reader_until(world, one):
+            continue
         if places is None:
             places = locations(world)
         heard = world.listed.get(reader, 0)
         if reader == world.here:
             if one.repo not in places[reader]:
                 continue
-        elif now >= reader_until(world, one):
-            continue
         elif heard >= one.at and not world.machines.get(reader):
             if one.repo not in places[reader]:
                 continue
