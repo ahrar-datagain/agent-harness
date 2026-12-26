@@ -60,13 +60,49 @@ The owner decided it on 26 December 2026. **Only a fault of the piece itself, an
 something out, or show a client what isn't theirs,** on a real day that the reader names. Nothing
 else is FIX, except a piece that isn't what was asked for.
 
-- **All else goes live and is repaired the same day.** It stands under `## SAME DAY`, also if somebody would call it HIGH.
+- **All else goes live and is repaired the same day.** It stands under `## SAME DAY`, also if somebody would call it HIGH. Each
+  point has one form, because [a program](#what-is-due-the-same-day) brings it to its writer and into the ticket.
 - **What was there before stops nothing.** Name it under [Older faults](#older-faults) with the commit the work
   began from, also in a repair and also if it stopped the piece until now. What this piece makes worse is its own.
 - **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece
   is only that, and never its writer. A reader who still gets such a piece says so and gives GO.
-- **The verdict counts both kinds.** The writer files what is due today with `harness work add`. The harness collects
-  [older faults](#older-faults) itself. See `harness older` for their groups and any report it could not understand.
+- **The verdict counts both kinds.** [What is due today](#what-is-due-the-same-day) goes into its ticket by itself. The harness collects
+  [older faults](#older-faults) too. See `harness older` for their groups and any report it could not understand.
+
+## What is due the same day
+
+```
+## SAME DAY
+
+- LOW: 119: the badge is missing after a new sign-in · `web/bell.tsx:52` · on every new session
+- GONE: 120: a late list opens slowly · `app/lists.py:74` · on Mondays
+```
+
+The weight, the number of the piece's ticket with a colon, then what, where and when. In a later reading `GONE` and the same words
+say that it is repaired, also when the piece was laid anew and its commits have other numbers. From then on it goes by itself, for a
+report in an answer and for one in a page that somebody names with its folder:
+
+| When | What happens |
+| --- | --- |
+| At once | The writer reads it between two steps, in one line for each report. That is [the thread in whose run the commit was made](../packages/harness-core/src/harness_core/who_made.py), not whoever carried it on. |
+| The writer rests or has gone on, or it could be one of several | It lies on the desk of their lead, with all the names. If nobody here made the commit, of whoever asked for the reading. |
+| Within five minutes | It is a line in the open ticket of the piece. If that one is closed, in the ticket with the line that ends in its number. The program opens none: without one the lead is told. |
+| `GONE` | The line is ticked. One that a person has ticked or taken out is through as well, and they may change its words. |
+| At 21:00 | One line for each lead: what is still open, the oldest first, and since when it is live. Nothing if nothing is open. If nobody knows the lead, it is whoever leads in that project, and never the reader or the writer. |
+
+- **A point is known by its number and its words.** So it doesn't matter who says `GONE`: the same reader, another one or one on
+  another machine, only not whoever made it. Its line in the file may have moved. If the words are others, it comes back once
+  with those that are open. What is there again in a later commit is a new point.
+- **What has another form comes back to the reader once,** with the numbers of the lines, and so does a wrong `READY` line in the
+  same message. A reader that has ended doesn't read it any more, so then it lies with whoever asked for the reading. After that it
+  counts as read. The verdict stands all the same, and nothing of this ever holds up a piece.
+- **A piece without a ticket has no number,** and "404 for an empty bill" is none either. Such a point goes the same way, only into
+  no ticket. So nobody can tick it, and it is through once the lead takes the line off the desk
+  (`harness desk take "due today, in no open ticket yet"`).
+- The machine that writes [older faults](#older-faults) into tickets writes these lines too, because it has the list of
+  private names. A point with such a name, or from a report with one, becomes a line with its weight, its number and six letters. The
+  line of 21:00 has the same letters, and the words.
+- What was written before this version came stays as it was.
 
 ## The verdict
 

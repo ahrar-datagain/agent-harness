@@ -215,6 +215,7 @@ def everywhere(state: Path, now: float) -> Row:
         "board": desk.kept(
             "older board", state, lambda: board.everywhere(state), board.store(state)
         ),
+        "same": import_module("harness_core.same_day").everywhere(state),
     }
     if not (
         own.get("faults")

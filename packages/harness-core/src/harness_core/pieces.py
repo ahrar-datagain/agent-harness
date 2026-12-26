@@ -32,6 +32,8 @@ _WEIGHT: Final = re.compile(rf"\b{_W}\b")
 _HEADED: Final = re.compile(rf"(?:\d+[.)]?\s+)?{_W}(?:\s*[:—–]|\s+-)\s*\S")
 _LISTED: Final = re.compile(rf"(?:\*\*|\[)?{_W}\b(?!-\w)\W*\w")
 _NEAR: Final = re.compile(rf"(?!\s*\|)\W*(?:\*\*[^*]*?\b{_W}\b|(?:[A-Z][A-Z\d-]*\d\W+)?{_W}\b|(?i:{_W})\s*[:*\])]|(?i:severity|priority)\W+(?i:{_W})\b)")  # fmt: skip
+# In the place of its weight, once it is repaired. It needs no line any more.
+_GONE: Final = re.compile(r"(?:\*\*)?GONE\b")
 FORM: Final = "A finding is `### HIGH: what is wrong` with all about it below, or `- LOW: what is wrong` in a list that isn't indented."  # fmt: skip
 # What a ticket says of itself, and what goes into the note of its line. Whatever else it has would be lost with it.
 _ITSELF: Final = frozenset(
@@ -59,6 +61,7 @@ class Piece(NamedTuple):
     title: str
     subject: str
     lines: list[str]
+    ids: Sequence[str] = ()
 
 
 def _pages(*words: str, of: str) -> tuple[list[Row], int]:
@@ -87,10 +90,10 @@ def opened(project: str) -> list[Piece]:
     rows = colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90)  # fmt: skip
     above = subjects(project)
     name = {row["key"]: row["summary"] for row in rows if row["type"] in above}
-    lines: defaultdict[str, list[str]] = defaultdict(list)
+    lines: defaultdict[str, list[Row]] = defaultdict(list)
     for line in _pages("delivery", "todos", "--project", project, of="todos")[0]:
-        lines[line["key"]].append(line["title"])
-    return [Piece(row["key"], row["summary"], name.get(row["parent"], ""), lines[row["key"]]) for row in rows if row["type"] not in above]  # fmt: skip
+        lines[line["key"]].append(line)
+    return [Piece(row["key"], row["summary"], name.get(row["parent"], ""), [one["title"] for one in lines[row["key"]]], [one["id"] for one in lines[row["key"]]]) for row in rows if row["type"] not in above]  # fmt: skip
 
 
 def _coded(text: str) -> tuple[list[tuple[int, str, str]], int]:
@@ -162,9 +165,10 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
     found, rest = list[list[str]](), list[list[str]]()
     # The level of the heading whose finding we are in, whether we are in an entry, and the entries of this list without a weight.
     over, entry, listed, plain = 0, False, False, list[tuple[int, str, str]]()
+    shut = False
     for n, (at, depth, kind, lines) in enumerate(parts):
         first, head = lines[0].strip(), kind == "head"
-        entry = entry and depth > 7
+        entry, gone = entry and depth > 7, (kind, depth) == ("item", 7) and _GONE.match(first)  # fmt: skip
         if head:
             over, listed, plain = over if depth > over else 0, False, []
         heavy = _NEAR.match(first) or (head and _WEIGHT.search(first))
@@ -181,13 +185,15 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
             found.append([])
         elif heavy:
             wrong.append((at, first, "has a weight, but isn't written as a finding"))
-        elif (kind, depth, over) == ("item", 7, 0):
+        elif (kind, depth, over) == ("item", 7, 0) and not gone:
             plain.append((at, first, "has no weight, and others in its list have one"))
         if listed:
             wrong, plain = [*wrong, *plain], []
         if over or entry:
             found[-1] += lines
-        elif head or not rest or _WEIGHT.search(" ".join(lines)):
+        elif head or gone or shut or not rest or _WEIGHT.search(" ".join(lines)):
+            # What stands below one that is repaired is no part of it.
+            shut = bool(gone)
             rest.append([*lines])
         else:
             rest[-1] += lines

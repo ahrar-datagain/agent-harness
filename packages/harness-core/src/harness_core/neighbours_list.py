@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 10
+DOOR: Final = 11
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -628,6 +628,17 @@ def plain(name: str, said: Row) -> Row:
 UNKNOWN: Final = "Not in a form that is known here: "
 
 
+def _due(said: Row) -> Row:
+    """One point that is due the same day."""
+    return {
+        **{name: _texts(most)(said[name]) for name, most in (("piece", 60), ("weight", 10), ("what", 600), ("source", 200), ("project", 100))},
+        **{name: _time(said[name]) for name in ("at", "gone", "live")},
+        **{name: [*map(_id, said[name] or ())] for name in ("reader", "by", "was")},
+        "who": [*map(_id_or_none, said["who"])],
+        "home": _id(said["home"]),
+    }  # fmt: skip
+
+
 def _older(said: Row) -> Row:
     from harness_core import older
 
@@ -653,6 +664,9 @@ def _older(said: Row) -> Row:
 
     def mender(who: str, lead: str, repo: str, at: float) -> list[Any]:
         return [_addresses(who), _addresses(lead), _id(repo), _time(at)]
+
+    def point(key: str, row: Row) -> tuple[str, Row]:
+        return _id(key), _due(row)
 
     def ended(who: str, at: float) -> list[Any]:
         return [_addresses(who), _time(at)]
@@ -723,6 +737,7 @@ def _older(said: Row) -> Row:
             "events": good(said.get("events", ()), event, "a day"),
             "stopped": good(said.get("stopped", ()), ended, "the end of a mender"),
             "menders": good(said.get("menders", ()), mender, "a mender"),
+            "same": dict(good(said.get("same", {}).items(), point)),
         }
         found["trouble"] = [*dict.fromkeys([*found["trouble"], *odd])]
         return found

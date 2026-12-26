@@ -1104,6 +1104,7 @@ def _older(state: Path, here: str, now: float) -> list[str]:
         ("older", "read older faults"),
         ("older_board", "bring older faults to the board"),
         ("older_given", "give out older faults"),
+        ("same_day", "take in what is due the same day"),
     ):
         try:
             import_module(f"harness_core.{name}").look(state, world, now)

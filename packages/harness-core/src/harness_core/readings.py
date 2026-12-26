@@ -752,6 +752,8 @@ Two forms count, and no others:
 FORMED: Final = "Write each finding so that `harness work add` can file it."  # fmt: skip
 SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
+DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`, or `- GONE: <number>: <the same words>` once it is repaired"  # fmt: skip
+"""How a point stands there. `same_day` makes a line of the ticket of it, and ticks it."""
 
 # The heading and the ``` keep these lines apart from the findings, which `harness work add` reads out of the same answer.
 BLOCK: Final = """\
@@ -775,7 +777,7 @@ Cite file:line, and a URL for anything outside this repository."""
 STOPS: Final = f"""\
 WHAT MAY STOP THIS PIECE, by the owner's decision: only a fault of its own that would save something wrong, send something out, \
 or show a client what isn't theirs, on a real day that you name.
-- All else goes live and is repaired today, under `## {SAME_DAY}`, HIGH or not.
+- All else goes live and is repaired today, under `## {SAME_DAY}`, HIGH or not: {DUE}.
 - What was there already in {{base}} goes under `## {OLDER}`: `### HIGH: <what>`, right below it the \
 lines `Where: <file:line> in <that version>` and `When: <the real day>`. So does what came with another piece that isn't live, \
 plus `With: <ticket or commit>`. What this piece makes worse is its own.
