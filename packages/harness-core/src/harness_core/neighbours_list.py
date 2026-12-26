@@ -649,7 +649,7 @@ def _older(said: Row) -> Row:
                 value = _time(value)
             elif name == "line":
                 value = _number(value)
-            elif name in ("gone", "rest"):
+            elif name in ("gone", "rest", "manual"):
                 value = bool(value)
             elif name in ("home", "repo", "base"):
                 value = _id(value)

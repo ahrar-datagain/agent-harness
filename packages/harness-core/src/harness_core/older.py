@@ -92,6 +92,7 @@ class Group(NamedTuple):
     reopened: float = 0
     why: str = ""
     passed: tuple[Address, ...] = ()
+    manual: bool = False
 
 
 class Mender(NamedTuple):
