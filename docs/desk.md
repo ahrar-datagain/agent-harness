@@ -224,11 +224,23 @@ T3 would hand it on. **A provider whose own filter has stopped a thread before**
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
 
+**A project can name single threads that never move,** neither to another provider nor to another machine, because their history holds
+access codes or a sign-in. The `.harness.toml` in the main folder of the project, on the machine of the thread, says it:
+
+```toml
+[moves]
+stay = ["mcp:launch:…"]
+```
+
+Such a thread waits for its own provider. Its lead reads that at once, also if it is only for minutes, and gets no offer, and `harness move thread` leaves it where it is. **If the
+file can't be read, all threads of that project stay.**
+
 **A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
 provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
 So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
 `t3_thread_send`, with the thread, its machine, the model and the effort. The message in it also tells the reader to give back what its
-new provider has written, because a reader often has orders from several writers. If nobody has room, if its conversation holds something
+new provider has written, because a reader often has orders from several writers. If Codex is among the ways, the line says for what it is
+no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
 like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
 says of what kind it is and in which message or command it stands, never the text. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
 comes and goes. For readings that

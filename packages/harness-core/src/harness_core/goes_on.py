@@ -22,11 +22,13 @@ from harness_core import (
     credential_text,
     desk,
     migration_view,
+    neighbours,
     paths,
     t3_runs,
     threads,
     waiting,
     who_hears,
+    workspace_policy,
 )
 from harness_core.desk import World
 from harness_core.errors import HarnessError
@@ -94,6 +96,7 @@ the thread was started again, and `at` when that was tried last. Behind `why` st
 `busy` is when T3 has refused another provider because something still ran in the background, and `pressed` when Stop was pressed for
 that, until the messages that it holds back are let go."""
 
+_PROJECTS: Final = "projection_projects"
 _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
@@ -101,7 +104,10 @@ _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _SESSIONS: Final = "orchestration_v2_projection_provider_threads"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
+    _THREADS: dict.fromkeys(
+        ("thread_id", "project_id", "title", "payload_json"), "TEXT"
+    ),
+    _PROJECTS: dict.fromkeys(("project_id", "workspace_root"), "TEXT"),
     _RUNS: {
         **dict.fromkeys(("run_id", "thread_id", "status", "requested_at"), "TEXT"),
         **{"completed_at": "TEXT", "payload_json": "TEXT", "ordinal": "INTEGER"},
@@ -273,6 +279,12 @@ _HELD: Final = f"""
 """
 
 
+_ROOTS: Final = f"""
+    SELECT k.value, p.workspace_root FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
+      CROSS JOIN {_PROJECTS} p ON p.project_id = t.project_id
+"""
+
+
 class Way(NamedTuple):
     """With what a thread goes on. `options` are T3's, each as it stands behind `--option`."""
 
@@ -353,6 +365,41 @@ _READER: Final = "it is a reader, which must not run on the provider of whoever 
 def reads(title: str) -> bool:
     """Whether a thread with this title only reads what others have written."""
     return bool(_READS.search(title))
+
+
+SECTION: Final = "moves"
+"""The table of a project's settings with the threads that never move: `stay = ["THREAD", …]`."""
+_NAMED: Final = "its project has said that this thread never moves, because of what its history holds"
+_UNREAD_RULE: Final = "the settings of its project can't be read, and they can say that it never moves"  # fmt: skip
+
+
+def validate(raw: Mapping[str, Any]) -> tuple[str, ...]:
+    """The ``[moves]`` table."""
+    ids: object = raw.get("stay", [])
+    names = cast(list[object], ids) if isinstance(ids, list) else [None]
+    # One that is written wrong would move, and nobody would notice.
+    if raw.keys() - {"stay"} or not all(isinstance(x, str) and neighbours.ADDRESS.fullmatch(x) for x in names):  # fmt: skip
+        raise workspace_policy.invalid(".harness.toml", f"{SECTION}.stay", "expected_a_list_of_thread_ids")  # fmt: skip
+    return tuple(map(str, names))
+
+
+def never(thread: str, root: str) -> str:
+    """Why this thread goes to no other provider and to no other machine, as the main folder of its project says. Empty if it may.
+    What has gone somewhere can't be taken back from there, so it stays as well if that can't be read."""
+    try:
+        with workspace_policy.only_shows():
+            said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()  # fmt: skip
+    except OSError, ValueError, HarnessError:
+        return _UNREAD_RULE
+    return _NAMED if thread in said_ else ""
+
+
+def _never(names: Collection[str]) -> dict[str, str]:
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        roots = dict(db.execute(_ROOTS, (json.dumps([*names]),)).fetchall())
+    # A few projects at most, and each is read once.
+    with workspace_policy.command_scope():
+        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}  # fmt: skip
 
 
 def _stays(title: str) -> str:
@@ -634,6 +681,9 @@ def step(
     It changes nothing and asks nobody but those three, so what has happened can be put through it as well."""
     if stop.alone:
         return Step(ALONE)
+    if stop.stays == _NAMED and not has(stop.now):
+        # Whoever leads it hears that at once, because nobody else does anything about it.
+        return Step(WAITS, 0, _NAMED)
     if now < stop.at + WAIT_S:
         return Step(SOON, stop.at + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
@@ -936,6 +986,7 @@ def look(state: Path, world: World, now: float) -> float:
     news = _settles(state, kept, {stop.run for stop in found.values()})
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
+    named = _never(found) if found else {}
     has: Room | None = None
     todo: list[tuple[Stop, Step]] = []
     for stop in sorted(found.values(), key=lambda stop: stop.at):
@@ -948,7 +999,8 @@ def look(state: Path, world: World, now: float) -> float:
             stop = stop._replace(alone="the harness has started it as a reader")
         has = has or room()
         old = of.get(stop.run)
-        stop = stop._replace(busy=bool(old and old["busy"] and stop.behind))
+        busy = bool(old and old["busy"] and stop.behind)
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays)
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
         todo.append((stop, step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))))  # fmt: skip
     news |= _note(state, of, todo, now)
@@ -1034,6 +1086,7 @@ def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[st
     others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
     text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that. Of what you still have to read, give back what your new provider has written, and say so. Then go on exactly where you stopped."
     reads = with_ = after = ""
+    filter_ = " Does it read who may see what, or a sign-in? Then not Codex: its own filter stops that midway." if NAMES["codex"] in names else ""  # fmt: skip
     if queued:
         its, them = ("a message", "it") if len(queued) == 1 else (f"{len(queued)} messages", "each of them")  # fmt: skip
         more = "".join(f', and the same with `"{run}"`' for run in queued[1:])
@@ -1041,7 +1094,7 @@ def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[st
         with_ = " with those words behind it"
         after = f' Only when that is sent, take {them} out of the queue: the same call with `action="cancel"`.'  # fmt: skip
     return (
-        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}.{reads} "
+        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}.{filter_}{reads} "
         f"{'Then' if queued else 'First'} `t3_thread_configure({where}, {model(ways[0])})`, which is {names[0]}.{others} "
         f'Then `t3_thread_send({where}, mode="auto", message={json.dumps(text)})`{with_}.{after}'
     )

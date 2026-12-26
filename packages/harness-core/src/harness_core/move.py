@@ -332,7 +332,10 @@ def seen(thread: str) -> dict[str, Any]:
         one for raw in tasks if raw for one in json.loads(raw)
     ]
     watched: list[dict[str, Any]] = pulls or []
+    from harness_core import goes_on
+
     return {
+        "never": goes_on.never(thread, about[1] or ""),
         "title": about[0],
         "root": about[1] or "",
         "folder": folder or "",
@@ -463,6 +466,8 @@ def _busy(now: Mapping[str, Any]) -> str:
 
 
 def _may_go(now: Mapping[str, Any]) -> Path:
+    if now["never"]:
+        raise No(f"This thread stays here: {now['never']}.")
     if now["inside"]:
         raise No(
             "This helper runs inside its lead's own session, so it has no conversation that could go on by itself. "

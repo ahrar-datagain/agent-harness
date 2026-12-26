@@ -44,6 +44,7 @@ TABLES = frozenset(
         "land",
         "verify",
         "memory",
+        "moves",
         # Of a command and a reminder that are gone. A project that still has them must not lose all its other settings.
         "candidate",
         "handoff",
@@ -694,6 +695,10 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import pulls
 
             pulls.validate(doc["pull_requests"])
+        if "moves" in doc:
+            from harness_core import goes_on
+
+            goes_on.validate(doc["moves"])
         if "memory" in doc:
             from harness_core.memory import policy as memory_policy
 
