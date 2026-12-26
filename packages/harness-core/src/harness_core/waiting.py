@@ -110,13 +110,13 @@ _TEXTS: Final = f"""
 _TITLES: Final = f"""
     SELECT t.thread_id, t.title FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
-# The same words as in the index, or SQLite would not take it.
+# Each message. The same words as in the index, or SQLite would not take it.
 _ALL: Final = f"""
-    SELECT r.thread_id, count(r.run_id), min(r.requested_at), max(coalesce({_json("r", "queueHeld")}, 0)),
-           max(coalesce({KEEPS} AND {_with("r")} <> (SELECT {_with("t")} FROM {_THREADS} t WHERE t.thread_id = r.thread_id), 0))
+    SELECT r.thread_id, r.run_id, r.requested_at, coalesce({_json("r", "queueHeld")}, 0),
+           coalesce({KEEPS} AND {_with("r")} <> (SELECT {_with("t")} FROM {_THREADS} t WHERE t.thread_id = r.thread_id), 0)
       FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
-     WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued' GROUP BY r.thread_id
+     WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued'
 """
 # When each turn that runs has begun, and when it was last done with a command or a change of a file. Everywhere these two start a hook.
 _WORKS: Final = f"""
@@ -937,12 +937,28 @@ def after_sent(payload: Mapping[str, Any], state: Path) -> str:
 # ---- For all machines ---------------------------------------------------------------------------------------------------
 
 
+def _read(state: Path, thread: str) -> Row:
+    """What this thread has been shown of its queue. T3 leaves it there all the same."""
+    with suppress(OSError, ValueError, AttributeError):
+        if at := _file(state, thread, "json"):
+            shown: object = json.loads(at.read_bytes()).get("shown")
+            return cast(Row, shown) if isinstance(shown, dict) else {}
+    return {}
+
+
 def everywhere(state: Path) -> Row:
-    """How many wait for each thread of this machine, since when, and whether they are held. Which threads are shown their queue
-    at every step, and for which something waits that would take them back to a provider they have left. No text and no
-    sender: this goes to the other machines."""
+    """How many wait for each thread of this machine that it hasn't been shown, since when, and whether they are held. Which
+    threads are shown their queue at every step, and for which something waits that would take them back to a provider they have
+    left. No text and no sender: this goes to the other machines."""
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
+    held = {id_ for id_, _, _, stopped, _ in rows if stopped}
+    # Whoever was stopped has done nothing about what they were shown last either.
+    seen = {id_: {} if id_ in held else _read(state, id_) for id_ in {row[0] for row in rows}}  # fmt: skip
+    unread: dict[str, list[float]] = {}
+    for id_, run, at, _, _ in rows:
+        if run not in seen[id_]:
+            unread.setdefault(id_, []).append(_seconds(at))
     reads: list[str] = []
     late_, now = list[str](), time.time()
     with suppress(FileNotFoundError), os.scandir(folder(state)) as inside:
@@ -959,9 +975,13 @@ def everywhere(state: Path) -> Row:
         with suppress(FileNotFoundError):
             os.utime(path, (now, now))
     return {
-        "of": {id_: [n, _seconds(at), int(held)] for id_, n, at, held, _ in rows},
+        "of": {
+            id_: [len(at), min(at), int(id_ in held)]
+            for id_, at in unread.items()
+            if at
+        },
         "reads": sorted(reads),
-        "left": sorted(id_ for id_, *_, left in rows if left),
+        "left": sorted({id_ for id_, *_, left in rows if left}),
     }
 
 
@@ -969,7 +989,7 @@ def _named(row: Row, now: float) -> str:
     n = row["n"]
     late = f", as of {since(gone)} ago" if (gone := now - row["heard"]) > 600 else ""
     held = ". It was stopped, so nobody reads them" if row["held"] else ""
-    many = "1 message waits" if n == 1 else f"{n} messages wait"
+    many = "1 unread message waits" if n == 1 else f"{n} unread messages wait"
     # The call shows them. What somebody may do with one after that is not the same for these.
     left = " Don't take them in with `promote_to_steer`: one of them would take the thread back to a provider it has left." if row.get("left") else ""  # fmt: skip
     return (

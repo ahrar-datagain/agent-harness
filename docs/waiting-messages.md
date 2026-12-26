@@ -86,9 +86,11 @@ If the message did not get through to another machine at all, [it is kept](kept-
 
 ## What everybody sees
 
-`harness radar` names each thread, on all machines, whose oldest message has waited for longer than 15 minutes. `harness brief` has
-the first three, in the main folder of a project. **Other machines get the number, the age, whether the thread was stopped and whether
-one of them would take it back to a provider it has left, never a text and never a sender.**
+`harness radar` names each thread, on all machines, whose oldest unread message has waited for longer than 15 minutes. `harness brief`
+has the first three, in the main folder of a project. What a thread has been shown doesn't count, though T3 keeps it in its queue.
+If the thread was stopped, all of them count: it has done nothing about the last ones either. **Other machines get the number, the
+age, whether the thread was stopped and whether one of them would take it back to a provider it has left, never a text and never a
+sender.**
 
 ## Another hook that does the same
 
