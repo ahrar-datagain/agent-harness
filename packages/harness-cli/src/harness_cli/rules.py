@@ -1,387 +1,303 @@
-"""Opt-in team instructions and the shared read-only setup report."""
+"""`harness rules`: a person's general rules, one source for every provider and every machine, each rule with its reason.
 
-import os
+A person changes a rule by saying it. An agent that hears one calls `harness rules say` with their words, on whichever machine."""
+
+import argparse
+import io
+import re
+import shlex
+import sys
 from collections.abc import Sequence
-from dataclasses import replace
-from pathlib import Path
+from contextlib import redirect_stderr, redirect_stdout, suppress
+from datetime import date
+from typing import Any, Final, cast
 
-from harness_core import paths, rules
-from harness_core.errors import HarnessError
-from harness_core.rules.publish import publish, staging
-
-from . import skills
-from .discovery import Agent, InvalidAgentHome, locations
-from .probes import Check
-
-OFFER = "Read them with uv run harness rules show. If you agree, run uv run harness rules add."
-CONSENT = (
-    "From now on harness onboard and harness doctor --fix keep this block up to date and tell you when they do. "
-    "harness rules remove takes it out."
+from harness_core import (
+    history_find,
+    machines,
+    migration_view,
+    paths,
+    rules_look,
+    rules_source,
 )
-DIFF = "Run uv run harness rules show and compare the marked lines in your editor."
-ISSUES = {
-    "damaged": (
-        "The markers are damaged or repeated.",
-        "Review the markers by hand. " + DIFF,
-    ),
-    "hidden": (
-        "AGENTS.override.md hides this file.",
-        "Review the override before adding rules.",
-    ),
-    "newer": (
-        "The installed version is newer.",
-        "Run git pull in your chosen checkout.",
-    ),
-    "different": ("This version comes from another copy of the repository.", DIFF),
-    "encoding": (
-        "The file is not plain UTF-8 text with LF or CRLF line breaks.",
-        "Review its encoding in your editor.",
-    ),
-    "include": (
-        "An import could duplicate or expand the rules.",
-        "Check the imported instructions by hand.",
-    ),
-    "shared": ("Shared instructions may already be present.", DIFF),
-    "large": (
-        "The proposed file is too large.",
-        "Shorten the file before adding rules.",
-    ),
-    "unsafe": (
-        "This is not a regular file owned by you.",
-        "Check the file type and owner.",
-    ),
-}
+from harness_core.ask import ask
+from harness_core.errors import HarnessError, render
+from harness_core.rules_source import (  # fmt: skip
+    BUT,
+    FOR,
+    LEADS,
+    ON,
+    PROVIDERS,
+    UNTIL,
+    WHOSE,
+    WHY,
+    Rule,
+    Source,
+    Wrong,
+)
+
+from . import rules_bring
+
+_NONE: Final = (
+    "Nobody keeps general rules here. docs/shared-rules.md says how one begins."
+)
+_AT_THE_SOURCE: Final = ("say", "back", "night", "bring")
+_SORTS: Final = """A person has said how agents should work from now on. You sort that into their standing rules. You decide nothing yourself and add nothing.
+
+You get their words, the parts of the rules, and every rule with its name in square brackets.
+
+Answer with JSON only: {"rule": TEXT, "in": PART, "replaces": [NAMES], "for": TEXT, "why": TEXT, "until": TEXT}
+
+rule: what an agent has to do, in one or two plain English sentences. It begins with its subject in bold, as the others do: **Subject.** Then the rule. No quotes, no dates, no history, no name of the person.
+in: the part where it belongs, letter by letter as given, without what stands in brackets behind it. A part that only some machines or only some readers get is right only for a rule that nobody else needs. So a rule about one machine that agents elsewhere have to keep as well doesn't belong there.
+replaces: the names of the rules that no longer hold because of these words. Mostly none or one. A rule that only touches the same subject and can be kept beside the new one is not replaced. If you replace a rule, "rule" also keeps everything of it that the words don't change, and then it may be longer than two sentences.
+for: "leads" if it only concerns whoever leads other agents, a provider (claude, codex, antigravity) if it only concerns that one, otherwise "".
+why: the reason, only if the words give one, otherwise "".
+until: the day on which it ends (such as 3 Jan 2027), only if the words name one, otherwise ""."""
 
 
-def _check(agent: Agent, plan: rules.Plan, action: str) -> Check:
-    state = plan.state
-    label = agent.provider + " team rules"
-    code = "rules." + state
-    explicit = action in ("add", "remove")
-    detail = " " + plan.detail if plan.detail else ""
-    if state == "current":
-        return Check("rules", code, "ok", f"{label} are in place.{detail}")
-    if state == "absent":
-        return Check("rules", code, "you", agent.provider, note=True)
-    if state == "link":
-        return Check(
-            "rules",
-            code,
-            "unknown",
-            f"{label} were not checked because the file is a link.",
-            DIFF,
-            not explicit,
-        )
-    if state == "edited":
-        return Check(
-            "rules",
-            code,
-            "you",
-            f"{label} were changed by hand and left alone.{detail}",
-            DIFF,
-            not explicit,
-        )
-    if state == "unreadable":
-        return Check(
-            "rules",
-            code,
-            "unknown",
-            f"{label}. Could not read {plan.detail or agent.instructions.name} safely.",
-            "Check the link, permissions and UTF-8 encoding.",
-        )
-    if state == "shared" and not plan.detail and action in ("doctor", "onboard"):
-        return Check(
-            "rules",
-            code,
-            "ok",
-            f"{label} are managed by shared rules.",
-            note=True,
-        )
-    if state in ISSUES:
-        message, step = ISSUES[state]
-        return Check(
-            "rules",
-            code,
-            "you",
-            f"{label}. {message}{detail}",
-            step,
-        )
-    if state == "missing" and action == "remove":
-        return Check("rules", code, "ok", f"{label} are absent.")
-    if plan.manual:
-        return Check(
-            "rules",
-            "rules.manual",
-            "you",
-            f"{label} left alone because of {plan.manual}.",
-            DIFF,
-            state == "missing" and not explicit,
-        )
-    if state == "older":
-        return Check(
-            "rules",
-            code,
-            "fix",
-            f"{label} are out of date.{detail}",
-            "Run uv run harness onboard to update them.",
-        )
-    if state == "remove":
-        return Check("rules", code, "ok", f"{label} can be removed.")
-    return Check(
-        "rules", code, "you", f"{label} have not been added.{detail}", OFFER, True
+def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
+    """`typed`: when a person typed the words, if another machine has found them."""
+    parser = argparse.ArgumentParser(prog="harness rules", description=(__doc__ or "").split("\n\n")[0].replace("`", ""))  # fmt: skip
+    does = parser.add_subparsers(
+        dest="does", metavar="{status,show,why,say,back,bring,night}"
     )
-
-
-def _preview(
-    agent: Agent, plan: rules.Plan, item: Check, blocks: dict[bytes, int] | None
-) -> Check:
-    path = agent.instructions
-    home = Path.home()
-    label = (
-        "~/" + str(path.relative_to(home)) if path.is_relative_to(home) else str(path)
-    )
-    parts = [f"{agent.provider} {label!r}"]
-    if plan.span:
-        parts.append(f"Existing block on lines {plan.span[0]}–{plan.span[1]}.")
-    sizes = f"{len(plan.before or b'')} bytes before, {plan.size} bytes after."
-    if blocks is None:  # Removal preview
-        print("\n  ".join(parts))
-        if item.code == "rules.remove":
-            print("  " + sizes)
-            print(
-                "  Remove the file created for this block."
-                if plan.after is None
-                else "  Remove only the marked block."
-            )
-        elif plan.state != "missing" or plan.manual:
-            print("  No automatic change.")
-        return item
-    if item.code in ("rules.missing", "rules.older"):
-        if plan.state == "older":
-            parts.append("The marked block will be replaced.")
-        elif plan.before is None:
-            parts.append("This file will be created.")
-        elif plan.block.startswith(rules.START + b"v1 join "):
-            parts.append("The rules will be added at the end after a new line break.")
-        else:
-            parts.append("The rules will be added at the end.")
-        parts.append(sizes)
-        if plan.detail:
-            parts.append(plan.detail)
-    else:
-        parts.append(
-            item.message.replace(agent.provider + " team rules", "Team rules", 1)
-        )
-        if plan.before is not None:
-            parts.append(f"{len(plan.before)} bytes unchanged.")
-        if (
-            item.code in ("rules.manual", "rules.edited", "rules.different")
-            and plan.block
-        ):
-            number = blocks.setdefault(plan.block, len(blocks) + 1)
-            parts.append(f"For manual placement use block {number} above.")
-            if plan.detail and item.code == "rules.manual":
-                parts.append(plan.detail)
-        if step := item.next.removesuffix(DIFF).strip():
-            parts.append(step)
-    if path.name == "GEMINI.md" and not any(
-        rules.ANTIGRAVITY_NOTE in part for part in parts
-    ):
-        parts.append(rules.ANTIGRAVITY_NOTE)
-    return replace(item, message=parts[0] + "\n  " + " ".join(parts[1:]), next="")
-
-
-def _visit(
-    root: Path | None,
-    team: rules.Team | None,
-    agent: Agent,
-    action: str,
-    changes: list[str],
-    dry: bool,
-    destinations: frozenset[Path],
-    blocks: dict[bytes, int] | None,
-) -> Check:
-    path = agent.instructions
-    remove = action == "remove"
-    plan = rules.inspect(path, team, remove=remove, destinations=destinations)
-    item = _check(agent, plan, action)
-    write = (
-        action == "add"
-        and plan.state == "missing"
-        or action in ("add", "onboard")
-        and plan.state == "older"
-        or remove
-        and plan.state == "remove"
-    )
-    leftover = os.path.lexists(staging(path))
-    if leftover and (
-        dry
-        or action in ("show", "status", "doctor")
-        or plan.manual
-        or plan.state not in ("missing", "current", "older", "remove")
-    ):
-        item = Check(
-            "rules",
-            "rules.pending",
-            "unknown",
-            f"An earlier write for {agent.provider} needs checking.",
-            f"Look in {staging(path).name} beside {path.name}. Check the file before retrying.",
-        )
-        if not (dry or action == "show"):
-            return item
-    if dry or action == "show":
-        return item if plan.state == "absent" else _preview(agent, plan, item, blocks)
-    if (
-        action not in ("add", "onboard", "remove")
-        or plan.manual
-        or not (write or leftover)
-    ):
-        return item
+    does.add_parser("status", help="how many there are, and whether every machine has them. The same without a word")  # fmt: skip
+    show = does.add_parser("show", help="what one provider reads, or whoever leads")
+    show.add_argument("--for", dest="reader", choices=(*PROVIDERS, LEADS), default=PROVIDERS[0])  # fmt: skip
+    show.add_argument("--on", metavar="MACHINE", help="as it is on another machine")
+    why = does.add_parser("why", help="the reason of a rule, whose word it was and when, also of one that is gone")  # fmt: skip
+    why.add_argument("words", nargs="+", help="words that stand in it")
+    say = does.add_parser("say", help="a person has said a new rule, or a rule anew: put it in its place")  # fmt: skip
+    say.add_argument("words", help="what they said, letter by letter as they typed it")
+    say.add_argument("--rule", metavar="TEXT", help="the rule itself, if you know better than the program how to say it")  # fmt: skip
+    say.add_argument("--in", dest="part", metavar="PART", help="the part where it belongs")  # fmt: skip
+    say.add_argument("--replaces", action="append", metavar="NAME", help="the rule that no longer holds because of it")  # fmt: skip
+    say.add_argument("--for", dest="reader", metavar="WHOM", help=f"only for one: {', '.join((*PROVIDERS, LEADS))}")  # fmt: skip
+    say.add_argument("--on", metavar="MACHINE", help="only on this machine")
+    say.add_argument("--why", metavar="TEXT", help="the reason, if they gave one")
+    say.add_argument("--until", metavar="DAY", help="the day on which it ends")
+    say.add_argument("--dry-run", action="store_true", help="show it and change nothing")  # fmt: skip
+    back = does.add_parser("back", help="bring a rule back from the archive")
+    back.add_argument("name", nargs="?", help="without one: what lies there")
+    bring = does.add_parser("bring", help="write the files here and bring them to the machines now. It also happens by itself")  # fmt: skip
+    bring.add_argument("machine", nargs="*")
+    night = does.add_parser("night", help="look now for rules that are no longer true, as every night")  # fmt: skip
+    night.add_argument("--dry-run", action="store_true", help="change nothing, and ask no model")  # fmt: skip
+    given = [*(sys.argv[2:] if argv is None else argv)]
+    args = parser.parse_args(given)
+    config = paths.resolve()
     try:
-        publish(path, plan, root, team, remove=remove, write=write)
-    except OSError, HarnessError, ValueError:
-        return Check(
-            "rules",
-            "rules.write",
-            "unknown",
-            f"Could not finish saving team rules for {agent.provider}.",
-            f"Check permissions and recent edits. Review {staging(path).name} beside {path.name} if present, then run uv run harness rules status.",
-        )
-    if write:
-        if remove:
-            changes.append(f"Team rules removed from {agent.provider}.")
-        else:
-            assert team
-            if plan.state == "missing":
-                changes.append(
-                    f"Team rules version {team.version} added to {agent.provider}."
-                )
-            else:
-                changes.append(
-                    f"Team rules updated to version {team.version} in {agent.provider}."
-                )
-        item = _check(
-            agent,
-            rules.inspect(path, team, remove=remove, destinations=destinations),
-            action,
-        )
-    return item
+        return _does(config, args, given, typed)
+    except (Wrong, HarnessError, OSError) as exc:
+        print(render(exc) if isinstance(exc, HarnessError) else f"It didn't work: {exc}.", file=sys.stderr)  # fmt: skip
+        return 1
 
 
-def checks(
-    root: Path | None,
-    agents: list[Agent],
-    action: str,
-    changes: list[str],
-    *,
-    dry: bool = False,
-) -> list[Check]:
+def _does(config: paths.HarnessPaths, args: argparse.Namespace, given: list[str], typed: str) -> int:  # fmt: skip
+    found = rules_bring.source(config)
+    if found is None:
+        print(_NONE)
+        return int(args.does not in (None, "status"))
+    source, me = found
+    if args.does in _AT_THE_SOURCE and rules_source.load(config) is None:
+        return _there(
+            config, given, (_typed(args.words) or "") if args.does == "say" else ""
+        )
+    match args.does:
+        case "show":
+            print(rules_source.written(source, args.reader, args.on or me, rules_bring.leads_shown(config)), end="")  # fmt: skip
+        case "why":
+            return _why(config, source, " ".join(args.words))
+        case "say":
+            return _say(config, args, typed or _typed(args.words))
+        case "back":
+            return _back(config, args.name)
+        case "bring":
+            return _bring(config, args.machine)
+        case "night":
+            lines = rules_look.nightly(config, dry=args.dry_run)
+            print("\n".join(lines) or "Every rule still holds, as far as a program can see.")  # fmt: skip
+            _away(args.dry_run)
+        case _:
+            _status(config, source, me)
+    return 0
+
+
+def quiet(argv: Sequence[str], typed: str) -> tuple[int, str]:
+    """The same for a machine that asks: what it would have printed, in one text."""
+    out = io.StringIO()
+    code = 1
+    with redirect_stdout(out), redirect_stderr(out), suppress(SystemExit):
+        code = main(argv, typed=typed)
+    return code, out.getvalue()
+
+
+def _there(config: paths.HarnessPaths, given: list[str], typed: str) -> int:
+    """The source is on another machine, and whatever changes it happens there."""
+    name = rules_bring.comes_from(config)
+    known = machines.load(config)
+    there = machines.reach(known.get(name) or {"ssh": name, "folder": "~", "python": "python3", "uv": "uv"})  # fmt: skip
+    answer, why = rules_bring.ask(there, {"say": given, "typed": typed})
+    if why or answer.get("why"):
+        raise Wrong(f"the rules are kept on {name}, and it didn't take this ({why or answer['why']}). Nothing was changed. Try it again, or run it there: harness rules {shlex.join(given)}")  # fmt: skip
+    print(answer["text"], end="")
+    return int(answer["code"])
+
+
+def _away(dry: bool = False) -> None:
+    """The listener sees a change as well. So this is only for a machine where it doesn't run."""
+    if not dry:
+        migration_view.away("from harness_cli.rules_bring import due; due()")
+
+
+# ---- What a person has said ----------------------------------------------------------------------------------------------
+
+
+def _typed(words: str) -> str | None:
+    """When the person typed these words, on any machine. Empty if nobody did, and None if there is no list of what they typed."""
+    pieces = [one.strip() for one in re.split(r"…|\.\.\.", words) if one.strip()]
     try:
-        team = rules.source(root) if root and action != "remove" else None
-    except OSError, HarnessError, ValueError:
-        return [
-            Check(
-                "rules",
-                "rules.failed",
-                "unknown",
-                "Could not read a valid team/agents.md.",
-                "Check the version line and UTF-8 text in the checkout.",
-            )
-        ]
-    if not team and action != "remove":
-        if action in ("show", "add", "status"):
-            print("This repository has no team rules yet.")
-        return []
-    blocks: dict[bytes, int] | None = (
-        {} if action == "show" or action == "add" and dry else None
-    )
-    destinations = frozenset(
-        a.instructions for a in agents if a.instructions.parent.is_dir()
-    )
-    if action in ("show", "add") and destinations:
-        print(CONSENT)
-    items = [
-        _visit(root, team, agent, action, changes, dry, destinations, blocks)
-        for agent in agents
-    ]
-    if blocks is not None:
-        assert team
-        if not blocks:
-            print("\n" + team.body.decode(), end="")
-        for block, number in blocks.items():
-            print(f"\nManual block {number}")
-            print(block.decode(), end="")
-    absent = [item.message for item in items if item.code == "rules.absent"]
-    if absent and action in ("show", "status", "add", "remove"):
-        print("Not set up here: " + ", ".join(absent) + ".")
-        if len(absent) == len(items):
-            if dry or action != "add":
-                print("No changes.")
-            if action in ("show", "add"):
-                return [
-                    Check(
-                        "rules",
-                        "rules.no_agents",
-                        "you",
-                        "Open your agent once, then run uv run harness rules add.",
-                    )
-                ]
-    return [item for item in items if item.code != "rules.absent"]
+        hits = history_find.find(pieces, owner=True, limit=1).hits if pieces else []
+    except HarnessError, OSError, ValueError:
+        return None
+    return f"{date.fromisoformat(hits[0].day):%-d %b %Y} {hits[0].clock[:5]}" if hits else ""  # fmt: skip
 
 
-def run(argv: Sequence[str]) -> int:
-    usage = "Usage: uv run harness rules {show,status,add,remove} [--dry-run]"
-    args = list(argv)
-    if args in (["--help"], ["-h"]):
-        print(usage)
+def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None) -> int:  # fmt: skip
+    with rules_source.turn(config):
+        source = rules_source.load(config)
+        assert source
+        names, why = cast(list[str], args.replaces or []), ""
+        for name in names:
+            if not source.get(name):
+                raise Wrong(f"no rule is called {name!r}. harness rules why WORDS names them")  # fmt: skip
+        if args.part and args.part not in source.parts:
+            raise Wrong(f"no part is called {args.part!r}. There are: {', '.join(source.parts)}")  # fmt: skip
+        got: dict[str, Any] = {}
+        if not (args.rule and (args.part or names)):
+            got, why = _sorted(source, args.words)
+        text = args.rule or got.get("rule") or args.words
+        names = names or got.get("replaces", [])
+        old = [rule for name in names if (rule := source.get(name))]
+        if typed == "" and (theirs := [one.name for one in old if one.theirs]):
+            raise Wrong(f"{theirs[0]} is the person's own word, and these words weren't found among what they have typed. Only their own words end it: give them letter by letter, with … for what you leave out")  # fmt: skip
+        part = args.part or (old[0].part if old else got.get("in", rules_source.NEW))
+        today = rules_source.day()
+        whose = f"the owner, {typed}" if typed else f"an agent, {today}, for the words" if typed == "" else f"the owner, {today}, as an agent has heard it"  # fmt: skip
+        note = {
+            WHY: args.why or got.get("why") or "not said",
+            WHOSE: f"{whose}: “{args.words}”",
+            UNTIL: args.until or got.get("until") or "",
+            FOR: args.reader or got.get("for") or "",
+            ON: args.on or "",
+        }
+        new, rule = rules_source.put(source, part, text, {k: v for k, v in note.items() if v}, [one.name for one in old])  # fmt: skip
+        if not args.dry_run:
+            rules_source.keep(config, new, {one.name: f"{rule.name} holds in its place" for one in old})  # fmt: skip
+    _shows(rule, old, args.dry_run)
+    if why:
+        print(f"\nNo model could sort it in ({why}), so it stands as they said it, under {part}. Say where it belongs: harness rules say WORDS --rule TEXT --in PART --replaces {rule.name}")  # fmt: skip
+    if typed is None:
+        print("\nThere is no list of what the person types here (`harness history`), so nobody has checked whether these are their words.")  # fmt: skip
+    if typed == "":
+        print("\nThese words weren't found among what the person has typed. So it counts as a rule of ours, and a program may take it out again when it is no longer true. If they did type it, say it once more with their own words, letter by letter.")  # fmt: skip
+    _away(args.dry_run)
+    return 0
+
+
+def _shows(rule: Rule, old: Sequence[Rule], dry: bool) -> None:
+    print(f"{'It would stand' if dry else 'Now it stands'} under {rule.part}, as {rule.name}:\n\n{_whole(rule)}")  # fmt: skip
+    for one in old:
+        print(f"\nIn place of {one.name}, which is in the archive{' then' if dry else ''}:\n\n{_whole(one)}")  # fmt: skip
+    if not dry:
+        print(f"\nEvery machine gets it within a minute. Read both. If something of the old one is missing, or it isn't what they meant: harness rules say WORDS --rule TEXT --replaces {rule.name}")  # fmt: skip
+
+
+def _whole(rule: Rule) -> str:
+    return "\n".join([rule.text, *(f"  {word}: {rule.note[word]}" for word in rules_source.WORDS if rule.note.get(word))])  # fmt: skip
+
+
+def _sorted(source: Source, words: str) -> tuple[dict[str, Any], str]:
+    """Where it belongs, from one closed question. What isn't there or can't be is no answer."""
+    rules = "\n\n".join(f"[{one.name}] in {one.part}: {one.text.removeprefix('- ')}" for one in source.rules)  # fmt: skip
+    parts = "\n".join(f"{one}{_only(source, one)}" for one in source.parts)
+    reply = ask(_SORTS, f"Their words:\n{words}\n\nThe parts:\n{parts}\n\nThe rules:\n\n{rules}", effort="high", limit_s=150)  # fmt: skip
+    if (got := reply.answer) is None:
+        return {}, reply.why
+    text, part, names = got.get("rule"), got.get("in"), got.get("replaces")
+    if not isinstance(text, str) or not text.strip() or part not in source.parts or not isinstance(names, list):  # fmt: skip
+        return {}, "a broken answer"
+    names = cast(list[object], names)
+    if any(not isinstance(one, str) or not source.get(one) for one in names) or len(names) > 3:  # fmt: skip
+        return {}, "it names a rule that isn't there"
+    if got.get("for") not in ("", None, LEADS, *PROVIDERS):
+        got["for"] = ""
+    if any(not isinstance(got.get(one) or "", str) for one in ("why", "until")):
+        return {}, "a broken answer"
+    return got, ""
+
+
+def _only(source: Source, part: str) -> str:
+    """For whom a part is as a whole, by the comment under its heading."""
+    limits = {ON: "only on", BUT: "not on", FOR: "only for"}
+    said = [f"{limits[word]} {one.note[word]}" for one in source.rules if one.part == part for word in limits if word in one.note and word not in rules_source.own(one, source)]  # fmt: skip
+    return f" ({', '.join(dict.fromkeys(said))})" if said else ""
+
+
+# ---- What there is -------------------------------------------------------------------------------------------------------
+
+
+def _status(config: paths.HarnessPaths, source: Source, me: str) -> None:
+    here = rules_source.load(config) is not None
+    where = rules_source.place(config) if here else f"kept on {rules_bring.comes_from(config)}, and this is a copy"  # fmt: skip
+    print(f"{len(source.rules)} general rules: {where}")
+    leads = rules_bring.leads_shown(config)
+    sizes = ((one, len(rules_source.written(source, one, me, leads).encode())) for one in (*PROVIDERS, LEADS))  # fmt: skip
+    print("What each reads here: " + ", ".join(f"{one} {size:,} bytes" for one, size in sizes))  # fmt: skip
+    for one in rules_bring.checks(config):
+        print(f"{'  ' if one.state == 'ok' or one.note else '! '}{one.message} {one.next}".rstrip())  # fmt: skip
+    for text in rules_look.corrected(config):
+        print(f"  {text}")
+
+
+def _why(config: paths.HarnessPaths, source: Source, words: str) -> int:
+    asked = [one.casefold() for one in words.split()]
+
+    def meant(text: str) -> bool:
+        return all(one in text.casefold() for one in asked)
+
+    found = [one for one in source.rules if meant(f"{one.name} {one.text}")]
+    found = found or [one for one in source.rules if meant(f"{one.text} {[*one.note.values()]}")]  # fmt: skip
+    gone = [(name, why, block) for name, (why, block) in rules_source.archived(config).items() if meant(block)]  # fmt: skip
+    for one in found[:8]:
+        print(f"{one.name}, in {one.part}\n\n{_whole(one)}\n")
+    for name, why, _ in gone[:8]:
+        print(f"{name}: no longer a rule since {why}\n")
+    if (rest := len(found[8:]) + len(gone[8:])) > 0:
+        print(f"And {rest} more. Name more words.")
+    if not found and not gone:
+        print("No general rule has these words.")
+    return int(not found and not gone)
+
+
+def _back(config: paths.HarnessPaths, name: str | None) -> int:
+    if not name:
+        rows = rules_source.archived(config)
+        print("\n".join(f"{one}: out since {why}" for one, (why, _) in rows.items()) or "Nothing has gone out.")  # fmt: skip
         return 0
-    dry = "--dry-run" in args
-    if dry:
-        args.remove("--dry-run")
-    if (
-        len(args) != 1
-        or args[0] not in ("show", "status", "add", "remove")
-        or dry
-        and args[0] not in ("add", "remove")
-    ):
-        print(usage)
-        return 2
-    action = args[0]
-    changes: list[str] = []
-    try:
-        root = skills.checkout(None) if action != "remove" else None
-        items = checks(root, locations(paths.resolve().home), action, changes, dry=dry)
-    except InvalidAgentHome as error:
-        print(error.hint)
-        return 1
-    except (OSError, HarnessError) as error:
-        if isinstance(error, HarnessError) and error.code == "skill_checkout_missing":
-            print(
-                "No harness checkout found. Open the agent-harness folder and try again."
-            )
-        else:
-            print("Check the harness checkout and permissions on your agent folders.")
-        return 1
-    if not items:
-        return 0
-    if action in ("add", "remove") and not dry:
-        print("\n".join(changes) or "No changes.")
-    for item in items:
-        if (
-            action == "show" or action == "add" and dry
-        ) and item.code != "rules.failed":
-            print("\n" + item.message)
-        else:
-            print(f"[{item.state}] {item.message} {item.next}".rstrip())
-    if any(item.code == "rules.failed" for item in items):
-        return 1
-    if action == "show":
-        return 0
-    return (
-        3
-        if any(
-            not c.note and c.state != "ok" and not (dry and c.state == "fix")
-            for c in items
-        )
-        else 0
-    )
+    with rules_source.turn(config):
+        rule = rules_source.back(config, name).get(name)
+    assert rule
+    print(f"Back under {rule.part}:\n\n{_whole(rule)}")
+    _away()
+    return 0
+
+
+def _bring(config: paths.HarnessPaths, only: list[str]) -> int:
+    for file in rules_bring.write(config):
+        print(f"Written: {file}")
+    answers = rules_bring.bring(config, only)
+    for name, why in answers.items():
+        print(f"{name}: {why or 'has them'}")
+    return int(any(answers.values()))

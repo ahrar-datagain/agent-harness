@@ -18,15 +18,21 @@ from tests.test_neighbours import Machine
 from tests.test_neighbours import one as one
 
 import harness_cli
+from harness_cli import rules_bring
 from harness_core import (
     ask,
     halves,
+    listener_work,
     paths,
     reader,
+    rules_look,
+    rules_source,
+    said_once,
     vault,
     vault_take,
     words,
 )
+from harness_core.ask import Reply
 from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -602,3 +608,152 @@ def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
 
 def noted(on: World, thread: str = "t1") -> dict[str, Any]:
     return words.listing(on.config.state, thread, on.base / "nowhere")
+
+
+# ---- Their general rules -------------------------------------------------------------------------------------------------
+
+
+def rules_of(*rows: str) -> str:
+    """A source with these rules. One that begins with `!` is ours, and any other is the person's own word."""
+    said = list[str]()
+    for row in rows:
+        text, _, more = row.partition(" // ")
+        whose = (
+            "the lead, 1 Dec 2026" if row.startswith("!") else "the owner, 1 Dec 2026"
+        )
+        said.append(f"- {text.lstrip('!')}\n  <!-- why: a trial | whose: {whose}{f' | {more}' if more else ''} -->")  # fmt: skip
+    return "\n".join(["# Rules", "", "## All", "", *said, "", rules_source.END, ""])
+
+
+def a_home(tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch) -> paths.HarnessPaths:  # fmt: skip
+    home = tmp_path / name
+    for folder in (".claude", ".codex", ".config/agent-harness"):
+        (home / folder).mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    return paths.resolve()
+
+
+def test_no_rule_of_the_person_is_lost_when_files_are_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    config = a_home(tmp_path, "a", monkeypatch)
+    file, source = config.home / ".claude/CLAUDE.md", rules_source.place(config)
+    file.write_text("My own words.\n")
+    source.write_text(rules_of("**Say it.** Aloud.", "**Codex.** Alone. // for: codex", "**Ask.** First. // for: leads"))  # fmt: skip
+    rules_bring.write(config)
+    text = file.read_text()
+    assert "Aloud" in text and "Alone" not in text and "First" not in text and "why:" not in text  # fmt: skip
+    # What stood there before, and what somebody writes into it later, is kept.
+    file.write_text(text + "- A rule by hand.\n")
+    rules_bring.write(config)
+    assert file.read_text() == text
+    kept = [one.read_text() for one in (config.state / "rules/kept").iterdir()]
+    assert "My own words.\n" in kept and text + "- A rule by hand.\n" in kept
+    # A source that was cut off is used for nothing.
+    whole = source.read_text()
+    source.write_text(whole.replace("**Say it.** Aloud.", "**Say it.** Softly.")[:-20])
+    with pytest.raises(rules_source.Wrong, match="isn't whole"):
+        rules_bring.write(config)
+    assert file.read_text() == text
+    # Taken out by hand and said in other words by hand: both are in the archive, and one command brings a rule back.
+    source.write_text(rules_of("**Say it.** Softly.", "**Codex.** Alone. // for: codex"))  # fmt: skip
+    rules_bring.write(config)
+    archive = (config.config / rules_source.ARCHIVE).read_text()
+    assert "Aloud" in archive and "First" in archive and "Softly" in file.read_text()
+    rules_source.back(config, "ask")
+    assert "First" in rules_source.written(rules_source.read(source.read_text()), "leads", "a", Path("x"))  # fmt: skip
+
+
+def test_a_machine_that_lacks_the_rules_is_asked_again_and_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    there = a_home(tmp_path, "b", monkeypatch)
+    config = a_home(tmp_path, "a", monkeypatch)
+    row = "[machines.{0}]\nssh = '{0}'\nfolder = '/x'\npython = '/x'\nuv = '/x'\ncheckouts = []\n"
+    config.host_toml.write_text(row.format("b") + row.format("c"))
+    source = rules_source.place(config)
+    source.write_text(rules_of("**Say it.** Aloud.", "**Here.** Only. // on: c"))
+    monkeypatch.setattr(rules_bring, "ask", lambda to, said: (rules_bring._takes(there, said), "") if to.reach[-1] == "b" else ({}, "no connection"))  # pyright: ignore  # fmt: skip
+    assert rules_bring.bring(config) == {"b": "", "c": "no connection"}
+    text = (there.home / ".claude/CLAUDE.md").read_text()
+    assert "Aloud" in text and "Only" not in text
+    # The one that has them isn't asked again, and the other one is, a minute later and until it has them.
+    assert rules_bring.bring(config, due=True) == {}
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 61)
+    assert rules_bring.bring(config, due=True) == {"c": "no connection"}
+    monkeypatch.setattr(time, "time", lambda: now + 7200)
+    [open_] = [one for one in rules_bring.checks(config) if one.state == "you" and not one.note]  # fmt: skip
+    assert "c doesn't have the general rules of now (no connection" in open_.message
+
+
+def test_only_what_is_proven_changes_a_rule_and_theirs_never_go_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    config = a_home(tmp_path, "a", monkeypatch)
+    for name in ("old", "lost"):
+        (config.home / f"{name}.py").write_text(f"# the program {name}\n" * 9)
+    source = rules_source.place(config)
+    source.write_text(rules_of(
+        "**Start** with `~/old.py`.", "!**Then** take `~/lost.py`.", "**And** `~/lost.py` too.",
+        "!**Until** it is over. // until: 1 Dec 2026", "**Speak** up.", "!**Speak never** aloud.",
+    ))  # fmt: skip
+    said = {"pairs": [
+        {"a": "speak", "b": "speak-never", "a_says": "Speak up", "b_says": "Speak never aloud"},
+        {"a": "start", "b": "and", "a_says": "words that stand nowhere", "b_says": "too"},
+    ]}  # fmt: skip
+    asked = list[str]()
+
+    def night() -> list[str]:
+        return rules_look.nightly(config, ask_help=lambda _: (0, ""), asks=lambda _, text: asked.append(text) or Reply(said, "", 1, 1, 1.0))  # fmt: skip
+
+    night()
+    left = source.read_text()
+    assert "Speak never" not in left and "**Until**" not in left and "~/lost.py" in left
+    (config.home / "old.py").rename(config.home / "new.py")
+    (config.home / "lost.py").unlink()
+    night()
+    left = source.read_text()
+    assert "`~/new.py`" in left and "~/old.py" not in left.replace("was ~/old.py", "")
+    assert "**Then**" not in left and "**And**" in left
+    assert [code for code, _, _ in rules_look.said(config) if "out" not in code] == ["rules.gone"]  # fmt: skip
+    assert {*rules_source.archived(config)} >= {"then", "until", "speak-never"}
+    # Without a change nobody is asked again.
+    night()
+    assert len(asked) == 2 or asked[-1] != asked[-2]
+    count = len(asked)
+    night()
+    assert len(asked) == count
+
+
+def test_whoever_leads_gets_the_rules_for_it_and_a_helper_never(desk: Desk) -> None:
+    """The rules for whoever leads come by themselves: once in a conversation, whole, and to nobody who has only a lead."""
+    config = paths.resolve()
+    of_leads = rules_source.leads_file(config)
+    of_leads.parent.mkdir(parents=True)
+    of_leads.write_text("# For whoever leads\n\n" + "".join(f"- Rule {chr(65 + n)}: {'so ' * 60}\n" for n in range(20)))  # fmt: skip
+    desk.says("Go on with it.", "lead")
+    desk.agent("Write it.", "writer")
+
+    def part(thread: str, event: str = "SessionStart", tool: str = "", provider: str = "claude", **more: Any) -> str:  # fmt: skip
+        payload = {"tool_calls": [{"tool_name": tool}], "tool_name": tool, **more}
+        ask = listener_work.Ask(provider, event, payload, config.state, 0, 0, [])
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("T3CODE_THREAD_ID", thread)
+            return str(dict(listener_work.PARTS[provider][event])["leads"](ask))
+
+    whole = of_leads.read_text().strip()
+    for provider, event in (("claude", "UserPromptSubmit"), ("codex", "SessionStart"), ("antigravity", "PreInvocation")):  # fmt: skip
+        assert part("lead", event, provider=provider) == whole
+        assert part("writer", event, provider=provider) == ""
+    assert part("lead", agent_id="inside") == "" == part("")
+    # It begins a helper of its own in the middle of its work. From then on it leads.
+    for provider, step in (("claude", "PostToolBatch"), ("codex", "PostToolUse")):
+        assert part("writer", step, "Bash", provider) == ""
+        assert part("writer", step, "mcp__t3-code__delegate_task", provider) == whole
+    row = ("s1", "writer", "n1", "claude", "app_owned", "running", stamp(NOON), stamp(NOON), "{}")  # fmt: skip
+    desk.sql("INSERT INTO orchestration_v2_projection_subagents(subagent_id, thread_id, parent_node_id, provider, origin, status, started_at, updated_at, payload_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", *row)  # fmt: skip
+    assert part("writer", source="compact") == whole
+    # What doesn't fit beside it isn't lost and doesn't count as told. It comes with the next answer.
+    told, who = said_once.Told(config.state / "told.json"), ("s", "")
+    heard, left = list[str](), [("leads", whole), ("begins", "Two others work here.")]
+    while left:
+        now, left = told.says(who, left, NOON, False, 1_500)
+        assert sum(len(text) for _, text in now) <= 1_500
+        heard += [text for _, text in now]
+    assert len(heard) > 2 and "".join(heard).replace("\n", "") == f"{whole}Two others work here.".replace("\n", "")  # fmt: skip
+    assert told.says(who, [("leads", whole)], NOON, True, 1_500) == ([], [])

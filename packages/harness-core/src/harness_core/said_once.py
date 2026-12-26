@@ -23,7 +23,7 @@ type Text = tuple[str, str]
 """Which part says it, and what."""
 
 STATES: Final = frozenset(
-    "begins commands compact lessons migrations others sent scale".split()
+    "begins commands compact leads lessons migrations others rules sent scale".split()
 ) | {"same file"}
 """The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
 something costs a few words, and to swallow a message costs the message."""
@@ -102,23 +102,36 @@ class Told:
         self.changed |= self.of.pop(who, None) is not None
 
     def says(
-        self, who: Who, texts: Iterable[Text], now: float, turn: bool
-    ) -> list[Text]:
-        """What of these is to be said now. At the beginning of a turn the time always is."""
+        self,
+        who: Who,
+        texts: Iterable[Text],
+        now: float,
+        turn: bool,
+        room: float = float("inf"),
+    ) -> tuple[list[Text], list[Text]]:
+        """What of these is to be said now, and what no longer fits into so many letters. That doesn't count as told. At the
+        beginning of a turn the time always is said."""
         heard = self._heard(who, now)
         out: list[Text] = []
-        for part, text in texts:
+        rest = [one for text in texts for one in _pieces(*text, room)]
+        while rest:
+            part, text = rest[0]
             if part == CLOCK:
-                if not turn and 0 <= now - heard.clock < CLOCK_S:
-                    continue
-                heard.clock = now
+                said = text if turn or not 0 <= now - heard.clock < CLOCK_S else ""
+                heard.clock = now if said else heard.clock
             else:
-                text = _left(heard, part, text)
-            if text:
-                out.append((part, text))
+                before = heard.lines.copy()
+                said = _left(heard, part, text)
+                if out and len(said) > room:
+                    heard.lines = before
+                    break
+            if said:
+                out.append((part, said))
+                room -= len(said) + 2
+            del rest[0]
         if out:
             heard.last, self.changed = now, True
-        return out
+        return out, [one for one in rest if one[0] != CLOCK]
 
     def _heard(self, who: Who, now: float) -> _Heard:
         known = self.of.get(who)
@@ -159,6 +172,14 @@ class Told:
             }
         except OSError, ValueError, TypeError, AttributeError:
             self.of = {}
+
+
+def _pieces(part: str, text: str, room: float) -> Iterable[Text]:
+    """A state that is too long for one answer goes out in several. An event is somebody's words, and stays whole."""
+    while part in STATES and len(text) > room and (cut := text.rfind("\n", 1, int(room))) > 0:  # fmt: skip
+        yield part, text[:cut]
+        text = text[cut + 1 :]
+    yield part, text
 
 
 def _left(heard: _Heard, part: str, text: str) -> str:

@@ -189,6 +189,26 @@ def _same(ask: Ask) -> str:
     return _joined(radar.context("PostToolUse", call, ask.state / "radar") for call in edits(ask))  # fmt: skip
 
 
+def _written(ask: Ask) -> str:
+    """That a file with general rules is written by a program, and where a rule belongs instead."""
+    from harness_core import paths, radar, rules_source
+
+    changed = [one for call in edits(ask) for one in radar.edited_paths(call)]
+    return rules_source.by_hand(paths.resolve(), changed) if changed else ""
+
+
+def _leads(ask: Ask) -> str:
+    """The rules for whoever leads others, to them alone. In the middle of a turn only as they begin their first helper."""
+    from harness_core import paths, rules_lead, waiting
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if not me or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        return ""
+    step = ask.event in ("PostToolBatch", "PostToolUse")
+    begins = step and any(str(call.get("tool_name", "")).endswith(rules_lead.BEGINS) for call in calls(ask))  # fmt: skip
+    return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
+
+
 def _slow(ask: Ask) -> str:
     """What can become slow with much data: in what was just written, or in what the person asks for."""
     from harness_core import scale
@@ -425,9 +445,10 @@ type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 # An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
-_PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:])
+_PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:], ("leads", _leads))
 _CHANGES: Final = (
     ("same file", _same),
+    ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
     ("scale", _slow),
@@ -439,6 +460,7 @@ _TURN: Final = (
     ("notices", _notices),
 )
 _BEGIN: Final = (
+    ("leads", _leads),
     ("checks", _checks),
     ("begins", _begins),
     ("migrations", _migrations),
@@ -457,6 +479,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("commands", _commands),
             ("sent", _sent),
             ("kept", _kept),
+            ("leads", _leads),
             *_CHANGES,
             ("compact", _point),
             ("tickets", _tickets),
@@ -464,7 +487,12 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("notices", _notices),
         ),
         "UserPromptSubmit": (*_PROMPT, ("commands", _commands), *_TURN),
-        "SessionStart": (("commands", _commands), ("compact", _summary), *_BEGIN),
+        "SessionStart": (
+            _BEGIN[0],
+            ("commands", _commands),
+            ("compact", _summary),
+            *_BEGIN[1:],
+        ),
         "Stop": _STOP,
         "StopFailure": _END,
         "SessionEnd": (("released", _released),),
@@ -472,7 +500,13 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostCompact": (("compact", _summary),),
     },
     "codex": {
-        "PostToolUse": (*_NEXT, ("sent", _sent), *_CHANGES, ("notices", _notices)),
+        "PostToolUse": (
+            *_NEXT,
+            ("sent", _sent),
+            ("leads", _leads),
+            *_CHANGES,
+            ("notices", _notices),
+        ),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
@@ -484,6 +518,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("lessons", _lessons),
             ("checks", _checks),
             ("waiting", _waiting),
+            ("leads", _leads),
             ("same file", _same),
             *_TURN,
         ),

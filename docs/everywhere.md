@@ -5,7 +5,7 @@ that, each machine was set up by hand after the other one. What the owner had se
 which one lacked what.
 
 **`harness doctor` says how it stands,** under `everywhere`. The list is `~/.config/agent-harness/everywhere.toml`. It is written
-on one machine and brought to all others as it is, so change it only there. Its last line is `[end]`.
+on one machine and [brought to all others](shared-rules.md#to-the-other-machines) as it is, together with the general rules, so change it only there. Its last line is `[end]`.
 
 **If the list is missing, broken or cut off, nothing happens on that machine,** and one line on the desk says so until it is mended.
 Whoever has only one machine needs no list and hears nothing.
@@ -57,6 +57,8 @@ Each row has exactly one of these:
   ended. Only a change in what the row names is noticed, so an `add` has to stand being run again. If it ends with an error, what it was to put there isn't taken for whole, also if it is there. Only `is` proves that.
   For the first key of a JSON file `add = true` is enough: the line goes in, and nothing else in the file changes. That needs a
   path without `*`.
+- **`same = true`** at a `file` below `~/`: it is brought from the machine on which the list is written, each time it has changed, and
+  the home folder in it becomes that of the other machine. Such a row needs no `add`.
 - **`but`** names the machines that go without, each with the reason. **`on`**, with a `why`, names the only ones that need it.
   Machines are called as in `[machines.NAME]` of host.toml.
 - A row that can't be used costs only itself. A slip is said on the desk by the machine on which the list is written. Elsewhere it

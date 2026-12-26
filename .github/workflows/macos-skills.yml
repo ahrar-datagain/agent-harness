@@ -140,7 +140,7 @@ jobs:
           snapshot > "$work/after"
           cmp "$work/before" "$work/after"
 
-      - name: Add and remove shared rules in an empty home
+      - name: Write the general rules in an empty home
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           set -euo pipefail
@@ -150,26 +150,16 @@ jobs:
           export HOME="$work/home" TMPDIR="$temp"
           unset CLAUDE_CONFIG_DIR CODEX_HOME T3CODE_HOME XDG_CONFIG_HOME XDG_STATE_HOME
           bin="$PWD/.venv/bin"
-          mkdir -p "$HOME/.codex" "$work/checkout"
-          cd "$work/checkout"
-          mkdir -p team skills packages/harness-cli packages/harness-core
-          touch pyproject.toml
-          printf '%s\n' '<!-- Team rules, version 1 -->' 'Check the example.' > team/agents.md
+          mkdir -p "$HOME/.codex" "$HOME/.config/agent-harness"
+          cd "$work"
+          printf '%s\n' '# Rules' '## All' '- **Check** the example.' '  <!-- why: a trial | whose: the owner -->' '<!-- end -->' > "$HOME/.config/agent-harness/rules.md"
           file="$HOME/.codex/AGENTS.md"
-          printf 'Example\r\nLast line' > "$work/original"
-          cp "$work/original" "$file"
-          "$bin/harness" rules show
-          cmp "$work/original" "$file"
-          "$bin/harness" rules add
-          grep -Fq 'Check the example.' "$file"
-          "$bin/harness" rules status
-          cp "$file" "$work/added"
-          before=$(stat -f '%i %m %p' "$file")
-          "$bin/harness" rules add
-          cmp "$work/added" "$file"
-          [[ "$before" == "$(stat -f '%i %m %p' "$file")" ]]
-          "$bin/harness" rules remove
-          cmp "$work/original" "$file"
+          printf 'Mine\n' > "$file"
+          "$bin/harness" rules bring
+          grep -Fq '**Check** the example.' "$file"
+          ! grep -Fq 'why:' "$file"
+          grep -Fqx 'Mine' "$HOME"/.local/state/agent-harness/rules/kept/*
+          "$bin/harness" rules why example
 
       - name: Write and install a skill in an empty home
         # Collect both results even if a platform-specific test fails.

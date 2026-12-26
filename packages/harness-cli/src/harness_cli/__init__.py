@@ -49,7 +49,7 @@ _UTILITY_COMMANDS = {
     "sensors": ("harness_cli.radar", "run_sensors"),
     "t3-sync": ("harness_cli.t3_sync", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
-    "rules": ("harness_cli.rules", "run"),
+    "rules": ("harness_cli.rules", "main"),
     "history": ("harness_cli.history", "run"),
     "commits": ("harness_cli.commits", "run"),
     "ways": ("harness_cli.ways", "run"),
@@ -75,6 +75,7 @@ _BETWEEN_MACHINES = {
     "neighbours": ("harness_core.neighbours_meet", "serve"),
     "handed-there": ("harness_core.handed", "serve"),
     "places-there": ("harness_core.places_trip", "serve"),
+    "rules-there": ("harness_cli.rules_bring", "serve"),
 }
 
 _COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
@@ -125,8 +126,8 @@ def _usage() -> str:
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
-        f"  onboard     Sync validated skills and team rules (--pin-checkout, --workspace)\n"
-        f"  rules       Verify shared rule files\n"
+        f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
+        f"  rules       The person's general rules, one source for all providers and machines (say, why, show, back, bring, night)\n"
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
         f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire)\n"
         f"\n"

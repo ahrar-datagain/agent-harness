@@ -35,7 +35,7 @@ from harness_core import (
 from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
-from . import _COMMANDS, onboarding  # pyright: ignore[reportPrivateUsage]
+from . import _COMMANDS, onboarding, rules_bring  # pyright: ignore[reportPrivateUsage]
 
 SOON_S: Final = 50 * 60
 PAUSE_S: Final = 9_000
@@ -43,7 +43,7 @@ PAUSE_S: Final = 9_000
 SETTLED_S: Final = 600
 """So soon after that the next look comes, when the machines have met again."""
 MACHINES: Final = "machines"
-_INSTALLS: Final = re.compile(r"onboard|rules add|doctor --fix|skills install")
+_INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
 
@@ -123,6 +123,7 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
     """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first."""
     everywhere.put_right(config)
+    rules_bring.put_right(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
         onboarding.run("doctor", ["--json"])
@@ -140,7 +141,7 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         of = {_OF[part] for part in code.split(".") if part in _OF}
         if not (of & used if of else used or one["section"] != "t3"):
             continue
-        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND else MACHINES
+        about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith("rules.") else MACHINES  # fmt: skip
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
         if code.startswith((used_up.ACCOUNT, versions.BEHIND)):

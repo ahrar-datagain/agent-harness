@@ -34,8 +34,12 @@ NOT_HERE: Final = "not_here"  # The projects of which it gets no commit.
 COMMITS: Final = "commits"  # The commits of all others lie there too.
 COPY: Final = "copy"  # What was made here goes there as well, and nothing else.
 NO_VAULT: Final = "no_vault"  # The vault of this machine gives nothing to it and takes nothing from it.
+NO_AGENTS: Final = "no_agents"  # No agent works there, so nothing of the list for all machines has to hold.
+OWN_RULES: Final = (
+    "own_rules"  # Its general rules are the person's own, and nobody writes over them.
+)
 _TEXTS: Final = ("ssh", "folder", "python", "uv")
-_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT}
+_ONLY_OURS: Final = {CLICK, NUMBERS, COMMITS, COPY, NO_VAULT, NO_AGENTS, OWN_RULES}
 _WORDS: Final = {*_TEXTS, "checkouts", ANY, SHELL, NOT_HERE, *_ONLY_OURS}
 _ALONE: Final = "-oControlPath=none"
 # No question for a password, nothing of this machine lent to the other one, and a dead line is noticed.

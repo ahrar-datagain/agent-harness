@@ -1,6 +1,6 @@
 # Scale checks and agent hooks
 
-[Scale Architect](../skills/scale-architect/SKILL.md) also works independently of the [shared instructions](shared-rules.md),
+[Scale Architect](../skills/scale-architect/SKILL.md) also works independently of the [general rules](shared-rules.md),
 local reminders and project checks.
 
 ## What runs

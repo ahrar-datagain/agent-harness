@@ -1,5 +1,6 @@
 """Serialize writers and exchange a complete file with a privately staged one."""
 
+import hashlib
 import os
 import re
 import stat
@@ -11,9 +12,11 @@ from harness_core import files, fs, paths
 from harness_core.errors import HarnessError
 from harness_core.skills import swap, tree
 
-from . import Plan, Team, digest, inspect, source
-
 _DRAFT = re.compile(r"\.draft-[a-f0-9]{32}")
+
+
+def digest(data: bytes | None) -> str:
+    return "-" if data is None else hashlib.sha256(data).hexdigest()
 
 
 def staging(path: Path) -> Path:
@@ -133,39 +136,6 @@ def _clean(
     if not check_only:
         parent_area.remove_empty(folder.name, info)
         os.fsync(parent)
-
-
-def _same(
-    path: Path, plan: Plan, team: Team | None, root: Path | None, remove: bool
-) -> None:
-    if team and (not root or source(root) != team):
-        raise HarnessError("rules_changed")
-    fresh = inspect(path, team, remove=remove, destinations=plan.destinations)
-    if fresh != plan or (
-        plan.info and fresh.info and tree.key(plan.info) != tree.key(fresh.info)
-    ):
-        raise HarnessError("rules_changed")
-
-
-def publish(
-    path: Path,
-    plan: Plan,
-    root: Path | None,
-    team: Team | None,
-    *,
-    remove: bool,
-    write: bool,
-) -> None:
-    if plan.manual or write and plan.state not in ("missing", "older", "remove"):
-        raise HarnessError("rules_unsafe")
-    publish_bytes(
-        path,
-        plan.before,
-        plan.after,
-        plan.info,
-        write=write,
-        recheck=lambda: _same(path, plan, team, root, remove),
-    )
 
 
 def publish_bytes(

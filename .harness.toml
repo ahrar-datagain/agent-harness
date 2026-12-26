@@ -68,6 +68,8 @@ cores = 3
 "packages/harness-cli/src/harness_cli/release_check.py" = ["packages/harness-cli/tests/test_release_check.py"]
 "packages/harness-cli/src/harness_cli/review_hooks.py" = ["packages/harness-cli/tests/test_runtime_hooks.py", "tests/test_provider_hook_contracts.py"]
 "packages/harness-cli/src/harness_cli/roster_versions.py" = ["tests/test_version_upgrade.py"]
+"packages/harness-cli/src/harness_cli/rules.py" = ["tests/test_words.py"]
+"packages/harness-cli/src/harness_cli/rules_bring.py" = ["tests/test_words.py"]
 "packages/harness-cli/src/harness_cli/skills.py" = [
   "packages/harness-cli/tests/test_onboarding.py",
   "packages/harness-cli/tests/test_release_placements.py",
@@ -156,6 +158,9 @@ cores = 3
 "packages/harness-core/src/harness_core/radar.py" = ["tests/test_session_start_cost.py", "tests/test_workspace_members.py"]
 "packages/harness-core/src/harness_core/readings.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/receipts.py" = ["tests/test_harness_v3.py", "tests/test_review_independence.py", "tests/test_store_rules.py"]
+"packages/harness-core/src/harness_core/rules_lead.py" = ["tests/test_words.py"]
+"packages/harness-core/src/harness_core/rules_look.py" = ["tests/test_words.py"]
+"packages/harness-core/src/harness_core/rules_source.py" = ["tests/test_words.py"]
 "packages/harness-core/src/harness_core/said_once.py" = ["tests/test_waiting.py"]
 "packages/harness-core/src/harness_core/screen.py" = ["tests/test_screen.py"]
 "packages/harness-core/src/harness_core/secret_files.py" = ["tests/test_copies_allowed.py", "tests/test_move.py", "tests/test_secret_files.py"]

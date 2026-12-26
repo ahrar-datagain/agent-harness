@@ -86,7 +86,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     ],
     "t3-sync": [("--check", 0, "T3")],
     "onboard": [("--help", 0, HELP)],
-    "rules": [("status", 1, "No harness checkout found")],
+    "rules": [("", 0, "Nobody keeps general rules here."), ("why price", 1, "")],
     "history": [("status", 1, "history_zone_unset")],
     "commits": [("status", 1, "No machine is the place")],
     "ways": [("", 0, "This project names no ways yet")],
@@ -106,6 +106,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     ],
     "neighbours": [("", 0, "")],
     "handed-there": [("", 0, '"code": "handed_failed"')],
+    "rules-there": [("", 0, "no answer")],
 }
 
 
@@ -170,7 +171,7 @@ def test_no_command_is_left_out(capsys: pytest.CaptureFixture[str]) -> None:
     named = capsys.readouterr().err.split("{")[1].split("}")[0].split(",")
     assert harness_cli.main(["--help"]) == 0
     older = capsys.readouterr().out.rsplit("{", 1)[1].split("}")[0].split(",")
-    assert {*STEPS} == {*named, *older, "neighbours", "handed-there"}
+    assert {*STEPS} == {*named, *older, "neighbours", "handed-there", "rules-there"}
 
 
 def test_a_command_that_is_gone_says_what_does_its_job_now(

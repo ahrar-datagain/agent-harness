@@ -264,7 +264,9 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
     told = said_once.Told(at)
 
     def says(part: str, text: str, whose: said_once.Who = who, now: float = 1000) -> str:  # fmt: skip
-        return "".join(said for _, said in told.says(whose, [(part, text)], now, False))
+        return "".join(
+            said for _, said in told.says(whose, [(part, text)], now, False)[0]
+        )
 
     place = '"X" (resting for 5 min) also changes a.py.\nWrite to it: `send(1)`'
     assert says("others", place) == place

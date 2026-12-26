@@ -123,8 +123,8 @@ delegating. The member and round examples are inputs to the exercise.
 It replaces Video Walkthrough and Workflow UX. For one version two short skills
 under the old names lead to it. Check that a request without an old name
 selects `walkthrough` itself. Codex shows its model only names. Its list leaves
-out the two old ones (`agents/openai.yaml`), and the [team rules](shared-rules.md)
-say when to use `walkthrough`. Try Codex with and without those rules.
+out the two old ones (`agents/openai.yaml`), and a person's [general rules](shared-rules.md)
+can say when to use `walkthrough`. Try Codex with and without such a rule.
 
 | Prompt or circumstance | Expected behavior |
 | --- | --- |

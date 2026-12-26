@@ -32,6 +32,7 @@ from harness_core import (
     installation,
     neighbours,
     paths,
+    rules_look,
     shared,
     shared_service,
     threads,
@@ -289,6 +290,8 @@ def show(config: paths.HarnessPaths) -> bool:
 
 def nightly(config: paths.HarnessPaths) -> None:
     """What the timer of the disk calls once a night, when nobody needs the machine. What was missing is tried once more."""
+    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
+        rules_look.nightly(config)
     with suppress(FileNotFoundError):
         if installation.finished(config).read_bytes():
             put(config)

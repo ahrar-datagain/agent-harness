@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Never
 
-from harness_core import leak, neighbours, neighbours_list, parity, paths, rules, skills
+from harness_core import leak, neighbours, neighbours_list, parity, paths, skills
 from harness_core.errors import HarnessError
 from harness_core.leak.registration import State
 from harness_core.leak.repository import Repository, oid
@@ -387,7 +387,6 @@ def binding(
         .decode()
         .strip()
     )
-    team = rules.source(tree)
     versions = {
         p.stem: digest(p.read_bytes())
         for p in sorted((tree / CORE / "checks").glob("*.py"))
@@ -403,7 +402,6 @@ def binding(
         marker=data["marker"],
         skills=release,
         rules=versions,
-        team_rules=team.version if team else None,
         oldest_reader=floor,
     )
 
@@ -567,7 +565,7 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     with diagnostics("worker"):
         data = observe(tree, lib, work)
     stage("installed")
-    report["retry"] = "Verify the decision and storage versions and the team rules."
+    report["retry"] = "Verify the decision and storage versions."
     report["binding"] = binding(repo, candidate, tree, data, release)
 
 

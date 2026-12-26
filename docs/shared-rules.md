@@ -1,132 +1,131 @@
-# Share team rules with your agents
+# The general rules: one source for every provider and every machine
 
-You choose whether to add the team's instructions. They apply across projects in each agent home you enroll. Your personal instructions stay outside a marked block. You can remove the block later.
+What a person wants of every agent, in every project, stands in one file. A program writes from it what Claude, Codex and Antigravity
+read, on each machine. So a rule holds for all of them within a minute, and nobody edits a provider's file by hand.
 
-The [team instructions](../team/agents.md) cover configurability before
-customization and [operator workflow checks](../skills/centaur/references/workflow.md).
-For example, an administrator can change a customer's export columns
-through the product. Verify the actual download and what it takes to
-produce it, including a retry after failure.
-The instructions guide the agent. They do not change any product settings.
+Under each rule stands why it is there. Agents don't read that part. It is for whoever asks "why is that a rule?", and for the program
+that looks every night whether the rule is still true.
 
-Version 3 adds the [video walkthrough choice](../skills/walkthrough/references/hosts/session.md).
-Only a timely Yes selects the personal browser extension. The default is
-an isolated host browser. The agent remembers the choice for the current
-session. Video review alone does not open a browser.
+A rule that is about one project doesn't belong here. It goes into that project's own `AGENTS.md`.
 
-Version 4 adds [Scale Architect](../skills/scale-architect/SKILL.md).
-Trace substantial changes through the full workflow and check costs as
-data grows. [Hooks and evidence checks](scale.md) come with the
-installation. Adding rules never installs hooks.
+## The person says it, and that is all
 
-Version 5 makes host Chrome the default for ordinary work and tests.
-When the user or project has already selected the host, skip the recording
-card. Otherwise keep the single opt-in card. Close private test contexts
-and their browser on every exit. Leave shared services and other tabs
-alone. See [teardown and cancellation](../skills/walkthrough/references/record.md).
-
-Version 7 names [walkthrough](../skills/walkthrough/SKILL.md) and says when to
-use it and when not.
-Codex shows its model only the names of skills, so these lines are what starts
-it there for frontend work. The choice of a browser stays as it was.
-
-Version 6 tells agents to look in the [daily text](history.md) before
-they ask a person again. It applies only to a session that begins with the
-`History:` line, so where the daily text has settings and for those it is open to.
-
-Version 8 tells agents to look in the [vault](vault.md) before they ask a
-person for a password, a key or an address, to put in what they are given,
-and to use it by its name. An agent that the vault refuses asks its lead. If
-your own instructions forbid agents every password, change that line too, or
-they will go on asking. Install this version of the harness first: with an
-older one, which has no `harness vault`, agents ask as before.
-
-Version 9 names the command that [signs in](vault.md#sign-in-with-a-name) with a name of the
-vault and hands over the session.
-
-Version 10 leaves out two older names of `walkthrough` and a command that is gone.
-
-Run these commands from the harness checkout. If an older checkout reports
-“This repository has no team rules yet,” it has no `team/agents.md`. Setup
-stays quiet and removal still works for an intact block.
-
-## Read the rules and decide
+An agent that hears a rule from a person calls this, on whichever machine and with their own words:
 
 ```sh
-uv run harness rules show
-uv run harness rules add --dry-run
+harness rules say "docker should keep the last three deployments, not two"
 ```
 
-Both commands show the same preview. Read the team text once, then check **every destination**. Each file has a short summary of the planned change and its size in bytes before and after, or the reason it will stay as it is. Antigravity also shows its shared token budget. Neither command prints or changes your personal instructions.
+One closed question to a model finds the part where it belongs and the rule that it replaces. The program shows both, puts the older
+one into the archive, and every machine has the new one within a minute. The question may only sort: a name or a part that isn't there
+counts as no answer, and then the words go in as they are, under the part "New", and that is said.
 
-**Only if you agree**, run the next command yourself or ask your agent to run it. It applies to all eligible files in the listed homes. Run the preview again if you change checkouts or agent folders.
+- **It looks whether they typed it.** Then the rule is their word, with the date. If nobody typed these words, it counts as a rule of
+  ours, and it can't replace one of theirs. For words that were typed only a part of the time, `…` stands for what is left out.
+- `--rule TEXT`, `--in PART`, `--replaces NAME`, `--for WHOM`, `--on MACHINE`, `--why TEXT` and `--until DAY` say what you know better.
+  With a text and a place no model is asked. `--dry-run` changes nothing.
 
-```sh
-uv run harness rules add
+| Command | |
+| --- | --- |
+| `harness rules` | How many there are, whether every machine has them, and what is no longer true |
+| `harness rules why WORDS` | The reason of a rule, whose word it was and when, also of one that is gone |
+| `harness rules show --for codex --on NAME` | What a provider reads, on this machine or on another one. `--for leads` for whoever leads |
+| `harness rules back NAME` | Bring a rule back from the archive. Without a name: what lies there |
+| `harness rules bring` | Write and bring now. It also happens by itself |
+| `harness rules night --dry-run` | Look now for what is no longer true, and change nothing |
+
+## The source
+
+It is `~/.config/agent-harness/rules.md` on one machine, private and never in Git. That machine has the others in its
+[host.toml](room.md). Whoever has only one machine needs no more than this file.
+
+```markdown
+# Global rules
+
+## Engineering
+
+- **Commit by path,** never everything at once.
+  <!-- why: two agents' open work went into one commit | whose: the owner, 2 Dec 2026 | seen by: no commit with files of
+  two claims | until: every agent has its own checkout -->
+
+## On the machine at home
+<!-- on: home -->
+
+- **No heavy work here.** It has eight cores.
+  <!-- why: it froze twice | whose: the lead, 3 Dec 2026 -->
+
+<!-- end -->
 ```
 
-This first addition lets `onboard` update that block when the team publishes a newer version. An agent running setup for you must wait for your agreement before running `rules add`.
+- **A rule begins with `- `** and is one or two plain sentences. Quotes, dates and history go into the comment behind it. `why` and `whose` have
+  to be there. The others are `seen by` (by what one sees that it is kept), `until`, `for`, `on`, `but` and `stays`.
+- **`whose`** decides who may end a rule. If it begins with "the owner" or "the person", only their word does. "Not noted" counts as theirs.
+- **`for`** is `claude`, `codex`, `antigravity` or several of them. `for: leads` is only for [whoever leads others](#whoever-leads-others).
+  Without `for` a rule is for everybody.
+- **`on` and `but`** name machines as in `[machines.NAME]`. Under a heading they hold for the whole part.
+- **The last line is `<!-- end -->`.** A file that was cut off, or that has a slip anywhere, is used for nothing: every machine keeps the
+  rules that it has, and `harness doctor` names the line.
 
-## Check and update
+It may be edited by hand. Whatever is taken out or gets other words goes into `rules-archive.md` beside it, by itself.
 
-```sh
-uv run harness rules status
-uv run harness rules add
-```
+## What is written, and where
 
-The second addition should say “No changes.” If you have opened a new agent or profile since the first addition, preview again before repeating it. The command can enroll the new home too.
+| Reader | File |
+| --- | --- |
+| Claude Code | `~/.claude/CLAUDE.md` |
+| Codex | `~/.codex/AGENTS.md` |
+| Antigravity | `~/.gemini/GEMINI.md`, and `GEMINI.md` in each profile that T3 Code has for it |
+| Whoever leads others | `~/.local/share/agent-harness/rules/leads.md` |
 
-After you pull an update into this checkout, run the usual setup and check.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `T3CODE_HOME` lead elsewhere if they are set. Only for a provider that is set up is anything written.
+A person's own skills in `~/.agents/skills` are copied for Antigravity, because it reads none through a link.
 
-```sh
-uv run harness onboard
-uv run harness doctor
-```
+**The whole file is ours.** Whoever changes it by hand is told where the source is. At the next writing it is as in the source again, and
+what stood in it lies in `~/.local/state/agent-harness/rules/kept/`. `harness doctor` names it for three days. That is also so the first
+time, so nothing of an older file is lost. A file that is a link is left alone and named.
 
-`onboard` also installs or repairs skill links. For rules it updates only an intact, older block and names each change. It never adds the first block. `harness doctor --fix` updates such a block in the same way. `doctor` reports what it finds. Start a new agent session to pick up changes.
+### Whoever leads others
 
-## Remove the rules
+Their rules stand in a file of their own, and the harness says them into the conversation by itself: at its beginning and again after each
+summary, on all three providers. A helper to which only its lead writes never gets them.
 
-```sh
-uv run harness rules remove --dry-run
-```
+- **Who leads is known from T3, not guessed** (`rules_lead.py`): a person has typed in the thread, or it has begun a helper of T3. A helper
+  that the provider runs inside a turn makes nobody a lead.
+- **A thread that begins its first helper in the middle of its work** gets them with the answer to that call.
+- **They go first, and whole.** Claude cuts at 10,000 letters, so what doesn't fit beside them comes [with the next answer](listener.md#nothing-is-said-twice).
+- **Outside of T3** nobody says them. For that, and if ever they don't come, the top of each provider's file says who needs them and where
+  they are.
 
-Check the proposed removals. When you want to take out the intact blocks, run
+## To the other machines
 
-```sh
-uv run harness rules remove
-```
+The [listener](listener.md) looks every two seconds whether the source has changed, and then sends it to every machine of host.toml. Each
+one writes its own files from its copy, so its own accounts and its own part count. Once an hour each looks again, also for a file that was
+changed by hand.
 
-Removal keeps personal text, including text added after the block. It deletes a file it created only if the block is still the entire file. Future setup runs leave that home unenrolled. An intact block can be removed even if the original checkout has moved or disappeared, using a working copy of the command.
+- **A machine that doesn't answer** is asked again after a minute, then every ten minutes, until it has the rules. After an hour
+  `harness doctor` names it, and it is one line on the desk of whoever leads the harness.
+- **`own_rules = true`** in its row of host.toml: a person has written the rules there themselves, and nobody writes over them.
+  **`no_agents = true`**: no agent works there, so of [what holds on every machine](everywhere.md) nothing has to.
+- **What goes along:** that list, and every file that a row of it calls [`same = true`](everywhere.md#a-row). A program among them goes only
+  if its language can read it and nobody has changed it for ten minutes. If one can't be read, none of them goes.
 
-## Which files count?
+## Every night
 
-| Agent | Personal file | How to select a different home |
-| --- | --- | --- |
-| Claude Code | `~/.claude/CLAUDE.md` | `CLAUDE_CONFIG_DIR` |
-| Codex | `~/.codex/AGENTS.md` | `CODEX_HOME` |
-| Antigravity | `~/.gemini/GEMINI.md` | Uses the default home |
-| Antigravity in T3 Code | `~/.t3/userdata/providers/antigravity/<profile>/GEMINI.md` | `T3CODE_HOME` replaces `~/.t3` |
+A program looks through all rules. It asks no model for the first four, and guesses nothing.
 
-Use absolute paths or a leading `~/`. Only the selected homes and existing T3 profiles are checked. The command lists agents whose folders are missing. If none are set up, `rules add` reports “No changes.” and exits with code 3. Open an agent once to create its folder, then preview and add the rules again. When switching between homes, select the same home again to update or remove its block.
+| What it finds | How |
+| --- | --- |
+| A file, a command, a word or an option of a command that is gone | It looks for the file, and asks `harness COMMAND --help`. Another program counts as gone only if it was there at an earlier look |
+| An `until` that has passed | Only one that begins with a day |
+| A rule about a single project | By the names of the projects of this machine |
+| The same rule twice | Nearly the same sentence in two rules that somebody reads both of |
+| Two that say opposite things | One closed question over all rules, only after a change. An answer counts only if the words that it quotes stand there letter by letter. What was found once stays until the words change |
 
-## If a file was left alone
+- **If only the name has changed, it corrects the line.** That has to be proven: the same content under another name since the last look, or a
+  command of the same group with the same help.
+- **A rule that isn't the person's own word goes into the archive** by itself, with one line to the lead. `harness rules back NAME` brings it
+  back, and then it stays.
+- **One of theirs is only named.** So is a pair of which nobody can say which one holds. If it is right as it is, `stays: why` in the comment
+  ends the question.
 
-- **Changed by hand.** In `rules show`, find the manual block number listed for your file. Compare that block with the reported lines in your editor. Keep your version if you prefer. To resume updates, move any wording you want to keep outside the markers, then replace just the marked section with the matching block, including both markers. Check `rules status` again.
-- **Damaged or repeated markers.** Review the file yourself. Keep your personal text and at most one complete team block. Check for an existing copy before adding another.
-- **Newer installed version.** Update the checkout you intend to use with `git pull` when ready. If two copies disagree at the same version, check which team text was approved before replacing anything by hand.
-- **Links, read-only files or version control.** The command leaves these files alone. A symbolic link to a file or its folder can be checked if the target is a regular instruction file you own with one of the three names above. Other links, including hard links, are skipped. For a private dotfiles repository, review who can see it before copying the manual block. Future updates there are manual too.
-- **Hidden or imported rules.** A nonblank Codex `AGENTS.override.md` takes precedence. A direct [Claude import](https://code.claude.com/docs/en/memory#import-additional-files) can bring in a second copy, for example from `@~/.codex/AGENTS.md`. The harness checks direct Markdown references outside code for a team marker and checks for references to other destinations. Review nested imports and Antigravity's inline references yourself. Keep one copy in the instructions the agent actually reads.
-- **Interrupted write.** Inspect the file and any private folder named in the message, such as `.agent-harness-AGENTS.md.tmp` beside it. Retry the intended command once the file is whole. If the command still stops, preserve both copies and compare them locally before deciding what to keep.
-
-For scripts, `rules status` returns **0** when only optional notes remain or all files are current, **3** when something needs attention, **1** when inspection fails, and **2** for invalid arguments. A hand edit is an optional note in status. An explicit request to change that block is refused.
-
-## Check what the agent loaded
-
-A file check can confirm the bytes on disk. To check a new session, use a private empty project and ask the agent, without tools, to summarize the first and last team instructions it received. Compare locally. Avoid asking it to repeat personal instructions. An incomplete answer is inconclusive.
-
-- **Claude Code.** Check `/memory` in the new session. [Claude's memory guide](https://code.claude.com/docs/en/memory#my-claudemd-is-too-large) recommends fewer than 200 lines. In Claude Code 2.1.346 a startup file over 4 MiB disappeared entirely. The harness counts the whole proposed file and refuses to exceed that size.
-- **Codex.** In an isolated test home, the local `codex debug prompt-input` output can confirm both ends of a synthetic example. Keep that output private. The [global loader](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/codex-home/src/instructions/mod.rs#L36-L72) reads the selected home file. The default 32 KiB limit applies to [project instructions](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/agents_md.rs#L175-L212).
-- **Antigravity.** Check the active rules in the intended profile and test each profile in a new session. [Google documents](https://antigravity.google/docs/rules/#size-limits-and-token-budgets) 24,000 bytes per file after expansion and 20,000 tokens across active rules. A file can become a reference when that combined budget runs out. The harness checks the file size and cannot verify the combined session budget.
-
-These instructions are guidance. Policy enforcement, approvals, hooks and per-project rules are separate.
+Whether an agent keeps a rule, no file can say. `seen by` is there so that somebody can look.

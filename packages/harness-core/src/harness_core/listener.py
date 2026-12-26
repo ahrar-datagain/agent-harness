@@ -32,6 +32,7 @@ from harness_core import (
     packet,
     paths,
     places,
+    rules_source,
     said_once,
 )
 from harness_core.errors import HarnessError
@@ -259,6 +260,7 @@ class Front:
         self.began = time.time()
         self.runs = release(config)
         self.asked = 0.0
+        self.rules = cast(tuple[int, int] | None, None)
 
     # ---- Workers
 
@@ -456,18 +458,9 @@ class Front:
         # At the end of a turn whatever is said makes Claude go on. So only what is meant to do that is.
         if not rest.pop("go_on", False) and not asked.limit.says:
             texts, rest = [], {}
-        if asked.limit.late and asked.who[0]:
+        if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
-            room = LETTERS
-            for n, (_, text) in enumerate(texts):
-                room -= len(text) + 2
-                if room < 0 and n:
-                    # It doesn't count as told before it is.
-                    now = time.time()
-                    self.late[asked.who] = [(now, *one) for one in texts[n:]]
-                    texts = texts[:n]
-                    break
         if checked:
             texts = [*texts, ("checks", checked)]
         if texts and asked.event not in _APART:
@@ -480,7 +473,10 @@ class Front:
                 self.late[asked.who] = unread + self.late[asked.who]
                 return b""
             turn = asked.event == "UserPromptSubmit"
-            texts = self.told.says(asked.who, texts, time.time(), turn)
+            now, room = time.time(), LETTERS if asked.who[0] else float("inf")
+            texts, held = self.told.says(asked.who, texts, now, turn, room)
+            if held:
+                self.late[asked.who] = [(now, *one) for one in held]
             self.count(asked.who, texts)
         if asked.provider == "antigravity":
             # What was checked stands in a step of its own.
@@ -568,7 +564,11 @@ class Front:
                 # An unavailable observer must not interrupt hooks or the next release.
                 with suppress(OSError, HarnessError, RuntimeError):
                     await asyncio.to_thread(self.watcher.tick)
-            if now - saved > SAVES_S:
+            full = now - saved > SAVES_S
+            with suppress(OSError, HarnessError):
+                # The general rules reach every machine by themselves, right after somebody has changed them.
+                self.rules = await asyncio.to_thread(rules_source.follow, self.config, self.rules, full)  # fmt: skip
+            if full:
                 saved = now
                 self.tidy()
                 with suppress(OSError, HarnessError):

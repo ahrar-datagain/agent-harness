@@ -49,7 +49,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import bundle, manifest, tree, validation
 from harness_core.skills.snapshot import Visit
 
-from . import hooks, review_hooks, roster_runs, rules, t3_sync
+from . import hooks, review_hooks, roster_runs, rules_bring, t3_sync
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import (
@@ -1473,7 +1473,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         print(
             "Check this checkout, agents, skill links, T3 Code, and optional workspace readiness."
             if command == "doctor"
-            else "Link validated skills, audit optional workspace readiness, and update accepted team rules."
+            else "Link validated skills and audit optional workspace readiness."
         )
         return 0
     json_mode = False
@@ -1550,15 +1550,6 @@ def run(command: str, argv: Sequence[str]) -> int:
             changes.append(
                 "Pinned the harness checkout path for cross-folder doctor checks."
             )
-    if result.root and result.agents:
-        checks = rules.checks(
-            result.root,
-            result.agents,
-            "onboard" if effective_repair else command,
-            changes,
-        )
-        result.checks.extend(checks)
-        result.failed |= any(c.code == "rules.failed" for c in checks)
     cfg = paths.resolve()
     # Never install or repair blocking PreToolUse hooks (the inbox) during doctor --fix or onboard.
     inbox_checks, repaired = hooks.inspect(
@@ -1591,6 +1582,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.extend(_limits_checks())
         result.checks.extend(_late_checks(cfg))
         result.checks.extend(_everywhere_checks(cfg))
+        result.checks.extend(rules_bring.checks(cfg))
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

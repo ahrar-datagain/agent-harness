@@ -285,29 +285,32 @@ who do what a text is about.
 
 ### 5. Every rule with its reason, and each in its place
 
-**For what:** rules stop piling up and contradicting each other. Agents in one project no longer read about another.
+**For what:** rules stop piling up and contradicting each other. Agents on every machine and of every provider work by the same ones, only
+by those that are still true, and read fewer words of them at every step.
 
-**What gets built:**
+**What is there** ([how it works](shared-rules.md)):
 
-- *First:* the lines about one project leave the general rules and go into that project's own file.
-- *One source* for the general rules. Under each rule stands, for people and programs only: why, whose word it was and when, by
-  what one sees that it's kept, and until when. A program writes each provider's file from it, without these notes, for all
-  machines.
-- *Each night* the program looks through the rules: one that names a program or file that is gone, one whose reason is gone, one that names
-  a single project, two that say opposite things, one whose case hasn't come up in 30 days. If only a name has changed, it
-  corrects the line. Otherwise it takes the rule out, keeps it in an archive, and tells the lead in one line. One command brings it
-  back. A rule that the person gave themselves it only names to the lead: their word ends with their word. No agent does this on the
-  way, because none ever has.
-- *The same question for the parts of the harness:* would it change with the project? Then it reads that from the project, and does
-  nothing where there is nothing. Migration numbers, for instance, only where a project has migrations.
+- *One source* for the general rules, private and on one machine. Under each rule stands, for people and programs only: why, whose word it
+  was and when, by what one sees that it's kept, and until when. A program writes each provider's file from it, without these notes, for
+  all machines, within a minute after a change. A machine that didn't get it is named.
+- *A person changes a rule by saying it.* `harness rules say` puts their words in the right place, replaces the rule that they supersede, and
+  shows both. Only their own typed words replace a rule of theirs.
+- *Each night* the program looks through the rules: one that names a program or file that is gone, one whose last day has passed, one about
+  a single project, the same one twice, and after a change two that say opposite things. If only a name has changed, it corrects the
+  line. A rule that isn't the person's word goes into an archive, with one line to the lead, and one command brings it back. A rule that the
+  person gave themselves it only names to the lead: their word ends with their word. No agent does this on the way, because none ever has.
+- What only whoever leads needs stands in a file of its own. The harness says it to them at the beginning and after each summary, and
+  nobody else reads it.
 
-**Where:** two scripts that already write the rules for all providers and machines. They lie outside this repository and come into
-it with this piece ([shared-rules.md](shared-rules.md)). For parts: their own module.
+**What is left:** the same question for the parts of the harness: would it change with the project? Then it reads that from the project, and
+does nothing where there is nothing. Migration numbers, for instance, only where a project has migrations.
 
-**How we see that it helps:** no project's name in the general rules; fewer lines after 30 days than today; no more objections of the
-kind "an earlier word ignored" than before.
+**Where:** `rules_source.py`, `rules_lead.py`, `rules_look.py`, `rules_bring.py` and `rules.py`. For parts: their own module.
 
-**When it goes:** when providers keep the reason with a rule themselves.
+**How we see that it helps:** no machine with older rules than the others, where four of nine once had them for three days; no project's name
+in the general rules; fewer lines after 30 days than today; no more objections of the kind "an earlier word ignored" than before.
+
+**When it goes:** when providers keep the reason with a rule themselves, and share rules between machines.
 
 ### 6. Work begins with a small conversation
 
@@ -683,6 +686,8 @@ change-a-setting = "scripts/way-setting"
   <!-- why: two agents' open work went into one commit | whose: the person, 2 Dec 2026 | seen by: no commit with files of
   two claims | until: every agent has its own checkout -->
 ```
+
+[The other words](shared-rules.md#the-source) say for whom a rule is and on which machine.
 
 ### The packet for a new piece
 

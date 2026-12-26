@@ -21,7 +21,7 @@ from harness_cli import listener as asks
 from harness_core import installation, listener, listener_service, paths, waiting
 from harness_core.errors import HarnessError
 from harness_core.guard import codex, settings
-from harness_core.rules.publish import publish_bytes, staging
+from harness_core.guard.publish import publish_bytes, staging
 from harness_core.skills import swap
 
 from .conftest import activate

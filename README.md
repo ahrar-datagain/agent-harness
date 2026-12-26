@@ -283,7 +283,7 @@ and never keep an agent from working.
 | `harness doctor` | Is everything set up here, and what is missing? |
 | `harness disk` | Who has taken the disk of this machine, what nobody claims, and in how many days it is full. Whoever begins a session there hears of it in time |
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
-| `harness skills` · `rules` | Links the skills for all three agents · checks the shared rules |
+| `harness skills` · `rules` | Links the skills for all three agents · a person's general rules, one source for every agent and machine |
 | `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
 | `harness scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
@@ -427,7 +427,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | What you get | Start here | Guide |
 | --- | --- | --- |
 | Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
-| Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
+| Say a general rule once, and every agent on every machine works by it. | `harness rules say "…"` | [General rules](docs/shared-rules.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |

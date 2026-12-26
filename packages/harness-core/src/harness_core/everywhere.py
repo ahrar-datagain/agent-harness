@@ -48,10 +48,12 @@ NAME: Final = "everywhere.toml"
 # What a row can be about, and the words that only such a row can have.
 KINDS: Final[Mapping[str, tuple[str, ...]]] = {
     "program": ("least", "add"),
-    "file": ("is", "holds", "add"),
+    "file": ("is", "holds", "add", "same"),
     "setting": ("key", "is", "add"),
     "names_from_there": (),
 }
+SAME: Final = "same"
+"""A file that is brought to every machine as it is on the one with the list (`harness_cli.rules_bring`)."""
 _WORDS: Final = ("id", "what", "on", "why", "but")
 _ID: Final = re.compile(r"[a-z0-9]+([.-][a-z0-9]+)*")
 _GIT: Final = ("user.name", "user.email")
@@ -167,6 +169,8 @@ def _wrong(row: Row) -> str:
         return "has a path with **, which can be any number of folders. A single * stands for one"
     if add is True and glob.has_magic(str(row[of])):
         return "has an add = true, which needs one file. A path with *, ? or [ can be several"
+    if SAME in row and not (row[SAME] is True and add is None and str(row[of]).startswith("~/") and not glob.has_magic(str(row[of]))):  # fmt: skip
+        return "can be the same everywhere (same = true) only as one file below the home folder, and it needs no add"
     first = of == "setting" and "is" in row and len(row["key"]) == 1 and str(row[of]).endswith(".json")  # fmt: skip
     if add is not None and not _text(add) and not (add is True and first):
         return "has an add that is no command, and no first line of a JSON file"
@@ -178,7 +182,8 @@ def _wrong(row: Row) -> str:
     return ""
 
 
-def _here(row: Row, me: str) -> bool:
+def here(row: Row, me: str) -> bool:
+    """Whether a row of the list holds on this machine."""
     return me not in row.get("but", {}) and me in row.get("on", [me])
 
 
@@ -469,7 +474,7 @@ def put_right(config: paths.HarnessPaths) -> None:
     """Once an hour, before this machine is asked what is wrong with it."""
     try:
         kept, me = _Kept(config), neighbours.name_here(config.state)
-        mine = [row for row in (rows(config) or ([],))[0] if me and _here(row, me)]
+        mine = [row for row in (rows(config) or ([],))[0] if me and here(row, me)]
     except _PROBLEMS:
         return  # `found` says it.
     for row in mine:
@@ -588,7 +593,7 @@ def found(config: paths.HarnessPaths) -> tuple[list[Found], str]:
         out.append(Found("everywhere.list", f"The list of what holds on every machine: {'; '.join(bad)}. The other rows hold.", f"Correct {where}.", written))  # fmt: skip
     if written and (odd := {name for row in all_ for name in (*row.get("on", ()), *row.get("but", ()))} - {me, *machines.load(config)}):  # fmt: skip
         out.append(Found("everywhere.machines", f"The list of what holds on every machine names one that nobody knows: {', '.join(sorted(odd))}.", f"Correct {where}."))  # fmt: skip
-    mine, good = [row for row in all_ if _here(row, me)], 0
+    mine, good = [row for row in all_ if here(row, me)], 0
     for row in mine:
         try:
             lacks = [*(_names(config, row, kept) if "names_from_there" in row else _one(config, row, kept, where))]  # fmt: skip

@@ -12,10 +12,10 @@ from typing import Any
 
 from harness_core import files
 from harness_core.errors import HarnessError
-from harness_core.rules import digest
-from harness_core.rules.publish import (
+from harness_core.guard.publish import (
     PlannedStage,
     check_staging,
+    digest,
     publish_bytes,
     stage_name,
     staging,
