@@ -166,6 +166,42 @@ def is_placeholder(rules: Row, number: str) -> bool:
     return bool(rules["placeholder"]) and fits and low <= len(number) <= high
 
 
+def placeholder(rules: Row, numbers: Collection[str]) -> str:
+    """Continue above the last placeholder here, then use a gap if the last range is full."""
+    prefix = rules["placeholder"]
+    if not prefix:
+        return ""
+    low, high = rules["placeholder_digits"]
+    used = {int(n) for n in numbers}
+    last = max((int(n) for n in numbers if is_placeholder(rules, n)), default=-1)
+    for after in (last, -1):
+        for width in range(max(len(prefix), low), high + 1):
+            start, end = int(prefix.ljust(width, "0")), int(prefix.ljust(width, "9"))
+            candidate = max(start, after + 1)
+            while candidate <= end and candidate in used:
+                candidate += 1
+            if candidate <= end:
+                return str(candidate).zfill(width)
+    return ""
+
+
+def suggestion(m: Row, numbers: Collection[str], proposed: str = "") -> str:
+    """The next step for a writer. Only a request for a real number uses the allocator in a placeholder project."""
+    if m["rules"]["placeholder"] and not m["unsure"]:
+        if number := placeholder(m["rules"], numbers):
+            return f"use placeholder {number} (free here)"
+        return "no placeholder free here"
+    return proposed or free(m, numbers)
+
+
+def _next(m: Row) -> str:
+    return (
+        m["next"]
+        if m["rules"]["placeholder"] and not m["unsure"]
+        else f"next free {m['next']}"
+    )
+
+
 def reach(high: int) -> int:
     """Far above a number is what is more than twice as high and a thousand on top. There begins another group of numbers,
     or somebody has made a slip. Where all are dates, the line itself is as high, and none of them is far above it."""
@@ -565,9 +601,7 @@ def in_line(mine: Row, m: Row) -> str:
             ("on your branch from others", mine["others"]),
             ("after yours", listed(mine["after"])),
         ]
-    return " · ".join(
-        [*(f"{a} {b}" for a, b in parts if b), f"next free {mine['next']}"]
-    )
+    return " · ".join([*(f"{a} {b}" for a, b in parts if b), _next(m)])
 
 
 def _ends(m: Row) -> str:
@@ -584,7 +618,7 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     red = [say(w) for w in _sorted(m) if w["red"]]
     refs = ", ".join(line["ref"] for line in m["lines"])
     out = [
-        f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · next free {mine['next']}"
+        f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · {_next(m)}"
         + copied(m.get("giver"), time.time())
     ]
     out.append(f"You ({place or 'on no branch here'}): {in_line(mine, own)}")
@@ -748,7 +782,7 @@ def _told(
         parts: list[Row] | None = found.get(mine, found.get("at:"))
         seen = numbers(Path(found["ledger"])) if parts else {}
         for m in parts or ():
-            m["next"] = free(m, seen[m["folder"]])
+            m["next"] = suggestion(m, seen[m["folder"]])
             m["reserved"] = found["reserved"][m["folder"]]
         return parts, found.get(who, {})
     except sqlite3.Error, OSError, ValueError, LookupError:

@@ -12,7 +12,7 @@ never guesses. See [below](#take-a-number).
 At the start of a turn, without asking, at most three lines:
 
 ```
-Migrations: before yours 1157 (QA) · yours 1158 > 9412 · next free 1161
+Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here)
 RED: 1158 is 2 different migrations: invoice_dates (invoice-dates), search_index (search). One of them takes another number
 ```
 
@@ -263,6 +263,7 @@ placeholder_digits = [4, 6]   # ... and has this many digits is not a real one y
 
 A placeholder is for a project whose migrations get their real number only when they are joined. It is shown as one,
 never counts for the next free number and is never given out. Without the last two settings nothing is a placeholder.
+With them, hints and `status` suggest a placeholder free here, and whoever joins the branches gets a real number with `harness migration next`.
 
 **Install the harness on every machine first, then add the table.** An older one warns about a table that it does not
 know. Until the table is there, the next number is shown as not clear and none is given out.

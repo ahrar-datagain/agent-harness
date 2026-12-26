@@ -1220,7 +1220,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         # That machine does not know what nobody can read here.
         sure = there and fresh and not look.unsure
         number = copy["next"].get(name) if sure else ""
-        maps.append(m | {"next": number or view.free(m, seen)})
+        maps.append(m | {"next": view.suggestion(m, seen, number)})
     if workspace_policy.doubt(ws):
         problem = "nobody knows which settings hold here, so this map is not kept"
     else:

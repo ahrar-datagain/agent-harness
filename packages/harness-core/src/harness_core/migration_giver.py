@@ -251,12 +251,9 @@ def next_number(
             return _ask(config, main, "next", actor, **more)
     except NoNumber as no:
         way = "Write it under any name, ask again before you join it, and give it its number then"
-        if start := rules["placeholder"]:
+        if rules["placeholder"]:
             known = locks.remember_numbers(config, main, folder, ())
-            used = [int(n) for n in known if view.is_placeholder(rules, n)]
-            low = int(start.ljust(rules["placeholder_digits"][0], "0"))
-            free = str(max([*used, low - 1]) + 1).zfill(rules["placeholder_digits"][0])
-            if view.is_placeholder(rules, free):
+            if free := view.placeholder(rules, known):
                 way = f"Go on with placeholder {free}, and ask again before you join it"
         raise NoNumber(f"{no}. {way}") from None
 

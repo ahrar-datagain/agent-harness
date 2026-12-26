@@ -64,6 +64,9 @@ class World:
         self.commit()
         self.publish("qa")
 
+    def without_placeholders(self) -> None:
+        (self.repo / ".harness.toml").write_text(POLICY.partition("placeholder")[0])
+
     def git(self, *args: str, at: Path | None = None) -> str:
         self.clock += 60
         stamp = f"{self.clock} +0000"
@@ -124,6 +127,7 @@ def world(tmp_path: Path) -> World:
 
 
 def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
+    world.without_placeholders()
     one, two = world.branch("one"), world.branch("two")
     world.add(one, "1158_mine", "CREATE TABLE a (id int)")
     world.add(one, "1159_mine_too", "CREATE TABLE b (id int)", parent="1158")
@@ -148,6 +152,7 @@ def test_before_mine_mine_after_mine_and_next_free(world: World) -> None:
 def test_only_a_moved_tip_reads_its_tree_but_loose_files_still_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    world.without_placeholders()
     one = world.branch("one")
     world.add(one, "1158_mine", "CREATE TABLE a (id int)")
     world.map()
@@ -216,7 +221,7 @@ def ask(world: World, at: Path, who: str, **more: Any) -> dict[str, Any]:
     return locks.allocate_migration(world.config, at, actor, **more)
 
 
-def test_next_gives_the_number_that_status_names(
+def test_status_names_a_placeholder_and_next_reserves_a_real_number(
     world: World, begun: list[Path]
 ) -> None:
     """Also what lies on another branch or in no commit counts, and a placeholder never does."""
@@ -224,12 +229,12 @@ def test_next_gives_the_number_that_status_names(
     world.add(one, "1160_far", "UPDATE a SET b = 1")
     world.add(one, "9700_later", "UPDATE b SET b = 1", parent="1160")
     world.write("1163_new", text("1163", "1157"), two)
-    assert world.map()["next"] == "1164"
+    assert world.map()["next"] == "use placeholder 9701 (free here)"
     given = ask(world, two, "me", slug="mine")
     # It follows what the branch has. Whoever has nothing follows the line.
     assert (given["revision"], given["down_revision"]) == ("1164", "1163")
-    assert "next free 1165" in turn(world, world.branch("three"))[0]
-    assert world.map()["next"] == "1165"
+    assert "use placeholder 9701 (free here)" in turn(world, world.branch("three"))[0]
+    assert world.map()["next"] == "use placeholder 9701 (free here)"
     given = ask(world, world.repo, "other")
     assert (given["revision"], given["down_revision"]) == ("1165", "1157")
     assert ask(world, two, "me", base_ref="origin/main")["down_revision"] == "1156"
@@ -241,6 +246,7 @@ def test_next_gives_the_number_that_status_names(
 
 
 def test_two_who_ask_at_the_same_moment_get_two_numbers(world: World) -> None:
+    world.without_placeholders()
     one = world.branch("one")
     named = world.map()["next"]
 
@@ -387,6 +393,7 @@ def works_on(world: World, ticket: str, thread: str, at: Path) -> None:
 
 
 def test_a_given_number_is_taken_from_then_on(world: World, begun: list[Path]) -> None:
+    world.without_placeholders()
     one = world.branch("one")
     world.map()
     assert "next free 1158" in turn(world, one)[0]
@@ -417,6 +424,7 @@ def test_a_given_number_is_taken_from_then_on(world: World, begun: list[Path]) -
 
 
 def test_all_or_nothing_and_it_says_who_has_the_others(world: World) -> None:
+    world.without_placeholders()
     one, gone = world.branch("one"), world.branch("gone")
     works_on(world, "SHOP-1", "mcp:launch:one", one)
     world.add(one, "1158_bills", "UPDATE a SET b = 1")
@@ -448,6 +456,7 @@ def test_all_or_nothing_and_it_says_who_has_the_others(world: World) -> None:
 
 
 def test_who_can_give_a_given_number_back(world: World) -> None:
+    world.without_placeholders()
     give(world, "lead", "1190-1192 = me")
     assert not give_back(world, "other", "1190")["ok"]
     assert give_back(world, "lead", "1190")["updated"] == 1
@@ -719,12 +728,15 @@ def test_a_busy_or_broken_store_does_not_cost_the_text(
 
     with migration_view.writing(state, file):
         for _ in range(2):
-            assert "next free 1159" in turn(world, one)[0]
+            assert "use placeholder 9000 (free here)" in turn(world, one)[0]
     # Whoever made the file was ended before anything was in it.
     file.write_bytes(b"")
     for end in ("-wal", "-shm"):
         Path(f"{file}{end}").unlink(missing_ok=True)
-    assert turn(world, one) == [] and world.map()["next"] == "1159"
+    assert (
+        turn(world, one) == []
+        and world.map()["next"] == "use placeholder 9000 (free here)"
+    )
     # A broken one costs a turn and no more. Then it is made anew, and no number is forgotten.
     for bad in (lambda: file.write_bytes(b"this is no database" * 100), broken_text):
         world.map()
@@ -733,7 +745,9 @@ def test_a_busy_or_broken_store_does_not_cost_the_text(
         assert turn(world, one) == [] and begun == [one]
         radar.build_brief(world.config, one, shm_root=world.base / "none")
         found = world.map()
-        assert not found["unread"] and found["next"] == "1159"
+        assert (
+            not found["unread"] and found["next"] == "use placeholder 9000 (free here)"
+        )
         assert "yours 1158" in turn(world, one)[0]
 
 
@@ -772,8 +786,14 @@ def test_the_command_shows_it_as_text_and_as_json(
     monkeypatch.chdir(one)
     assert harness_cli.main(["migration", "status"]) == 0
     out = capsys.readouterr().out
-    assert "live 1156, QA 1157 (origin/main, origin/qa) · next free 1159" in out
-    assert "You (one): before yours 1157 (QA) · yours 1158 · next free 1159" in out
+    assert (
+        "live 1156, QA 1157 (origin/main, origin/qa) · use placeholder 9000 (free here)"
+        in out
+    )
+    assert (
+        "You (one): before yours 1157 (QA) · yours 1158 · use placeholder 9000 (free here)"
+        in out
+    )
     # From elsewhere, and wherever the folder is named.
     monkeypatch.chdir(world.base)
     for asked in (["status", "--workspace", str(one)], ["--workspace", str(one)]):
@@ -782,5 +802,8 @@ def test_the_command_shows_it_as_text_and_as_json(
     monkeypatch.chdir(one)
     assert harness_cli.main(["migration", "status", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data["migrations"] == [] and data["maps"][0]["next"] == "1159"
+    assert (
+        data["migrations"] == []
+        and data["maps"][0]["next"] == "use placeholder 9000 (free here)"
+    )
     assert radar.workspace_id(one) == radar.workspace_id(world.repo)
