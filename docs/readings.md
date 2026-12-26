@@ -125,9 +125,9 @@ lesser weight too. The daily counts run from 21:00 to 21:00 on the owner's clock
 counts as new again. A repair counts when it is live.
 
 A change of name or file keeps the same place when the lines around the fault identify it. When they do
-not, the list says its place is gone. Check whether the fault is gone too. Passing on the same report counts
-once. When a match is uncertain both numbers stay. Where no function is named the places must be within
-40 lines of one another.
+not, the list says its place is gone. Check whether the fault is gone too. The same title at the same place
+counts once, whoever says it and whatever its example. In other words both numbers stay, and the later one names
+the first. Where no function is named the places must be within 40 lines of one another.
 
 ### Put related faults together
 

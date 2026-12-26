@@ -2,9 +2,8 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from functools import lru_cache
-from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -240,21 +239,16 @@ type Spot = tuple[str, str, str]
 
 
 def _merge(
-    book: Book,
-    found: list[Fault],
-    repos: Mapping[str, Path],
-    held: Row,
-    *,
-    manual: bool = False,
+    book: Book, found: list[Fault], repos: Mapping[str, Path], held: Row
 ) -> list[str]:
-    """An unchanged title survives a different example. Rewording counts only across answers by the same reader."""
+    """Only an unchanged title is the same fault, whatever its example. A reader can name a second fault of the same function
+    in a later answer, and one other word can make it another one. Two entries for one fault cost a line and name each other.
+    One entry for two faults loses one."""
     if not found:
         return []
     titles = defaultdict[tuple[Spot, str], list[str]](list)
-    readers = defaultdict[tuple[Spot, threads.Address], dict[str, float]](dict)
     beside = defaultdict[Spot, list[str]](list)
     ended = defaultdict[Spot, set[str]](set)
-    imported = {key for batch in held.get("imports", {}).values() for key in batch}
 
     def add(f: Fault) -> None:
         for path, place in [(f.path, f.place), *f.names]:
@@ -263,11 +257,6 @@ def _merge(
             beside[spot].append(f.id)
             if f.state == CLOSED and f.commit:
                 ended[spot].add(f.commit)
-            for at, machine, thread in f.seen:
-                if f.id not in imported or (machine, thread) != f.reader:
-                    readers[spot, threads.follow(book.world.moves, (machine, thread))][
-                        f.id
-                    ] = at
 
     for one in book.faults.values():
         add(one)
@@ -280,44 +269,18 @@ def _merge(
         repo: older_git.contains(repos[repo], pairs) for repo, pairs in closed.items()
     }
 
-    def exact(f: Fault) -> str:
-        keys = titles[(f.repo, f.path, f.place), _title(f.what)]
-        return next((k for k in keys if same(book.faults[k], f)), "")
-
-    def matches() -> Iterable[tuple[Fault, Fault | None]]:
-        # Reserve exact matches first, so a rewording cannot take its neighbour's ID.
-        for (reader, at), batch in groupby(found, key=lambda f: (f.reader, f.at)):
-            who = threads.follow(book.world.moves, reader)
-            answer = list(batch)
-            used = {exact(f) for f in answer}
-            for f in answer:
-                spot = f.repo, f.path, f.place
-                key = exact(f)
-                if not key and not manual:
-                    earlier = readers[spot, who]
-                    key = max(
-                        (
-                            k
-                            for k, t in earlier.items()
-                            if k not in used and t < at and same(book.faults[k], f)
-                        ),
-                        key=lambda k: (earlier[k], -abs(book.faults[k].line - f.line)),
-                        default="",
-                    )
-                if key:
-                    used.add(key)
-                    if not manual:
-                        readers[spot, who][key] = max(
-                            at, readers[spot, who].get(key, 0)
-                        )
-                    if key not in titles[spot, _title(f.what)]:
-                        titles[spot, _title(f.what)].append(key)
-                yield f, book.faults.get(key)
-
     texts: Row = held.setdefault("texts", {})
     taken: dict[str, None] = {}
-    for f, old in matches():
+    for f in found:
         mark = digest([_words(f.what), _words(f.day)])
+        old = next(
+            (
+                book.faults[key]
+                for key in titles[(f.repo, f.path, f.place), _title(f.what)]
+                if same(book.faults[key], f)
+            ),
+            None,
+        )
         if not old:
             if f.id in book.faults:
                 f = f._replace(id=digest([f.id, mark, f.line])[:8])
@@ -575,7 +538,7 @@ def take(
                 manual is not None,
                 files_by_repo[name],
             )
-    taken = _merge(book, found, repos, held, manual=manual is not None)
+    taken = _merge(book, found, repos, held)
     by_repo = defaultdict[str, list[Fault]](list)
     for f in book.faults.values():
         if f.home == world.here and f.repo in repos:
