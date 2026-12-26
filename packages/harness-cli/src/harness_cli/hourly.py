@@ -20,6 +20,7 @@ from harness_core import (
     files,
     late,
     neighbours,
+    neighbours_meet,
     noticed,
     paths,
     t3_runs,
@@ -48,8 +49,10 @@ class Line(NamedTuple):
 
 
 def tell() -> None:
-    """Of several only one does it."""
+    """Of several only one does it, and none in a state folder that somebody has made to try something."""
     config = paths.resolve()
+    if neighbours_meet.second(config.state):
+        return
     os.chdir(config.home)
     file = config.ensure_state_dir(config.state) / "known.json"
     try:

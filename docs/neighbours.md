@@ -368,6 +368,10 @@ They meet as soon as there is something new, otherwise every ten minutes while s
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
 radar` names it with the reason, and its threads stay in the list with the time it was last heard.
 
+**Only the usual state folder speaks for a machine.** If you try something with another `XDG_STATE_HOME`, but with the real T3,
+that one tells no machine anything, wakes nobody and looks for nothing. On 26 December 2026 such a trial said in the name of a
+real machine that threads rest which only waited, and a lead was woken. To play it through, give it a T3 of its own as well.
+
 A repository or a folder in which Git fails is left alone in the same way. What was last read of it goes on, and `harness
 radar` names it until it can be read. Git has 30 seconds for each step, so one that hangs does not hold up the others.
 
