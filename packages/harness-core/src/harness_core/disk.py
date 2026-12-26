@@ -139,13 +139,17 @@ def judge(
     if left <= 0:
         return Date("now", 0.0, max(a_day, 0.0), floor)
     # The last hours. Less than one says nothing, because a few files that come and go would look like a pace.
-    at, top = max((row for row in rows if row[0] >= now - _FEW_S), key=lambda row: (row[1], row[0]))  # fmt: skip
+    few = [row for row in rows if row[0] >= now - _FEW_S]
+    # Nobody has read it for hours. Then the last reading before says how fast it went.
+    at, top = max(few if len(few) > 1 else rows[-2:], key=lambda row: (row[1], row[0]))
     lost, took = top - free, max(now - at, HOUR)
     # Where copies come and go it swings. As long as it was as low lately and came back, that is no news. If it was too full
     # then, somebody has cleared it, and that says nothing about a swing.
     since = max((row[0] for row in rows if row[1] <= floor), default=0.0)
     lately = [row[1] for row in rows if max(since, now - 3 * DAY) < row[0] < now - _FEW_S]  # fmt: skip
-    if left * took <= lost * _HALF_S and free < min(lately, default=size):
+    if left * took <= lost * _HALF_S and (
+        left * took <= lost * HOUR or free < min(lately, default=size)
+    ):
         return Date("now", left / lost * took / DAY, lost / took * DAY, floor)
     level: Level = "soon" if until <= WARN_DAYS else ""
     return Date(level, until, max(a_day, 0.0), floor)
