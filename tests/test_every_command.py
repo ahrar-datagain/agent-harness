@@ -4,6 +4,7 @@ Whoever adds a command writes one line for it here. A new test file is hardly ev
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from tests.copies_repo import skip_copy_sync
 
 import harness_cli
 from harness_cli import gone
+from harness_core import ask, paths, ways_compare
 
 HELP: Final = "usage"
 # What is typed one after the other, how it ends, and words that have to stand in the answer.
@@ -87,6 +89,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "rules": [("status", 1, "No harness checkout found")],
     "history": [("status", 1, "history_zone_unset")],
     "commits": [("status", 1, "No machine is the place")],
+    "ways": [("", 0, "This project names no ways yet")],
     "listener": [("status", 1, "The listener does not answer")],
     "reader": [("", 0, "no turn has ended here")],
     "memory": [("find price", 0, "No note matched."), ("status", 0, "project notes")],
@@ -210,6 +213,71 @@ def test_a_ticket_is_printed_as_its_own_program_prints_it(
     (shop / "EX-12").touch()
     assert harness_cli.main(["work", "context", "EX-12"]) == 0
     assert "Shelf" not in capfd.readouterr().out
+
+
+def test_no_way_that_differs_passes_without_a_word(
+    shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """One difference is asked for, one only by the word of the model, and one way fails. Times are no difference."""
+
+    def commit(said: str) -> None:
+        subprocess.run(["git", "add", "--", ".harness.toml", "src"], check=True)
+        subprocess.run(["git", "commit", "-qm", said], check=True)
+
+    ways = {
+        "prices": "date +%N > $OUT/now.txt; grep return src/shop.py > $OUT/prices.txt",
+        "taxes": "cp src/taxes.txt $OUT; echo at $(date +%N) of $PWD >> $OUT/taxes.txt",
+        "opens": "test ! -e src/broken",
+        "home": "ls -A $HOME > $OUT/home.txt",
+    }
+    lines = "".join(f"{name} = {json.dumps(said)}\n" for name, said in ways.items())
+    (shop / ".harness.toml").write_text(f"[ways]\n{lines}")
+    (shop / "src/taxes.txt").write_text("19 %\n")
+    commit("the ways")
+    (shop / "src/shop.py").write_text("def price() -> int:\n    return 2\n")
+    (shop / "src/taxes.txt").write_text("7 %\n")
+    (shop / "src/broken").touch()
+    commit("A thing costs 2 from now on")
+
+    def model(_system: str, text: str, **_limits: object) -> ask.Reply:
+        rows = re.findall(r"^(\d+)\. (\w+):", text, re.M)
+        words = {"prices": "costs 2 from now on", "taxes": "taxes are 7 % now"}
+        said = [{"n": int(n), "is": "meant", "words": words[at]} for n, at in rows]
+        return ask.Reply({"answers": said}, "", 90, 10, 0.1)
+
+    monkeypatch.setattr(ask, "ask", model)
+    assert harness_cli.main(["ways", "run", "--old", "HEAD~1"]) == 1
+    out, err = capfd.readouterr()
+    assert not err
+    assert "prices: different, as asked · “costs 2 from now on”" in out
+    assert "taxes: DIFFERENT, NOBODY ASKED FOR IT" in out and "19 %" in out
+    assert "opens: FAILS NOW, DIDN'T BEFORE" in out and "home: same" in out
+    assert harness_cli.main(["ways"]) == 0
+    assert "taxes: DIFFERENT" in capfd.readouterr().out
+    left = (paths.resolve().state / "ways/now").iterdir()
+    assert not [one for one in left if one.is_dir()]
+
+
+@pytest.mark.parametrize(
+    ("name", "runs", "shown"),
+    [
+        ("a.txt", ["done 12:01 ok", "done 12:02 ok", "done 12:44 ok"], 0),
+        ("a.txt", ["done 12:01 ok", "done 12:02 ok", "done 12:44 failed"], 1),
+        ("a.txt", ["id 41", "id 42", "id"], 1),
+        ("a.txt", ["a\nid 41\nb", "a\nid 42\nb", "a\nid 43"], 1),
+        ("a.txt", ["a\ntry 1\nb", "a\nb", "a\nlost it\nb"], 1),
+        ("a.csv", ["n,at\n5,1:01", "n,at\n5,1:02", "n,at\n6,1:03"], 1),
+        ("a.json", ['{"id":1,"n":5}', '{"id":2,"n":5}', '{"id":3,"n":6}'], 1),
+        ("a.json", ['{"id":1,"n":5}', '{"id":2,"n":5}', '{"id":null,"n":5}'], 1),
+        ("a.json", ['["b","a"]', '["a","b"]', '["a"]'], 1),
+        ("a.png", ["\0a", "\0a", "\0b"], 1),
+    ],
+)
+def test_noise_hides_nothing_else(name: str, runs: list[str], shown: int) -> None:
+    """Two runs of the old version and one of the new one: only what differs between the first two is left out."""
+    one, two, new = ({name: said.encode()} for said in runs)
+    seen = ways_compare.compare([one, two], [new], [str] * 3)
+    assert len(seen.differences) == shown, seen
 
 
 def test_it_starts_as_a_program_of_its_own(shop: Path) -> None:

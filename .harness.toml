@@ -27,6 +27,19 @@ providerInstanceId = "antigravity"
 line = "gemini-neon"
 effort = "xhigh"
 
+[ways]
+# What agents do with the harness most, by their recorded commands, and once for an empty home. More: docs/ways.md.
+build = "uv sync -q --frozen --no-dev"
+told = ".venv/bin/python ways/told.py"
+desk = ".venv/bin/python ways/desk.py"
+places = ".venv/bin/python ways/places.py"
+notes = ".venv/bin/python ways/notes.py"
+check = ".venv/bin/python ways/check.py"
+install = ".venv/bin/python ways/install.py"
+
+[ways.room]
+cores = 3
+
 [verify.mappings]
 # Only what is there: a change to a file without a line here runs no test, and nobody has to write one for it.
 "limits.toml" = ["tests/test_limits.py"]
@@ -190,6 +203,10 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/version_evidence.py" = ["tests/test_version_upgrade.py"]
 "packages/harness-core/src/harness_core/version_trials.py" = ["tests/test_version_upgrade.py"]
 "packages/harness-core/src/harness_core/watchdog.py" = ["tests/test_harness_v3.py"]
+"packages/harness-core/src/harness_core/_ways_worker.py" = ["tests/test_every_command.py"]
+"packages/harness-core/src/harness_core/ways.py" = ["tests/test_every_command.py"]
+"packages/harness-core/src/harness_core/ways_compare.py" = ["tests/test_every_command.py"]
+"packages/harness-core/src/harness_core/ways_read.py" = ["tests/test_every_command.py"]
 "packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py"]
 "packages/harness-core/src/harness_core/words.py" = ["tests/test_words.py"]
 "packages/harness-core/src/harness_core/work.py" = [

@@ -118,7 +118,7 @@ person, with the reason.
 | Asked for | Said on | Where |
 | --- | --- | --- |
 | Somebody notices before I do that an agent waits, asks or goes wrong | 26, 27 Dec | 2 |
-| Show the main ways, from import to export and settings, instead of a pile of tests | 26 Dec | 8 |
+| Show the main ways, from import to export and settings, instead of a pile of tests | 26 Dec | 8: `harness ways` is there, 7 calls it |
 | It fits any project, and uses what one project taught for all | 27 Dec | the five questions, 5, 7 |
 | It looks after itself without eating the tokens | 26 Dec | 3, 4, 6, 9 |
 | Maps and graphs that draw themselves, for each repository, for agents and for people | 21, 22, 23, 26 Dec | 10 |
@@ -364,18 +364,19 @@ average.
 **For what:** what people do with the product every day still works tomorrow, from beginning to end, without a collection of tests that has
 to be kept, run and repaired.
 
-**What gets built:** a project names three to ten main ways in its file, for example "from import to export" or "change a setting and see it
-work". Each is one command that goes the whole way on a running program and leaves what came out in a folder: files, answers, the text
-of a screen. **It holds no expected values.** Before a release the harness starts two copies of the program, one from the commit that is
-live and one from the new one, each with data of its own, never the live system itself. It runs every way twice on the old one and
-once on the new one. What differs between the first two, such as times and new numbers, doesn't count. For what else differs a model
-gets the difference and the words of the wish, and says whether it was meant. What wasn't goes to the writer. If nothing differs, no
-model is asked.
+**What is there:** `harness ways` ([ways.md](ways.md)). A project names three to ten main ways in its file, for example "from import to
+export" or "change a setting and see it work". Each is one command that goes the whole way on a running program and leaves what came out
+in a folder: files, answers, the text of a screen. **It holds no expected values.** Before a release the harness lays out two copies of
+the program, one from the commit that is live and one from the new one, each with data of its own, never the live system itself. It
+goes every way twice on the old one and once on the new one. What differs between the first two, such as times and new numbers, doesn't
+count, at exactly that place. What else differs has to come a second time. Then a model gets it with the words of the wish and says
+whether it was meant, and the program looks whether the words it names are there. If nothing differs, no model is asked.
 
 - *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
 - *It sees what got slower:* each way notes its seconds. More than half as long again, and more than a second, counts as a difference.
 - *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
-- *The harness proposes the first ways:* from the commands that agents ran most often as proof. An agent of the project makes them.
+- *The harness proposes the first ways:* `harness ways` names the project's own commands that agents ran most often, out of what the
+  bench has recorded. An agent of the project makes the ways.
 
 **How work is proven, in any project:**
 
@@ -385,8 +386,20 @@ model is asked.
 4. Nothing else is collected.
 
 **What we know:** in one project old and new got 13,166 recorded requests and 28 real files. 28 of 471 kinds of requests differed, and all 54
-files that came out were the same. Of 273 known faults it would have shown 3 for certain and 15 at best. So it guards what exists
-and replaces no reader. Collecting real requests was the expensive part and isn't built.
+files that came out were the same. Of 273 known faults it would have shown 3 for certain and 15 at best. Collecting real requests was
+the expensive part and isn't built.
+
+Tried on 27 December in two projects, the harness itself and a web service, on their own history:
+
+- **372 versions, each against the one before it.** 323 came out the same, and no model was asked. 29 were different as asked. 20 cried,
+  and in 15 of these nothing was wrong: 4 of 100 versions.
+- **Four cries were real, and nobody had written them down:** a step that takes 9 s instead of 4, an answer that lost its content type, a
+  ticket that can no longer be finished as before, and a crash.
+- **30 faults drawn by lot, from the version before each to the one that brought it: none was shown.** They need a special case: two at the
+  same moment, a full disk, a large amount. Of 223 repaired faults 12 change at all what comes out of a way.
+- **These 12, put back with the words of another commit beside them: all 12 were shown.**
+
+So it guards what works, for next to nothing, and replaces no reader.
 
 **Where:** `harness_core/ways.py` and `harness ways run`, called by piece 7 before it puts something live.
 
@@ -647,6 +660,8 @@ back = "make rollback"
 yes  = "nobody"                                   # or "lead" or "person"
 
 [ways]                                            # three to ten. $OUT is an empty folder, $AT the running program
+build = "npm ci && npm run build"                 # these two only where a program needs them
+start = "scripts/start-a-copy"
 import-to-export = "scripts/way-import-export"
 change-a-setting = "scripts/way-setting"
 ```

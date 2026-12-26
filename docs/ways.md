@@ -1,0 +1,75 @@
+# The main ways: the old version beside the new one
+
+A project names what people do with it every day. Before a version goes live, the harness does all of that on the version that is live
+and on the new one, and says what is different and whether anybody had asked for it.
+
+```sh
+harness ways                              # the ways of this project, and how each came out last
+harness ways run                          # what is live against HEAD
+harness ways run NAME --old COMMIT --new COMMIT
+harness ways run --wish "…"               # the words of whoever asked. Otherwise the tickets and commits say it
+harness ways run --keep FOLDER            # everything that came out, to look at
+```
+
+It ends with 1 if something is different that nobody asked for, or a way fails that didn't fail before. Programs call
+`harness_core.ways.run(root, old, new, wish)`.
+
+## Name the ways
+
+In the project's `.harness.toml`:
+
+```toml
+[live]
+seen = "curl -fsS https://example.org/version"   # prints the commit that is live. Without it: the main line at origin
+
+[ways]                                           # three to ten, each a name and one command
+build = "npm ci && npm run build"                # once for each version, if it needs that
+start = "scripts/start-a-copy"                   # only for a program that has to run
+import-to-export = "scripts/way-import-export"
+change-a-setting = "scripts/way-setting"
+
+[ways.room]                                      # what one copy needs. This is what holds without it
+cores = 2
+memory = 4                                       # GB
+limit = "10m"                                    # for the start and for each way
+```
+
+- **A way does what a person does, from beginning to end,** and leaves in `$OUT` what came out: answers, files, the text of a screen.
+  It writes no expected value anywhere and checks nothing. Its end code counts.
+- **`start` stays in the foreground** and serves on `$PORT`. The ways reach it at `$AT` and share its `$DATA`, one after another.
+  Without `start` each way has an empty home of its own, and several go at the same time.
+- **Each version brings its own ways,** because both are laid out from their commits. A command that changes is changed in the same
+  commit as its way, and the result says that the way is another one.
+- **Which ones?** `harness ways` shows a project without ways what its agents ran most often. Take what would be missed first if it
+  broke tomorrow. An import, an export and a setting say more than ten small calls.
+
+What it finds depends on the ways: whatever they don't touch, nobody compares. Faults that need a special case, such as two at the same
+moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in
+[the plan](plan.md#8-the-main-ways-keep-working-old-beside-new).
+
+**What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was about a
+minute. A question to the model takes about 2,000 tokens. If nothing is different, it costs none.
+
+## What happens in a run
+
+1. Both commits are laid out in the harness's own folder, outside every checkout, and built. Nothing reaches the live system, and
+   nothing of the caller's settings, keys or home gets there.
+2. Every way goes twice on the old version and once on the new one, side by side if the machine [has room](room.md).
+3. **What differs between the two old runs doesn't count,** at exactly that place: a time in a line, a field in an answer, a line that is
+   there only sometimes. Text, JSON and CSV are compared by line, field and word, spreadsheets, documents and PDF by their text.
+4. **What is left has to come a second time.** Only then is a third old and a second new run needed.
+5. A model gets these differences with the words of the wish and the commits. "Meant" counts only with a copy of the words it rests
+   on, and the program looks whether they are there. If nothing is different, nobody is asked.
+6. Whatever was started is ended, and every folder goes.
+
+| A line says | |
+| --- | --- |
+| `same` | nothing is different |
+| `different, as asked` | and the words that ask for it |
+| `DIFFERENT, NOBODY ASKED FOR IT` | the shortest piece, old and new, and why |
+| `FAILS NOW, DIDN'T BEFORE` | and what it said |
+| `failed before too` | so nobody can compare it |
+
+A way that takes more than half as long again, and more than a second longer, is different too. An ID or a check sum that is another
+one is only noted. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
+tokens and what each way said.

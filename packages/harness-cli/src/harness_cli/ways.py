@@ -1,0 +1,97 @@
+"""`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the
+new version, and says for each in one line what is different and whether anybody had asked for that."""
+
+import argparse
+import json
+import signal
+import textwrap
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from types import FrameType
+
+from harness_core import calm_git, paths, ways, ways_first
+from harness_core.errors import HarnessError
+from harness_core.run_service import Stop
+
+_BEGIN = """\
+This project names no ways yet. A way is one command that does what people do here every day, and leaves in $OUT what came out.
+Put three to ten into .harness.toml: [ways], then for each NAME = "COMMAND". A program that has to run also needs start = "COMMAND".
+Then `harness ways run` compares what is live with HEAD. More: docs/ways.md of the harness."""
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="harness ways", description=__doc__)
+    parser.add_argument("--workspace", type=Path, default=Path())
+    parser.add_argument("--json", action="store_true")
+    those = parser.add_subparsers(dest="action")
+    run = those.add_parser("run", help="Go the ways on both versions and compare.")
+    run.add_argument("names", nargs="*", help="Only these ways.")
+    run.add_argument("--old", default="", metavar="COMMIT", help="Instead of what is live.")  # fmt: skip
+    run.add_argument("--new", default="HEAD", metavar="COMMIT")
+    run.add_argument("--wish", default="", help="What somebody asked for, in their words. Otherwise the tickets that the commits name.")  # fmt: skip
+    run.add_argument("--keep", type=Path, metavar="FOLDER", help="A new folder for all that came out.")  # fmt: skip
+    return parser
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    try:
+        top = calm_git.look(args.workspace, "rev-parse", "--show-toplevel")
+    except HarnessError:
+        raise HarnessError("ways_no_repository") from None
+    root = Path(top.decode().rstrip("\n"))
+    if args.action is None:
+        return _last(root, as_json=args.json)
+    if args.keep and args.keep.exists():
+        parser.error("--keep needs a new folder")
+    stop = Stop()
+
+    def cancel(_number: int, _frame: FrameType | None) -> None:
+        stop.by_signal()
+
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, cancel)
+    done = ways.run(root, args.old, args.new, args.wish, only=args.names, keep=args.keep, stop=stop)  # fmt: skip
+    if args.json:
+        print(json.dumps(ways.shown(done), ensure_ascii=False, indent=1))
+        return 0 if done.good else 1
+    how = f" ({done.live})" if done.live else ""
+    print(f"Old {done.old[:9]}{how}, new {done.new[:9]}. {done.seconds:.0f} s, {done.tokens:,} tokens.")  # fmt: skip
+    if done.why:
+        print(done.why)
+    for way in done.ways:
+        _say(way.name, way.state, way.said, way.notes)
+    return 0 if done.good or done.old == done.new else 1
+
+
+def _say(name: str, state: str, said: str, notes: Sequence[str]) -> None:
+    loud = state.upper() if state in ways.BAD else state
+    print(f"  {name}: {loud}" + (f" · {said}" if said else ""))
+    for note in notes:
+        print(textwrap.indent(note, "      "))
+
+
+def _last(root: Path, *, as_json: bool) -> int:
+    named, rows = ways.named(root), ways.rows(root)
+    last: dict[str, dict[str, object]] = {}
+    for row in rows:
+        for name, one in row["ways"].items():
+            last[name] = {**one, "at": row["at"], "new": row["new"]}
+    if as_json:
+        print(json.dumps({"ways": named.ways, "last": last, "runs": len(rows)}, ensure_ascii=False, indent=1))  # fmt: skip
+        return 0
+    if not named.ways:
+        print(_BEGIN)
+        if often := ways_first.often(root, paths.resolve().state):
+            print("What agents ran here most often, with the number of pieces of work: " + ", ".join(f"{one} ({n})" for one, n in often))  # fmt: skip
+        return 0
+    for name, command in named.ways.items():
+        if one := last.get(name):
+            when = time.strftime("%d %b %H:%M", time.localtime(float(str(one["at"]))))
+            _say(name, str(one["state"]), f"{when}, {str(one['new'])[:9]}" + (f" · {one['said']}" if one["said"] else ""), [])  # fmt: skip
+        else:
+            _say(name, "not gone yet", command, [])
+    print("Go them: harness ways run")
+    return 0

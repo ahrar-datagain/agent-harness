@@ -53,6 +53,9 @@ TABLES = frozenset(
         "copies",
         "pull_requests",
         "walks",
+        # How a project goes live, and what people do with it every day. Whoever uses one of them checks it.
+        "live",
+        "ways",
     }
 )
 # In doubt these have an answer of their own. Private names are checked (`allow_private_names`), and the notes are given to

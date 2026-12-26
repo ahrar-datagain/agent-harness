@@ -1,0 +1,114 @@
+"""What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and
+Gemini ask for it. The real listener answers, under an invented home."""
+
+import http.client
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from typing import Any
+
+from invented import ENV, HOME, SHOP, git, harness, migration, note, shop, t3
+
+shop()
+t3(
+    ("lead", "LEAD · the shop", ""),
+    *(
+        (f"{one}-one", f"ORDERS {one} · the list loads at once", "lead")
+        for one in ("claude", "codex", "gemini")
+    ),  # fmt: skip
+)
+notes = HOME / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(SHOP)) / "memory"
+notes.mkdir(parents=True)
+file = str(migration(21))
+harness("before", "migration", "status")
+harness("before", "radar", "claim", "src/prices.py", "--goal", "The list", me="mcp:other")  # fmt: skip
+for name in ("prices", "taxes"):
+    harness("before", "memory", "add", "--type", "project", "--name", name, "--description", f"What we know of {name}", "--body-file", "-", text="A fact.\n")  # fmt: skip
+conf = HOME / ".config/agent-harness/host.toml"
+conf.parent.mkdir(parents=True, exist_ok=True)
+conf.write_text('[listener]\nclock = "Asia/Kolkata"\n')
+conf.chmod(0o600)
+
+os.environ.clear()
+os.environ.update(ENV)
+from harness_core import listener, paths  # noqa: E402
+
+state = paths.resolve().state
+assert state.is_relative_to(HOME), state
+errors = HOME / "errors"
+with errors.open("w") as said:
+    runs = subprocess.Popen([sys.executable, "-c", "from harness_core import listener; listener.stay()"], env=ENV, start_new_session=True, stderr=said)  # fmt: skip
+
+
+def asks(provider: str, event: str, talk: str, **more: Any) -> str:
+    """One event as the provider sends it, and what the agent gets to read."""
+    if provider == "antigravity":
+        body = {"hookEventName": event, "conversationId": talk, "rootConversationId": talk, "workspacePaths": [str(SHOP)]}  # fmt: skip
+    else:
+        body = {"session_id": talk, "hook_event_name": event}
+    text = json.dumps({**body, "cwd": str(SHOP), **more})
+    me = f"mcp:{talk}"
+    if provider == "claude" and event in listener.LIMITS:
+        at = listener.address(state)
+        assert at, "nobody answers"
+        line = http.client.HTTPConnection("127.0.0.1", at.port, timeout=30)
+        line.request("POST", f"/{listener.MARK}/{event}", text, {listener.KEY: at.key, listener.header("T3CODE_THREAD_ID"): me})  # fmt: skip
+        answer = line.getresponse().read().decode()
+    else:
+        call = ["bash", str(listener.client(state)), provider, event]
+        answer = subprocess.run(call, input=text, text=True, env=ENV | {"T3CODE_THREAD_ID": me}, capture_output=True, timeout=40).stdout  # fmt: skip
+    got = json.loads(answer or "{}")
+    steps = [one["systemMessage"]["systemMessage"] for one in got.get("injectSteps", [])]  # fmt: skip
+    return got.get("hookSpecificOutput", {}).get("additionalContext", "") or "\n\n".join(steps)  # fmt: skip
+
+
+def shows(provider: str, what: str, said: str) -> None:
+    note(provider, f"## {what}\n{said}\n")
+
+
+try:
+    until = time.monotonic() + 40
+    while True:
+        there = listener.address(state)
+        its = listener.answers(there) if there else None
+        if its and its["idle"] == listener.WORKERS:
+            break
+        assert time.monotonic() < until and runs.poll() is None, errors.read_text()
+        time.sleep(0.1)
+    for provider in ("claude", "codex"):
+        talk = f"{provider}-one"
+        step = "PostToolBatch" if provider == "claude" else "PostToolUse"
+
+        def after(tool: str, given: dict[str, str]) -> dict[str, Any]:
+            one = {"tool_name": tool, "tool_input": given}
+            return {"tool_calls": [one]} if provider == "claude" else one
+
+        opens = after("Read", {"file_path": file}) if provider == "claude" else after("Bash", {"command": f"sed -n 1,20p {file}"})  # fmt: skip
+        shows(provider, "start", asks(provider, "SessionStart", talk, source="startup"))
+        shows(provider, "first turn", asks(provider, "UserPromptSubmit", talk, prompt="Go on"))  # fmt: skip
+        shows(provider, "a step", asks(provider, step, talk, **after("Bash", {"command": "ls"})))  # fmt: skip
+        shows(provider, "opens a migration", asks(provider, step, talk, **opens))
+        shows(provider, "opens it again", asks(provider, step, talk, **opens))
+        harness("before", "radar", "claim", f"src/{provider}.py", "--goal", "Another list", me="mcp:other")  # fmt: skip
+        git("switch", "-qc", f"{provider}-other")
+        shows(provider, "goes on, on another branch", asks(provider, "SessionStart", talk, source="resume"))  # fmt: skip
+        shows(provider, "after a summary", asks(provider, "SessionStart", talk, source="compact"))  # fmt: skip
+        shows(provider, "opens the migration again", asks(provider, step, talk, **opens))  # fmt: skip
+        shows(provider, "the end of its turn", asks(provider, "Stop", talk, stop_hook_active=False, last_assistant_message="Done."))  # fmt: skip
+    talk, provider = "gemini-one", "antigravity"
+    write = {"toolCall": {"name": "write_file", "args": {"file_path": file}}}
+    shows("gemini", "start", asks(provider, "SessionStart", talk))
+    shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
+    shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
+    shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
+    note("errors", errors.read_text() or "none")
+finally:
+    os.killpg(runs.pid, signal.SIGTERM)
+    try:
+        runs.wait(10)
+    except subprocess.TimeoutExpired:
+        os.killpg(runs.pid, signal.SIGKILL)
