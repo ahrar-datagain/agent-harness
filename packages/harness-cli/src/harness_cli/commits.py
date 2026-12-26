@@ -18,6 +18,7 @@ from harness_core import (
     screen,
     shared,
     shared_give,
+    shared_lines,
     shared_send,
     shared_service,
     shared_take,
@@ -257,9 +258,14 @@ def run(argv: Sequence[str]) -> int:
         print(_NOT_SET)
         return 1
     tidied = shared.kept(config, shared_tidy.KEPT)
+    lines = {}
+    if args.do == "status" and goal and goal == place:
+        lines = shared.kept(config, shared_lines.KEPT)
     if args.json:
         said = {"here": lies, "tidied": tidied} if here else {}
         said |= {"place": goal.name, "repositories": rows} if goal else {}
+        if lines:
+            said["published"] = lines
         print(json.dumps(said | ({"why": why} if why else {})))
     else:
         if here:
@@ -271,9 +277,14 @@ def run(argv: Sequence[str]) -> int:
             _here(config, lies, tidied)
         if goal or why:
             print(_show(config, goal, rows) if goal else why)
+        if lines:
+            ago = neighbours.since(time.time() - lines["at"])
+            print(f"Asked for published lines {ago} ago, {lines['moved']} updated.")
+            for trouble in lines["why"]:
+                print(f"  {trouble}")
     live = {str(main) for main in shared.repositories(config).values()} if here else ()
     nights = tidied.get("repos", {}).items()
     bad = any(at in live and row.get("why") for at, row in nights)
-    bad = bad or bool(why) or any(map(_bad, rows.values()))
+    bad = bad or bool(why or lines.get("why")) or any(map(_bad, rows.values()))
     bad = bad or bool(goal and shared_send.trouble(config.state))
     return 1 if bad else 0

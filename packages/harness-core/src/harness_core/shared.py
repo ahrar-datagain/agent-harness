@@ -525,6 +525,30 @@ def published(main: Path) -> list[str]:
     return own_changes.published(main, own_changes.lines_of(main), ())[1]
 
 
+def line_names(repo: Path) -> set[str]:
+    """Only the named lines, including a parity override. Another machine's main is not a publication."""
+    names = set(own_changes.lines_of(repo))
+    with suppress(HarnessError, OSError):
+        other = parity.line_override(parity.policy(repo), repo.name)
+        if other:
+            names.add(parity.REMOTE + other.removeprefix(parity.REMOTE))
+    return {
+        ref for ref in names if not ref.endswith("/HEAD") and goes("refs/heads/" + ref)
+    }
+
+
+def tracking(repo: Path, *patterns: str) -> dict[str, str]:
+    """Remote names or their twins. A symbolic name belongs to somebody else, and never serves as a published tip."""
+    how = "--format=%(refname) %(objectname) %(symref)"
+    rows = parity.read(repo, "for-each-ref", how, *patterns)
+    return {
+        name: "" if sym else oid
+        for name, oid, sym in (
+            os.fsdecode(row).split(" ", 2) for row in rows.splitlines()
+        )
+    }
+
+
 def repositories(config: paths.HarnessPaths) -> dict[Path, Path]:
     """The repositories of T3's projects here: the main checkout of each, by the folder where Git keeps it.
 
@@ -557,7 +581,32 @@ def _made(store: Path) -> str:
     return str(store)
 
 
-def find(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Path:
+def index(config: paths.HarnessPaths, wanted: set[str]) -> dict[str, list[Path]]:
+    """Read the projects once for a whole visit, even when several lie in one project folder."""
+    here = repositories(config)
+    was = kept(config, "first.json")
+    ids = {store: was.get(_made(store), "") for store in here}
+    if not wanted.issubset(ids.values()):
+        # A first commit may be another one since.
+        ids = dict.fromkeys(here, "")
+    found: dict[str, list[Path]] = {}
+    for store, main in here.items():
+        if not ids[store]:
+            with suppress(HarnessError, OSError):
+                # harness: allow-loop-io once for each repository that is new, or for all if one is missing
+                ids[store] = own_changes.identity(main)
+        found.setdefault(ids[store], []).append(main)
+    now = {_made(store): ids[store] for store in here}
+    if now != was:
+        keep(config, "first.json", now)
+    return found
+
+
+def find(
+    config: paths.HarnessPaths,
+    asked: Mapping[str, Any],
+    here: dict[str, list[Path]] | None = None,
+) -> Path:
     """The main checkout of a repository that another machine has described with `about`. `No` says why there is none.
 
     The first commit alone is not enough: a fork has the same one, and a project can lie here twice."""
@@ -571,23 +620,11 @@ def find(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Path:
     ):
         raise No("the question can't be read")
     theirs = {one for one in cast(list[object], remotes) if isinstance(one, str)}
-    here = repositories(config)
-    was: Row = kept(config, "first.json")
-    ids: Row = {str(store): was.get(_made(store), "") for store in here}
-    if first not in ids.values():
-        # Its first commit may be another one since.
-        ids = dict.fromkeys(ids, "")
-    for store, main in here.items():
-        if not ids[str(store)]:
-            with suppress(HarnessError, OSError):
-                # harness: allow-loop-io once for each repository that is new, or for all if none fits
-                ids[str(store)] = own_changes.identity(main)
-    now = {_made(store): ids[str(store)] for store in here}
-    if now != was:
-        keep(config, "first.json", now)
-    same = [main for store, main in here.items() if ids[str(store)] == first]
+    same = (index(config, {first}) if here is None else here).get(first)
     if not same:
         raise Chosen(f"{plain(name)} is no project of T3 there")
+    if len(same) == 1 and same[0].name == name:
+        return same[0]
     # What is said of an address there may name this very folder.
     paths_ = {f"/{one.partition('/')[2]}" for one in theirs}
 

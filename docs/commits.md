@@ -16,11 +16,36 @@ Whoever wants it on another machine types [its number](neighbours.md#a-commit-fr
 
 - `big` is the name of the machine in `[machines]` of the place. The time is when it was over, by the clock of the place.
 - None of these names is in `git branch`, nothing is checked out, and nobody's branch moves. `git show NUMBER` just works.
-- **Only these two kinds of names ever leave a machine.** T3 keeps snapshots of its own under `refs/t3`, and those can hold
-  secrets and files of clients. They stay where they are, and so do tags, the stash and all other names.
+- **Only branches and open work go to the place by themselves.** T3 keeps snapshots of its own under `refs/t3`, and those
+  can hold secrets and files of clients. They stay where they are, and so do tags and the stash.
 - A branch that only goes on gets no name for what it had before, because it still has it. Nor does a snapshot of open work
   that is replaced by a newer one. Once nothing is open any more, its last state is kept.
 - A commit that is on the published line at the place gets no new name.
+
+## What comes back
+
+Even a machine that cannot reach the server can run `git log origin/main`. Every two minutes the same process asks the
+place what it has seen on the server. It asks once for all the repositories here, including those in a project with
+several. Only missing commits need a transfer. A machine that was away catches up on its next visit.
+
+The place reads `refs/remotes/origin/main` and `refs/remotes/origin/qa`. A project without a main line can have
+`origin/master` instead. Both ends also check the names in the [migration settings](migrations.md#settings) and
+[parity settings](parity.md). **A commit on a local branch at the place never counts as publication.** What the server
+has changed comes only once the place has seen it.
+
+- Both machines must already have the repository and allow it by `not_here`. No repository or remote is set up.
+- A remote that has names of its own is left alone. For each name it creates, the harness keeps the same number under
+  `refs/harness/published/`, for example `refs/harness/published/origin/main`. Both change together. If somebody else
+  moves the name, that remote stays in their hands.
+- A name moves only forward. If the server goes back or rewrites the line, the old name stays and `harness commits`
+  says which one and at what commit. Other lines go on. A name that disappears stays here too.
+- No branch, checkout, stash, tag, `FETCH_HEAD` or address changes. Git runs no hook, pruning or clean-up.
+- An older version can still send commits. Until both ends know how to bring the lines back, they stay as they were.
+  `harness commits` shows when the machine last asked and what went wrong.
+
+For a T3 worktree on a machine that cannot reach the server, use `baseRef: "origin/main"` with `startFromOrigin: false`.
+That uses the copy here. With `true`, T3 tries the address of the remote if it has one and a failed fetch can prevent
+the worktree from starting.
 
 ## To set it up
 
@@ -49,7 +74,7 @@ itself it shows how many names lie there of each machine.
 The place has to be able to sign in to the machines of its own `[machines]`, as for
 [who works where](neighbours.md#several-machines).
 
-**What the place itself makes lies nowhere else.** So let it send that to one of the others, with one line in the table of that
+**What the place itself makes and has not published lies nowhere else.** So let it send that to one of the others, with one line in the table of that
 machine in the `host.toml` of the place:
 
 ```toml

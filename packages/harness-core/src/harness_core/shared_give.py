@@ -25,6 +25,7 @@ from harness_core import (
     machines,
     neighbours,
     neighbours_list,
+    own_changes,
     parity,
     paths,
     radar,
@@ -41,6 +42,7 @@ type Threads = Mapping[tuple[str, str], list[Row]]
 """The open threads of all machines, by machine and branch."""
 
 VERSION: Final = 1
+LINES: Final = "published"
 LIMIT_S: Final = 900
 """How long one who has come may stay, with all that Git hands out."""
 _WORDS: Final = 50
@@ -131,11 +133,31 @@ def _question(asked: Row) -> _Asked:
 def _answer(
     config: paths.HarnessPaths, said: Row, offers: list[tuple[Path, list[str]]]
 ) -> Row:
-    if said.get("v") != VERSION:
+    if said.get("v") not in (VERSION, LINES):
         raise shared.No("its harness has another version of this")
     asked = _question(said)
     found: Row = {"unread": [], "shut": [], "many": [], "repos": []}
     who, here = _here(config, said, asked.repos, found["shut"])
+    if said["v"] == LINES:
+        lines: Row = {}
+        for key, repo in here.items():
+            try:
+                # harness: allow-loop-io one set of published names per repository
+                wanted = shared.line_names(repo)
+                names = shared.tracking(repo, *wanted, "refs/heads/main")
+                # Master is a fallback for a project without main. A local main never supplies a tip.
+                if "refs/remotes/origin/main" in names or "refs/heads/main" in names:
+                    wanted.discard("refs/remotes/origin/master")
+                tips = {name: names[name] for name in wanted if names.get(name)}
+                known = own_changes.here(repo, set(tips.values()))
+                if set(tips.values()).difference(known):
+                    found["unread"].append(key)
+                    continue
+                lines[key] = {"store": len(offers), "tips": tips}
+                offers.append((repo, [*tips.values()]))
+            except HarnessError, OSError:
+                found["unread"].append(key)
+        return {**found, "lines": lines}
     of: dict[Path, list[tuple[str, Path]]] = {}
     for name, repo in here.items():
         ws = radar.canonical_workspace(radar.resolve_workspace(repo, config=config))
@@ -190,6 +212,8 @@ def _here(
     except shared.Later:
         raise
     except shared.No:
+        if said.get("v") == LINES:
+            raise
         kept: object = files.read_state(config.state / "checkout.json", default={})
         at = cast(Row, kept).get("path") if isinstance(kept, dict) else None
         if not isinstance(at, str):
@@ -200,10 +224,11 @@ def _here(
             raise
         return "", dict.fromkeys(asked, own)
     here: dict[str, Path] = {}
+    index = shared.index(config, {str(row.get("first")) for row in asked.values()})
     for name, about in asked.items():
         try:
             # harness: allow-loop-io one search for each repository of that workspace
-            repo = shared.find(config, about)
+            repo = shared.find(config, about, index)
         except shared.No as no:
             shut.append(str(no))
             continue

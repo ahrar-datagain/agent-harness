@@ -334,10 +334,11 @@ def _reads(config: paths.HarnessPaths, stays: bool) -> None:
             repos, read = shared.repositories(config), time.monotonic()
         with alone(config, "send", ANSWER_S):
             go(config, place, repos, all_=False)
-        from harness_core import shared_notes, shared_words
+        from harness_core import shared_lines, shared_notes, shared_words
 
         # The other way round: what everybody should know comes from there.
         if place == shared.place(config):
+            shared_lines.due(config, place, repos)
             shared_notes.due(config, place)
             shared_words.due(config, place)
         works = young(mark(state, "asked"), STAYS_S)

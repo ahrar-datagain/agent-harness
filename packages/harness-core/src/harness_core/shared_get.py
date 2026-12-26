@@ -16,6 +16,7 @@ import threading
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from secrets import token_hex
 from typing import Any, Final, cast
 
 from harness_core import (
@@ -33,7 +34,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.landed_sources import few
-from harness_core.leak.repository import OID, offline
+from harness_core.leak.repository import OID, lines, offline
 from harness_core.neighbours_list import digest
 from harness_core.processes import finish_group
 from harness_core.shared_give import LIMIT_S, NUMBER, VERSION, called, sent
@@ -402,9 +403,18 @@ def _whole(repo: Path, commit: str) -> bool:
     that the commit names, and stops at the first thing that is missing. It must not believe two files of its own for that:
     the one that says where a shallow clone ends, and the one that repeats what the commits say, also of a lost one.
     """
-    asked = ("rev-list", "--quiet", "--objects", commit, "--")
+    return complete(repo, [commit])
+
+
+def complete(repo: Path, commits: Iterable[str]) -> bool:
+    """The same check for several tips, walking their common history only once."""
+    asked = ("rev-list", "--quiet", "--objects", "--stdin")
     how = ("-c", "core.commitGraph=false", "--shallow-file", "", *asked)
-    return not _git(repo, *how).returncode
+    try:
+        parity.read(repo, *how, data=lines([*commits]))
+    except HarnessError:
+        return False
+    return True
 
 
 def _have(
@@ -489,11 +499,12 @@ def _fetch(
     commits: Iterable[str],
     *,
     anew: bool,
+    area: str = NEW,
 ) -> None:
     """Git here takes the commits from Git at the other end, on the line that is open."""
     assert line.stdin and line.stdout
     # Under a name that says that nobody has looked at it yet. A name of what is here is only given to what is whole.
-    first = {NEW + commit: commit for commit in commits}
+    first = {area + commit: commit for commit in commits}
     shared.say(line.stdin.fileno(), {"store": at["store"]})
     fds = (line.stdout.fileno(), line.stdin.fileno())
     try:
@@ -504,6 +515,25 @@ def _fetch(
                 raise shared.No(f"{lost} {lost.way}") from None
         # Git says in it what the other end has said to it.
         raise shared.No(screen.line(no, 600)) from None
+
+
+@contextmanager
+def receiving(
+    line: subprocess.Popen[bytes], repo: Path, at: Row, commits: set[str], *, anew: bool
+) -> Generator[None]:
+    """Keep what comes under temporary names until the caller has given it permanent ones.
+
+    Every visit has its own names, so a failed transfer or a lost race leaves nobody else's names to clear away.
+    """
+    area = f"refs/harness/receiving/{token_hex(16)}/"
+    try:
+        if commits:
+            _fetch(line, repo, at, commits, anew=anew, area=area)
+        yield
+    finally:
+        if commits:
+            old = _names(repo, area)
+            shared_git.update(repo, (f"delete {ref} {oid}" for ref, oid in old.items()))
 
 
 def _names(repo: Path, area: str, *more: str) -> dict[str, str]:
