@@ -251,13 +251,15 @@ def test_what_a_reader_is_told_to_write_can_be_filed_as_it_is(named: Writer) -> 
     docs = Path(__file__).parents[1] / "docs"
     assert readings.FORM in (docs / "work-tickets.md").read_text()
     id_, tip = "7c41e90b", "5" * 40
-    block = readings.BLOCK.format(id=id_, tip=tip).rpartition("## Verdict")
-    answer = f"### HIGH: The sum is wrong\nIt counts twice.\n\n## LATER\n- LOW: A word\n\n{block[1]}{block[2]}"
+    told = readings.BLOCK.format(id=id_, tip=tip)
+    block = told.replace("<file:line>", "app.py:2").rpartition("## Verdict")
+    answer = f"### HIGH: The sum is wrong\nIt counts twice.\n\n## SAME DAY\n- LOW: A word\n\n{block[1]}{block[2]}"
     found, _, wrong = pieces.findings(answer)
     assert found == ["HIGH: The sum is wrong It counts twice.", "LOW: A word"]
     assert not wrong
     said = readings.verdict(answer, id_, tip)
-    assert said.state == readings.FIX and len(said.found) == 2
+    assert said.state == readings.FIX and len(said.found) == 1
+    assert said.why == "1 LOW due today"
 
 
 def test_go_counts_for_no_other_commit(named: Writer) -> None:

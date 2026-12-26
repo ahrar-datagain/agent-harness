@@ -31,7 +31,7 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
 2. Send the call that comes back, as it is. The reader is your child, so T3 wakes you when it has finished.
-3. **GO:** nothing more to do. The line of your unit says it.
+3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
 
 **Keep the owner's own sentence at the top of your `PIECE.md`.** The reader holds your piece against it.
@@ -43,16 +43,42 @@ along, because nobody can tell for sure that somebody has read it.
 
 - **A finished piece: "is it what the owner asked for?" comes first,** held against the owner's own sentence. The answer begins
   with one line, `IS IT THAT: yes`, or what is missing, or what it is instead. If it is "no", the reader looks for no faults
-  and gives FIX with that one line. A part that is missing without a word of the writer is FIX too.
+  and gives FIX with that one line. A part that is missing without a word of the writer is due the same day.
   The `Asked:` line gives the writer's quotation of the request. The reader checks it against the original order and reads
   the other three lines as the writer's claims.
 - **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
-  points come as plain questions, without how grave somebody called them. The reader hunts for nothing new. What it sees besides
-  counts only if it is about payments, one client's data in another's hands, or data lost for good.
+  points come as plain questions, without how grave somebody called them. One that may no longer stop the piece goes under its
+  heading. The reader hunts for nothing new, and what it sees besides counts only if it may stop the piece.
 - **After a "no" the next commit is no repair.** Nobody has looked for faults in the wrong thing, so it is read whole, like a
-  finished piece. If a part was missing, it is a repair, and in the part that is new the reader looks for faults as well.
+  finished piece. In a part that was missing and is newly made the reader looks for faults as well.
 
 A lead who orders a reading by hand gets the same questions put in by a [note](memory.md#a-lesson-at-its-moment).
+
+## What may stop a piece
+
+The owner decided it on 26 December 2026. **Only a fault of the piece itself, and only if it would save something wrong, send
+something out, or show a client what isn't theirs,** on a real day that the reader names. Nothing
+else is FIX, except a piece that isn't what was asked for.
+
+- **All else goes live and is repaired the same day.** It stands under `## SAME DAY`, also if somebody would call it HIGH.
+- **What was there before stops nothing.** The reader looks at the same place in the version from which the piece began. If it was
+  there it stands under `## OLDER` with that place, also in a repair and also if it stopped the piece until now. So does one
+  that came with another piece that isn't live yet, with a line `With:` that names it. What this piece makes worse is its own.
+  Of 1,109 serious findings 36 of 100 were older, and in 45 of 189 pieces all of them. Each has this form, because a program
+  gives them out:
+
+  ```
+  ## OLDER
+
+  ### HIGH: a cancelled order still counts in the total
+  Where: `app/orders.py:74` in 0123456789ab
+  When: every order that is cancelled after it was counted
+  ```
+- **Words, colours and layout** need no reader. If that is all a piece changes, the reader says so and gives GO.
+- **None of it is lost.** The line with the verdict says how many are due today and how many are older, for the writer and for
+  the lead. The writer files them with `harness work add FILE --to ...`, which first shows the tickets that fit, and gets the
+  finished message for the lead if an older one is CRITICAL, because it may be live. One that came with another piece isn't, so
+  it goes to the writer of that piece.
 
 ## The verdict
 
@@ -66,12 +92,12 @@ HIGH orders.py:12 · the sum is wrong · every order with two lines
 ```
 ````
 
-Everything above it is for people. The brief says how each finding is written there, so that
-[`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. The brief of
-`harness consult` says the same.
+It has one line for each fault that may stop the piece, and nothing else. Whoever names one has not said GO, whatever the word
+before it is. FIX without such a line stays FIX, and the writer reads "nothing named".
 
-For each CRITICAL and HIGH it names the day on which that really happens. What has no such day holds nothing up. Whoever names
-one that is open has not said GO, whatever the word before it is.
+Everything above it is for people. The brief says how each finding is written there, so that
+[`harness work add`](work-tickets.md#what-was-found-harness-work-add) can take the answer as it is, saved in a file. What stands under
+the two headings is counted in the same way. The brief of `harness consult` says the same.
 
 ## The days it has to hold
 
@@ -99,7 +125,8 @@ one that is open has not said GO, whatever the word before it is.
 files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
 published either, it begins there, and the brief says how many lie below.
 
-- **It begins with the same first question,** also for `--mode evaluate`. A second opinion doesn't get it.
+- **It begins with the same first question and has the same rule for what may stop a piece,** also for `--mode evaluate`. A second opinion
+  gets neither.
 - **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
   says it, and works on every branch.
 - **24,000 characters fit in.** A file goes in whole or not at all, the critical ones first. The brief names what is missing,
