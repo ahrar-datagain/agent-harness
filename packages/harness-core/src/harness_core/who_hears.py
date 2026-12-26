@@ -239,7 +239,8 @@ def _shares(world: World, a: Address, b: Address) -> bool:
 
 def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address | None:  # fmt: skip
     """Whoever leads now where this thread works: the last one who has taken over a desk and has open units there, or else
-    whoever has the most, or else the last one who has taken over and works there. A lead may work somewhere else itself."""
+    whoever has the most, or else the last one who has taken over and works there, or else whoever leads most of those who
+    work there: a desk is empty as soon as all of it is read. A lead may work somewhere else itself."""
 
     def fits(one: Address) -> bool:
         # Whoever is settled or was stopped by hand leads nothing.
@@ -262,7 +263,11 @@ def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address
     found = [one for one in heirs if one in units]
     found += sorted(units, key=lambda one: (units[one], last[one]), reverse=True)
     found += [one for one in heirs if _shares(world, x, one)]
-    return next(filter(fits, found), None)
+    if (one := next(filter(fits, found), None)) is not None:
+        return one
+    led = _known(world).leads.items()
+    many = Counter(whose(world, lead) for who, lead in led if lead != NOBODY and who in world.states and _shares(world, x, who))  # fmt: skip
+    return next(filter(fits, (one for one, _ in many.most_common())), None)
 
 
 _NOT_KNOWN: Final = "Nobody knows who gave this thread its work"

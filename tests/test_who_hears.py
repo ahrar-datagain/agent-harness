@@ -477,6 +477,18 @@ def test_d3_whoever_can_not_hear_it_does_not_count_there(why: str) -> None:
     assert heard(who_hears.of(where(heirs=heirs, states=states), X)) == (FAR, STEP)
 
 
+def test_d4_with_nothing_on_any_desk_it_is_whoever_leads_most_of_those_there() -> None:
+    """26 Dec: all of it was read, so nobody led there, and what the harness has to say of itself reached nobody."""
+    there = [("m2", f"S{n}") for n in range(4)]
+    projects = dict.fromkeys((X, *there[:3]), "Shop") | {there[3]: "Other"}
+    states = dict.fromkeys((X, *there, L, N, FAR), "running")
+    led = {there[0]: L, there[1]: FAR, there[2]: FAR, there[3]: N, ("m2", "gone"): L}
+    found = world(projects=projects, states=states, led=led)
+    assert who_hears.of(found, X).whom == FAR
+    elsewhere = world(projects=projects, states=states, led={there[3]: N})
+    assert who_hears.of(elsewhere, X).whom is None
+
+
 def test_d_if_it_works_in_no_repository_its_project_counts() -> None:
     heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, N)]
     projects = {X: "Shop", FAR: "Shop", N: "Other"}
