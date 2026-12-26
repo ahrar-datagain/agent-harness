@@ -180,9 +180,12 @@ def _same(a: str, b: str) -> bool:
 
 def _take(points: Row, others: Row, about: Row, text: str, own: bool) -> tuple[list[int], list[str]]:  # fmt: skip
     """Take in one report. Say which of its lines nobody can file, and what is open where the words of a "gone" are others."""
-    good, rest, wrong = pieces.findings(pieces.below(text, readings.SAME_DAY))
-    ids = defaultdict[str, list[str]](list)
-    for one in read_words.said(text, own):
+    ids, said, lines = defaultdict[str, list[str]](list), read_words.said(text, own), text.split("\n")  # fmt: skip
+    # The word about a piece often stands right below its last point, and is no part of that.
+    ready = {one.line for one in said} | {*read_words.odd(text)}
+    below = pieces.below("\n".join("" if n in ready else line for n, line in enumerate(lines, 1)), readings.SAME_DAY)  # fmt: skip
+    good, rest, wrong = pieces.findings(below)
+    for one in said:
         for name in read_words.numbers(one.unit) or {one.unit}:
             ids[name] += [sha.rpartition("..")[2] for sha in one.ids]
     there = {id_: p for id_, p in (others | points).items() if p["project"] == about["project"]}  # fmt: skip
@@ -219,9 +222,9 @@ def _take(points: Row, others: Row, about: Row, text: str, own: bool) -> tuple[l
             its = any(p is one for one in mine) or about["unit"] and p["unit"] == about["unit"]  # fmt: skip
             p["ids"] = ids.get(p["piece"]) or its and read or p["ids"]
             p["was"] = sorted({*p["was"], *p["ids"]})
-    lines = [n for n, line in enumerate(text.splitlines(), 1) if any(row[:40] in " ".join(line.split()) for row in bad)]  # fmt: skip
+    odd = [n for n, line in enumerate(lines, 1) if any(row[:40] in " ".join(line.split()) for row in bad)]  # fmt: skip
     # Of what had stopped a piece nothing is open here, and then nothing is wrong either.
-    return lines, [f"{p['piece']}: {threads.one_line(p['what'], 70)}" for p in there.values() if p["piece"] in lost and not p["gone"]]  # fmt: skip
+    return odd, [f"{p['piece']}: {threads.one_line(p['what'], 70)}" for p in there.values() if p["piece"] in lost and not p["gone"]]  # fmt: skip
 
 
 def _about(state: Path, held: Row, now: float) -> None:
