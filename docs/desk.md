@@ -39,15 +39,27 @@ harness desk                                                      # what your le
   commits of that piece reads it once between two steps, also if it has rebased them. Say it while the thread of that piece
   is still open: afterwards nobody knows any more whose commits they are.
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
-- The answer to the command says whether there is anything to send. What can't wait goes out as a message as well, and so does
-  what is ready, or a lead whose turn ends right then never reads it. A report goes out only if the lead rests. The call is
-  printed, with `mode="auto"`: T3 refuses `steer` for a thread that rests. Send the words as they are printed: the ID in them
-  says that this line has come, and it isn't shown a second time.
+- Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
+  desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
+  desk. If a reader has the next move, you still get the call for the reader.
 - `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
 - 300 letters at most. What needs more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
   An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.
+
+## All the units of a project
+
+`harness desk units` shows the latest line of each unit, newest first. Each line gives the state, the writer's words,
+the branch, the full commit ID and how long ago the writer spoke. A unit stays visible for a day after its lead
+has dealt with it. The last line counts any older ones. Add `--all` to see them. Anyone can look without marking
+a line as read.
+
+The command uses the repositories of your thread or, at a shell, of your folder. With
+`harness desk units "Project title"` it uses all the repositories known under that title. A writer who shares
+one of them appears even if the project has a different title on their machine. If the writer has left the list of
+threads, the lead's repositories count. Where either side has no repository, the titles have to match.
+Add `--json` for the time and fields separately, including the number hidden. The list uses the same exchange as the desk.
 
 ## As a lead
 
@@ -63,7 +75,7 @@ Between two steps you read by yourself what is new:
 | What | When |
 | --- | --- |
 | A question, somebody who is stuck, a don't | At once, as a message. If none came within a minute, at your next step |
-| What is ready | At the next step, if no message has brought it |
+| What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once |
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
@@ -118,8 +130,12 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 Each is said once, and stays in `harness desk` until the thread goes on, is settled, or you answer it to put it away. What you
 have read and is open all the same is named once in an hour, at the beginning of a turn.
 
-**If you rest,** your own machine wakes you with one message for all of it, through `t3 thread send`, which needs no model. It
-does the same for a question that nobody has sent you within 10 minutes. T3 is asked right before that whether you still rest.
+**If you rest,** your machine groups unread hand-ins and urgent matters into one message through `t3 thread send`.
+It allows a minute for a hand-in to reach you or for its reader to start, and ten minutes for a question to reach you.
+While the reader or writer has the next move, the verdict can wait. A report waits while its writer works.
+If the writer stops on a report for 30 minutes, your machine wakes you once for that line.
+T3 is asked right before sending whether you still rest. A hand-in more than a day old stays
+on the desk without waking anyone.
 
 **Who hears it if you can't** stands in [Who hears of a thread](#who-hears-of-a-thread): if you are settled or were stopped by
 hand, whoever is above you, and if nobody is, the owner.
@@ -196,13 +212,13 @@ Nobody switches an account or a sign-in.
 
 | Day | What happens |
 | --- | --- |
-| The lead rests | Whoever says something gets the call that wakes them. If the lead rested only afterwards and nobody has read the line for 10 minutes, its writer hears that once |
+| The lead rests | An unread hand-in wakes the lead even if they were working when it arrived. Its writer sends nothing beside it |
 | A turn of 40 minutes | Lines at a break. Nobody gets into one long command, T3 can't either |
 | A summary | What is open is in `harness desk`, not in the conversation. At the beginning of a turn, once in an hour, the lead reads how much that is |
 | The lead or the agent has moved to another machine | The desk follows, with all that was said before |
 | Another thread leads from now on | `harness desk take-over` brings all of it, also what comes later |
 | A message waits in the lead's queue | The lead works all the same. Nobody is told that it rests |
-| The lead is on another machine, and what is known of it is old | A report wakes nobody. Its writer hears after 10 minutes if nobody has read it |
+| The lead is on another machine, and what is known of it is old | Only the lead's own machine can wake them for a hand-in or a writer who stopped on a report |
 | No connection between two machines | The line comes with the next exchange. What can't wait went out as a message |
 | A wrong label | A quiet line shows its text at the next break. So something urgent in it is seen, only later |
 | An agent without the command, or whose hooks nobody has trusted | It writes messages as always |

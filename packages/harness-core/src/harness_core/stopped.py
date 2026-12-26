@@ -1,4 +1,4 @@
-"""Threads that have stopped although somebody waits for them, noticed from outside.
+"""Threads that have stopped although somebody waits for them, and unread work that wakes a resting lead.
 
 T3 tells a lead how a task ended that it has delegated. Of a thread that was launched it tells how the first turn ended, and
 nothing after that. So ten threads stood still for a night, and nobody heard of it.
@@ -33,6 +33,7 @@ from harness_core import (
     goes_on,
     migration_view,
     neighbours,
+    readings,
     stays,
     t3_runs,
     threads,
@@ -265,6 +266,27 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     return found
 
 
+def _ready(world: World) -> list[tuple[desk.Line, Address]]:
+    """Only the lead's own machine can wake them. Check the newest state even if an older one was ready."""
+    found: list[tuple[desk.Line, Address]] = []
+    for line in world.latest():
+        if (
+            not line.ready
+            or world.mark(line.key).over >= line.at
+            or world.at - line.when >= who_hears.OLD_S
+        ):
+            continue
+        hears = world.hears(line)
+        if (
+            hears.how == who_hears.WAKE
+            and hears.whom
+            and _acts_for(world, line.sender, hears)
+            and not world.read(line, hears.whom)
+        ):
+            found.append((line, hears.whom))
+    return found
+
+
 def _acts(world: World, ask: Ask, hears: Hears) -> bool:
     """Whether this machine has to do something about it."""
     return _acts_for(world, ask.sender, hears)
@@ -302,6 +324,7 @@ def tells(state: Path, now: float) -> None:
         # First, so that nobody is woken for what goes on by itself.
         goes = _goes_on(state, world, now)
         due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))  # fmt: skip
+        due = due or any(now - line.when >= desk.GRACE_S for line, _ in _ready(world))
         if not due or who_hears.fresh(world):
             _still_holds(world)
             # Also if nothing is due: then nobody is deaf any more, and no phone waits for more.
@@ -374,24 +397,48 @@ def _tells(state: Path, world: World, now: float) -> str:
     for ask, hears in due:
         if hears.whom and hears.how == who_hears.WAKE:
             of[hears.whom].append(ask)
+    # Give a reader time to start, and an urgent message carrying the same line time to arrive.
+    ready = [
+        (line, to) for line, to in _ready(world) if now - line.when >= desk.GRACE_S
+    ]
+    notes = readings.on_desk(
+        state, world, [line for line, _ in ready], now, waking=True
+    )
+    handins: dict[Address, list[desk.Line]] = defaultdict(list)
+    for line, to in ready:
+        if not line.tip or line.key in notes:
+            handins[to].append(line)
     reached, tried, known = set[Address](), set[Address](), set[str]()
     # harness: allow-loop-io a few leads at most, one message for each, and no more after LONG_S
-    for lead, asks in of.items():
+    for lead in dict.fromkeys([*of, *handins]):
         if time.monotonic() - began > LONG_S:
             break
+        asks, units = of[lead], handins[lead]
         tried.add(lead)
         # What a message has brought is known, also if the hooks of this lead do not run.
         said = {ask.id: ask.when for ask in asks if ask.kind in desk.KINDS}
+        said.update((line.short, line.when) for line in units)
         named = desk.came(lead[1], said)
         known |= named
         left = [ask for ask in asks if ask.id not in named]
         # All of it in one message, or there would be a second one for the rest.
         lines = {ask.id: desk.asked(world, ask, now) for ask in left[: desk.SHOWN]}
         lines |= {ask.id: desk.named(ask, now) for ask in left[desk.SHOWN :]}
+        new = [line for line in units if line.short not in named]
+        for index, line in enumerate(new):
+            text = (
+                desk.shown(line, now, notes.get(line.key, ""))
+                if index < desk.SHOWN
+                else f"{line.unit} ready. See `harness desk`."
+            )
+            lines[f"ready:{line.short}"] = f"{text} (harness desk, {line.short})"
         if who_hears.wake(state, world, lead, lines, now):
             reached.add(lead)
-        desk.seen(state, lead, [], asks if lead in reached else [ask for ask in asks if ask.id in named], now)  # fmt: skip
-    # Only what can't wait makes somebody deaf. A report that nobody reads is not worth the phone.
+        else:
+            units = [line for line in units if line.short in named]
+            asks = [ask for ask in asks if ask.id in named]
+        desk.seen(state, lead, units, asks, now)
+    # Only what can't wait makes somebody deaf. A hand-in never rings the phone.
     rest = [
         (ask, hears)
         for ask, hears in due
@@ -546,8 +593,10 @@ def _next(state: Path, world: World, now: float) -> float:
             at.append(when + max(_together(when), _together(now)))
         elif what in ("tried:woke", "tried:owner"):
             at.append(when + who_hears.AGAIN_S)
-    for line in world.lines:
-        # A report of somebody who rests, for a lead who is here.
+    for line, _ in _ready(world):
+        at.append(until(line.when + desk.GRACE_S))
+    for line in world.latest():
+        # A report can wait. A writer who stopped on that report may need help.
         sender = world.now(line.sender)
         if (
             not line.ready

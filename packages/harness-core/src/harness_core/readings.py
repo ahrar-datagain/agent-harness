@@ -1036,26 +1036,21 @@ def broken() -> tuple[type[Exception], ...]:
     return sqlite3.Error, OSError, ValueError, LookupError, TypeError, HarnessError
 
 
-def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float) -> dict[str, str]:  # fmt: skip
-    """What stands behind these lines, by their keys. If it can't be read, the line says that, and it stays on the desk."""
+def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float, *, waking: bool = False) -> dict[str, str]:  # fmt: skip
+    """What stands behind these lines, by their keys. Leave a sleeping lead alone while the reader or writer has the next move."""
     ready = [line for line in lines if line.ready and line.tip]
     if not ready:
         return {}
     try:
         its = known(state, world, now, {line.tip for line in ready})
-        return {line.key: note(its, line, now) for line in ready}
+        return {
+            line.key: note(its, line, now)
+            for line in ready
+            if not waking or not (one := its.of(line.tip)) or one.state == GO
+        }
     except broken() as exc:
         said = f"whether it was read can't be seen right now ({type(exc).__name__})"
         return {line.key: said for line in ready}
-
-
-def not_yet(state: Path, world: World, tip: str, now: float) -> bool:
-    """Whether the reader or the writer has the next move with this commit, so that its lead need not be woken for it. If it
-    gets no further, that lies on the desk as stuck."""
-    with suppress(*broken()):
-        one = known(state, world, now, [tip]).of(tip)
-        return bool(one and one.state != GO)
-    return False
 
 
 def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.Line], now: float) -> str:  # fmt: skip
@@ -1152,18 +1147,7 @@ def _heard(its: Known, one: Reading) -> str:
         wakes = desk.message(its.world, lead, f"{one.unit} IS STUCK: {stuck}{way}")
         return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
-        lead = its.world.now(one.lead)
-        said = f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own."
-        if held := desk.held(its.world, lead):
-            return f"{said} It lies on your lead's desk. Your lead {held}"
-        if desk.state_of(its.world, lead) in desk.WORKS:
-            return f"{said} Your lead has it on the desk, so there is nothing to send."
-        short = desk.key(one.writer[1], one.unit)[: desk.SHORT]
-        news = desk.brings(one.unit, True, f"Read: GO by {by} on {commit}.", short)
-        wakes = desk.message(its.world, lead, news)
-        return (
-            f"{said} Your lead has it on the desk and rests. This wakes them: {wakes}"
-        )
+        return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk. There is nothing to send."
     again = "`harness desk say --ready` with the four sentences once more"
     if one.state == VOID and one.until:
         return f"{one.unit}, {commit}, counts as not read: {one.why}, with room again on {_clock(one.until)}. Say {again}: if another provider has room and has surely written none of it, you get the call for that one."

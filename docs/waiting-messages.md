@@ -46,6 +46,11 @@ have left the queue, T3 lets automatic messages through again.
 
 ## What the sender reads
 
+Once a day in each thread, after you send your lead a status update, the hook suggests the `harness desk say` call
+for next time. It looks for a commit ID or words such as “ready” and “handed in”. It skips questions, warnings and
+messages that start a separate task. This is advice after the call. It changes no delivery and keeps only the day.
+You can see the [latest lines across the project](desk.md#all-the-units-of-a-project) with `harness desk units`.
+
 If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
 makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
 that for this thread before, here or on its machine. Otherwise it says that nobody can know it. The call is only for what cannot

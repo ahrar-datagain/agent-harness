@@ -16,6 +16,7 @@ from harness_cli import reach, readings, words
 from harness_core import board, desk, parity, paths, threads, who_hears
 from harness_core import readings as core
 from harness_core.errors import HarnessError
+from harness_core.neighbours import since
 from harness_core.threads import Address
 
 _ABOUT = """\
@@ -30,6 +31,9 @@ As an agent:
   harness desk say --people "What it is good for"               once, in plain words, for the board that people see
 
 A newer line takes the place of the last one of the same unit. What is open stays open.
+
+For anyone:
+  harness desk units [PROJECT] [--all]   latest line, branch and commit of each unit, newest first
 
 As a lead:
   harness desk                      what lies there. At a shell without a thread: what no lead hears of
@@ -182,10 +186,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     who_hears.fresh(world)
     found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
-    details = desk.claims(asked, seen, unchecked, different)
-    line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
     held = desk.held(world, to) if found.whom else ""
     if asks:
+        details = desk.claims(asked, seen, unchecked, different)
+        line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
             for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)
@@ -207,7 +211,11 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     elif held:
         out = [f"It lies on the desk. Your lead {held}"]
     else:
-        out = _lies(desk.message(world, to, line), found.how, opts.ready, to[0] == mine[0])  # fmt: skip
+        out = [
+            "It lies on the desk. If your lead rests before reading it, the desk wakes them once. There is nothing to send."
+            if opts.ready
+            else "It lies on the desk. Your lead reads it at a break. There is nothing to send."
+        ]
     if found.whom and found.passed:
         out.append(f"{desk.why_not(found.passed)}, so it goes to whoever leads them.")
     rests = found.how != who_hears.STEP
@@ -227,26 +235,6 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
 def _nobody(found: who_hears.Hears) -> str:
     why = desk.why_not(found.passed) if found.passed else "Nobody leads you now"
     return f"{why}, and nobody is above them. It stays there until somebody goes on with it or takes over (`harness desk take-over`)."
-
-
-def _lies(call: str, how: str, ready: bool, near: bool) -> list[str]:
-    """What is to be done about a line, by how the lead hears of it. Of another machine that is some minutes old."""
-    works = how == who_hears.STEP
-    if works and not ready:
-        return ["It lies on the desk. Your lead reads it at a break. There is nothing to send."]  # fmt: skip
-    if near and not works:
-        stands = "the last turn of your lead ended with an error. This may wake them" if how == who_hears.LATER else "your lead rests. This wakes them"  # fmt: skip
-        out = f"It lies on the desk, and {stands}: {call}"
-    elif ready:
-        out = f"It lies on the desk. Send it as well, because your lead may rest, or end the turn before a break: {call}"  # fmt: skip
-    else:
-        # A report is not worth waking somebody who works.
-        known = "It isn't known here whether your lead rests" if how == who_hears.UNKNOWN else "Your lead rested when this machine last heard of it"  # fmt: skip
-        out = f"It lies on the desk. {known}. If you go on working, send nothing: you hear of it if nobody has read it after 10 minutes. If your turn ends now, send it: {call}"  # fmt: skip
-    return [
-        out,
-        "If T3 brings them your last answer by itself, that is enough: send nothing. It does so for a task that was delegated, and for the first turn of a thread that was launched with a notice.",
-    ]
 
 
 def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -275,6 +263,62 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
     return found, [head, *out]
+
+
+def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    """Read one project across desks. Only the lead's own desk marks anything as read."""
+    world = desk.world(state, mine[0])
+    project = (
+        threads.one_line(opts.project, 80) if opts.project else world.projects.get(mine)
+    )
+    if not project and (look := threads.look(now)):
+        here = Path.cwd()
+        fits = [
+            (len(root), thread.project)
+            for thread in look.threads
+            for root in (thread.root, thread.folder)
+            if root and (thread.id == mine[1] if mine[1] else here.is_relative_to(root))
+        ]
+        project = max(fits, default=(0, ""))[1]
+    lines = world.units(project or "", None if opts.project else mine)
+    rows: list[dict[str, Any]] = []
+    out: list[str] = []
+    for line in lines:
+        mark = world.mark(line.key)
+        if mark.over >= line.at:
+            if not opts.all and mark.first and now - mark.first > desk.TAKEN_S:
+                continue
+            status = "dealt with"
+        else:
+            status = "ready" if line.ready else "report"
+        rows.append(
+            {
+                "unit": line.unit,
+                "state": status,
+                "text": line.text,
+                "branch": line.branch,
+                "tip": line.tip,
+                "when": line.when,
+            }
+        )
+        where = " ".join(filter(None, (line.branch, line.tip))) or "no commit"
+        out.append(
+            f"{line.unit} · {status} · {line.text} · {where} · {since(now - line.when)} ago"
+        )
+    hidden = len(lines) - len(rows)
+    title = project or "This folder"
+    out.insert(0, f"{title} · {len(rows)} {'unit' if len(rows) == 1 else 'units'}")
+    warnings = list(filter(None, [world.trouble, *world.blind]))
+    out += warnings
+    if hidden:
+        out.append(f"{hidden} dealt with more than a day ago. Add --all to see them.")
+    return {
+        "ok": True,
+        "project": title,
+        "units": rows,
+        "hidden": hidden,
+        "warnings": warnings,
+    }, out
 
 
 def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -416,10 +460,26 @@ def run(argv: Sequence[str]) -> int:
     over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")  # fmt: skip
     over.add_argument("thread", metavar="THREAD")
     over.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
-    for one in (say, close, answer, take, over):
+    units = sub.add_parser(
+        "units",
+        allow_abbrev=False,
+        help="the latest state of each unit of a project, across all desks",
+    )
+    units.add_argument(
+        "project",
+        nargs="?",
+        metavar="PROJECT",
+        help="project name, by default this thread's or folder's",
+    )
+    units.add_argument(
+        "--all",
+        action="store_true",
+        help="include units dealt with more than a day ago",
+    )
+    for one in (say, close, answer, take, over, units):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     does: dict[str | None, Does] = {
-        **{None: _shown, "say": _say, "close": _close},
+        **{None: _shown, "say": _say, "close": _close, "units": _units},
         **{"answer": _answer, "take": _take, "take-over": _take_over},
     }
     for add in MORE:
@@ -431,6 +491,7 @@ def run(argv: Sequence[str]) -> int:
         # A person at a shell sees what no lead hears of, and can deal with it.
         anybody = opts.action in (
             None,
+            "units",
             "answer",
             "take",
             *readings.ANYBODY,

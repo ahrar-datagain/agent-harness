@@ -1,4 +1,4 @@
-"""Messages that wait in T3's queue: whoever they are for reads them between two steps, and whoever sent one hears why.
+"""Messages in T3's queue, and advice after a sender reports progress to a lead.
 
 T3 gives a thread one queued message for each turn, and a turn can last for hours. Once one has waited for five minutes,
 every automatic message to that thread is queued as well. So nobody notices, and it grows.
@@ -702,11 +702,73 @@ def _apart(args: Row, got: Row) -> str:
     return _TASK if got.get("taskId") else ""
 
 
+_HAND_IN: Final = re.compile(
+    r"\b(?:hand(?:ed)?[ -]in|ready|done|finished|completed)\b", re.I
+)
+_COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b", re.I)
+_URGENT: Final = re.compile(
+    r"[?？]|\b(?:stuck|blocked|failed|failure|error|wrong|stop|hold|don['’]t|do not|must not|cannot|"
+    r"can['’]t|need (?:you|your|help)|please|question|decision|not (?:ready|done(?!:)|finished)|harness desk)\b",
+    re.I,
+)
+
+
+def _report(state: Path, me: str, to: threads.Address, text: str, now: float) -> str:
+    """Once per sender per day, after delivery. Keep only the day, never the message."""
+    if _URGENT.search(text) or not (_COMMIT.search(text) or _HAND_IN.search(text)):
+        return ""
+    from harness_core import desk, screen, who_hears
+
+    day = datetime.fromtimestamp(now).date().isoformat()
+    with _kept(state, me) as kept:
+        if kept is None or kept.get("desk_day") == day:
+            return ""
+        here = threads.machine()
+        world = desk.glimpse(state, here)
+        mine = here, me
+        lead = who_hears.leads(world, mine)
+        if not lead and who_hears.not_known(world, mine):
+            lead = desk.lead_of(state, world, mine)[1]
+        if not lead or world.now(lead) != threads.follow(world.moves, to):
+            return ""
+        words = threads.one_line(text, desk.LETTERS + 1)
+        call = (
+            screen.command("harness desk say {}", words)
+            if len(words) <= desk.LETTERS
+            else ""
+        )
+        call = call or 'harness desk say "What changed in one line"'
+        if _HAND_IN.search(text):
+            call += (
+                ' --ready --asked "..." --seen "..." --not-done "..." --different "..."'
+            )
+        kept["desk_day"] = day
+    return f"Next time put this update on your lead's desk with `{call}`. No second message is needed."
+
+
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     name, args = asked(payload)
     if not name.endswith(SENDS):
         return ""
     got = _answer([payload.get("tool_response"), payload.get("result")])
+    if got.get("delivery") not in ("queued", "started", "steered", "restarted"):
+        return ""
+    queued = _queued(state, me, now, args, got)
+    if (
+        _apart(args, got)
+        or _helper(payload)
+        or args.get("attachments")
+        or not isinstance(text := args.get("message"), str)
+    ):
+        return queued
+    with suppress(OSError, sqlite3.Error, HarnessError, migration_view.Late):
+        to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])
+        hint = _report(state, me, to, text, now)
+        return "\n".join(filter(None, [queued, hint]))
+    return queued
+
+
+def _queued(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     if got.get("delivery") != "queued" or not isinstance(got.get("runId"), str):
         return ""
     to, run, here = str(got["threadId"]), str(got["runId"]), threads.machine()
@@ -848,6 +910,13 @@ def hook() -> None:
         said: object = json.load(sys.stdin.buffer)
         payload = cast(Row, said) if isinstance(said, dict) else {}
     me = os.environ.get("T3CODE_THREAD_ID", "")
+    # Codex can run the send hook outside the listener, with only a provider session id.
+    if (
+        not me
+        and agent == "codex"
+        and isinstance(session := payload.get("session_id"), str)
+    ):
+        me = _in_time(lambda: t3_runs.thread_of("codex", session))
     later = text = ""
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)

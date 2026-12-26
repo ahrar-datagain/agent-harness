@@ -74,8 +74,10 @@ QUIET_S: Final = 600
 STILL_S: Final = 3600
 """So often a lead hears at most, at the beginning of a turn, that something it has read is still open."""
 UNREAD_S: Final = 600
-"""After so long whoever wrote a line hears that nobody has read it, if its lead rests."""
+"""After so long an unanswered urgent message can wake a resting lead through the desk."""
 KEPT_S: Final = 14 * 86_400
+TAKEN_S: Final = 86_400
+"""A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
 """So long the others hear of what is over: as long as `harness stats` counts back."""
 PAST_S: Final = 90 * 86_400
@@ -86,6 +88,7 @@ MOST: Final = 500
 LETTERS: Final = 300
 """How long a line may be. What needs more goes into a file, and the line names it."""
 SHORT: Final = 8
+_KEY_SIZE: Final = 16
 SHOWN: Final = 5
 """So many lines, and so many questions, at one step. The others come at the next one."""
 NEAR_S: Final = 10
@@ -254,6 +257,8 @@ class Ask(NamedTuple):
 
 
 class Mark(NamedTuple):
+    """The last field is the time a unit was taken, or the first read time for other marks, by our clock."""
+
     seen: float
     over: float
     said: str
@@ -353,6 +358,50 @@ class World:
     def open(self, ask: Ask) -> bool:
         return not ask.over and self.mark(ask.id).over < ask.at
 
+    def latest(self, lead: Address | None = None) -> list[Line]:
+        """The most recent line of each writer and unit, including lines written before a move."""
+        newest: dict[tuple[Address, str], Line] = {}
+        for line in self.lines:
+            if lead is not None and not self.on(line, lead):
+                continue
+            name = self.now(line.sender), line.unit
+            if name not in newest or newest[name].when < line.when:
+                newest[name] = line
+        return list(newest.values())
+
+    def units(self, project: str, mine: Address | None = None) -> list[Line]:
+        """One state per unit across leads. A named project supplies all its repositories, wherever they are."""
+        if mine is None:
+            repos = {
+                repo
+                for who, title in self.projects.items()
+                if title == project
+                for repo in self.repos.get(who, ())
+            }
+        elif mine[1] and mine in self.repos:
+            repos = set(self.repos[mine])
+        else:
+            repos = _works_in(Path.cwd())
+        if not project and not repos:
+            raise No(
+                "desk_no_project",
+                "This folder has no known project. Name one with `harness desk units PROJECT`.",
+            )
+        newest: dict[str, Line] = {}
+        for line in self.lines:
+            writer = threads.follow(self.moves, line.sender)
+            if writer not in self.projects and writer not in self.repos:
+                writer = self.now(line.lead)
+            theirs = self.repos.get(writer, ())
+            if repos and theirs:
+                if repos.isdisjoint(theirs):
+                    continue
+            elif not project or self.projects.get(writer) != project:
+                continue
+            if line.unit not in newest or newest[line.unit].when < line.when:
+                newest[line.unit] = line
+        return sorted(newest.values(), key=lambda x: (-x.when, x.unit))
+
     def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
         """What a thread has on the desks of others, also from before it moved."""
         lines = [line for line in self.lines if self.now(line.sender) == mine]
@@ -373,13 +422,9 @@ class World:
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
         """What lies on this desk: of each unit the newest state that nobody has taken, and what is open."""
-        newest: dict[tuple[Address, str], Line] = {}
-        for line in self.lines:
-            if self.on(line, lead):
-                name = self.now(line.sender), line.unit
-                if name not in newest or newest[name].when < line.when:
-                    newest[name] = line
-        lines = [line for line in newest.values() if self.mark(line.key).over < line.at]
+        lines = [
+            line for line in self.latest(lead) if self.mark(line.key).over < line.at
+        ]
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
         # That something has gone on is over once it was read, and no news for a person at a shell.
         asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]  # fmt: skip
@@ -397,7 +442,7 @@ def _seconds(text: object) -> float:
 
 
 def key(thread: str, unit: str) -> str:
-    return hashlib.sha256(f"{thread}\n{unit}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{thread}\n{unit}".encode()).hexdigest()[:_KEY_SIZE]
 
 
 def read_by(one: Line | Ask, whom: Address) -> str:
@@ -449,10 +494,17 @@ def _own(state: Path, now: float) -> Row:
         found["lines"] = [dict(row) for row in db.execute(ask, (now - KEPT_S,))]
         ask = "SELECT * FROM desk_asks WHERE at > ?"
         found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
-        found["marks"] = {
-            row["what"]: [row["seen"], row["over"], row["said"], row["first"]]
-            for row in db.execute("SELECT * FROM desk_marks")
-        }
+        # The fourth field travels by the lead's clock. For a taken line send the time it was taken,
+        # not when it was first read. 'over' identifies the writer's version and can be much older.
+        for row in db.execute("SELECT * FROM desk_marks"):
+            what, seen, over = row["what"], row["seen"], row["over"]
+            taken = over and over == seen and len(what) == _KEY_SIZE
+            found["marks"][what] = [
+                seen,
+                over,
+                row["said"],
+                row["at"] if taken else row["first"],
+            ]
         # A store from before has none yet.
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'desk_heirs'"
@@ -563,11 +615,9 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
 def _rests(world: World) -> None:
     """Who has ended a turn long ago, and whose last word was a report. Whoever has asked something may rest, and so may
     whoever is ready."""
-    newest: dict[tuple[Address, str], Line] = {}
-    for line in sorted(world.lines, key=lambda line: line.when):
-        newest[world.now(line.sender), line.unit] = line
     asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask) and ask.kind != WENT}  # fmt: skip
-    for (sender, unit), line in newest.items():
+    for line in world.latest():
+        sender, unit = world.now(line.sender), line.unit
         last = world.last.get(sender, world.at)
         when = max(line.when, last)
         rests = world.states.get(sender) in ENDED and world.at - when >= REST_S
@@ -1416,11 +1466,11 @@ def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float)
 
 
 def _for_sender(
-    state: Path, world_: World, mine: Address, now: float, room: int, done: _Shown
+    state: Path, world_: World, mine: Address, room: int, done: _Shown
 ) -> list[str]:
-    """What became of my questions, each once. And a line that nobody has read, if the lead rests."""
-    lines, asks = world_.said_by(mine)
-    if not asks and not lines:
+    """What became of my questions. The lead's own machine takes care of unread hand-ins."""
+    _, asks = world_.said_by(mine)
+    if not asks:
         return []
     with migration_view.opened(store(state)) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
@@ -1435,56 +1485,9 @@ def _for_sender(
         elif wrote:
             said = f'Your lead has written to you since you said "{one.text}". If that settles it: `harness desk close {one.id}`.'
             texts.append((f"wrote:{one.id}", said))
-    late = [
-        line
-        for line in lines
-        if now - line.when > UNREAD_S
-        and f"unread:{line.key}:{line.at}" not in told
-        and not world_.read(line)
-    ]
-    if any(line.ready and line.tip for line in late):
-        from harness_core import readings
-
-        # The lead hears of it once it is read, or gets no further.
-        late = [
-            x
-            for x in late
-            if not (x.ready and x.tip and readings.not_yet(state, world_, x.tip, now))
-        ]
-    if late:
-        from harness_core import who_hears
-
-        # The last look may be a minute old. If T3 can't say more, it isn't known.
-        who_hears.fresh(world_)
-    texts += [
-        (f"unread:{line.key}:{line.at}", said)
-        for line in late
-        if (said := _nobody_read(world_, line, now))
-    ]
     out, names = _fits([one for one in texts if one[0] not in told], room)
     done.tell(mine[1], names)
     return out
-
-
-def _nobody_read(world_: World, line: Line, now: float) -> str:
-    """For whoever wrote a line. Nothing, if somebody is at work who reads it by themselves."""
-    from harness_core import who_hears
-
-    found = world_.hears(line)
-    if found.how == who_hears.STEP:
-        return ""
-    begin = f"Nobody has read your line on {line.unit} for {since(now - line.when)}, and"  # fmt: skip
-    if not found.whom:
-        return f"{begin} nobody leads you now who could. It stays there for whoever takes over with `harness desk take-over`."
-    if why := held(world_, found.whom):
-        return f"{begin} your lead {why}"
-    how = {
-        who_hears.WAKE: "your lead rests. This wakes them",
-        who_hears.LATER: "the last turn of your lead ended with an error. This may wake them",
-    }.get(found.how, "it isn't known here whether your lead rests. This wakes them")
-    details = claims(line.asked, line.seen, line.unchecked, line.different)
-    call = message(world_, found.whom, brings(line.unit, line.ready, line.text, line.short, details))  # fmt: skip
-    return f"{begin} {how}: {call}"
 
 
 def brings(
@@ -1541,7 +1544,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     else:
         out = _for_lead(state, found, mine, now, begins, room, done)
         left = room - sum(len(text) + 1 for text in out)
-        out += _for_sender(state, found, mine, now, left, done)
+        out += _for_sender(state, found, mine, left, done)
         if begins:
             left = room - sum(len(text) + 1 for text in out)
             out += _blind(state, found, mine, now, left, done)
