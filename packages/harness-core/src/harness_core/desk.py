@@ -1233,6 +1233,12 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
+def _all_the_same(text: str, *asks: Ask) -> str:
+    from harness_core import goes_on
+
+    return goes_on.all_the_same(text, *dict.fromkeys(ask.id for ask in asks))
+
+
 def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     state = world_.states.get(ask.sender, "")
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
@@ -1247,9 +1253,9 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
 
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. {goes_on.by_hand(ask.sender, ask.ways, ask.at, ask.queued)}"
     if ask.kind == LIMIT and ask.meanwhile == ITSELF:
-        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too."
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too.{_all_the_same(ask.text, ask)}"
     if ask.kind == LIMIT:
-        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too, until there is room or another account takes over."
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too, until there is room or another account takes over.{_all_the_same(ask.text, ask)}"
     if ask.kind == STOPPED:
         return f"{ask.unit} IS STUCK, {ago} ago: {ask.text}. A message wakes it: {way}"
     until = f" · until then: {ask.meanwhile}" if ask.meanwhile else ""
@@ -1342,7 +1348,9 @@ def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
         call = f"`harness desk let-go-on {ids} --with {names[0].lower()}`"
         rest = f" (or {' or '.join(name.lower() for name in names[1:])})" if names[1:] else ""  # fmt: skip
         out.append(f"- These read what others wrote, and there is room with {' and '.join(names)}: {units(its)}. One answer for all: {call}{rest}. Leave out the ID of each that would read what that provider has written.{NOT_CODEX if 'Codex' in names else ''}")  # fmt: skip
-    out += [f"- {units(its)}: {why}." for why, its in whys.items()]
+    out += [
+        f"- {units(its)}: {why}.{_all_the_same(why, *its)}" for why, its in whys.items()
+    ]
     return "\n".join(out)
 
 

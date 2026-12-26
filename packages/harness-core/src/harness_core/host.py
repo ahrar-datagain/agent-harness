@@ -17,12 +17,18 @@ PARTS: Final = (
     "machines",
     # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",
+    "moves",
     "places",
     "report",
     "room",
     "tools",
     "waiting",
 )
+
+
+ONLY_READERS_TO: Final = "only_readers_to"
+"""In `[moves]`: the providers whose accounts this machine keeps for readers. No other thread goes there by itself."""
+PROVIDERS: Final = ("claude", "codex", "gemini")
 
 
 def place(config: paths.HarnessPaths, text: str) -> Path:
@@ -47,6 +53,12 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
         or type(cast(dict[str, object], listener).get("light", False)) is not bool
     ):
         raise _invalid("listener_light_must_be_boolean")
+    moves: object = found.get("moves", {})
+    if not isinstance(moves, dict) or set(cast(dict[str, object], moves)) - {ONLY_READERS_TO}:  # fmt: skip
+        raise _invalid("moves_knows_only", known=ONLY_READERS_TO)
+    to: object = cast(dict[str, object], moves).get(ONLY_READERS_TO, [])
+    if not isinstance(to, list) or any(x not in PROVIDERS for x in cast(list[object], to)):  # fmt: skip
+        raise _invalid("only_readers_to_needs_a_list_of_providers", known=".".join(PROVIDERS))  # fmt: skip
     commands: object = cast(dict[str, object], listener).get("run", {})
     if not isinstance(commands, dict) or any(
         not root.startswith(("/", "~/"))

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 from harness_core import (
     credential_text,
     desk,
+    host,
     migration_view,
     neighbours,
     paths,
@@ -323,6 +324,8 @@ class Stop(NamedTuple):
     stood: float = 0
     # With which provider its lead has said that it goes on.
     word: str = ""
+    # The providers that this machine keeps for readers, if it is none. It goes to none of them by itself.
+    kept: tuple[str, ...] = ()
 
 
 class Step(NamedTuple):
@@ -394,6 +397,16 @@ def never(thread: str, root: str) -> str:
     except OSError, ValueError, HarnessError:
         return _UNREAD_RULE
     return _NAMED if thread in said_ else ""
+
+
+def _only_readers() -> tuple[str, ...]:
+    """Whose accounts this machine keeps for readers. If its settings can't be read, nothing in them holds, and `harness doctor` says so."""
+    try:
+        said_ = host.settings(paths.resolve()).get(SECTION, {})
+    except HarnessError:
+        return ()
+    of = {name.lower(): instance for instance, name in NAMES.items()}
+    return tuple(of[name] for name in said_.get(host.ONLY_READERS_TO, ()))
 
 
 def _never(names: Collection[str]) -> dict[str, str]:
@@ -708,12 +721,16 @@ def step(
         may = [way for way in free if not holds and (short or way.instance != GEMINI)]
         why = f", and {_HOLDS.format(holds)}" if holds not in ("", "-") else ""
         return waits._replace(why=stop.stays + why, ways=tuple(may))
+    kept = [
+        way for way in free if way.instance in stop.kept and way.instance != stop.word
+    ]
+    free = [way for way in free if way not in kept]
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
             return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
         if _finishes(stop, now):
             return Step(SOON, stop.at + LATE_S)
-    if not free:
+    if not free and not kept:
         out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
         return waits._replace(why=f"no other provider has room that may take it{its}")
@@ -722,6 +739,8 @@ def step(
         return waits._replace(why=_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.at + LATE_S, way=way)
+    if may := [NAMES.get(way.instance, way.instance) for way in kept if short or way.instance != GEMINI]:  # fmt: skip
+        return waits._replace(why=KEPT.format(" and ".join(may)))
     return waits._replace(why="only Gemini has room, and its conversation is too long for that")  # fmt: skip
 
 
@@ -788,7 +807,7 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
 
 
 def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
-    """Take this start for this process: once for each stop, and no more than three in a minute."""
+    """Take this start for this process: once for each stop, and no more than `MOST` in a minute."""
     with desk.writing(state, also=_DDL) as db:
         begun = db.execute("SELECT count(*) FROM desk_limits WHERE at > ? AND at <= ?", (now - MINUTE_S, now)).fetchone()[0]  # fmt: skip
         if begun >= MOST:
@@ -800,11 +819,15 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
         return took.rowcount == 1
 
 
+KEPT: Final = "only {} would have room, and this machine keeps that account for readers, so nobody else goes there by itself"  # fmt: skip
+_WAS_KEPT: Final = re.compile(
+    re.escape(KEPT).replace(r"\{\}", "([A-Z][a-z]+)(?: and .+)?")
+)
 _GIVES_BACK: Final = "Of what you still have to read, give back what your new provider has written, and say so."
 
 
-def words(stop: Stop, way: Way, ended: bool = False) -> str:
-    """`ended` is whether something of it that ran in the background was ended for that."""
+def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
+    """`ended` is whether something of it that ran in the background was ended for that, and `waited` why it stood still until now."""
     whose = NAMES.get(stop.by, stop.by)
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
@@ -826,11 +849,18 @@ def words(stop: Stop, way: Way, ended: bool = False) -> str:
     )
     if way.instance != stop.by and reads(stop.title):
         behind += f" {_GIVES_BACK}"
+    if waited:
+        behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word else ''}"
     return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
 def _starts(
-    state: Path, stop: Stop, way: Way, now: float, ours: Collection[str] = ()
+    state: Path,
+    stop: Stop,
+    way: Way,
+    now: float,
+    ours: Collection[str] = (),
+    waited: str = "",
 ) -> bool:
     """Let it go on, if T3 still says the same of it. If T3 doesn't answer, a later look finds it standing there and tries again.
     `ours` are the runs after which Stop was pressed here, and by nobody else."""
@@ -849,7 +879,7 @@ def _starts(
             # Somebody has written to it while T3 ended the rest. So it goes on already.
             _undone(state, stop, 0.0)
             return False
-        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended), seconds=ANSWER_S)  # fmt: skip
+        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
     except _Later:
         _undone(state, stop, 0.0)
         return False
@@ -999,6 +1029,7 @@ def look(state: Path, world: World, now: float) -> float:
     named = _never(found) if found else {}
     words_ = {ask.sender[1]: world.mark(desk.goes(ask.id)).said for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
     leading = {world.now(lead) for lead in world.led.values()}
+    only_readers = _only_readers() if found else ()
 
     def turn(stop: Stop) -> tuple[int, float]:
         """Whoever leads others goes on first, and then what a release waits for."""
@@ -1018,14 +1049,18 @@ def look(state: Path, world: World, now: float) -> float:
         has = has or room()
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
-        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=words_.get(stop.thread, ""))  # fmt: skip
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=words_.get(stop.thread, ""), kept=() if reads(stop.title) else only_readers)  # fmt: skip
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
-        todo.append((stop, step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))))  # fmt: skip
+        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))  # fmt: skip
+        if what.way and old and _WAS_KEPT.match(old["why"]):
+            # It may have to wait its turn, and reads the reason once it goes on.
+            what = what._replace(why=old["why"])
+        todo.append((stop, what))
     news |= _note(state, of, todo, now)
     # harness: allow-loop-io five in a minute at most, and none after LONG_S
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
-            news |= _starts(state, stop, what.way, now, ours)
+            news |= _starts(state, stop, what.way, now, ours, what.why)
     if news:
         # In this order, or T3 begins one of them with the old provider.
         _along(state)
@@ -1090,6 +1125,12 @@ def said(state: Path) -> dict[str, Said]:
 
 
 NOT_CODEX: Final = " Does it read who may see what, or a sign-in? Then not Codex: its own filter stops that midway."
+
+
+def all_the_same(text: str, *ids: str) -> str:
+    """How a lead lets these go on with the provider that is kept for readers. Empty if none is."""
+    kept = _WAS_KEPT.search(text)
+    return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""  # fmt: skip
 
 
 def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[str] = ()) -> str:  # fmt: skip

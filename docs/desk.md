@@ -225,6 +225,17 @@ T3 would hand it on. **A provider whose own filter has stopped a thread before**
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
 
+**A machine can keep an account for readers.** Then nobody else goes to that provider by itself, and waits. Its `host.toml` says it:
+
+```toml
+[moves]
+only_readers_to = ["gemini"]
+```
+
+The names are `claude`, `codex` and `gemini`. Readers are offered that provider as before, whoever works with it already stays there,
+and a lead can still send anybody there with `harness desk let-go-on ID --with gemini`. That line stands in what the lead reads, with
+the reason, and the thread reads the reason once it goes on. An older harness refuses a `host.toml` with this part, so install first.
+
 **A project can name single threads that never move,** neither to another provider nor to another machine, because their history holds
 access codes or a sign-in. The `.harness.toml` in the main folder of the project, on the machine of the thread, says it:
 
