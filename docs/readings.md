@@ -52,7 +52,7 @@ along, because nobody can tell for sure that somebody has read it.
 - **After a "no" the next commit is no repair.** Nobody has looked for faults in the wrong thing, so it is read whole, like a
   finished piece. In a part that was missing and is newly made the reader looks for faults as well.
 
-A lead who orders a reading by hand gets the same questions put in by a [note](memory.md#a-lesson-at-its-moment).
+Whoever is asked for a reading by hand gets the same questions from a [note](memory.md#a-lesson-at-its-moment).
 
 ## What may stop a piece
 

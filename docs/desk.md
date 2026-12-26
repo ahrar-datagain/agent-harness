@@ -30,8 +30,8 @@ harness desk                                                      # what your le
   why. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
   `--unchecked` is another name for `--not-done`. A hand-in from an older machine can still show only what was unchecked.
 - **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, and `Different from the order:`.
-  The hook that adds [lessons to orders](memory.md#a-lesson-at-its-moment) also adds this form to new writing orders
-  that lack it. Orders marked as review or research keep their own form.
+  Whoever gets a first order that lacks this form hears of it [with the order](memory.md#a-lesson-at-its-moment). An order to
+  review or to research keeps its own form.
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
   something the lead relies on is wrong or must not happen yet. Say it with a line in one call, or alone.
 - **A don't about a piece that is dropped or wrong** names it with `--unit`, and its thread with `--to`:
