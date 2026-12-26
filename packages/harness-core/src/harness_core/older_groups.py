@@ -56,6 +56,9 @@ def changes[T: (Fault, Group)](
             # Whoever becomes the home of it has to have the whole, since the others are only asked for what changed later.
             if (old := before.get(key)) and old.home == item.home:
                 row = {k: v for k, v in row.items() if v != getattr(old, k)}
+                if "who" in row:
+                    # Or an older choice by hand would count again on the way to the other machines (`older._combine`).
+                    row["manual"] = item.manual
             result[key] = row
     return result
 
@@ -117,7 +120,9 @@ class Book:
                 continue
             old = self.groups.get(one.group)
             if old and old.who and one.who == old.who and one.state == older.OPEN:
-                one = one._replace(who=None, since=0, due=0, told=0, asked=0, why="")
+                one = one._replace(
+                    who=None, since=0, due=0, told=0, asked=0, why="", manual=False
+                )
             self.faults[key] = one._replace(group=target, ticket="")
 
     def manual(self, keys: list[str], head: older_read.Heading) -> str:

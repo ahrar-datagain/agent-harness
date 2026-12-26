@@ -512,7 +512,12 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
         choice = dates[key].get("manual")
         if choice and choice < dates[key].get("who", choice):
             hand = all_[choice[1]][kind][key]
-            named = row["manual"] or hand.get("why", (0, ""))[1] == GIVEN
+            # What was given with a group is given as long as the line is in that group. A move says so by itself, but not one
+            # that was made with the version before.
+            named = row["manual"] or (
+                hand.get("why", (0, ""))[1] == GIVEN
+                and dates[key].get("group", choice) <= choice
+            )
             if (
                 named
                 and hand.get("who", (0, None))[1]

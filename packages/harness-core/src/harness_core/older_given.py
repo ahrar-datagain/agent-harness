@@ -1144,8 +1144,10 @@ def _reports(r: _Round, mail: Mail) -> None:
                 if group and not group.over and (not one.who or one.who == group.who)
                 else one
             )
-            machines = {one.home, item.home}
-            if who := one.who or item.who:
+            who = one.who or item.who
+            # Whoever was named by hand has it, however long its home is silent.
+            machines = set[str]() if who and item.manual else {one.home, item.home}
+            if who:
                 machines.add(threads.follow(world.moves, who)[0])
             silent_on = machines & away
             if lead[0] == world.here:
