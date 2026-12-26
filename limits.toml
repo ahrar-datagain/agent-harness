@@ -2,7 +2,7 @@
 # work: the size of that day, plus what is ordered, plus 60 KB for repairs. The message of that commit lists the orders,
 # one line each: `piece: 40 KB`. Test files, `docs/` and AGENTS.md get no room.
 [KB]
-"**" = 10510
+"**" = 10590
 [bytes]
 "AGENTS.md" = 8000
 [files]
