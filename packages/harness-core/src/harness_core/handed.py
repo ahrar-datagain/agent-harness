@@ -702,7 +702,8 @@ def _tidy(state: Path, now: float) -> None:
 
 def _how(result: str, code: str, status: str, stopped: bool) -> tuple[str, int | None]:
     """What the service manager says of an end, in our words, and the exit code. A negative one is a signal."""
-    if stopped:
+    # Somebody may ask for its end in the moment in which it is through by itself. 143 is what a shell says of a command that was.
+    if stopped and (code != "exited" or status == "143"):
         return STOPPED, None
     if result == "timeout":
         return TIME, None
@@ -822,9 +823,11 @@ def stop(state: Path, id_: str) -> Row:
     jobs = _jobs(state)
     if not any(job["id"] == id_ and not job["ended"] for job in jobs):
         raise No("handed_not_running", "It does not run any more.")
-    (folder / "stopped").touch(0o600)
+    (stopped := folder / "stopped").touch(0o600)
     done = _systemd("systemctl", "--user", "stop", f"{_prefix(state)}{id_}.service", seconds=STOP_S + 15)  # fmt: skip
     if done.returncode:
+        # It goes on, or was through just before. Its end is its own then, whenever that is.
+        stopped.unlink(missing_ok=True)
         raise No("handed_not_stopped", f"It could not be stopped: {threads.one_line(done.stderr, 200)}")  # fmt: skip
     return {"ok": True, "id": id_}
 

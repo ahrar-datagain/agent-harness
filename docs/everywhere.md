@@ -20,9 +20,13 @@ Once an hour each machine compares itself with the list, in the same look that a
 | It is missing again after that | Nothing. Somebody may have taken it away on purpose, so it is said |
 | It is there, but not as in the list | Nothing. Somebody may have meant it, so it is said |
 | It is missing, and there is no `add`, or that went wrong | It is said, with the reason. One that went wrong is tried again each hour |
+| It went wrong and has left something there | It is said and not touched, until somebody has changed it or taken it away. Taken away, it comes anew |
 
 "Said" is one line on the desk of [whoever leads the machines](desk.md), until it is over. A machine that has a good reason gets an
 exception in the list, and nobody hears of it again.
+
+**One `add` of a row runs at a time.** If whoever began it is ended, it goes on, and the next look notes how it went. If it was
+cut off as well, by a restart for example, and has left something there, that may be only half and is said.
 
 **A new value in the list doesn't reach a machine that has the old one.** It is said there as well, once for each machine.
 
@@ -44,12 +48,14 @@ Each row has exactly one of these:
 | | It holds if |
 | --- | --- |
 | `program = ["jq", "rg"]` | the shell of every agent finds all of them. A login shell finds more, so that is not asked. With `least = "1.7"` none is older than that, by the numbers at the beginning. One that doesn't say its version counts as good |
-| `file = "~/a/file"` | it is there. With `holds = ["text"]` all of these are in it, with `is = "text"` that is all of it. `*` stands for any folder |
+| `file = "~/a/file"` | it is there. With `holds = ["text"]` all of these are in it, with `is = "text"` that is all of it. `*` stands for any name of a file or folder, and one that fits is enough. If several fit, all have to be as in the list |
 | `setting = "~/a/file.json"`, `key = ["a", "b"]` | the key is in that JSON or TOML file, with `is` also with that value |
 | `names_from_there = true` | Git knows a name and an address for commits in every project of T3. A missing one comes from the same project on the machine that [keeps the commits](commits.md), and is set in that repository only |
 
 - **`add`** is a command that puts it there. It runs in the home folder, nobody is there to answer it, and after five minutes it is
-  ended. For the first key of a JSON file `add = true` is enough: the line goes in, and nothing else in the file changes.
+  ended. If it ends with an error, what it was to put there isn't taken for whole, also if it is there. Only `is` proves that.
+  For the first key of a JSON file `add = true` is enough: the line goes in, and nothing else in the file changes. That needs a
+  path without `*`.
 - **`but`** names the machines that go without, each with the reason. **`on`**, with a `why`, names the only ones that need it.
   Machines are called as in `[machines.NAME]` of host.toml.
 - A row that can't be used costs only itself. A slip is said on the desk by the machine on which the list is written. Elsewhere it

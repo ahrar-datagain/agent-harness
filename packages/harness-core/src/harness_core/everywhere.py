@@ -5,18 +5,22 @@ Once an hour each machine compares itself with it (`harness_cli.hourly`). Only w
 is there but different stays, because somebody may have meant it, and so does the gap where something was taken away again.
 `harness doctor` says both, and so does the desk of whoever leads the machines. docs/everywhere.md has the form of the list."""
 
+import fcntl
+import glob
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import time
 import tomllib
 from collections import Counter, defaultdict
-from collections.abc import Iterator, Mapping
-from contextlib import suppress
+from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -52,6 +56,14 @@ _WORDS: Final = ("id", "what", "on", "why", "but")
 _ID: Final = re.compile(r"[a-z0-9]+([.-][a-z0-9]+)*")
 _GIT: Final = ("user.name", "user.email")
 LIMIT_S: Final = 300
+_ADDS: Final = """echo $$ > "$2"
+sh -c "$1" > "$3" 2>&1 < /dev/null
+code=$?
+echo "=$code" > "$2"
+exit $code"""
+"""Runs one `add`. Its input is the open file with the lock, and only this shell has it. So the lock stays until the `add` is
+through, also if whoever began it was ended long before, and how it went is in the file. A program that the `add` leaves running
+doesn't have the lock."""
 THERE_S: Final = 60
 _MARK: Final = "harness-names"
 END: Final = "[end]"
@@ -60,6 +72,9 @@ END: Final = "[end]"
 MISSING: Final = "missing"
 OTHER: Final = "other"
 _UNREAD: Final = "can't be read"
+_NOTHING: Final = object()
+_CUT: Final = "it was cut off halfway"
+_LONG: Final = f"it was not through after {LIMIT_S // 60} minutes"
 
 _PROBLEMS: Final = (
     HarnessError,
@@ -146,6 +161,10 @@ def _wrong(row: Row) -> str:
         return f"has no {of} that can be used"
     if "least" in row and not (isinstance(row["least"], str) and tools.VERSION.fullmatch(row["least"])):  # fmt: skip
         return 'needs its least version in quotes, such as "1.7"'
+    if "**" in str(row[of]):
+        return "has a path with **, which can be any number of folders. A single * stands for one"
+    if add is True and glob.has_magic(str(row[of])):
+        return "has an add = true, which needs one file. A path with *, ? or [ can be several"
     first = of == "setting" and "is" in row and len(row["key"]) == 1 and str(row[of]).endswith(".json")  # fmt: skip
     if add is not None and not _text(add) and not (add is True and first):
         return "has an add that is no command, and no first line of a JSON file"
@@ -177,18 +196,45 @@ def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:
         # One that doesn't say its version is taken as it is.
         old = [f"{one} {is_}" for one, is_ in had.items() if is_ and _numbers(is_) < _numbers(row["least"])]  # fmt: skip
         return OTHER if old else "", ", ".join(old)
-    name = row.get("file") or row["setting"]
-    place = host.place(config, name)
-    all_ = sorted(config.home.glob(name[2:])) if "*" in name and name[:2] == "~/" else [place]  # fmt: skip
-    if not (there := [one for one in all_ if one.exists()]):
+    if not (there := _there(config, row)):
         return MISSING, ""
     try:
-        for one in there:
-            if (said := _reads(one, row))[0]:
-                return said
+        said = [_reads(one, row) for one in there]
     except _PROBLEMS:
         return OTHER, _UNREAD
-    return "", ""
+    # One that is different comes first: what puts the others there could write over it.
+    return min(said, key=lambda one: (OTHER, MISSING, "").index(one[0]))
+
+
+def _there(config: paths.HarnessPaths, row: Row) -> list[Path]:
+    """All files here that the row means. One whose name really has a * or a [ in it is meant as well."""
+    name = str(row.get("file") or row["setting"])
+    found_ = {host.place(config, name)}
+    if glob.has_magic(name):
+        top, rest = (config.home, name[2:]) if name[:2] == "~/" else (Path("/"), name)
+        found_ |= {*top.glob(rest.lstrip("/"))}
+    return sorted(one for one in found_ if one.exists())
+
+
+def _mark(config: paths.HarnessPaths, row: Row) -> str:
+    """What is there now. It says something else once anybody has put it there anew or changed it."""
+    is_: list[object]
+    if "setting" in row:
+        # The file itself changes all the time.
+        is_ = [_value(one, row["key"]) for one in _there(config, row)]
+    elif "program" in row:
+        names = cast(list[str], row["program"])
+        where = [shutil.which(one, path=search_path(config)) for one in names]
+        is_ = [(one, _changed(Path(one))) for one in where if one]
+    else:
+        is_ = [(one, _changed(one)) for one in _there(config, row)]
+    text = json.dumps(is_, default=lambda one: "" if one is _NOTHING else str(one))
+    return sha256(text.encode()).hexdigest()[:16]
+
+
+def _changed(one: Path) -> int:
+    """When it was changed last, or anything in that folder."""
+    return max(part.stat().st_ctime_ns for part in (one, *one.rglob("*")) if part.exists())  # fmt: skip
 
 
 def _numbers(version: str) -> list[int]:
@@ -205,6 +251,16 @@ def _said(value: object) -> str:
     return screen.line(value if isinstance(value, str) else json.dumps(value, default=str), 60)  # fmt: skip
 
 
+def _value(file: Path, keys: Iterable[str]) -> Any:
+    load = tomllib.loads if file.suffix == ".toml" else json.loads
+    value: Any = load(file.read_text("utf-8-sig"))
+    for key in keys:
+        if not isinstance(value, dict) or key not in value:
+            return _NOTHING
+        value = cast(dict[str, Any], value)[key]
+    return value
+
+
 def _reads(file: Path, row: Row) -> tuple[str, str]:
     if "file" in row:
         text = file.read_text("utf-8") if "is" in row or "holds" in row else ""
@@ -212,12 +268,9 @@ def _reads(file: Path, row: Row) -> tuple[str, str]:
             return MISSING, ", ".join(lacks)
         value: Any = text.strip()
     else:
-        load = tomllib.loads if file.suffix == ".toml" else json.loads
-        value = load(file.read_text("utf-8-sig"))
-        for key in row["key"]:
-            if not isinstance(value, dict) or key not in value:
-                return MISSING, ""
-            value = cast(dict[str, Any], value)[key]
+        value = _value(file, row["key"])
+        if value is _NOTHING:
+            return MISSING, ""
     if "is" in row and value != row["is"]:
         return OTHER, _said(value)
     return "", ""
@@ -261,60 +314,118 @@ def _names_there(
     return out
 
 
-def _run(config: paths.HarnessPaths, command: str) -> str:
+def _went(config: paths.HarnessPaths, id_: str, what: str = "run") -> Path:
+    """How the last `add` of a row went: its number while it runs, then `=` and its exit code. In `log` is what it has said."""
+    return config.state / "everywhere" / f"{id_}.{what}"
+
+
+@contextmanager
+def _alone(config: paths.HarnessPaths, id_: str) -> Generator[int | None]:
+    """The file that says how the last `add` of this row went, for one alone. None while one is under way, whoever began it."""
+    config.ensure_state_dir(config.state / "everywhere")
+    file = _went(config, id_)
+    fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield None
+        else:
+            yield fd
+    finally:
+        # Not unlocked: if an `add` still has it, it stays with that one.
+        os.close(fd)
+
+
+def _run(config: paths.HarnessPaths, id_: str, command: str, lock: int) -> str:
     """Run one line of the list, and say why it did not work. Empty if it says that it did."""
+    file, log = _went(config, id_), _went(config, id_, "log")
+    files.atomic_write(log, b"")
     process = subprocess.Popen(
-        ["sh", "-c", command],
+        ["sh", "-c", _ADDS, "sh", command, str(file), str(log)],
         cwd=config.home,
         env={**os.environ, "PATH": search_path(config)},
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdin=lock,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
     try:
-        said, _ = process.communicate(timeout=LIMIT_S)
+        return _ended(log, process.wait(LIMIT_S))
     except subprocess.TimeoutExpired:
-        return f"it was not through after {LIMIT_S // 60} minutes"
+        return _LONG
     finally:
         finish_group(process)
-    if not process.returncode:
+
+
+def _ended(log: Path, code: int) -> str:
+    if not code:
         return ""
-    words = said.decode(errors="replace").split("\n")
-    last = next((one for one in reversed(words) if one.strip()), "")
-    # With a port or the number of a process in it, the same trouble would be news each hour.
-    same = re.sub(r"\d{4,}", "…", screen.line(last, 120))
-    return same or f"it ended with {process.returncode}"
+    with suppress(OSError):
+        with log.open("rb") as file:
+            file.seek(max(0, file.seek(0, os.SEEK_END) - 4096))
+            words = file.read().decode(errors="replace").split("\n")
+        last = next((one for one in reversed(words) if one.strip()), "")
+        # With a port or the number of a process in it, the same trouble would be news each hour.
+        if same := re.sub(r"\d{4,}", "…", screen.line(last, 120)):
+            return same
+    return f"it ended with {code}"
 
 
-def _adds(config: paths.HarnessPaths, row: Row) -> str:
+def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
     if row["add"] is not True:
-        return _run(config, row["add"])
-    folder = config.ensure_state_dir(config.state / "everywhere")
+        return _run(config, row["id"], row["add"], lock)
+    folder = config.state / "everywhere"
     settings.fill_in(host.place(config, row["setting"]), folder, row["key"][0], row["is"])  # fmt: skip
     return ""
 
 
 class _Kept:
-    """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing."""
+    """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing.
+
+    `began` is what somebody is putting here, or was when they were ended. `left` is what stood there after an `add` that went
+    wrong: as long as it is still the same, it may be only half of it."""
 
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.file = config, config.state / "everywhere.json"
         said = cast(dict[str, Any], files.read_state(self.file, default={}))
         self.put: dict[str, float] = said.get("put", {})
         self.why: dict[str, str] = said.get("why", {})
+        self.began: dict[str, float] = said.get("began", {})
+        self.left: dict[str, str] = said.get("left", {})
+        self.was = self._all()
 
-    def note(self, key: str, why: str | None) -> None:
+    def _all(self) -> str:
+        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left})  # fmt: skip
+
+    def _write(self) -> None:
+        if (now := self._all()) != self.was:
+            self.config.ensure_state_dir(self.config.state)
+            files.atomic_write(self.file, now.encode())
+            self.was = now
+
+    def begins(self, *keys: str) -> None:
+        """Before anything is done. Else what was put there in the moment of a restart would come back once more after somebody
+        has taken it away."""
+        self.began |= dict.fromkeys(keys, time.time())
+        self._write()
+
+    def note(self, key: str, why: str | None, left: str = "") -> None:
         """Empty if it was put there now, None if it needs nothing any more."""
-        was = dict(self.put), dict(self.why)
-        self.why.pop(key, None)
+        for one in (self.why, self.began, self.left):
+            one.pop(key, None)
         if why:
             self.why[key] = why
+            if left:
+                self.left[key] = left
         elif why is not None:
             self.put[key] = time.time()
-        if was != (self.put, self.why):
-            self.config.ensure_state_dir(self.config.state)
-            files.atomic_write(self.file, json.dumps({"put": self.put, "why": self.why}).encode())  # fmt: skip
+        self._write()
+
+    def half(self, row: Row) -> bool:
+        """Whether there is still just what an `add` has left that went wrong."""
+        left = self.left.get(row["id"])
+        return bool(left) and _mark(self.config, row) == left
 
 
 def put_right(config: paths.HarnessPaths) -> None:
@@ -331,25 +442,64 @@ def put_right(config: paths.HarnessPaths) -> None:
 
 
 def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
+    id_ = row["id"]
     if "names_from_there" in row:
-        _give_names(config, row["id"], kept)
-    elif "add" not in row or look(config, row)[0] != MISSING:
-        kept.note(row["id"], None)
-    elif row["id"] not in kept.put:
+        _give_names(config, id_, kept)
+        return
+    began = "add" in row and id_ in kept.began
+    if not began and ("add" not in row or look(config, row)[0] != MISSING):
+        if not kept.half(row):
+            kept.note(id_, None)
+        return
+    if not began and id_ in kept.put:
+        return
+    with _alone(config, id_) as lock:
+        if lock is None:
+            _too_long(config, id_, kept)
+            return
+        if began:
+            said = os.pread(lock, 64, 0).decode(errors="replace").strip()
+            if said == "=0":
+                # Whether it is there or not: it was, and if it is gone, somebody has taken it away.
+                kept.note(id_, "")
+                return
+            number = said.removeprefix("=")
+            why = _ended(_went(config, id_, "log"), int(number)) if number != said and number.isdigit() else _CUT  # fmt: skip
+            if look(config, row)[0] != MISSING:
+                _note(config, row, kept, why)
+                return
+        os.ftruncate(lock, 0)
+        kept.begins(id_)
         try:
-            why = _adds(config, row)
+            why = _adds(config, row, lock)
         except _PROBLEMS as exc:
             why = _why(exc)
-        if not why and look(config, row)[0]:
-            why = "it was done as the list says, and it is missing all the same"
-        kept.note(row["id"], why)
+        _note(config, row, kept, why)
+
+
+def _note(config: paths.HarnessPaths, row: Row, kept: _Kept, why: str) -> None:
+    """How an `add` went. What it says itself counts, unless what is there now is word for word what the list wants."""
+    state = look(config, row)[0]
+    if state:
+        why = why or "it was done as the list says, and it is missing all the same"
+    elif "is" in row:
+        why = ""
+    kept.note(row["id"], why, _mark(config, row) if why and state != MISSING else "")
+
+
+def _too_long(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
+    """End an `add` that hangs and that nobody waits for any more. Only its own shell has the lock, so it is still that one."""
+    if time.time() - kept.began.get(id_, time.time()) < LIMIT_S:
+        return
+    with suppress(ValueError, ProcessLookupError):
+        os.killpg(int(_went(config, id_).read_text()), signal.SIGKILL)
 
 
 def _give_names(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
     place, lacking = shared.place(config), _nameless(config)
-    for key in [one for one in kept.why if one.startswith(f"{id_}:")]:
+    for key in [one for one in {**kept.why, **kept.began} if one.startswith(f"{id_}:")]:
         if Path(key.removeprefix(f"{id_}:")) not in lacking:
-            kept.note(key, None)
+            kept.note(key, "" if key in kept.began else None)
     new = {main: keys for main, keys in lacking.items() if f"{id_}:{main}" not in kept.put}  # fmt: skip
     if not new:
         return
@@ -359,6 +509,7 @@ def _give_names(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
         there, why = _names_there(config, place, [*new]), f"{place.name} has none for them either"  # fmt: skip
     except _PROBLEMS as exc:
         there, why = {}, _why(exc)
+    kept.begins(*(f"{id_}:{main}" for main in new if any(there.get(main, {}).values())))
     for main, keys in new.items():
         given = there.get(main, {})
         for key in keys:
@@ -424,6 +575,12 @@ def _one(
     config: paths.HarnessPaths, row: Row, kept: _Kept, where: str
 ) -> Iterator[Found]:
     (state, says), code, what = look(config, row), f"everywhere.{row['id']}", row["what"]  # fmt: skip
+    if "add" in row and row["id"] in kept.began:
+        yield Found(code, f"{what} is just being put there, or that was cut off.", "The next full hour goes on with it.", False)  # fmt: skip
+        return
+    if kept.half(row):
+        yield Found(code, f"{what} may be there only in part: putting it there went wrong ({kept.why.get(row['id'], '')}).", "Put it right yourself. Or take away what is there, and it comes anew with the next full hour.")  # fmt: skip
+        return
     step = f"Put it there, or write into the list why this machine goes without: {where}"  # fmt: skip
     lacks = f"{what} {f'({says}) ' if says else ''}is missing"
     if state == OTHER:
