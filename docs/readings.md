@@ -54,6 +54,14 @@ along, because nobody can tell for sure that somebody has read it.
 
 A lead who orders a reading by hand gets the same questions put in by a [note](memory.md#a-lesson-at-its-moment).
 
+- **An older fault holds no piece up.** The reader looks at each CRITICAL and HIGH in the version from which the piece began. If
+  it was there already it stands under `## OLDER` with its place there, also in a repair and also if it held the piece up until
+  now. So does one that came with another piece that isn't out yet, with the name of that piece. Only what this piece makes
+  worse counts as new. Of 100 serious findings 36 were older, and in 45 of 189 pieces all of them (26 December 2026).
+- **An older one isn't lost.** Whoever hears the verdict hears how many there are, puts them into the ticket of their subject
+  with `harness work add`, and gets the finished message for their lead if one is CRITICAL, because it may be live. The lead
+  sees the number on the line of the unit.
+
 ## The verdict
 
 A reader ends its answer with this block.
@@ -63,6 +71,7 @@ A reader ends its answer with this block.
 ```
 VERDICT 7c41e90b FIX 571691153009419ecc7b31ce8df050ac5783c07c
 HIGH orders.py:12 · the sum is wrong · every order with two lines
+OLDER HIGH orders.py:80 · a cancelled order counts · line 74 before
 ```
 ````
 
@@ -71,7 +80,8 @@ Everything above it is for people. The brief says how each finding is written th
 `harness consult` says the same.
 
 For each CRITICAL and HIGH it names the day on which that really happens. What has no such day holds nothing up. Whoever names
-one that is open has not said GO, whatever the word before it is.
+one that is open has not said GO, whatever the word before it is. A line with `OLDER` before it isn't open, so a verdict with only
+such lines is GO.
 
 ## The days it has to hold
 
@@ -99,7 +109,8 @@ one that is open has not said GO, whatever the word before it is.
 files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
 published either, it begins there, and the brief says how many lie below.
 
-- **It begins with the same first question,** also for `--mode evaluate`. A second opinion doesn't get it.
+- **It begins with the same first question and has the same rule for older faults,** also for `--mode evaluate`. A second opinion
+  gets neither.
 - **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
   says it, and works on every branch.
 - **24,000 characters fit in.** A file goes in whole or not at all, the critical ones first. The brief names what is missing,

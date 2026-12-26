@@ -1603,25 +1603,29 @@ def build_consult_packet(
         _add_line("## Goal & System Context")
         _add_line(clean_context)
 
-    _add_line("")
-    _add_line("## Codebase & Architecture Access (Read Before Judging)")
-    _add_line(
-        f"- You have full read-only access to `{ws_str}` — do NOT evaluate the diff in isolation.",
-        scan_line="- You have full read-only access to `<WORKSPACE_ROOT>` — do NOT evaluate the diff in isolation.",
-    )
-    _add_line(
-        "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace."
-    )
-    _add_line(
-        "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code."
-    )
-    _add_line(
-        "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
-    )
+    if not review_packet_text:
+        # The packet says all of this itself.
+        _add_line("")
+        _add_line("## Codebase & Architecture Access (Read Before Judging)")
+        _add_line(
+            f"- You have full read-only access to `{ws_str}` — do NOT evaluate the diff in isolation.",
+            scan_line="- You have full read-only access to `<WORKSPACE_ROOT>` — do NOT evaluate the diff in isolation.",
+        )
+        _add_line(
+            "- Inspect the architecture docs, full modified modules, surrounding callers, schemas/contracts, and tests directly in the workspace."
+        )
+        _add_line(
+            "- Stay independent of author claims: verify requirements, architectural invariants, edge cases, concurrency, scale (1 vs 1,000 items), and security/tenant isolation directly in code."
+        )
+        _add_line(
+            "- Cite exact `file:line` for every finding. Separate confirmed defects from architectural trade-offs and open questions."
+        )
     if not is_second_opinion:
         _add_line("")
         _add_line("## How You Write a Finding")
         _add_line(f"{readings.FORMED} {readings.FORM}")
+        _add_line("")
+        _add_line(readings.SINCE.format(base="the version before the change"))
 
     arch_docs = cast(list[str], review_ctx["architecture_docs"])
     if arch_docs:
@@ -2061,7 +2065,7 @@ def build_consult_packet(
                 "--reviewer-model",
                 model,
             ]
-            outcomes = "pass or changes_requested"
+            outcomes = "pass, or changes_requested only for what holds this piece up"
         if command:
             command.extend(["--reviewer-run-id", "RUN_ID"])
             _add_line(
