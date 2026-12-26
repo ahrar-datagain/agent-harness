@@ -48,6 +48,7 @@ harness desk                                                      # what your le
   like a password is refused.
   An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.
+  You can address a note to a different project with the same flags. Your next hand-in still goes to your own project's lead.
 
 ## All the units of a project
 
@@ -374,7 +375,7 @@ The first that is known counts.
 
 | No. | What is known | Who leads |
 | --- | --- | --- |
-| A1 | X has said something on a desk itself, at whichever address | whoever the newest line or question names. What was only seen of X names nobody |
+| A1 | X has said something on a desk itself, at whichever address | the newest named lead, preferring X's own project when both are known. A note to another project still reaches its addressee. What was only seen of X names nobody |
 | A2 | T3 says who gave X its work | that one. Each machine notes it as long as X is there: after a move T3 keeps nothing of it |
 | A3 | T3 says that a person began X | the owner |
 | A4 | none of these, as with a thread that has moved and was never noted | not known. See C13 |
@@ -410,6 +411,8 @@ until somebody writes to it. `cancelled` is what a restart of T3 leaves, for the
 **Where X works** goes by repository, on all machines, and by project if X works in none. D1: the last one who took over a desk, if
 something of this place is on it. D2: whoever has the most open units there, then who got a line last. Then the last one who took
 over and works there itself. D3: whoever is settled, stopped, done or X itself doesn't count.
+For a warning about the harness itself, only leads in the harness project count, including after a take-over.
+Every new warning looks up its recipient again, even if an earlier warning came from the same installation.
 
 **`reach`** goes no way up. E1: a thread that isn't among the open ones is `unknown`, because T3 settles its own children when
 they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.

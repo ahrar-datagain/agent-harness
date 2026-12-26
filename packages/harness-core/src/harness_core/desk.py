@@ -1503,14 +1503,11 @@ def message(world_: World, to: Address, text: str) -> str:
 
 
 def lead_of(state: Path, world_: World, mine: Address) -> tuple[str, Address | None]:
-    """What a thread of this machine is called, and who its lead is: whom it has written to last, or who began it."""
+    """What this thread is called, and who leads it, including what was known before a move."""
+    from harness_core import who_hears
+
     title, lead = about(mine)
-    lead = last_lead(state, mine[1]) or lead
-    if not lead:
-        # T3 forgets who gave a thread its work when it moves. What the thread has said before still names them.
-        lines, asks = world_.said_by(mine)
-        lead = max(((x.when, x.lead) for x in (*lines, *asks)), default=(0, world_.led.get(mine)))[1]  # fmt: skip
-    return title, lead
+    return title, who_hears.default_lead(world_, mine, last_lead(state, mine[1]), lead)
 
 
 def _above(state: Path, world_: World, thread: str) -> set[Address] | None:
