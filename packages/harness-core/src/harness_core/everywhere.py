@@ -56,6 +56,8 @@ _WORDS: Final = ("id", "what", "on", "why", "but")
 _ID: Final = re.compile(r"[a-z0-9]+([.-][a-z0-9]+)*")
 _GIT: Final = ("user.name", "user.email")
 LIMIT_S: Final = 300
+LATE_S: Final = 2 * 3600
+"""After so long without knowing how an `add` went it is said. The look goes on with it each hour."""
 _ADDS: Final = """echo $$ > "$2"
 sh -c "$1" > "$3" 2>&1 < /dev/null
 code=$?
@@ -221,13 +223,37 @@ def _mark(config: paths.HarnessPaths, row: Row) -> str:
     is_: list[object]
     if "setting" in row:
         # The file itself changes all the time.
-        is_ = [_value(one, row["key"]) for one in _there(config, row)]
+        is_ = [_worth(one, row["key"]) for one in _there(config, row)]
     elif "program" in row:
         names = cast(list[str], row["program"])
         where = [shutil.which(one, path=search_path(config)) for one in names]
         is_ = [(one, _changed(Path(one))) for one in where if one]
     else:
         is_ = [(one, _changed(one)) for one in _there(config, row)]
+    return _short(is_)
+
+
+def _worth(file: Path, keys: Iterable[str]) -> object:
+    try:
+        return _value(file, keys)
+    except _PROBLEMS:
+        # An `add` that broke off can leave half a file, and in that no key has a value.
+        return _UNREAD, _changed(file)
+
+
+def _traces(config: paths.HarnessPaths, row: Row) -> str:
+    """The same for all that an `add` can have changed. In a file with settings that is more than the key."""
+    if "setting" not in row:
+        return _mark(config, row)
+    return _short([(one, sha256(one.read_bytes()).hexdigest() if one.is_file() else "") for one in _there(config, row)])  # fmt: skip
+
+
+def _left(config: paths.HarnessPaths, row: Row, state: str) -> str:
+    """What stands there after an `add` that went wrong. If it is still missing, a corrected `add` is a reason to try again."""
+    return _mark(config, row) + (_short([row.get("add")]) if state == MISSING else "")
+
+
+def _short(is_: list[object]) -> str:
     text = json.dumps(is_, default=lambda one: "" if one is _NOTHING else str(one))
     return sha256(text.encode()).hexdigest()[:16]
 
@@ -383,8 +409,8 @@ def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
 class _Kept:
     """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing.
 
-    `began` is what somebody is putting here, or was when they were ended. `left` is what stood there after an `add` that went
-    wrong: as long as it is still the same, it may be only half of it."""
+    `began` is what somebody is putting here, or was when they were ended, and `stood` what was there before. `left` is what stood
+    there after an `add` that went wrong and had changed something: as long as it is still the same, it may be only half of it."""
 
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.file = config, config.state / "everywhere.json"
@@ -393,10 +419,11 @@ class _Kept:
         self.why: dict[str, str] = said.get("why", {})
         self.began: dict[str, float] = said.get("began", {})
         self.left: dict[str, str] = said.get("left", {})
+        self.stood: dict[str, str] = said.get("stood", {})
         self.was = self._all()
 
     def _all(self) -> str:
-        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left})  # fmt: skip
+        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood})  # fmt: skip
 
     def _write(self) -> None:
         if (now := self._all()) != self.was:
@@ -412,7 +439,7 @@ class _Kept:
 
     def note(self, key: str, why: str | None, left: str = "") -> None:
         """Empty if it was put there now, None if it needs nothing any more."""
-        for one in (self.why, self.began, self.left):
+        for one in (self.why, self.began, self.left, self.stood):
             one.pop(key, None)
         if why:
             self.why[key] = why
@@ -425,7 +452,12 @@ class _Kept:
     def half(self, row: Row) -> bool:
         """Whether there is still just what an `add` has left that went wrong."""
         left = self.left.get(row["id"])
-        return bool(left) and _mark(self.config, row) == left
+        return bool(left) and _left(self.config, row, look(self.config, row)[0]) == left  # fmt: skip
+
+    def changed(self, row: Row) -> bool:
+        """Whether something is different since an `add` began. An older harness didn't note what stood there."""
+        stood = self.stood.get(row["id"])
+        return bool(stood) and _traces(self.config, row) != stood
 
 
 def put_right(config: paths.HarnessPaths) -> None:
@@ -451,7 +483,8 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
         if not kept.half(row):
             kept.note(id_, None)
         return
-    if not began and id_ in kept.put:
+    # If the last one has done a part of it, doing it again could do that part twice.
+    if not began and (id_ in kept.put or kept.half(row)):
         return
     with _alone(config, id_) as lock:
         if lock is None:
@@ -465,10 +498,11 @@ def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
                 return
             number = said.removeprefix("=")
             why = _ended(_went(config, id_, "log"), int(number)) if number != said and number.isdigit() else _CUT  # fmt: skip
-            if look(config, row)[0] != MISSING:
+            if look(config, row)[0] != MISSING or kept.changed(row):
                 _note(config, row, kept, why)
                 return
         os.ftruncate(lock, 0)
+        kept.stood[id_] = _traces(config, row)
         kept.begins(id_)
         try:
             why = _adds(config, row, lock)
@@ -484,7 +518,8 @@ def _note(config: paths.HarnessPaths, row: Row, kept: _Kept, why: str) -> None:
         why = why or "it was done as the list says, and it is missing all the same"
     elif "is" in row:
         why = ""
-    kept.note(row["id"], why, _mark(config, row) if why and state != MISSING else "")
+    some = why and (state != MISSING or kept.changed(row))
+    kept.note(row["id"], why, _left(config, row, state) if some else "")
 
 
 def _too_long(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
@@ -575,8 +610,14 @@ def _one(
     config: paths.HarnessPaths, row: Row, kept: _Kept, where: str
 ) -> Iterator[Found]:
     (state, says), code, what = look(config, row), f"everywhere.{row['id']}", row["what"]  # fmt: skip
-    if "add" in row and row["id"] in kept.began:
+    if "add" in row and (since := kept.began.get(row["id"])):
+        if time.time() - since > LATE_S:
+            yield Found(code, f"{what} was to be put there on {day(since)}, and nobody knows how that went.", f"Look at it yourself: {_went(config, row['id'], 'log')}")  # fmt: skip
+            return
         yield Found(code, f"{what} is just being put there, or that was cut off.", "The next hourly look goes on with it.", False)  # fmt: skip
+        return
+    if state == MISSING and kept.half(row):
+        yield Found(code, f"{what} is missing. Putting it there went wrong when it had changed something already ({kept.why.get(row['id'], '')}), so nobody tries that again by itself.", f"Put it there yourself. Or correct its `add`, and it is tried again within the hour: {where}")  # fmt: skip
         return
     if kept.half(row):
         yield Found(code, f"{what} may be there only in part: putting it there went wrong ({kept.why.get(row['id'], '')}).", "Put it right yourself. Or take away what is there, and it comes anew within the hour.")  # fmt: skip

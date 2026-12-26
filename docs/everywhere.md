@@ -19,14 +19,15 @@ Once an hour each machine compares itself with the list, in the same look that a
 | It is missing, and the row has an `add` | It is put there, **once**. `harness doctor` names it from then on |
 | It is missing again after that | Nothing. Somebody may have taken it away on purpose, so it is said |
 | It is there, but not as in the list | Nothing. Somebody may have meant it, so it is said |
-| It is missing, and there is no `add`, or that went wrong | It is said, with the reason. One that went wrong is tried again each hour |
-| It went wrong and has left something there | It is said and not touched, until somebody has changed it or taken it away. Taken away, it comes anew |
+| It is missing, and there is no `add`, or that went wrong | It is said, with the reason. One that went wrong and has changed nothing is tried again each hour |
+| It went wrong and has changed something there | It is said and **not tried again**: a second time could add the same line twice. Once somebody has taken away what is there or corrected the `add`, it is |
 
 "Said" is one line on the desk of [whoever leads the machines](desk.md), until it is over. A machine that has a good reason gets an
 exception in the list, and nobody hears of it again.
 
 **One `add` of a row runs at a time.** If whoever began it is ended, it goes on, and the next look notes how it went. If it was
-cut off as well, by a restart for example, and has left something there, that may be only half and is said.
+cut off as well, by a restart for example, and has left something there, that may be only half and is said. If nobody knows how it
+went for two hours, that is said too.
 
 **A new value in the list doesn't reach a machine that has the old one.** It is said there as well, once for each machine.
 
@@ -53,7 +54,7 @@ Each row has exactly one of these:
 | `names_from_there = true` | Git knows a name and an address for commits in every project of T3. A missing one comes from the same project on the machine that [keeps the commits](commits.md), and is set in that repository only |
 
 - **`add`** is a command that puts it there. It runs in the home folder, nobody is there to answer it, and after five minutes it is
-  ended. If it ends with an error, what it was to put there isn't taken for whole, also if it is there. Only `is` proves that.
+  ended. Only a change in what the row names is noticed, so an `add` has to stand being run again. If it ends with an error, what it was to put there isn't taken for whole, also if it is there. Only `is` proves that.
   For the first key of a JSON file `add = true` is enough: the line goes in, and nothing else in the file changes. That needs a
   path without `*`.
 - **`but`** names the machines that go without, each with the reason. **`on`**, with a `why`, names the only ones that need it.
