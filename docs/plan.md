@@ -469,6 +469,8 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 02:35.** Two versions passed their check and never reached a machine. A new script had taken the name of the one that installs, and nothing said that a green version had not
+  arrived. Follows for piece 7: what counts is not "sent" but "seen running", and whoever sent it hears after ten minutes if it isn't.
 - **27 Dec, 02:20.** The person saw at once what I hadn't: a page that a program publishes every few minutes makes thousands of versions, and what many agents write to breaks.
   Follows: what changes often is data with one writer, never a page and never a file in the repository.
 - **27 Dec, 02:20.** Maps of code are made by ready tools, and widely used ones: [Graphify](https://github.com/Graphify-Labs/graphify) and [CodeGraph](https://github.com/colbymchenry/codegraph), both free to use, both without a model.
