@@ -79,9 +79,16 @@ LABEL: Final = "older-faults"
 """On every ticket that the program has opened, so that one link shows them all. Never on one of a person."""
 _FIELDS: Final = {"summary": "title", "description": "text", "due": "day", "worker": "agent", "parent": "subject", "labels": "label"}  # fmt: skip
 _LINK: Final = re.compile(
-    r"\[([^\[\]]*)\]\((?:/|~|file:)[^\s()]*(?:\([^\s()]*\)[^\s()]*)*\)"
+    r"""(?:\[([^\[\]]*))?\]\(\s*(?:
+        <(?:/|~|file:)[^<>]*>(?:\s*(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)  # with spaces, and with a title behind it
+        | (?:/|~|file:)[^\s()]*(?:\([^\s()]*\)[^\s()]*)*(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)
+        | <?(?:/|~|file:)[^)]*\)?  # whatever else begins so
+    )""",
+    re.X | re.I,
 )
 """A link to a file of one machine. Its words are for everybody, and its target is for nobody else."""
+_BROKEN: Final = (HarnessError, *neighbours_list.ODD)
+"""What can come of one ticket or of one entry, and must stop none of the others."""
 _TICKET: Final = ("key", "mine", "moved", "wrote", "theirs", "off", "order", "text", "version", "before", "sending", "done", "labels")  # fmt: skip
 """What is kept about one ticket. All else is about its group, and stays if the group gets another one."""
 _LINE: Final = ("title", "note", "state", "position", "conversation", "due")
@@ -106,8 +113,10 @@ def store(state: Path) -> Path:
 
 
 def _kept(state: Path) -> Row:
+    """What was written last. A damaged entry counts as forgotten: how its ticket stands is read again then."""
     with migration_view.opened(store(state), 0.25) as db:
-        rows = db.execute("SELECT name, said FROM kept").fetchall() if db else []
+        ask = "SELECT name, said FROM kept WHERE json_valid(said) AND json_type(said) = 'object'"  # fmt: skip
+        rows = db.execute(ask).fetchall() if db else []
     return {name: json.loads(said) for name, said in rows}
 
 
@@ -149,8 +158,11 @@ def everywhere(state: Path, world: desk.World | None = None) -> Row:
     opened: dict[str, str] = {}
     for name, one in kept.items():
         if older.ID.fullmatch(name):
-            found |= {key: text for key, text in {name: one.get("says"), **one.get("held", {})}.items() if text}  # fmt: skip
             opened |= {name: one["opened"]} if one.get("opened") else {}
+            try:
+                found |= {key: text for key, text in {name: one.get("says"), **one.get("held", {})}.items() if text}  # fmt: skip
+            except neighbours_list.ODD:
+                found[name] = "What was written on its ticket is kept in a form that nobody can read."  # fmt: skip
     return {**where, "list": True, "said": found, "opened": opened}
 
 
@@ -178,17 +190,34 @@ def tickets(state: Path, world: desk.World) -> dict[str, str]:
     return found
 
 
+def _left(state: Path, world: desk.World) -> dict[str, set[str]]:
+    """The tickets that each group was named before, by what every machine says of it."""
+    found: defaultdict[str, set[str]] = defaultdict(set)
+    own: Row = {}
+    with suppress(*neighbours.broken()):
+        own = _kept(state)
+    for part in (own, *(part.get("board", {}) for part in world.older.values())):
+        for id_, keys in part.get("left", {}).items():
+            found[id_] |= {*keys}
+    return found
+
+
 type _Mine = Mapping[str, tuple[Group, list[Fault], str]]
 
 
 def _holds(mine: _Mine, opened: Mapping[str, str], kept: Row) -> dict[str, str]:
-    """Which group each ticket belongs to: the one that is written there, else the oldest. One that has no faults left holds none."""
+    """Which group each ticket belongs to: the one for which it was opened, else the one that is written there, else the oldest.
+    One that has no faults left holds none."""
 
     def named(id_: str) -> str:
         return mine[id_][0].ticket or opened.get(id_, "")
 
+    def order(id_: str) -> tuple[bool, bool, float, str]:
+        key = named(id_)
+        return opened.get(id_) != key, kept.get(id_, {}).get("key") != key, mine[id_][0].at, id_  # fmt: skip
+
     found: dict[str, str] = {}
-    for id_ in sorted(mine, key=lambda id_: (kept.get(id_, {}).get("key") != named(id_), mine[id_][0].at, id_)):  # fmt: skip
+    for id_ in sorted(mine, key=order):
         if mine[id_][1] and (key := named(id_)):
             found.setdefault(key, id_)
     return found
@@ -222,12 +251,15 @@ def _mine(state: Path, world: desk.World, now: float) -> dict[str, tuple[Group, 
         if one.group and one.state != older.LIES:
             by[one.group].append(one)
     found: dict[str, tuple[Group, list[Fault], str]] = {}
+    left = _left(state, world)
     for id_, group in older.groups(state, world, now).items():
         lines = sorted(by[id_], key=lambda one: (_WEIGHTS.index(one.weight), one.at, one.id))  # fmt: skip
         if 0 < group.over <= now - _PAST_S and all(one.state in _THROUGH for one in lines):  # fmt: skip
             continue
         whole: list[list[Any]] = [[LABEL], [getattr(group, name) for name in _OF_GROUP]]
         whole += [[getattr(one, name) for name in _OF_FAULT] for one in lines]
+        # That it was named another one can be heard later than which it has now.
+        whole += [sorted(left[id_])] if id_ in left else []
         found[id_] = group, lines, neighbours_list.digest(whole)
     return found
 
@@ -323,7 +355,7 @@ def _flat(lines: Sequence[Row], ids: Mapping[str, str]) -> Row:
 
 
 def _plain(text: str) -> str:
-    return _LINK.sub(r"\1", text)
+    return _LINK.sub(lambda m: "]" if m[1] is None else m[1], text)
 
 
 def _whole(past: Sequence[Row], version: int) -> bool:
@@ -362,9 +394,17 @@ class _Run:
         self.said = everywhere(config.state, self.world)
         self.opened = tickets(config.state, self.world)
         self.faults = older.known(self.state, self.world, now)
+        self.left = _left(self.state, self.world)
+        self.mine: _Mine = {}
         # The ticket of each group, and the group of each ticket.
         self.on: dict[str, str] = {}
         self.holds: dict[str, str] = {}
+
+    def count(self) -> None:
+        """Whose each ticket is, by all that is known by now. Again after each one that is found."""
+        opened = {id_: self.own(one[0], self.kept.get(id_, {})) for id_, one in self.mine.items()}  # fmt: skip
+        self.on = {id_: one[0].ticket or opened[id_] for id_, one in self.mine.items()}
+        self.holds = _holds(self.mine, opened, self.kept)
 
     def save(self, *names: str) -> None:
         with migration_view.writing(self.state, store(self.state)) as db:
@@ -373,15 +413,14 @@ class _Run:
     def all(self, only: Collection[str]) -> None:
         if not _writes(self.state, self.world):
             return
-        mine = _mine(self.state, self.world, self.now)
-        self.on = {id_: one[0].ticket or self.own(one[0], self.kept.get(id_, {})) for id_, one in mine.items()}  # fmt: skip
-        self.holds = _holds(mine, self.on, self.kept)
+        mine = self.mine = _mine(self.state, self.world, self.now)
+        self.count()
         due = [id_ for id_ in _due(self.state, mine, self.now) if not only or id_ in only]  # fmt: skip
         away = ""
         rows: Row = {}
         try:
             rows = self.there([key for id_ in due for key in _stands_in(self.kept.get(id_, {}))])  # fmt: skip
-        except (HarnessError, KeyError, TypeError) as exc:
+        except _BROKEN as exc:
             away = _why(exc)
         for id_ in due:
             group, lines, mark = mine[id_]
@@ -393,7 +432,7 @@ class _Run:
                         one["mark"] = mark
                         for name in ("tries", "next", "failed"):
                             one.pop(name, None)
-                except (HarnessError, KeyError, TypeError) as exc:
+                except _BROKEN as exc:
                     why = _why(exc)
                     if _away(exc):
                         # So the others wait as well.
@@ -695,6 +734,8 @@ class _Run:
 
     def goes(self, group: Group, lines: list[Fault], kept: Row, rows: Row) -> bool:
         key = self.on.get(group.id, "")
+        if group.ticket and group.ticket != kept.get("key"):
+            self.opened_for(group.ticket)
         if (first := self.holds.get(key, group.id)) != group.id:
             if lines:
                 raise _Waits(f"{key} is the ticket of the group {first} already, and it has room for one group. `harness older ticket {group.id} KEY` gives this one another.", _DAY)  # fmt: skip
@@ -724,6 +765,18 @@ class _Run:
             row = self.first(project, group, lines, kept)
         return self.steps(group, lines, kept, row)
 
+    def opened_for(self, key: str) -> None:
+        """A ticket says itself for which group it was opened. That one may not know it: the answer was lost, or another machine has
+        opened it."""
+        ref = self.view(key).get("client_ref")
+        for id_ in self.mine:
+            if ref and ref == _id(id_):
+                kept: Row = self.kept.setdefault(id_, {})
+                kept["opened"] = key
+                kept.pop("begun", None)
+                self.save(id_)
+        self.count()
+
     def own(self, group: Group, kept: Row) -> str:
         """The ticket that the program has opened for this group, here or on the machine that wrote before this one."""
         if kept.get("mine") and kept.get("key"):
@@ -751,12 +804,10 @@ class _Run:
             if own and "key" not in kept:
                 kept["key"] = own
         gone: Row = kept.setdefault("gone", {})
-        named = {self.world.here: self.said, **{name: part.get("board", {}) for name, part in self.world.older.items()}}  # fmt: skip
-        left = {key for part in named.values() for key in part.get("left", {}).get(group.id, ())}  # fmt: skip
         if (last := kept.get("key")) and last != group.ticket:
             gone[last] = {name: kept.pop(name) for name in _TICKET if name in kept} | {"open": True}  # fmt: skip
             self.save(group.id)
-        for key in sorted({own, *left, *gone} - {"", group.ticket}):
+        for key in sorted({own, *self.left.get(group.id, ()), *gone} - {"", group.ticket}):  # fmt: skip
             old: Row = gone.setdefault(key, {"key": key, "open": True})
             if not old["open"]:
                 continue
@@ -792,6 +843,7 @@ class _Run:
             kept |= {"wrote": sent, "text": sent["description"], "version": row["version"]}  # fmt: skip
             kept.pop("sending")
         self.save(group.id)
+        self.count()
         return None if found else row
 
     def items(self, group: str, kept: Row, fields: Row) -> list[Row]:
@@ -824,6 +876,8 @@ class _Run:
         want = self.want(group, lines, kept)
         if row is None or kept.get("sending") or row["version"] != kept.get("version"):
             row = self.settle(group, kept, want)
+            # By now it is known whose ticket it is, and what the program may say there goes by that.
+            want = self.want(group, lines, kept)
         kept["labels"] = row.get("labels") or []
         for key in [key for key, value in kept["theirs"].items() if key in want.fields and value == want.fields[key]]:  # fmt: skip
             # Both say the same now, so it is the program's again.

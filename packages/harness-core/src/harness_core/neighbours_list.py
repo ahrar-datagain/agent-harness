@@ -679,7 +679,9 @@ def _older(said: Row) -> Row:
             try:
                 found.append(one(*row))
             except ODD:
-                odd[UNKNOWN + threads.one_line(name or row[0], 40)] = None
+                parts = cast(Sequence[Any], row if isinstance(row, (list, tuple)) else ())  # fmt: skip
+                first = name or next(iter(parts), "") or f"one of {kind}"
+                odd[UNKNOWN + threads.one_line(first, 40)] = None
         return found
 
     def texts(kind: str, most: int) -> dict[str, str]:

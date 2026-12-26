@@ -349,7 +349,8 @@ Nobody writes there by hand, and nothing has to be switched on. A change is on t
 - **A ticket that is there already** goes on with `harness older ticket ID KEY`. What a person or a file has named always counts,
   on whichever machine it was said. Every other ticket that the group has had loses its lines then, so no fault stands on two. One
   that the program had opened is cancelled and says where they are now. A ticket has room for one group, so the command refuses one
-  that belongs to another.
+  that belongs to another. If the program has opened it, the ticket itself says for which group. That counts also if the answer was
+  lost on the way: the other group waits, and `harness older` says for what.
 - **All tickets that the program has opened have the label `older-faults`,** so one link shows them. One that a person has made
   gets none.
 - **What somebody else has set stays.** That includes a title, a day, an agent, words in the text, a tick or a line taken off. The program changes
