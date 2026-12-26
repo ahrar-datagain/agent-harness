@@ -19,7 +19,7 @@ import struct
 import subprocess
 import time
 import urllib.request
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -29,6 +29,7 @@ from harness_core import paths
 
 START_S: Final = 900.0
 _ANSWER_S: Final = 60.0
+_READS_S: Final = 10.0
 _LARGEST: Final = 1 << 26
 _GUID: Final = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _NOBODY: Final = "harness:no-such-thread"
@@ -36,7 +37,7 @@ _NOBODY: Final = "harness:no-such-thread"
 _ORDER: Final = "orchestration.dispatchCommand"
 _BUSY: Final = "still running background agents or commands"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand"]  # fmt: skip
+type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "server.refreshProviders"]  # fmt: skip
 type Order = Literal["thread.stop", "queue.resume", "queued-run.edit"]
 
 
@@ -269,6 +270,16 @@ def clear(thread: str, move: str) -> None:
     with _signed_in() as asked, suppress(Refused, Lost):
         about = {"threadId": thread, "handoffId": move}
         asked.ask("threadHandoff.cancel", about, _ANSWER_S)
+
+
+def read_limits(instances: Iterable[str]) -> None:
+    """Let T3 read again how much of these accounts is used. It is the order that its own window gives."""
+    with _signed_in() as asked:
+        # harness: allow-loop-io three providers at most, over one line
+        for one in instances:
+            # If one can't be read now, the others can.
+            with suppress(Changed, Lost):
+                asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True}, _READS_S)  # fmt: skip
 
 
 def order(thread: str, what: Order) -> None:

@@ -20,6 +20,7 @@ from harness_core import (
     everywhere,
     files,
     late,
+    limits_read,
     listener_cost,
     neighbours,
     neighbours_meet,
@@ -31,6 +32,7 @@ from harness_core import (
     versions,
     who_hears,
 )
+from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 
 from . import _COMMANDS, onboarding  # pyright: ignore[reportPrivateUsage]
@@ -80,6 +82,8 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     slept = gone >= PAUSE_S and kept["at"]
     if not slept:
+        # What is said of the accounts holds only as far as T3 has read them.
+        limits_read.fresh(config, Catalog())
         found = _joined(lines(config))
         for code in told.keys() - found.keys():
             who_hears.matter(config.state, code, "", "")

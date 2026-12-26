@@ -12,7 +12,6 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -31,7 +30,7 @@ from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
 
 if TYPE_CHECKING:
-    from harness_core.catalog import Catalog
+    pass
 
 FRESH_S: Final = 900
 """A machine that was not heard for so long may have changed more than the list says, and its room as well."""
@@ -151,17 +150,6 @@ def _base(git: Path) -> tuple[str, bool, str]:
     return (f"origin/{name}", False, tip) if cached else (name, bool(tip), "")
 
 
-def _used(catalog: Catalog, instance: str) -> dict[str, list[float]]:
-    """How much of each limit of the account is used, in percent, and when that limit begins anew. 0 where nobody knows."""
-    said = catalog.usage_limits(instance) or {}
-    return {
-        one.get("id", one["kind"]): [round(one["usedPercent"]), at]
-        for one in said.get("windows", ())
-        for reset in [one.get("resetsAt")]
-        for at in [datetime.fromisoformat(reset).timestamp() if reset else 0.0]
-    }
-
-
 def _taken(config: HarnessPaths) -> dict[str, bool]:
     """Whether agents of other machines may be put here, and whether only if no other one has room. Every machine says it for
     itself. Where that can't be understood, nobody is put there."""
@@ -182,6 +170,7 @@ def offer(
 ) -> tuple[Row, dict[str, str], list[str]]:
     """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
     which nobody can say it. One that has just failed is not asked again for that."""
+    from harness_core import limits_read
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
@@ -224,7 +213,7 @@ def offer(
         "links": links,
         "cores": os.cpu_count() or 1,
         **_taken(config),
-        "used": {instance: _used(catalog, instance) for instance in ready},
+        **limits_read.said(catalog, ready),
     }
     return has, known, [git for git in all_ if git not in known]
 

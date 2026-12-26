@@ -244,6 +244,7 @@ def _offer(said: Any) -> Row:
             "used": _table(
                 said.get("used", {}), _id, partial(_table, key=_id, one=limit)
             ),
+            "read": _table(said.get("read", {}), _id, _time),
         }
     return {}
 

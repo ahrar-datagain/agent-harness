@@ -603,7 +603,8 @@ def typed(names: Collection[str]) -> dict[str, float]:
 
 @dataclass
 class Room:
-    """What T3 on this machine knows of each provider now. It reads what is used every five minutes, also after a new sign-in."""
+    """What T3 on this machine knows of each provider now. While nobody uses it, it reads what is used only if somebody asks for
+    that (`limits_read`)."""
 
     catalog: Catalog
     # INSTANCE/LINE, in the order in which the roster names them for a writer.
@@ -637,12 +638,12 @@ class Room:
 
 
 def room() -> Room:
-    from harness_core import roster_advice
+    from harness_core import limits_read, roster_advice
     from harness_core.catalog import Catalog
 
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         empty = {str(by): _seconds(at) for by, at in db.execute(_EMPTY)}
-    catalog = Catalog()
+    catalog = limits_read.fresh(paths.resolve(), Catalog())
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
 
@@ -1033,7 +1034,9 @@ def look(state: Path, world: World, now: float) -> float:
             stop = stop._replace(alone="a person has begun it")
         elif stop.thread in readers:
             stop = stop._replace(alone="the harness has started it as a reader")
-        has = has or room()
+        if has is None:
+            # T3 may read the accounts for that, which is no time of a start.
+            has, began = room(), time.monotonic()
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
         stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=words_.get(stop.thread, ""), kept=() if reads(stop.title) else only_readers)  # fmt: skip
