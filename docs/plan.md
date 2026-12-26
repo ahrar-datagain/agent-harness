@@ -421,6 +421,9 @@ releases.
 3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
    guards against something rare and grave, such as keys that leave the machine, isn't proposed because it was quiet.
 
+**First in line, found by hand on 27 December:** known faults as lines in the ticket of their group, written by one program, instead of a copy on each machine (6,400 lines become about 2,500, after 11).
+The packet for handing over a lead, which no lead has ever saved on three machines (900 lines and its part of a skill).
+
 What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets worse by more than
 chance goes back by itself.
 
@@ -539,6 +542,13 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 03:20.** Of 23 finished repairs two were worth taking in, 8 were in already, 13 went. Eight of these 13 repaired the same idea: each machine keeps its own copy of
+  every known fault, and the copies have to agree. How often each fault had really happened was counted only now, mostly never. Follows: before a repair is ordered, the records
+  say how often it happened. And if a third repair comes for one idea, the idea is changed, not its code.
+- **27 Dec, 03:20.** The main ways found none of 30 real faults drawn by lot, and all 12 that touch a main way at all. Follows: they keep safe what works every day, and nobody may take
+  their "same" for "without a fault". A reader is still needed.
+- **27 Dec, 03:18.** The picture of the project page passed its writer's test and opened nothing when a person clicked: an invisible layer lay on top, and the test had used links. Follows: what a
+  person clicks is tried with a real mouse position.
 - **27 Dec, 03:15.** The first packet of a real piece was read word by word: a conversation of 172,000 tokens had become 647 words. Two things in it were wrong that no test
   had seen: it pointed at the record of the piece before, and gave lines of the shell as results. Follows for every part: whoever ordered it reads its first real output whole, within the hour.
 - **27 Dec, 03:15.** The line above that said which pieces are built was wrong after three hours. Follows: where something stands is written in one place only, its ticket.
