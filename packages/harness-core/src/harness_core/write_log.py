@@ -9,7 +9,6 @@ the store open, as our own listener has all day, holds up nobody."""
 
 import json
 import os
-import re
 import select
 import signal
 import socket
@@ -21,7 +20,6 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
-    credential_text,
     desk,
     files,
     machines,
@@ -54,8 +52,8 @@ class Reader(NamedTuple):
     pid: int
     start: int
     parent: int
-    # What it was started with, and its address if that was over ssh.
-    words: str
+    # Its program, and the address that it came from if that was over ssh.
+    name: str
     ssh: str
     # Whether it can write into the store, whether it writes a file of its own, and whether it runs in a login session and
     # not as a service.
@@ -196,29 +194,22 @@ def _reader(pid: int, store: Path) -> Reader | None:
                 else:
                     output |= mode != os.O_RDONLY
         fields = (at / "stat").read_bytes().rpartition(b")")[2].split()
-        words = (at / "cmdline").read_bytes().decode(errors="replace").split("\0")
+        name = named(pid)
         around = (at / "environ").read_bytes().decode(errors="replace").split("\0")
         group = (at / "cgroup").read_text().strip().rpartition("/")[2]
     except OSError, LookupError, ValueError:
         return None
     ssh = next((one.partition("=")[2] for one in around if one.startswith("SSH_CONNECTION=")), "")  # fmt: skip
     return Reader(
-        *(pid, int(fields[19]), int(fields[1]), named(words), ssh.partition(" ")[0]),
+        *(pid, int(fields[19]), int(fields[1]), name, ssh.partition(" ")[0]),
         *(modes != {os.O_RDONLY}, output, group.startswith("session-")),
     ) if modes else None  # fmt: skip
 
 
-_NAME: Final = re.compile(r"[\w.+-]{1,40}")
-
-
-def named(words: list[str]) -> str:
-    """The beginning of what a program was started with. If anything in it looks like a secret, only its name."""
-    name, *rest = [Path(one).name if one.startswith("/") else one for one in words]
-    if credential_text.find(" ".join(words)):
-        # All that a shell is to do stands in one word, and a secret can be at its beginning.
-        only = _NAME.fullmatch(name) and not credential_text.find(name)
-        return f"{name} …" if only else "a command …"
-    return threads.one_line(" ".join([name, *rest]), 50)
+def named(pid: int) -> str:
+    """The program file of a process. Never what it was started with: a password can stand anywhere in that, and no rule knows all
+    of them."""
+    return Path(os.readlink(_PROC / str(pid) / "exe").removesuffix(" (deleted)")).name
 
 
 # ---- What is said, and the end ------------------------------------------------------------------------------------------
@@ -272,7 +263,7 @@ def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
     # First the end. To find out the name of a machine can take seconds, and what was seen is old by then.
     why = _keeps(one) or _ends(one, store)
     where = f", from {machine(config, one.ssh)}" if one.ssh else ""
-    who = f"`{one.words}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
+    who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
     if not why:
         return f"{who} read without a break, and nobody waited for it: ENDED."
     return f"{who} reads without a break. Not ended: {why}."

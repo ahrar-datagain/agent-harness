@@ -456,8 +456,9 @@ def _over(state: Path, key: str) -> bool:
 def _what(config: paths.HarnessPaths, one: Program) -> str:
     from harness_core import desk, write_log
 
-    # The shell has all of it, and what it runs just now only a part.
-    words = [*one.words[2:]] if one.name in _SHELLS and len(one.words) == 3 else [*one.words]  # fmt: skip
+    # Only which programs, and never what they were started with. A password can stand anywhere in that.
+    names = dict.fromkeys(each.name for each in _together(one.session))
+    what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name  # fmt: skip
     try:
         around = (
             (_PROC / str(one.pid) / "environ").read_bytes().decode(errors="replace")
@@ -466,7 +467,7 @@ def _what(config: paths.HarnessPaths, one: Program) -> str:
         around = ""
     came = re.search(r"(?:^|\0)SSH_CONNECTION=(\S+)", around)
     where = f", from {write_log.machine(config, came[1])}" if came else ""
-    return f"`{write_log.named(words)}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
+    return f"`{what}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
 
 
 def _names(state: Path, one: Program, what: str, why: str) -> bool:
@@ -476,7 +477,7 @@ def _names(state: Path, one: Program, what: str, why: str) -> bool:
     folder = None
     with suppress(OSError):
         folder = Path(os.readlink(_PROC / str(one.pid) / "cwd"))
-    text = f"On {at} {what} goes on, and nobody can receive its answer any more: the ssh that began it is gone. It isn't ended, because {why}. If nobody needs it, end it there: `kill {one.pid}`."  # fmt: skip
+    text = f"On {at} {what} goes on, though the ssh that waited for it is gone. Not ended: {why}. What it is: `ps -ww -o args= -p {one.pid}`. If nobody needs it: `kill {one.pid}`."  # fmt: skip
     return who_hears.matter(state, f"forgotten.{_key(one)}", "OUR MACHINES", text[: desk.LETTERS], about="machines", folder=folder)  # fmt: skip
 
 

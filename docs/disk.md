@@ -155,7 +155,7 @@ whose ssh connection was gone read the whole store for 18 minutes. The log grew 
 Each look asks for the size of that log, and for nothing else. Over 300 MB it finds out once a minute who is reading at that moment.
 Whoever has read for two minutes without a break is named on the desk of whoever leads the machines:
 
-> On MACHINE T3's write log is over 300 MB, so T3 answers late. `python3 -` (process 4711, from OTHER, since 11:31 IST) read without a
+> On MACHINE T3's write log is over 300 MB, so T3 answers late. `python3.15` (process 4711, from OTHER, since 11:31 IST) read without a
 > break, and nobody waited for it: ENDED.
 
 **It ends a program only if all of this is so.** Everything else is only named, with the reason:
@@ -168,7 +168,8 @@ Whoever has read for two minutes without a break is named on the desk of whoever
 
 T3 itself and what it has started itself never count. Whoever only has the store open holds up nobody, and isn't named either. If the
 log is over 500 MB and nobody is seen reading, the line says that. It goes away by itself once the log is small again, after ten minutes
-at the earliest. What looks like a secret in a command is left out.
+at the earliest. Only the name of a program is written down, never
+what it was started with, because a password can stand anywhere in that.
 
 Neither the store nor the log is opened for this. Who reads stands in `/proc/locks`. A Mac has no such list, so there only the line
 about 500 MB can come.
