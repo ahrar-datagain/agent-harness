@@ -28,6 +28,8 @@ type Row = dict[str, Any]
 
 DEAR_MS: Final = 20
 """If a step costs more than this for an hour, whoever leads the harness hears of it."""
+DEAR_SHARE: Final = 0.01
+"""And if it is this part of all processors in that hour. A machine with few agents can have dear steps that cost nothing."""
 FEW: Final = 50
 """So many steps an hour needs before its number says anything."""
 FRESH_AFTER: Final = 2_000
@@ -285,7 +287,8 @@ def _dear(ask: Ask) -> str:
     ms, _, steps = listener_cost.per_step([row for _, row in rows])
     if steps < FEW:
         return ""
-    if ms <= DEAR_MS:
+    share = ms * steps / 3_600_000 / (os.cpu_count() or 1)
+    if ms <= DEAR_MS or share < DEAR_SHARE:
         if told.exists():
             who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
         return ""
@@ -294,7 +297,7 @@ def _dear(ask: Ask) -> str:
             return ""
     parts = sorted(rows[0][1]["parts"].items(), key=lambda one: -one[1][1])
     most = f", most of it in `{parts[0][0]}`" if parts else ""
-    why = f"Our own checks cost {ms:.0f} ms of processor for each step of an agent{most}. It should stay under {DEAR_MS}. See: harness listener"  # fmt: skip
+    why = f"Our own checks cost {ms:.0f} ms of processor for each step of an agent{most}, {share:.0%} of this machine. It should stay under {DEAR_MS}. See: harness listener"  # fmt: skip
     who_hears.matter(ask.state, "listener", "OUR CHECKS", why)
     told.touch(0o600)
     return ""
