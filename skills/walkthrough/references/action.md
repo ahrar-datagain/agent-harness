@@ -64,10 +64,15 @@ cannot turn a partial match into a usable result.
   match is used. The target and enclosing area must exist before the
   action. Pick an area that stays mounted and a newly usable result
   inside it. Choose a visible, enabled control that distinguishes the
-  intended result from stale content. If you cannot, say so. A result that
-  is or contains a frame, canvas or embedded viewer cannot establish when
-  its contents appeared. Do not substitute an adjacent toolbar. Report the
-  usable time as unknown and verify the contents separately.
+  intended result from stale content. If you cannot, say so.
+- For a picture, target the exact `img` required. The helper waits for the
+  image and any images inside a result to finish loading with a positive
+  intrinsic width. Verify it is the right picture. Avoid targeting a whole
+  gallery where an unrelated thumbnail could hold the observation open.
+  A frame, canvas or embedded viewer cannot establish when its contents
+  appeared. Name a separate visible cue such as the selected button.
+  Report its first response, leave the usable time unknown and verify the
+  contents separately. Do not substitute an adjacent toolbar.
 - The default event is `click`. Use `event: "pointerdown"` for menus or
   choices that open as the button goes down. For a search character use
   `event: "keydown"` on the focused field. A field leaving its placeholder
@@ -96,9 +101,13 @@ The walker keeps one line per action under **Action timings** in the
 project's designated private walk file. If none exists and local retention
 is permitted, the walker creates
 `~/.local/state/agent-harness/action-timings/PROJECT/WALK.md` outside the
-checkout and upload folder. Use a stable anonymous project alias, a unique
-walk ID, private directories (0700) and a private file (0600). Keep to the
-project's retention policy. Use the same anonymous action name next time.
+checkout and upload folder. For `PROJECT`, reuse the anonymous alias the
+project lead records in the project's walk instructions. If none is named,
+use the configured harness project key in uppercase where permitted. If
+neither is available, the lead records one alias there for all walkers.
+Use a unique walk ID, private directories (0700) and a private file (0600).
+Keep to the project's retention policy. Reuse the same anonymous action
+name next time.
 
 ```text
 day | action | build | row count | role | viewport/browser | connection/cache | host load | first/usable ms | data/long task/overlap ms | expected/observed area | confidence | next check
@@ -126,7 +135,8 @@ The right rows were usable after about 209 ms. The one request began at
   later changes. If nonzero, report the usable time only as an upper
   bound. An unrelated clock can move it. Do not compare such a reading
   as a regression. Never substitute a match or `observed_ms` for usability.
-- `data` covers completed fetch and XHR requests begun during the action.
+- `data` covers completed fetch, XHR and HTML image requests begun during
+  the action. Keep comparisons to runs with the same request coverage.
   `first_start_ms` is relative to input. Zero completed requests can
   still mean one is in flight. `pending` is unknown. Requests can include
   unrelated work. Attribute a wait only with independent evidence.

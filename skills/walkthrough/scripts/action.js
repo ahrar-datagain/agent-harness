@@ -54,9 +54,21 @@
       const el = document.querySelector(rule);
       return visible(el, usable) && (!usable || region.contains(el)) ? el : null;
     }
+    // A fixed-size box passes hit testing before its image arrives. Even a
+    // broken image can be complete, but it has no intrinsic width.
+    function picturesReady(el) {
+      const loaded = image => image.complete && image.naturalWidth > 0;
+      if (el instanceof HTMLImageElement) return loaded(el);
+      for (const image of el.getElementsByTagName("img")) {
+        if (!loaded(image)) return false;
+      }
+      return true;
+    }
     const old = match(ready, true);
     const prior = feedback && match(feedback, false);
     const opaque = "iframe,frame,canvas,embed,object,video";
+    const unobservable = "contents of embedded media are not observable";
+    let unavailable = "";
     let sawFeedback = false, priorFeedback = false, reading = false;
     let firstMatch, discarded = 0;
     let startAt, first, result, candidate, frame, outsideAtResult, changes = 0, outside = 0;
@@ -149,11 +161,19 @@
       const now = performance.now();
       try {
         if (!region.isConnected || document.hidden) return stop("area or tab lost");
-        const el = match(ready, true);
+        const found = match(ready, true);
         if (!priorFeedback && sawFeedback && first == null) first = now;
-        if (el && (el.closest(opaque) || el.querySelector(opaque)))
-          return stop("contents of embedded media are not observable");
-        sawFeedback = el || (feedback && !priorFeedback && match(feedback, false));
+        unavailable = "";
+        if (found) {
+          if (found.closest(opaque) || found.querySelector(opaque)) unavailable = unobservable;
+          else if (!picturesReady(found)) unavailable = "result image has not loaded";
+        }
+        // Keep a separate visible cue even if the content cannot be timed.
+        if (unavailable === unobservable && (first != null || !feedback || priorFeedback))
+          return stop(unobservable);
+        const el = unavailable ? null : found;
+        const cue = feedback && !priorFeedback && first == null && match(feedback, false);
+        sawFeedback = el || (cue && picturesReady(cue));
         // A callback precedes paint. Confirm the same usable result on the next frame.
         if (el && candidate === el) {
           result = performance.now();
@@ -207,7 +227,7 @@
       mutations.observe(document, {subtree: true, attributes: true, childList: true, characterData: true});
       observe("resource", entries => {
         for (const r of entries) {
-          if (r.startTime >= startAt && ["fetch", "xmlhttprequest"].includes(r.initiatorType))
+          if (r.startTime >= startAt && ["fetch", "xmlhttprequest", "img"].includes(r.initiatorType))
             requests.push([r.startTime, r.responseEnd]);
         }
       });
@@ -248,8 +268,10 @@
           if (startAt == null) stop("target input missing");
           else if (verified !== true) stop("result not verified");
           else if (changes !== verifiedAt) stop("area changed after verification");
+          else if (unavailable) stop(unavailable);
           else if (result == null || document.hidden || match(ready, true) !== candidate)
             stop("result lost or not confirmed");
+          else if (!picturesReady(candidate)) stop("result image has not loaded");
           else stop("");
         }
         return finished;
