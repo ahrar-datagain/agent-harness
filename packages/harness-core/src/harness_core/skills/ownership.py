@@ -121,9 +121,10 @@ def _probe_generation(scratch: Path, mode: str) -> bool | None:
             with fs.SafeDir.open(second, root=scratch) as sample:
                 sample.remove_file("probe", (second / "probe").lstat())
         # A fresh inode trivially has a different handle. Require actual reuse.
-        # 49/50 immediate recreations reused the inode on the measured volume.
-        # Bound setup to eight attempts, then withhold the capability.
-        for _ in range(8):
+        # Alone, the first recreation gets the inode back. While sixteen others made folders on the same
+        # volume, 9 of 3,000 probes needed more than eight attempts and none more than twenty.
+        # Bound setup to 64 attempts, then withhold the capability.
+        for _ in range(64):
             with fs.SafeDir.open(Path(area), root=scratch) as parent:
                 gone = parent.remove_link if mode == "link" else parent.remove_empty
                 gone(second.name, second.lstat())
