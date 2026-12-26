@@ -113,10 +113,13 @@ def _line(one: Fault, zone: tzinfo | None) -> str:
         one.source
         or f'`t3_thread_read(threadId="{one.reader[1]}", environmentId="{one.reader[0]}")`'
     )
-    similar = f" Looks like {one.similar}." if one.similar else ""
-    also = f" Also {one.also}." if one.also else ""
-    repair = f" Earlier work: {one.repair}." if one.repair else ""
-    return f"{one.id} {one.weight}, {day}: {one.what}. Where: {_place(one)}.{also} When: {one.day}.{gone}{similar}{repair} From {source}."
+    similar = f" Looks like {one.similar.rstrip('.')}." if one.similar else ""
+    also = f" Also {one.also.rstrip('.')}." if one.also else ""
+    repair = f" Earlier work: {one.repair.rstrip('.')}." if one.repair else ""
+    return (
+        f"{one.id} {one.weight}, {day}: {one.what.rstrip('.')}. Where: {_place(one)}.{also} "
+        f"When: {one.day.rstrip('.')}.{gone}{similar}{repair} From {source.rstrip('.')}."
+    )
 
 
 def _instructions(one: Fault) -> str:
@@ -184,11 +187,11 @@ _SORT: Final = (
 def _detail(r: _Round, group: Group | None, one: Fault) -> str:
     text = _line(one, r.zone)
     if one.state == older.MENDED:
-        return f"{one.id} awaits publication of {one.commit[:12]}. Do not repair it again. {one.what}. {_place(one)}."
+        return f"{one.id} awaits publication of {one.commit[:12]}. Do not repair it again. {one.what.rstrip('.')}. {_place(one)}."
     if group and group.rest:
         near = ", ".join(f"{g.id} {g.name}" for g in older.near(r.world, one))
         if near:
-            text += f" Same file, only a hint: {near}."
+            text += f" Same file, only a hint: {near.rstrip('.')}."
     return text
 
 
@@ -215,7 +218,8 @@ def _start(
     start = [
         "Here is the rest of the project to sort."
         if group.rest
-        else "Your lead has given you this group. Keep your current work and context."
+        else "Your lead has given you this group. If you are working on it already, go on where you are. "
+        "Only the numbers for `Mends:` and how to close each line are new. Keep your current work and context."
     ]
     end = ""
     if who in r.crew:
@@ -253,10 +257,10 @@ def _start(
     return "\n".join(
         [
             *start,
-            f"Group {group.id}. {group.name}. Due {_clock(group.due, r.zone)}. Folder `{folder}`. "
+            f"Group {group.id}. {group.name.rstrip('.')}. Due {_clock(group.due, r.zone)}. Folder `{folder}`. "
             f"Repositories: {', '.join(sorted(names.values()))}."
             + (f" Ticket {group.ticket}." if group.ticket else "")
-            + (f" Cause recorded: {group.cause}." if group.cause else ""),
+            + (f" Cause recorded: {group.cause.rstrip('.')}." if group.cause else ""),
             "1. Read all lines and original reports. Take a CRITICAL line of yours first, as its own piece. Leave work already with another writer to them.",
             *(
                 _detail(r, group, one)
@@ -670,13 +674,15 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
             mends = group and group.who == who
             if group and mends:
                 sent = world.mark(_key(group, "start")).seen
-                if not sent and not _interrupt(
-                    r, who, group, one, selected.get(who), at_step is not None
-                ):
-                    continue
                 if not one.told and one.since <= sent and one.due:
                     r.change(one, told=sent)
                     one = r.faults[one.id]
+                # The inbox can receive new lines even after its first delivery.
+                other = group.rest and who in r.crew and selected.get(who) != group.id
+                if (not sent or other and not one.told) and not _interrupt(
+                    r, who, group, one, selected.get(who), at_step is not None
+                ):
+                    continue
             if not one.told and not _mark(r, one, "tell"):
                 instructions = instructions or (
                     _SORT if group and group.rest else _instructions(one)
@@ -839,6 +845,8 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         return ""
     # A command can have closed or reassigned the work since the signal was written.
     current = _snapshot(state, world, now)
+    if mine in current.crew:
+        current.busy = _busy(current)
     notes = _messages(current, mine).get(mine, ())
     lines = {n.key: n.text for n in notes if n.key in wanted and not n.fresh}
     if not lines:
@@ -958,6 +966,7 @@ def _reports(r: _Round, mail: Mail) -> None:
     waiting: dict[str, list[Fault]] = defaultdict(list)
     leads: dict[str, Address] = {}
     open_: dict[Address, list[Fault]] = defaultdict(list)
+    criticals: dict[Address, list[Fault]] = defaultdict(list)
     returned: dict[Address, list[Fault]] = defaultdict(list)
     judged: dict[tuple[Address, str], Counter[str]] = defaultdict(Counter)
     crew = Counter(m.lead for m in r.crew.values() if available(world, m.who))
@@ -971,47 +980,50 @@ def _reports(r: _Round, mail: Mail) -> None:
         if not lead:
             continue
         leads[one.id] = lead
+        group = r.groups.get(one.group)
+        # The lead already read what was in the group when they assigned it.
+        given = group and group.manual and one.at <= group.since
+        urgent = one.weight == "CRITICAL" and not given
         if (
             one.state == older.OPEN
             and one.since
-            and (
-                not one.who
-                or one.weight == "CRITICAL"
-                and not one.told
-                and one.who in r.crew
-            )
+            and not given
+            and (not one.who or urgent and not one.told and one.who in r.crew)
         ):
-            project = (
-                world.projects.get(lead)
-                or older.work(world).names.get(one.repo)
-                or one.unit
+            # Before the project name arrives, different readings still share a project.
+            project = world.projects.get(lead) or min(
+                world.repos.get(lead) or (one.repo,)
             )
             waiting[project].append(one)
         if lead[0] != world.here:
             continue
         if one.state == older.OPEN:
             open_[lead].append(one)
+            if urgent:
+                criticals[lead].append(one)
         if one.state in (older.NOT, older.CLOSED, older.MENDED) and one.model:
             judged[lead, one.model][one.state] += 1
         if one.repeat and one.state in (older.NOT, older.OPEN):
             returned[lead].append(one)
 
-    for lead, batch in open_.items():
-        critical = [one for one in batch if one.weight == "CRITICAL"]
-        if critical:
-            one = min(critical, key=_priority)
-            text = f"{len(critical)} critical. First {one.id}. {_place(one)}. {one.what}. See `harness older`."
-            unit = "Critical older faults"
-            lines[lead][unit] = (
-                threads.one_line(text, desk.LETTERS),
-                max(f.at for f in critical),
-            )
-            _ring(world, mail, lead, unit, *lines[lead][unit])
+    for lead, critical in criticals.items():
+        one = min(critical, key=_priority)
+        text = f"{len(critical)} critical. First {one.id}. {_place(one)}. {one.what.rstrip('.')}. See `harness older`."
+        unit = "Critical older faults"
+        lines[lead][unit] = (
+            threads.one_line(text, desk.LETTERS),
+            max(f.at for f in critical),
+        )
+        _ring(world, mail, lead, unit, *lines[lead][unit])
     for lead, batch in returned.items():
         one = max(batch, key=lambda f: f.seen[-1][0] if f.seen else f.at)
         at = one.seen[-1][0] if one.seen else one.at
-        why = f" Dismissed because {one.why}." if one.state == older.NOT else ""
-        text = f"{len(batch)} named again. {one.id}. {one.what}.{why} New report: {one.repeat}."
+        why = (
+            f" Dismissed because {one.why.rstrip('.')}."
+            if one.state == older.NOT
+            else ""
+        )
+        text = f"{len(batch)} named again. {one.id}. {one.what.rstrip('.')}.{why} New report: {one.repeat.rstrip('.')}."
         lines[lead]["Older faults named again"] = (
             threads.one_line(text, desk.LETTERS),
             at,
@@ -1050,25 +1062,30 @@ def _reports(r: _Round, mail: Mail) -> None:
             one.reopened,
         )
 
-    for project, batch in waiting.items():
+    for batch in waiting.values():
         first_fault = min(batch, key=_priority)
         lead = leads[first_fault.id]
         if lead[0] != world.here:
             continue
         count = crew[lead]
-        urgent = [one for one in batch if one.weight == "CRITICAL"]
+        severe = [one for one in batch if one.weight == "CRITICAL"]
         if (
             count
             and not any(one.group in r.unstaffed for one in batch)
             and sum(not one.who for one in batch) <= 24
-            and not any(now - one.since > _HOUR for one in urgent)
+            and not any(now - one.since > _HOUR for one in severe)
         ):
             continue
+        project = (
+            world.projects.get(lead)
+            or older.work(world).names.get(first_fault.repo)
+            or "this project"
+        )
         unit = f"Start {'another' if count else 'a'} mender for {project}"
         first = old.get((lead, unit), min(f.since for f in batch))
         text = f"{len(batch)} waiting. {_launch(project)}"
         lines[lead][unit] = text, first
-        if urgent or now >= first + _HOUR / 2:
+        if severe or now >= first + _HOUR / 2:
             _ring(world, mail, lead, unit, text, first)
     for lead, day in older.daily(r.state, world, now, leads=leads).items():
         if lead[0] == world.here and lead in open_ and day.open:

@@ -1094,12 +1094,14 @@ type _Row = tuple[str, float, float, str, float]
 
 
 def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
-    db.executemany(
-        """INSERT INTO desk_marks VALUES(?1, ?2, ?3, ?4, ?5, ?5) ON CONFLICT(what) DO UPDATE SET
-           first = CASE WHEN seen < ?2 THEN ?5 ELSE first END,
-           said = CASE WHEN ?3 > 0 THEN ?4 ELSE said END,
-           seen = max(seen, ?2), over = max(over, ?3), at = ?5""",
-        rows,
+    db.execute(
+        """INSERT INTO desk_marks
+           SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 4
+           FROM json_each(?) WHERE true ON CONFLICT(what) DO UPDATE SET
+           first = CASE WHEN seen < excluded.seen THEN excluded.first ELSE first END,
+           said = CASE WHEN excluded.over > 0 THEN excluded.said ELSE said END,
+           seen = max(seen, excluded.seen), over = max(over, excluded.over), at = excluded.at""",
+        (json.dumps(list(rows)),),
     )
     old = max(row[4] for row in rows) - PAST_S - OVER_S
     db.execute("DELETE FROM desk_marks WHERE at < ?", (old,))
@@ -1681,9 +1683,9 @@ def told(db: sqlite3.Connection, thread: str, what: Collection[str], now: float,
 
 
 def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float) -> None:  # fmt: skip
-    db.executemany(
-        "INSERT OR REPLACE INTO desk_told VALUES(?, ?, ?)",
-        [(thread, one, now) for thread, one in told],
+    db.execute(
+        "INSERT OR REPLACE INTO desk_told SELECT value ->> 0, value ->> 1, ? FROM json_each(?)",
+        (now, json.dumps(list(told))),
     )
     db.execute("DELETE FROM desk_told WHERE at < ?", (now - PAST_S - KEPT_S,))
 
