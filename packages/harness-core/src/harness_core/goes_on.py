@@ -548,6 +548,10 @@ _HASH: Final = re.compile(
 """Also with what stands before it in the address of a thread."""
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
+# A guess takes the stars of a word in bold for the signs of a password.
+_BOLD: Final = re.compile(r"[*_]+[A-Z]?[a-z]+[*_]*")
+# "The password is read right before …" says something about it. "The password is sunshine and …" names one, and so does one in quotes.
+_SAYS: Final = re.compile(r"\b(?:is|was|are) [a-z]+ (?!and\b)[a-z]")
 """What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
 
 
@@ -605,12 +609,18 @@ def secret(text: str) -> str:
             one.sure
             and not (
                 one.kind.startswith("possible")
-                and (_HASH.fullmatch(value) or _machine(value))
+                and (
+                    _HASH.fullmatch(value) or _BOLD.fullmatch(value) or _machine(value)
+                )  # fmt: skip
             )
             and not (
                 one.kind.startswith(_GUESSED)
                 and _HERE.search(before + text[one.start : one.end + 80])
             )  # fmt: skip
+            and not (
+                one.kind == "password"
+                and _SAYS.search(before[-4:] + text[one.start : one.end + 5])
+            )
         ):
             return one.kind
     return ""
