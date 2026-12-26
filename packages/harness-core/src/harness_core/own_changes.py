@@ -675,9 +675,10 @@ def since(repo: Path, branch: str, tip: str) -> Since | None:
     return None if newest is None else Since(newest, True, 0)
 
 
-def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
+def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], bool]:
     """After which commit everything has to be read, and all commits of the branch that are not published yet. If there are
-    some but no commit before them, nothing here is published.
+    some but no commit before them, nothing here is published. And whether this branch has made the last one itself: in a
+    folder of several it can be anybody's.
 
     What the branch has made itself is always in it. What it took over in between is too, because nobody can tell for sure
     that somebody else has read it."""
@@ -686,7 +687,7 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
     lines_, _ = published(repo, lines_of(repo), ())
     open_ = commits(repo, [tip], lines_)
     if not open_:
-        return "", set()
+        return "", set(), False
     logs = [read_log(parity.ref_moves(repo, "HEAD"))]
     if branch:
         logs.append(read_log(parity.ref_moves(repo, f"refs/heads/{branch}")))  # fmt: skip
@@ -703,7 +704,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str]]:
         # It builds on what is published, or nobody knows what is its own. Then it is all that is not published.
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
         base = raw.split()[0] if raw.split() else ""
-    return base, {*open_}
+    alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
+    return base, {*open_}, alone and open_[tip].key in keys
 
 
 def identity(repo: Path) -> str:

@@ -719,6 +719,13 @@ class _Look:
             stops = stopped.read(seen.threads, state, now)
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add(desk.NO_STOPS)
+        live, stand = kept.get("live", (0.0, {}))[1], {git: one["lines"] for git, one in short.items()}  # fmt: skip
+        try:
+            with self.step():
+                if (went := desk.went_live(state, stand, live, now)) != live:
+                    self.keep({"live": went})
+        except (*neighbours.broken(), TypeError, LookupError):
+            broken.add("could not see which hand-ins are live")
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
         except OSError, sqlite3.Error, HarnessError:

@@ -347,7 +347,8 @@ def ready(
         return {"why": "no commit"}, ["There is no commit here, so there is nothing to read."]  # fmt: skip
     lead = its.world.now(mine_[-1].lead)
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
-    base, open_ = own_changes.began(repo, line["branch"], line["tip"])
+    base, open_, itself = own_changes.began(repo, line["branch"], line["tip"])
+    desk.made(state, mine_[-1], itself, now)
     older = open_ - {line["tip"]}
     if open_ and not base:
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip

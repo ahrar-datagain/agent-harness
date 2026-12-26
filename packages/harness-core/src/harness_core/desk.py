@@ -79,6 +79,8 @@ STILL_S: Final = 3600
 UNREAD_S: Final = 600
 """After so long an unanswered urgent message can wake a resting lead through the desk."""
 KEPT_S: Final = 14 * 86_400
+LIVE: Final = "went live by itself"
+"""What the mark of a hand-in says that nobody had to take off the desk."""
 TAKEN_S: Final = 86_400
 """A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
@@ -1120,6 +1122,53 @@ def open_ask(world_: World, lead: Address, id_: str) -> Ask:
     if not found:
         raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}. `harness desk` shows what is.")  # fmt: skip
     return found
+
+
+def _itself(line: Line) -> str:
+    return f"own:{line.key}.{line.tip}"
+
+
+def made(state: Path, line: Line, itself: bool, now: float) -> None:
+    """Note whether whoever hands this commit in has made it, and it isn't published yet. Else it has something else to say."""
+    _set(state, [(_itself(line), now, 0.0 if itself else now, "", now)])
+
+
+def went_live(state: Path, lines: Mapping[str, Sequence[str]], seen: Row, now: float) -> Row:  # fmt: skip
+    """Take a hand-in off the desk once every commit of it is on the published line, as it is or as the same change under another
+    number. `lines` says where the lines of each repository stand. It is asked again only when they have moved or something new
+    was handed in, and `seen` is what this returned the last time."""
+    from harness_core import older_git, own_changes, parity, who_has
+
+    found = world(state, threads.machine())
+    waits = [x for x in found.lines if x.ready and x.tip and found.mark(x.key).over < x.at]  # fmt: skip
+    waits = [x for x in waits if (its := found.mark(_itself(x))).seen > its.over]
+    now_: Row = {git: [[*at], sorted(x.short for x in waits)] for git, at in lines.items()}  # fmt: skip
+    for git, (at, _) in now_.items():
+        last, known = seen.get(git, ([], []))
+        new = [x for x in waits if at != last or x.short not in known]
+        repo = Path(git).parent if Path(git).name == ".git" else Path(git)
+        # harness: allow-loop-io once for each repository whose line has moved
+        full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
+        tips = {*full.values()} - {""}
+        if not tips or not (live := older_git.version(repo).tip):
+            continue
+        open_ = tips & parity.outside(repo, tips, [live]).keys()
+        # To compare changes takes long, and the same one still has the author, the time and the title.
+        there = own_changes.copies(repo, [live], now) if open_ else ()
+        maybe = {oid for oid, x in own_changes.left(repo, open_).items() if x.key in there}  # fmt: skip
+        out = tips - open_ | parity.patch_matches(repo, live, maybe)
+        gone = [x for x, oid in full.items() if oid in out]
+        # If a verdict brings it back after that, it stays.
+        _set(state, [(x.key, x.at, x.at, LIVE, now) for x in gone] + [(_itself(x), now, now, "", now) for x in gone])  # fmt: skip
+    return now_
+
+
+def left(state: Path, world_: World, lead: Address, now: float) -> list[Line]:
+    """What went live by itself since the lead looked here the last time. Each is shown once."""
+    its = [x for x in world_.latest(lead) if (m := world_.mark(x.key)).said == LIVE and m.over >= x.at]  # fmt: skip
+    new = {f"live:{x.short}": x for x in its if not world_.mark(f"live:{x.short}").seen}
+    note(state, new, now)
+    return [*new.values()]
 
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip

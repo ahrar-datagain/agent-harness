@@ -71,6 +71,14 @@ harness desk take UNIT ...        # dealt with. The next line of that unit comes
 harness desk take-over THREAD     # you lead in the place of that thread now
 ```
 
+**A hand-in that is live leaves by itself,** once every commit of its branch is on the published line, as it is or as the same
+change under another number. `harness desk` shows it once as `went live by itself`, and `harness desk units` for a day. Nobody
+gets a message. Its open word, a stuck or a don't stays. The hand-in stays too
+
+- if one commit is missing, was changed on the way, or joins two branches;
+- if its commit is somebody else's: whoever only reads names the one they began on, and a shared folder has everybody's;
+- if it was out already when it was handed in, or a verdict comes later. Then it has something else to say.
+
 Between two steps you read by yourself what is new:
 
 | What | When |

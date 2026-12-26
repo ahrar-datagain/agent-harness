@@ -291,7 +291,7 @@ def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         if mark.over >= line.at:
             if not opts.all and mark.first and now - mark.first > desk.TAKEN_S:
                 continue
-            status = "dealt with"
+            status = mark.said or "dealt with"
         else:
             status = "ready" if line.ready else "report"
         rows.append(
@@ -339,6 +339,8 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
         if hint := core.unplanned(state, world, mine, lines, now):
             out.append(hint)
+    gone = desk.left(state, world, mine, now)
+    out += [f"{line.unit} {desk.LIVE}: {line.text}" for line in gone]
     new = [line for line in lines if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if (heir := world.now(mine)) != mine:
@@ -352,12 +354,13 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     for line in my_lines:
         mark = world.mark(line.key)
         read = "read" if world.read(line) else "not read yet"
-        read = "dealt with" if mark.over >= line.at else read
+        read = mark.said or "dealt with" if mark.over >= line.at else read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     out += filter(None, [world.trouble, *world.blind])
     found = {
         "ok": True,
         "asks": [ask._asdict() for ask in asks],
+        "live": [line._asdict() for line in gone],
         "lines": [
             {**line._asdict(), "key": line.key, "read": notes.get(line.key, "")}
             for line in lines
