@@ -717,9 +717,6 @@ class Checks:
         return []
 
     async def dispatch(self) -> None:
-        from harness_core import room
-
-        before = None
         while self.waiting or self.active:
             # Watch only jobs with work outstanding. A merge can start or finish between hooks.
             watched = {w for w in self.waiting.keys() | self.active if not w.scan}
@@ -735,15 +732,9 @@ class Checks:
             if self.waiting.keys().isdisjoint(eligible):
                 await asyncio.sleep(0.2)
                 continue
-            slots = 1
-            if sys.platform == "linux":
-                with suppress(OSError, ValueError):
-                    now = room.read_machine(Path("/"), [])
-                    if before and room.idle_cores(before, now) > 10:
-                        slots = 3
-                    before = now
+            # The services already run at idle CPU weight. Keep a machine-wide bound on memory.
             for work, due in list(self.waiting.items()):
-                if len(self.active) >= slots:
+                if len(self.active) >= 3:
                     break
                 if (
                     work not in eligible
