@@ -58,9 +58,20 @@ _FIELD: Final = re.compile(
 _PLACE: Final = re.compile(r"(?<![\w./])([\w./$@+-]+):([1-9]\d{0,8})\b")
 _BASE: Final = re.compile(r"(?i)\b[0-9a-f]{7,64}\b")
 _NONE: Final = re.compile(
-    r"(?i)\W*(?:none|nothing|no\s+[^\n.]*?\b(?:older|additional|separate|further))\b"
+    r"(?i)\W*(?:none|nothing|no other findings?|no\s+[^\n.]*?\b(?:older|additional|separate|further))\b"
 )
-_TITLE: Final = re.compile(r"^###\s+(CRITICAL|HIGH|MEDIUM|LOW):\s+(.+)$")
+_TITLE: Final = re.compile(
+    r"^###\s+(?P<number>O\d+\.\s+)?(?P<weight>CRITICAL|HIGH|MEDIUM|LOW):\s+(?P<what>.+)$"
+)
+_ITEM: Final = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+_NUMBER: Final = re.compile(r"^O\d+\.\s+")
+_BRACKETS: Final = re.compile(r"\s+\(([^()]+)\)\.?$")
+_SUMMARY: Final = re.compile(
+    r"OLDER (CRITICAL|HIGH|MEDIUM|LOW) (`?[^\s]+`?)\s+·\s+(.+?)\s+·\s+(.+)"
+)
+_LABEL: Final = re.compile(
+    r"(Where|When|With|From|CRITICAL|HIGH|MEDIUM|LOW)(?:\*\*)?([:.])"
+)
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
 _BLANK: Final = re.compile(r"<[^>\n]+>")
 
@@ -72,9 +83,101 @@ def safe(text: str) -> bool:
     )
 
 
+def _plain(line: str) -> str:
+    """Accept list entries and bold labels without changing the words after them."""
+    text, item = _ITEM.subn("", line.strip(), count=1)
+    heading = text.startswith("### ")
+    label = text.removeprefix("### ").lstrip()
+    bold = label.startswith("**")
+    label = label.removeprefix("**")
+    number = _NUMBER.match(label) if item else None
+    if number:
+        label = label[number.end() :]
+    if not (match := _LABEL.match(label)):
+        return line
+    weight = match[1].isupper()
+    if weight and not (heading or item):
+        return line
+    if not weight and (heading or match[2] != ":"):
+        return line
+    value = label[match.end() :]
+    if bold and "**" not in match[0]:
+        value = (
+            value.removeprefix("**")
+            if value.startswith("**")
+            else value.removesuffix("**")
+        )
+    if weight and bold:
+        value = value.replace("**", "")
+    return (
+        ("### " if weight else "")
+        + (number[0] if number else "")
+        + match[1]
+        + ": "
+        + value.strip()
+    )
+
+
+def _summaries(text: str) -> list[tuple[str, str, str, str]]:
+    """Only an explicit OLDER line in the final verdict can fill a gap. Leave examples alone."""
+    rows = pieces.below(text, "Verdict").strip().splitlines()
+    if (
+        len(rows) < 4
+        or rows[0].strip() not in ("```", "```text")
+        or not re.fullmatch(
+            r"VERDICT [0-9a-f]{8} (?:GO|FIX) [0-9a-f]{40,64}", rows[1].strip()
+        )
+    ):
+        return []
+    found: list[tuple[str, str, str, str]] = []
+    for row in rows[2:]:
+        if row.strip() == "```":
+            return found
+        if (m := _SUMMARY.fullmatch(row.strip())) and _PLACE.fullmatch(
+            path := m[2].strip("`")
+        ):
+            found.append((m[1], path, m[3], m[4]))
+    return []
+
+
+def _sections(body: str, summaries: list[tuple[str, str, str, str]]) -> list[str]:
+    """Prefer complete fields. Use the matching verdict line once for a place described in prose."""
+    parts = re.split(r"(?m)(?=^#{1,3} )", body)
+    for weight, location, what, when in summaries:
+        path, line = location.rsplit(":", 1)
+        for index, part in enumerate(parts):
+            title = _TITLE.fullmatch(part.partition("\n")[0].strip())
+            if not title or title["weight"] != weight:
+                continue
+            fields = dict(_FIELD.findall(part))
+            matches = any(
+                n == line
+                and (
+                    p == path
+                    or p.endswith("/" + path)
+                    or "/" not in p
+                    and path.endswith("/" + p)
+                )
+                for p, n in _PLACE.findall(fields.get("Where", part))
+            )
+            if title["what"] != what and not matches:
+                continue
+            if not fields:
+                parts[index] = f"### {weight}: {what}\nWhere: {location}\nWhen: {when}"
+            else:
+                if "Where" not in fields:
+                    parts[index] += f"\nWhere: {location}"
+                if "When" not in fields:
+                    parts[index] += f"\nWhen: {when}"
+            break
+        else:
+            parts.append(f"### {weight}: {what}\nWhere: {location}\nWhen: {when}")
+    return parts
+
+
 def parse(text: str, manual: bool = False) -> Report:
     """Only an explicit section counts in a conversation. From a file accept a heading for the whole group."""
-    clean = pieces.prose(text)
+    clean = "\n".join(_plain(line) for line in pieces.prose(text).splitlines())
     body = pieces.below(clean, "OLDER")
     if not manual and (
         not body.strip()
@@ -108,7 +211,7 @@ def parse(text: str, manual: bool = False) -> Report:
                 return Report(None, [], ["The group heading or ticket is not clear."])
     wrong: list[str] = []
     found: list[Finding] = []
-    for section in re.split(r"(?m)(?=^#{1,3} )", body):
+    for section in _sections(body, [] if manual else _summaries(text)):
         first = section.partition("\n")[0].strip()
         if re.match(r"^#+ (?:SAME DAY|Verdict)\b", first, re.I):
             break
@@ -126,7 +229,12 @@ def parse(text: str, manual: bool = False) -> Report:
             continue
         fields = _FIELD.findall(section)
         data = {k: v.strip().replace(chr(96), "") for k, v in fields}
+        what = title["what"]
         location = data.get("Where", "")
+        inline = _BRACKETS.search(what) if title["number"] and not location else None
+        if inline:
+            location = inline[1].replace("`", "")
+            what = what[: inline.start()]
         where = _PLACE.search(location)
         base = _BASE.search(_PLACE.sub("", location))
         day, came = data.get("When", ""), data.get("With", "")
@@ -137,11 +245,10 @@ def parse(text: str, manual: bool = False) -> Report:
         if mended and (not manual or not re.fullmatch(r"[0-9a-fA-F]{7,64}", mended)):
             wrong.append("Mended needs one commit in a file.")
         elif any(
-            _BLANK.fullmatch(value.strip(" `*_."))
-            for value in (title[2], location, day)
+            _BLANK.fullmatch(value.strip(" `*_.")) for value in (what, location, day)
         ) or not safe(section):
             wrong.append("A blank or a possible secret was left out.")
-        elif not where or not day or len(data) != len(fields):
+        elif not where or (not day and not inline) or len(data) != len(fields):
             wrong.append("Give one Where with a file and line, and one When.")
         elif came and not (
             _TICKET.fullmatch(came) or re.fullmatch("[a-fA-F0-9]{7,64}", came)
@@ -166,8 +273,8 @@ def parse(text: str, manual: bool = False) -> Report:
                 came = base[0].lower()
             found.append(
                 Finding(
-                    title[1],
-                    title[2],
+                    title["weight"],
+                    what,
                     str(PurePosixPath(where[1])),
                     int(where[2]),
                     base[0].lower() if base else "",
@@ -233,27 +340,54 @@ _CHILDREN: Final = f"""
 def _ask(until: float, sql: str, arg: str) -> list[tuple[Any, ...]]:
     if time.monotonic() >= until:
         raise TimeoutError
-    with t3_runs.table_reader(
-        _COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "instr")
-    ) as db:
-        db.set_progress_handler(lambda: time.monotonic() >= until, 10000)
-        try:
-            return db.execute(sql, (arg,)).fetchall()
-        finally:
-            db.set_progress_handler(None, 0)
+    with (
+        t3_runs.table_reader(
+            _COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "instr")
+        ) as db,
+        t3_runs.deadline(db, until),
+    ):
+        return db.execute(sql, (arg,)).fetchall()
+
+
+_BUDGET: Final = 5.0
+_STRETCH: Final = 4 * 3600
+"""A day took 13 seconds on the busiest store. Begin with a sixth of it and adapt to the actual cost."""
 
 
 def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
-    """Remember unfinished replies. Advance only with the same transaction that kept their findings."""
-    until = time.monotonic() + 30
-    since = noticed.utc(before.get("at", now - 86400))
+    """One half open interval per look. Save its end only with the findings it brought."""
+    start = before.get("at", now - 86400)
+    if start > now:
+        return [], before
+    stop = min(now, start + before.get("span", _STRETCH))
+    began = time.monotonic()
+    until = began + _BUDGET
+    try:
+        said, pending = _stretch(here, before.get("pending", []), start, stop, until)
+    except TimeoutError:
+        # Pin the first start even when no day has fitted yet. Keep unfinished messages as they were.
+        if stop - start <= 0.001:
+            raise
+        return [], {**before, "at": start, "span": max(0.001, (stop - start) / 2)}
+    cursor: Row = {"at": stop, "pending": pending}
+    if stop < now:
+        elapsed = time.monotonic() - began
+        # Aim below the deadline and never double more than once in a look.
+        cursor["span"] = max(
+            0.001, (stop - start) * min(2.0, 0.7 * _BUDGET / max(elapsed, 0.001))
+        )
+    return said, cursor
+
+
+def _stretch(
+    here: str, unfinished: list[str], start: float, stop: float, until: float
+) -> tuple[list[Said], list[str]]:
+    since = noticed.utc(start)
     active = [tid for (tid,) in _ask(until, _ACTIVE, since)]
     pending: list[str] = []
     said: list[Said] = []
     completions: dict[str, tuple[float, str]] = {}
-    for batch in noticed.message_batches(
-        active, before.get("pending", []), since, now, until
-    ):
+    for batch in noticed.message_batches(active, unfinished, since, stop, until):
         for mid, thread, role, streaming, stamp, root, model, raw in _ask(
             until, _ANSWERS, batch
         ):
@@ -302,12 +436,14 @@ def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
                             root,
                         )
                     )
+    if time.monotonic() >= until:
+        raise TimeoutError
     models = t3_runs.models_at(
-        [(one.reader[1], one.at) for one in said if one.reader[0] == here]
+        [(one.reader[1], one.at) for one in said if one.reader[0] == here], until=until
     )
     return [
         one._replace(model=ran.model)
         if one.reader[0] == here and (ran := models.get((one.reader[1], one.at)))
         else one
         for one in said
-    ], {"at": now, "pending": pending}
+    ], pending

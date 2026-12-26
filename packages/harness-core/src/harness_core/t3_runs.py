@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -260,8 +261,29 @@ def _model(instance: object, declared: object, executed: object) -> ModelAt | No
     return ModelAt(instance, model, "declared" if executed is None else "executed")
 
 
+@contextmanager
+def deadline(db: sqlite3.Connection, until: float | None) -> Generator[None]:
+    """Bound the reads in one look, including model attribution on the same clock."""
+    if until is None:
+        yield
+        return
+    if time.monotonic() >= until:
+        raise TimeoutError
+    db.set_progress_handler(lambda: time.monotonic() >= until, 10_000)
+    try:
+        yield
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            raise TimeoutError from exc
+        raise
+    finally:
+        db.set_progress_handler(None, 0)
+
+
 def models_at(
     pairs: Sequence[tuple[str, Instant]],
+    *,
+    until: float | None = None,
 ) -> dict[tuple[str, float], ModelAt | None]:
     """Resolve each unique (thread, Unix seconds) in one read snapshot."""
     requested: dict[tuple[str, float], str] = {}
@@ -286,7 +308,7 @@ def models_at(
     if not requested:
         return result
     try:
-        with reader() as db:
+        with reader() as db, deadline(db, until):
             db.set_authorizer(_authorize)
             for page in batched(requested, 1000):
                 data = json.dumps([(key[0], requested[key]) for key in page])
@@ -298,6 +320,10 @@ def models_at(
                         None if pos in seen else _model(instance, declared, executed)
                     )
                     seen.add(pos)
+    except TimeoutError:
+        if until is not None:
+            raise
+        return dict.fromkeys(result)
     except OSError, sqlite3.Error, ValueError, OverflowError, HarnessError:
         return dict.fromkeys(result)
     return result
