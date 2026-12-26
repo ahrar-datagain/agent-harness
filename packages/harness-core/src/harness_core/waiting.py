@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, migration_view, neighbours, t3_runs, threads
+from harness_core import desk, files, migration_view, neighbours, t3_runs, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
@@ -30,7 +30,7 @@ ACP_EVENTS: Final = ("PostToolUse",)
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = ("PostToolUse",)
-SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
+SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments", "t3_queue")
 CARD: Final = "request_secret"
 """What a person types into this one goes into the vault (`vault_take`)."""
 CALLS: Final = "tool_call"
@@ -467,18 +467,6 @@ TAIL: Final = (
 )
 
 
-def _desk(state: Path, me: str, now: float, begins: bool, room: int) -> str:
-    from harness_core import desk
-
-    return desk.between(state, me, now, begins, room)
-
-
-def _builds_on(state: Path, me: str, now: float, begins: bool, room: int) -> str:
-    from harness_core import desk
-
-    return desk.builds_on(state, me, now, begins, room)
-
-
 def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     from harness_core import readings
 
@@ -516,10 +504,10 @@ BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _words,
     _not_sent,
     _readings,
-    _desk,
+    desk.between,
     _older,
     _handed,
-    _builds_on,
+    desk.builds_on,
 )
 """What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
 state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as
@@ -579,6 +567,24 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
             # Last of all. If the time is over before, nothing counts as shown that nobody has read.
             if shown or "shown" in kept:
                 kept["shown"] = shown
+            if shown or kept.get("read"):
+                # Only the sender can confirm who cancelled a queued run.
+                read: Row = kept.setdefault("read", {})
+                for one in queue:
+                    if one.run in shown and (who := one.there or one.sender):
+                        read[one.message] = now, desk.key(one.run, who), who, one.at
+                with suppress(*neighbours.broken()):
+                    marks = desk.glimpse(state, threads.machine()).marks
+                    if ids := [m for m, v in read.items() if v[1] in marks]:
+                        left = room - sum(len(t) + 2 for t in said + out)
+                        for m, text in db.execute(_TEXTS, (json.dumps(ids[:MOST]),)):
+                            _, _, who, at = read[m]
+                            line = f"The message from {who} on {datetime.fromtimestamp(at).astimezone():%d %b %H:%M %Z} (“{threads.one_line(text, 60)}”) was taken back, don't act on it."
+                            left -= len(line) + 2
+                            if left >= 0:
+                                said.append(line)
+                                del read[m]
+                kept["read"] = {k: v for k, v in read.items() if now - v[0] < KEPT_S}
         left = room - sum(len(text) + 2 for text in [*said, *out])
 
         def notices() -> str:
@@ -789,7 +795,7 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
     """Once per sender per day, after delivery. Keep only the day, never the message."""
     if _URGENT.search(text) or not (_COMMIT.search(text) or _HAND_IN.search(text)):
         return ""
-    from harness_core import desk, screen, who_hears
+    from harness_core import screen, who_hears
 
     day = datetime.fromtimestamp(now).date().isoformat()
     with _kept(state, me) as kept:
@@ -822,7 +828,20 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     name, args = asked(payload)
     if not name.endswith(SENDS):
         return ""
-    got = _answer([payload.get("tool_response"), payload.get("result")])
+    result = [payload.get("tool_response"), payload.get("result")]
+    if name.endswith("t3_queue"):
+        if (
+            args.get("action") == "cancel"
+            and args.get("threadId", me) != me
+            and _answer(result, has=frozenset({"sequence"}))
+        ):
+            desk.note(state, [desk.key(args["queuedRunId"], me)], now, desk.HOOK_S)
+            if args.get("environmentId") and args["environmentId"] != threads.machine():
+                desk.spread(state, now)
+            elif folder(state).is_dir():
+                _next(state, args["threadId"], now, False)
+        return ""
+    got = _answer(result)
     if got.get("delivery") not in ("queued", "started", "steered", "restarted"):
         return ""
     said = _queued(state, me, now, args, got)
@@ -841,7 +860,7 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     """That the recipient stands still because its account is empty. T3 only says that a turn has begun, and that one ends at once."""
     if got.get("delivery") not in ("started", "queued"):
         return ""
-    from harness_core import desk, who_hears
+    from harness_core import who_hears
 
     here = threads.machine()
     world = desk.glimpse(state, here)

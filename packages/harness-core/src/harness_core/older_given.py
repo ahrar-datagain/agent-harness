@@ -259,7 +259,8 @@ def _start(
     ):
         step += (
             ' Before coding, send the three lines with `harness desk say --word "May I repair it here? (a) ... (b) ... (c) ..." '
-            '--until-then "I mend the lines that stand alone"`. Begin the common repair after the answer or after 30 minutes without one.'
+            '--until-then "I mend the lines that stand alone"`. For a rebuild or a pending decision, wait for your lead’s answer. '
+            "Otherwise begin the common repair after the answer or after 30 minutes without one."
         )
     return "\n".join(
         [
@@ -292,27 +293,27 @@ def _start(
 
 def assigned(
     all_: Mapping[str, Fault], one: Fault, who: Address, now: float
-) -> dict[str, Any]:
-    """A hand assignment has the same limit as an automatic one."""
-    if (
-        sum(
-            f.who == who and f.state == older.OPEN and f.id != one.id
-            for f in all_.values()
-        )
-        >= _MOST
-    ):
-        raise ValueError("That writer already has three open repairs.")
-    if one.weight not in _HEAVY:
-        raise ValueError("This stays at the place until somebody works there.")
-    return dict(
+) -> tuple[dict[str, Any], str]:
+    """Only automatic choices stop at three. Tell the lead about the writer's load."""
+    load = sum(
+        f.who == who and f.state == older.OPEN and f.id != one.id for f in all_.values()
+    )
+    zone = words.zone()
+    changes: dict[str, Any] = dict(
         who=who,
         since=now,
-        due=_due(one.weight, now, words.zone()),
+        due=_due(one.weight, now, zone) or group_day(now, zone),
         why="Given by the lead",
         manual=True,
         unheard=0,
         told=0,
         asked=0,
+    )
+    if one.state == older.LIES:
+        changes["state"] = older.OPEN
+    return (
+        changes,
+        f"That writer already has {load} open repairs." if load >= _MOST else "",
     )
 
 
@@ -466,7 +467,7 @@ def _writers(r: _Round) -> None:
             manual and one.who and threads.follow(world.moves, one.who) in r.archived
         ):
             continue
-        if one.weight not in _HEAVY and not one.group:
+        if one.weight not in _HEAVY and not one.group and not manual:
             r.change(one, state=older.LIES, who=None, due=0)
             continue
         if one.who:
@@ -1279,11 +1280,14 @@ def _reports(r: _Round, mail: Mail) -> None:
         by_reader = {r.faults[key].reader: lead for key, lead in leads.items()}
         # One report can have several lines that the intake could not place.
         counted: set[tuple[Address, float, str]] = set()
-        for row in r.bad.values():
+        for key, row in r.bad.items():
+            if "at" not in row or len(row.get("reader", ())) != 2:
+                world.blind.append(f"An older report ({key}) lacks its reader or time.")
+                continue
             if row["at"] > end:
                 continue
             reader = row["reader"][0], row["reader"][1]
-            report = reader, row["at"], row["source"]
+            report = reader, row["at"], row.get("source", "")
             if report in counted:
                 continue
             counted.add(report)
@@ -1315,7 +1319,7 @@ def _reports(r: _Round, mail: Mail) -> None:
             count = crew[lead]
             more = (
                 " More open for the second day running. Start one more mender."
-                if day.growing
+                if day.growing and open_.get(lead)
                 else ""
             )
             text = f"Yesterday {day.yesterday} open. New {day.new}. Mended {day.mended}. No fault {day.none}. Now {day.open} open. {count} menders working.{more}"

@@ -24,6 +24,8 @@ What you handed out has come back (`harness handed` has all of it):
   by one message. What ends within two minutes after that comes with the next one.
 - **A helper may end its turn while the command runs.** If its turn completed normally, the result starts another turn
   for it. A late notice alone never starts one. If the helper stopped, failed or disappeared, its lead gets the result once.
+  A stopped lead is skipped. A lead whose turn failed has an hour to resume before the result goes up
+  the chain. If nobody above can hear it, the harness looks for the project lead.
   If the helper resumes, it reads that result once at its next step too.
 - **What has been read is over,** also if the other machine doesn't answer or the list can't be read for a moment. How it ended is
   noted here as well.

@@ -94,10 +94,15 @@ def _list(book: Book, full: bool) -> Answer:
             continue
         rows = members[group.id]
         done = sum(f.state in DONE for f in rows)
-        owner = _name(world, group.who)
-        since = neighbours.since(now - (group.since or group.at))
+        if any(f.state == MENDED for f in rows) and not any(
+            f.state == OPEN for f in rows
+        ):
+            status = "Waiting for publication"
+        else:
+            since = neighbours.since(now - (group.since or group.at))
+            status = f"{_name(world, group.who)} for {since}"
         out.append(
-            f"{group.id}  {group.name}. {done} of {len(rows)} done. {owner} for {since}. {when(group.due)}. {group.ticket or stands.get(group.id, 'No ticket yet')}."
+            f"{group.id}  {group.name}. {done} of {len(rows)} done. {status}. {when(group.due)}. {group.ticket or stands.get(group.id, 'No ticket yet')}."
         )
         if group.why:
             out.append(group.why)
@@ -155,9 +160,11 @@ def _list(book: Book, full: bool) -> Answer:
         out.append(
             f"{model} found no fault in {counts[NOT]} of {counts.total()} judged."
         )
-    for row in bad.values():
+    for key, row in bad.items():
+        reader = row.get("reader", ())
+        who = reader[1] if len(reader) == 2 else key
         out.append(
-            f"Not understood in {row['reader'][1]} {row['source']}. {row['why']}"
+            f"Not understood in {who} {row.get('source', '')}. {row.get('why', 'Incomplete report.')}"
         )
     out.extend(f"{key}  {note}" for key, note in notes.items() if key)
     if world.trouble:

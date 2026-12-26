@@ -17,6 +17,7 @@ from harness_core import (
     own_changes,
     paths,
     places_trip,
+    readings,
     threads,
     who_hears,
     words,
@@ -128,12 +129,17 @@ def _register(
     if not repos:
         raise ValueError("No repository found in the mender's worktree.")
     page = older_given.page(config.state, mine)
+    working = any(
+        not g.over and g.who and threads.follow(world.moves, g.who) == mine
+        for g in older.groups(config.state, world, now).values()
+    )
     older.register(config.state, mine, world.now(lead), min(repos), now)
     return (
         f"You are the mender. Write on your page `{page}` now everything still in your hands outside these groups. "
         "Include tickets and dates, branches, who is waiting and what was agreed. "
         "An automatic group begins with an empty memory and this page is all that stays. "
-        "Work given by hand keeps the conversation. Then end this turn."
+        "Work given by hand keeps the conversation."
+        + ("" if working else " Then end this turn.")
     )
 
 
@@ -383,13 +389,19 @@ def _do(opts: argparse.Namespace, now: float) -> str:
     if one.who:
         named = one.manual or group and group.manual and group.who == one.who
         owner = threads.follow(world.moves, one.who) if named else world.now(one.who)
-    lead = older.owner(state, world, group, one)
+    leads = mine == older.owner(state, world, group, one)
+    if group and group.rest and opts.verb in ("give", "no", "mended"):
+        leads = (
+            leads
+            or mine == older.subject(state, world, one)
+            or bool(group.lead and mine == world.now(group.lead))
+        )
     owns = (
         owner == mine
         or one.state == older.LIES
         and any(who == mine for who, _ in older.at_it(world, one))
     )
-    if not owns and mine != lead:
+    if not owns and not leads:
         raise ValueError(
             "Only the person who has this fault or the subject lead can change it."
         )
@@ -422,7 +434,11 @@ def _do(opts: argparse.Namespace, now: float) -> str:
             manual=False,
             unheard=0,
         )
-        text = "Returned to the subject for a mender."
+        if not one.group and one.weight not in readings.WEIGHTS:
+            changes["state"] = older.LIES
+            text = "Returned to its place in the code."
+        else:
+            text = "Returned to the subject for a mender."
     elif not opts.to:
         if not owns or not owner:
             raise ValueError("Only the person who has it can move its day.")
@@ -432,14 +448,18 @@ def _do(opts: argparse.Namespace, now: float) -> str:
         changes = dict(due=due, asked=0, why=reason)
         text = f"New time {datetime.fromtimestamp(due, words.zone()):%d %b %H:%M}."
     else:
-        if mine != lead:
+        if not leads:
             raise ValueError("Only the subject lead can give it to another thread.")
         target = _target(world, opts.to, {one.repo}, opts.at)
-        changes = older_given.assigned(all_, one, target, now)
+        changes, load = older_given.assigned(all_, one, target, now)
         if opts.until:
             due, why = _day(opts, now)
             changes.update(due=due, why=why)
-        text = f"Given to the named thread. {_warning(world, target, now)}".rstrip()
+        text = " ".join(
+            filter(
+                None, ("Given to the named thread.", load, _warning(world, target, now))
+            )
+        )
     older.say(state, one.id, now, **changes)
     return f"{one.id}. {text}"
 

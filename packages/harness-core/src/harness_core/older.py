@@ -243,13 +243,13 @@ def _travelling(world: desk.World, own: Row, view: _View, now: float) -> Row:
     groups = {g.id for g in view.units.values() if not 0 < g.over <= cutoff}
     for part in {**world.older, world.here: own}.values():
         for key, row in part.get("faults", {}).items():
-            if "home" in row:
+            if _WHOLE["faults"].issubset(row):
                 if row.get("state", (0, OPEN))[1] not in (CLOSED, NOT):
                     faults.add(key)
             elif key not in view.faults and any(at > cutoff for at, _ in row.values()):
                 faults.add(key)
         for key, row in part.get("groups", {}).items():
-            if "home" in row:
+            if _WHOLE["groups"].issubset(row):
                 if not row.get("over", (0, 0))[1]:
                     groups.add(key)
             elif key not in view.units and any(at > cutoff for at, _ in row.values()):
@@ -402,6 +402,15 @@ def _view(world: desk.World) -> _View:
     return cast(_View, world.older_view)
 
 
+def _retired(row: Row, at: float) -> bool:
+    """A complete report first made after this closure stopped travelling starts afresh."""
+    return (
+        0 < row["over"][1] <= at - REOPEN_S
+        and row["at"][1] < at
+        and ("state" not in row or row["state"][1] in (CLOSED, NOT))
+    )
+
+
 def remember_ends(state: Path, world: desk.World, now: float) -> None:
     """An end can be recorded elsewhere. Let each machine with the original
     keep that end before the other machine stops sending its part of it."""
@@ -410,17 +419,25 @@ def remember_ends(state: Path, world: desk.World, now: float) -> None:
     faults: Row = {}
     groups: Row = {}
     for key, row in own.get("faults", {}).items():
-        if "home" not in row or not (one := view.faults.get(key)):
+        if not _WHOLE["faults"].issubset(row) or not (one := view.faults.get(key)):
             continue
-        if one.state in (CLOSED, NOT) and one.over > row["over"][1]:
-            faults[key] = dict(
-                state=one.state, over=one.over, why=one.why, commit=one.commit
-            )
+        if (
+            one.state in (CLOSED, NOT)
+            and one.over > row["over"][1]
+            and not _retired(row, one.at)
+        ):
+            faults[key] = {
+                name: value
+                for name, value in one._asdict().items()
+                if name
+                in ("state", "over", "why", "commit", "repair", "refused", "fixed_in")
+            }
     for key, row in own.get("groups", {}).items():
         if (
-            "home" in row
+            _WHOLE["groups"].issubset(row)
             and (group := view.units.get(key))
             and group.over > row["over"][1]
+            and not _retired(row, group.at)
         ):
             groups[key] = dict(over=group.over)
     if faults or groups:
@@ -471,6 +488,7 @@ _WHOLE: Final = {
     "faults": {*Fault._fields} - {*Fault._field_defaults} - {"id"},
     "groups": {*Group._fields} - {*Group._field_defaults} - {"id"},
 }
+type _Origin = tuple[bool, bool, float, str]
 
 
 def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
@@ -478,13 +496,13 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
     nobody has the whole, with the machine that it is from."""
     dates: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
     latest: dict[str, Row] = defaultdict(dict)
-    homes: dict[str, tuple[bool, bool, float, str]] = {}
+    candidates: dict[str, list[tuple[_Origin, Row]]] = defaultdict(list)
     half: dict[tuple[str, str], None] = {}
     for machine, part in all_.items():
         for key, fields in part.get(kind, {}).items():
-            if "home" in fields and "at" in fields:
+            if "home" in fields:
                 # Half a record that names itself the home would take the place of a whole one.
-                if _WHOLE[kind] - fields.keys():
+                if not _WHOLE[kind].issubset(fields):
                     half[key, machine] = None
                     continue
                 home = fields["home"][1]
@@ -493,7 +511,16 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
                 # the group must not discard the assignment made at intake.
                 empty = not fields.get("who", (0, None))[1]
                 first = forwarded, empty, fields["at"][1], home
-                homes[key] = min(first, homes.get(key, first))
+                candidates[key].append((first, fields))
+    homes: dict[str, _Origin] = {}
+    for key, copies in candidates.items():
+        if len(copies) == 1:
+            homes[key] = copies[0][0]
+        else:
+            newest = max(first[2] for first, _ in copies)
+            homes[key] = min(
+                first for first, row in copies if not _retired(row, newest)
+            )
     for machine, part in sorted(all_.items()):
         for key, fields in part.get(kind, {}).items():
             # Another machine can have taken in the same report before the two met. Ignore its
@@ -596,7 +623,7 @@ def locations(world: desk.World) -> dict[str, set[str]]:
             result[who[0]].update(repos)
     for machine, offer in work(world).offers.items():
         for project in offer.get("projects", ()):
-            result[machine].update(project["repos"])
+            result[machine].update(project.get("repos", ()))
     return result
 
 

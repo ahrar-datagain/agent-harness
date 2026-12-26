@@ -356,13 +356,20 @@ def nobody_yet(world: World, one: Line | Ask) -> bool:
     return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)  # fmt: skip
 
 
-def return_to(world: World, who: Address) -> Address:
+def return_to(world: World, who: Address, waited: float = 0) -> Address:
     """An end belongs to its sender. Only a known lead can receive it in their place.
     A stale list or an unreadable machine is no evidence that the sender is gone."""
     who = _now(world, who)
     how, _ = _stands(world, who, returning=True)
     if (not how or how == LATER) and leads(world, who):
-        return of(world, who).whom or who
+        found = of(world, who, waited=waited)
+        if found.whom:
+            return found.whom
+        # A settled helper may have disappeared from its project's list.
+        passed = [who, *(x for x, _ in found.passed)]
+        for place in passed:
+            if world.repos.get(place) or world.projects.get(place):
+                return _leads_there(world, place, set(passed)) or who
     return who
 
 

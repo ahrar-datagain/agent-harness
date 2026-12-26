@@ -189,7 +189,8 @@ one final evening report showing zero open.
 
 Machines share a closed group for 30 days, while a new finding at the same place can reopen it.
 The whole group travels together until then, including its ticket, closed lines and history.
-The machines keep their own records after they stop sending them.
+The machines keep their own records after they stop sending them. A fresh report made on another
+machine after those 30 days takes precedence over the old closure, even if the two have the same ID.
 
 A change of name or file keeps the same place when the lines around the fault identify it. When they do
 not, the list says its place is gone. Check whether the fault is gone too. The same title at the same place
@@ -219,8 +220,8 @@ Giving a key puts the fault on that ticket and remembers the choice for its grou
 ### Who gets a repair
 
 If an unpublished piece caused the fault, its writer hears which piece must wait. Otherwise the first choice is
-the person editing that function now, then the person who wrote those lines in the last seven days. Each can have
-three open faults. A thread that has stopped or a child that has finished gets no new work.
+the person editing that function now, then the person who wrote those lines in the last seven days. Automatic
+assignments stop at three open faults. A thread that has stopped or a child that has finished gets no new automatic work.
 
 When the same report reaches two machines, the reader's machine assigns it first. The machine that received
 a forwarded copy takes over if the reader lacks the repository. The longest it waits for an assignment is
@@ -237,8 +238,13 @@ the group. A critical fault goes first, even in the middle of another repair. Th
 faults, oldest first. Medium and low faults included in a group stay with the group. Otherwise they wait
 at their place. Whoever edits it next sees them once.
 
-The lead can give a fault or a whole group to a particular writer. A resting writer gets a message and a
-reminder before the deadline. A helper whose turn has ended, a failed thread or one missing from the list
+The lead can give a fault of any weight or a whole group to a particular writer. If the writer already has
+three open repairs, the command mentions that and assigns the fault. A medium or low fault given by hand
+gets the usual group deadline. Returning a separate one puts it back at its place in the code.
+In the unsorted group, the lead for the affected file can also assign or close that individual fault.
+
+A resting writer gets a message and a reminder before the deadline.
+A helper whose turn has ended, a failed thread or one missing from the list
 gets the assignment at its next step. For a missing thread, add `--at MACHINE` or write
 `Who: THREAD on MACHINE` in the file. Use the machine's name or environment ID. If the thread is missing
 from the open list or the machine has been silent for an hour, the command says so and keeps the assignment.
@@ -278,14 +284,16 @@ the missing information. Two days of growth in a row call for another mender.
 
 ### At the end of a repair
 
-The first command in a mender's own thread is `harness older mender`. Before ending the turn, write down
+The first command in a mender's own thread is `harness older mender`. If you already have a group, continue
+working on it. Before ending the turn, write down
 outstanding tickets, dates, branches, agreements and who is waiting on the page it names. Keep that page
 current and within 40 lines. Read it first. Check all the lines in the published version.
 To stop taking groups, run `harness older mender --stop`. Unfinished automatic groups go back for
 reassignment. Your notes, hand assignments and repairs awaiting publication stay in place.
 Before coding, name the shared place, rule out another explanation and list the paths around the repair.
-With several files or at least three faults, send those three lines to the lead first. Start after an answer
-or 30 minutes. Move unrelated lines out. Repair the cause once and check each line again.
+With several files or at least three faults, send those three lines to the lead first. If you need to rebuild
+something or a decision is pending, wait for your lead's answer. Otherwise start after an answer or 30 minutes.
+Move unrelated lines out. Repair the cause once and check each line again.
 
 Hand in after five faults or about 400 changed lines, whichever comes first. For one shared cause, start with
 the repair and two or three callers. Continue with the other callers while the first change is read.

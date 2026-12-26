@@ -260,9 +260,9 @@ class World:
     def giver(self, one: Job | Out) -> Address:
         """Only the end of a command can go up to a lead. Never transfer control of a running command."""
         who = self.owner(one)
-        ended = one.ended if isinstance(one, Job) else self.ended(one.id)
-        if ended and not self.has_read(one.id, who):
-            return who_hears.return_to(self.board, who)
+        job = one if isinstance(one, Job) else self.jobs.get(one.id)
+        if job and job.ended and not self.has_read(one.id, who):
+            return who_hears.return_to(self.board, who, self.board.at - job.when)
         return who
 
     def hears(self, turn: Turn, waited: float | None = None) -> who_hears.Hears | None:
@@ -1433,8 +1433,15 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 
     # As long as `watch` asks for it. After that it is in the list, and nobody comes back for it any more.
     leads = [found.giver(one) for one in found.out.values() if not one.over and not found.told(one.id) and one.begun + one.longest > now - OLD_S]  # fmt: skip
-    leads += [found.giver(job) for job in found.jobs.values() if job.ended and not found.read.get(job.id) and now - job.when < OLD_S]  # fmt: skip
     waits: list[float] = []
+    for job in found.jobs.values():
+        if job.ended and not found.told(job.id) and now - job.when < OLD_S:
+            lead = found.giver(job)
+            leads.append(lead)
+            if found.board.states.get(lead) == "failed":
+                since = max(job.when, found.board.last.get(lead, 0))
+                if since + who_hears.HOUR_S > now:
+                    waits.append(since + who_hears.HOUR_S - now + 1)
     for turn in found.turns:
         if max(turn.wrote, turn.ended) < now - OLD_S or not (to := found.hears(turn)):
             continue
@@ -1487,7 +1494,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             if not one.waits and one.ids[0] in found.jobs
         ]
         markers = ["sending:" + key for key in sending]
-        seen(state, markers, now, lead[1])
+        started = seen(state, markers, now, lead[1])
         lines = {
             f"handed:{one.ids[0]}": (
                 f"[handed:{one.ids[0]}] " if one.ids[0] in sending else ""
@@ -1511,7 +1518,8 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
                 waits.append(TOGETHER_S + 1)
         else:
             if sent is False:
-                declined.extend((marker, lead[1]) for marker in markers)
+                # A refused retry says nothing about an earlier send whose reply was lost.
+                declined.extend((marker, lead[1]) for marker in started)
             waits.append(AGAIN_S)
     # Interrupted and unanswered attempts need an inbox check at the next look.
     if declined:

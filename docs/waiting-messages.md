@@ -33,8 +33,8 @@ In this order, because one that was dropped first is lost if the turn is cut off
 attachment is not dropped. **If the thread has left a provider because its account was empty, [its messages go along](desk.md#an-empty-account)**
 soon after, those of the user too. Then the ordinary call is right again.
 
-What is taken in stands in the thread like every other message. **What is dropped stands nowhere any more**, also not for whoever
-has sent it. So a message that the user has typed comes without the call that drops it.
+If the sender takes back a message you saw here, you get one warning with its first words. Removing it yourself
+gives no warning. A dropped message vanishes for both sides. Messages typed by the user have no drop call.
 
 After that, one line every ten minutes for as long as they wait: how many, since when, and the calls. As soon as the old ones
 have left the queue, T3 lets automatic messages through again.
