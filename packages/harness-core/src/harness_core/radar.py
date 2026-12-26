@@ -187,15 +187,6 @@ def _typed_host(thread_id: str) -> bool:
     return thread_id.startswith(("mcp:", "thread:", "node:"))
 
 
-def actor_ref(thread_id: str) -> str:
-    """A stable local lookup key for a typed host ID in a screened handoff."""
-    if _typed_host(thread_id):
-        from harness_core.coordination.store import actor_for_thread
-
-        return "actor-" + actor_for_thread(thread_id)
-    return thread_id
-
-
 def ensure_actor_links(conn: sqlite3.Connection) -> None:
     """Add the optional routing index inside an existing CLI write transaction."""
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
@@ -1777,7 +1768,6 @@ def snapshot(
         threads_summary.append(
             {
                 "thread_id": tid,
-                "actor_ref": actor_ref(tid),
                 "message_thread_id": latest.message_thread_id or None,
                 "is_self": tid == owner,
                 "provider": latest.provider,
@@ -2066,7 +2056,7 @@ def build_brief(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Produce a compact (<10 lines) situational brief for session start or handoff. Without `numbers` it has no migrations."""
+    """Produce a compact (<10 lines) situational brief for session start. Without `numbers` it has no migrations."""
     data = snapshot(
         config,
         workspace,
@@ -2095,15 +2085,7 @@ def build_brief(
     any_behind = any(r.get("upstream_behind") for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
 
-    from harness_core import (
-        handoff,
-        handoff_interval,
-        neighbours,
-        parity,
-        pulls,
-        waiting,
-        words,
-    )
+    from harness_core import neighbours, parity, pulls, waiting, words
     from harness_core.errors import render
 
     everywhere = neighbours.short(
@@ -2129,19 +2111,6 @@ def build_brief(
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
     # Every other command of Git fails here until then.
     reminders += parity.own_damage(data["leftovers"])
-    try:
-        latest = handoff.latest_packet(config, workspace)
-        if latest:
-            label = "draft" if latest.name.endswith("-draft.md") else "prepared"
-            data["latest_handoff"] = str(latest.relative_to(config.state))
-            reminders.append(
-                f"Latest lead handoff ({label}) · {data['latest_handoff']}"
-            )
-        if self_thread and data["settings"]["enabled"]:
-            counters = handoff_interval.status(config, self_thread, now=now)
-            data["handoff"] = counters
-    except (OSError, HarnessError, ValueError) as exc:
-        reminders.append("Handoff warning · " + render(exc))
 
     from harness_core import disk_said, history_night, host
 

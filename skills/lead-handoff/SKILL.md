@@ -68,60 +68,30 @@ or user through the permitted channel.
    instruction, still-running writer or changed target can invalidate the
    plan. Resolve only the affected rows. Never start a competing writer.
 
-## Hand off at a safe interval
+## Hand off between two pieces
 
-Check `harness work handoff --help` on the installed build first. If it
-lacks `--lead`, `--check` or `--draft`, use the manual checklist and flag
-the runtime gap.
+A helper needs none of this: what it has to know comes with its next piece by
+itself. A lead hands over when a piece is done and nothing waits for them in
+the next minutes. What others have open never stops it, and no check has to
+pass first.
 
-1. At a completed unit or interval reminder, run
-   `harness work handoff --check --json`. Correct any policy error named on
-   stderr. Exit 3 means resolve the listed reasons and recheck. Close units,
-   merge your outstanding checkouts and have each holder release finished
-   locks and migration reservations. No selection overrides those checks.
-   Repeat `--in-flight THREAD_ID` for every peer holding claims or open
-   work, including clean checkouts. A screened alias also works. Match
-   `actor_ref` in `harness radar --json` and confirm any contact hint with
-   the host. Repeat `--carry ID` for all your open work and unassigned
-   items, using the reported IDs.
-   Carrying an item leaves its proof and ownership unchanged.
-   A file nobody claimed in a linked checkout is accounted for when you name
-   a thread with a live claim there, or one T3 records in that folder. Name
-   the second by its thread ID. The reason `unowned_leftover` gives the
-   checkout as `repository@branch`. In the checkout you run in, settle every
-   file yourself.
-2. A pass covers local state only. The reported fetch age cannot establish
-   that remote refs are current. Confirm the remote, CI, host jobs,
-   deployments and children without claims separately. A repository with
-   no remote has no parity comparison. An unpublished line is still ahead.
-   A workspace without repositories still has work and resource checks.
-3. Use the same selections with `harness work handoff --lead --notes -`.
-   Supply one JSON object on stdin with four nonempty strings. Use
-   `decisions` for dated owner quotes, `in_flight` for holders and work,
-   `unverified` for evidence gaps and `next_action` for the first safe
-   action. Say “none” where appropriate. Correct any leak screening failure.
-   Unsafe requests exit 3 without saving. To save an unfinished packet,
-   use `--lead --draft`. A draft cannot displace a prepared packet.
-   Only transfer a **prepared** packet after a fresh check. Confirm the
-   author and revision if two leads are active.
-4. When authorized, start a fresh lead in the same workspace with the
-   [host procedure](references/hosts/t3-code.md). Give it the exact packet
-   path. `harness brief` also locates the latest prepared packet, or a draft
-   when none is prepared. Private state retains eight packets per workspace.
-   The receiver checks the packet, assignment, current refs, claims and carried
-   work before accepting, and answers the old lead which packet they accept.
-   Follow the transfer checks below. Use the host guide to settle the old
-   thread only after confirmed transfer and with settlement authority.
-   The new lead runs `harness desk take-over THREAD` once, with the old
-   lead's ID, and `--at MACHINE` if that was elsewhere. Without it the
-   open questions and "don't"s stay on the old lead's desk.
-
-The packet shows how long the thread has worked: observed Radar edits,
-confirmed Claude commits, outer command attempts including failures
-(`verify` and its `verify-changed` alias, `work verify`, `work submit`
-and `work done`) and reported compactions.
-Nothing reminds you of a hand-over. `harness stats` counts packet writes.
-`harness gc --fix` removes watchdog slots idle for 30 days.
+1. Write one page for whoever comes next, and keep it true until the change.
+   It says what no program knows: the user's words with their dates, what they
+   have been told and are still owed, what is decided so that nobody asks
+   again, what runs now and who has it, what goes out next, and what nobody
+   has checked. Tickets, `harness desk` and Git have the rest. Hold it against
+   [the checklist](references/record.md).
+2. When authorized, start the new lead with the
+   [host procedure](references/hosts/t3-code.md). The path of the page and the
+   next command stand in the first message.
+3. The new lead runs `harness desk take-over THREAD` once, with the old lead's
+   ID, and `--at MACHINE` if that was elsewhere. Without it the open questions
+   and "don't"s stay on the old lead's desk. Then they compare the page with
+   what is really there and say what is missing.
+4. Until the old lead writes "handed over", they alone publish, release and
+   answer the user. The new one reads and prepares.
+5. The old lead gives back what is in their name: `harness work status`,
+   `harness lock list`, `harness migration status`, and files not committed.
 
 ## Close or resume
 

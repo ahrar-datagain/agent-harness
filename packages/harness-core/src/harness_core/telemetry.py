@@ -299,10 +299,6 @@ def summarize(
             "review_packets": 0,
             "receipt_hits": 0,
         },
-        "handoff": {
-            "packets_written": 0,
-            "last_observed_events": None,
-        },
         "watchdog": {
             "loop_nudges": 0,
             "churn_nudges": 0,
@@ -410,17 +406,13 @@ def summarize(
             str(r["kind"]): int(r["n"])
             for r in conn.execute(
                 f"SELECT kind, COUNT(*) AS n FROM events "
-                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge','handoff_packet_written') "
+                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge') "
                 f"GROUP BY kind",
                 base_params,
             )
         }
         loop_nudges = wd_counts.get("watchdog_loop_nudge", 0)
         churn_nudges = wd_counts.get("watchdog_churn_nudge", 0)
-        sample = conn.execute(
-            f"SELECT count FROM events WHERE {base_where} AND kind = 'handoff_packet_written' ORDER BY ts DESC,id DESC LIMIT 1",
-            base_params,
-        ).fetchone()
 
         # 5. Unified work & Colophon sync coverage
         work_rows = conn.execute(
@@ -534,10 +526,6 @@ def summarize(
             "review_packets": l_pkt,
             "receipt_hits": l_rcpt,
         },
-        "handoff": {
-            "packets_written": wd_counts.get("handoff_packet_written", 0),
-            "last_observed_events": sample[0] if sample else None,
-        },
         "watchdog": {
             "loop_nudges": loop_nudges,
             "churn_nudges": churn_nudges,
@@ -639,14 +627,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
             f"active-stuck-threads={wd.get('stuck_threads', 0)}"
         )
 
-    handoff = summary.get("handoff", {})
-    last = handoff.get("last_observed_events")
-    lines.append(
-        f"  Handoff · packets written {handoff.get('packets_written', 0)} · observed events at last sample {last if last is not None else 'unavailable'}"
-    )
-    lines.append(
-        "    Counts Radar edits, confirmed Claude commits and outer attempts including failures (verify/verify-changed, work verify, work submit, work done)."
-    )
     wk = cast(dict[str, Any], summary.get("work", {}))
     if (
         wk.get("started")

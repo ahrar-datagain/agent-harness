@@ -329,8 +329,8 @@ Nobody has to order it, and no rule mentions it. After a piece is live, its conv
 **Never:** in a thread to which a person writes themselves, in the middle of a piece, or by taking something out of a running
 conversation. The limits for summing up stay as the person has set them.
 
-**Where:** T3 can begin anew in the same thread (`freshContext` when a message is sent). The packet is `harness work context` and
-`harness work handoff` in one. The place where orders pass is the one that already adds lessons to an order.
+**Where:** T3 can begin anew in the same thread (`freshContext` when a message is sent). The packet has
+what the new conversation can't know. The place where orders pass is the one that already adds lessons to an order.
 
 **How we see that it helps:** tokens for one finished piece fall, and not more pieces come back with a "no". Worked out from ten pieces,
 one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both
@@ -546,6 +546,9 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most
+  used parts. But our own reminder had asked for it: when that went, the calls fell from 150 an hour to 3, with as much work going on. The one lead who really handed over wrote a page and ran
+  `harness desk take-over`. Follows for piece 9: a call is no use yet. Look first who asked for it, and what somebody did with the answer.
 - **27 Dec, 03:45.** All general rules stand in one file now, and seven machines had theirs eight seconds after it was put there. While comparing, one computer turned out to
   work by rules of August and October that had long been replaced: its file had once been marked "their own, hands off", and so nobody looked again. Follows:
   an exception for one machine says why and until when, like a rule.

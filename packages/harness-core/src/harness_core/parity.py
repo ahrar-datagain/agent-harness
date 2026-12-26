@@ -1884,12 +1884,12 @@ def require_workspace(snapshot: Row) -> None:
         raise HarnessError("parity_workspace_evidence_required")
 
 
-def full_inventory(snapshot: Row, *, require_patches: bool = True) -> bool:
+def full_inventory(snapshot: Row) -> bool:
     """Check physical completeness and the decision's required topic evidence."""
     return (
         snapshot["complete"]
-        and (not require_patches or not _scoped(snapshot))
-        and _supports_topics(snapshot, require_patches=require_patches)
+        and not _scoped(snapshot)
+        and _supports_topics(snapshot, require_patches=True)
     )
 
 

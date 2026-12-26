@@ -101,8 +101,7 @@ versions together hears it too, and a person at a shell.
 
 **When the lead changes, the new one runs `harness desk take-over THREAD` once,** with the ID of the one before, and
 `--at MACHINE` if that was elsewhere. All that lies there is theirs then, and whatever agents say to the old lead comes to
-them. `harness work handoff --lead` prints the command. The old lead sees in `harness desk` who leads now, and takes it back in
-the same way.
+them. The old lead sees in `harness desk` who leads now, and takes it back in the same way.
 
 **What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each
 thing that somebody has to do is one line, once, until it says something else, and it goes away when it is over. Such as: no

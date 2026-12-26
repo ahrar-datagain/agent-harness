@@ -13,10 +13,8 @@ reports `topic_comparison="not_requested"`. An unexamined branch has
 `merge_kind="unknown"` and cannot authorize cleanup. A true `complete`
 means the requested inventory succeeded. Run `harness radar --check`
 for the full comparison (`topic_comparison="requested"`). Routine
-cleanup requires the full scan. Lead handoff checks ancestry across the
-whole workspace. The close of a single work item
-also uses `topic_comparison="ancestry"`. It
-checks real ancestry, ownership and registrations without computing patch
+cleanup requires the full scan. The close of a single work item
+uses `topic_comparison="ancestry"`. It checks real ancestry, ownership and registrations without computing patch
 IDs. A patch match never authorizes removal.
 For a held, cherry-picked topic the `leftover` display flag can differ
 between the ancestry and full scans. It affects display lists only.
@@ -47,7 +45,7 @@ the reported state before rerunning. A preview also refuses a changed
 input because its result would describe a stale source or target.
 Ambiguous revisions, shorthand outside the listed branch names and
 workspace checks keep the full branch and registration comparison. A scoped inventory cannot authorize
-general cleanup or lead handoff.
+general cleanup.
 
 If Git cannot compare patches, the full scan reports
 `parity_patch_unavailable` with the affected names and a retry command.
@@ -87,7 +85,7 @@ another line in its place.
 **Of some damage Git says nothing**: a folder of branches that nobody may open, or
 a damaged table of all names. Then nobody knows which branches are missing
 (`parity_names_unreadable`). A close goes on if every branch that it
-needs is there. A clean-up, a hand-over and a migration number wait.
+needs is there. A clean-up and a migration number wait.
 `git refs verify` can say more. The harness asks it itself, once for each
 repository, and a second time if something is wrong. That takes a few
 milliseconds, and up to 0.4 seconds with 35,000 names. Hooks don't ask it.

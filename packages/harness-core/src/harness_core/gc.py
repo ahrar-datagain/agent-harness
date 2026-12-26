@@ -370,7 +370,7 @@ def cleanup_worktrees_and_branches(
         hold = ""
         if not snap["complete"]:
             hold = "inventory_incomplete"
-        elif not parity.full_inventory(snap, require_patches=True):
+        elif not parity.full_inventory(snap):
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"

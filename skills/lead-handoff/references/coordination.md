@@ -67,9 +67,8 @@ the [host rules](hosts/t3-code.md).
 ## At handover
 
 A due or preparing lead stops taking new commitments. Existing workers keep
-their own assignments. The successor reads the packet from
-`harness work handoff --lead`, checks each open item and running job against
-what is there now, and accepts that packet in a message. Then they run
-`harness desk take-over THREAD` once. Keep observing the same job IDs. Take
+their own assignments. The successor reads the page that the old lead has
+written, runs `harness desk take-over THREAD` once, checks each open item and
+running job against what is there now, and says in a message what is missing. Keep observing the same job IDs. Take
 over cleanup duties and open disagreements by name. Never transfer a personal
 approval or silently redirect a private reply.

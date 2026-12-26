@@ -60,7 +60,6 @@ def _handing_in(command: str, cwd: Path) -> bool:
                     and os.path.basename(args[0]) == "harness"
                     and (
                         args[1:2] == ["land-check"]
-                        or args[1:3] == ["work", "handoff"]
                         or args[1:3] == ["desk", "say"]
                         and "--ready" in args
                     )

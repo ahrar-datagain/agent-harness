@@ -524,7 +524,7 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
         )
     left = [
         f"the migration number {one['revision']} stays reserved for it {where}"
-        for one in migration_giver.reserved(config, folder)[0]
+        for one in migration_giver.reserved(config, folder)
         for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]

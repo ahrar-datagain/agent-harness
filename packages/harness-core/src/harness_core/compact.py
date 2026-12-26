@@ -580,25 +580,6 @@ def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:
     files.update_state(path, fn, timeout_s=LOCK_S)
 
 
-def _observe(data: dict[str, Any], state: Path, kind: str) -> None:
-    if data.get("agent_id"):
-        return
-    from harness_core import paths, radar, watchdog
-
-    config = paths.resolve(state_dir=str(state.parent.resolve()))
-    folder = data.get("cwd")
-    workspace = radar.resolve_workspace(
-        Path(folder) if isinstance(folder, str) and folder else None, config=config
-    )
-    watchdog.record_observation(
-        config,
-        workspace,
-        radar.current_actor(session_id=data.get("session_id")),
-        kind=kind,
-        boundary="commit" if kind == "commit" else "",
-    )
-
-
 def handle(
     event: str,
     data: dict[str, Any],
@@ -622,7 +603,6 @@ def handle(
 
     if event == "PostCompact":
         _update(advice, lambda s: {**_dict(s), "advised": 0, "compacted": now})
-        _observe(data, state, "compaction")
         return None
 
     if event == "SessionStart":
@@ -660,7 +640,7 @@ def handle(
     if not kind:
         return None
 
-    return _advise(event, data, state, advice, kind, bool(sha), soft, step, roots)
+    return _advise(event, data, state, advice, kind, soft, step, roots)
 
 
 def _advise(
@@ -669,15 +649,12 @@ def _advise(
     state: Path,
     advice: Path,
     kind: str,
-    committed: bool,
     soft: int,
     step: int,
     roots: list[Path],
 ) -> dict[str, Any] | None:
     """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens. Not in T3: it sums
     up by itself, and the agent can't do it there."""
-    if committed:
-        _observe(data, state, "commit")
     if os.environ.get("T3CODE_THREAD_ID"):
         return None
     fd = transcript(data, roots)
@@ -769,7 +746,7 @@ def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] |
     soft, step = (_count(conf.get(k)) or v for k, v in (("soft", SOFT), ("step", STRIDE)))  # fmt: skip
     home = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
     return _advise(
-        "PostToolBatch", data, state, advice, kind, bool(sha), soft, step, roots_from(f"{home}/projects")
+        "PostToolBatch", data, state, advice, kind, soft, step, roots_from(f"{home}/projects")
     )  # fmt: skip
 
 

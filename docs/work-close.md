@@ -155,8 +155,8 @@ either, the close is refused (`deployment_line_unknown`) and asks for the line i
 
 ## The lines of a close
 
-Names of files that are no part of the item are for the screen of the command that ran. The context pack, the hand-off, a
-hand-in carry none, so nothing that is packed, handed on or stored names a file the item never
+Names of files that are no part of the item are for the screen of the command that ran. The context pack and a
+hand-in carry none, so nothing that is packed or stored names a file the item never
 touched.
 
 A line that names a command names one the item takes as the person finds it, and the command says which item it is for, so

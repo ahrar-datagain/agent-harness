@@ -88,7 +88,7 @@ def _usage() -> str:
         f"usage: harness {{{primary},...}} ...\n"
         f"\n"
         f"Core autonomous workflow:\n"
-        f"  brief       Compact (<10-line) situational project brief for session start / handoff\n"
+        f"  brief       Compact (<10-line) situational project brief for session start\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
         f"  work        Unified Colophon work-item lifecycle (start, show, status, verify, submit, done, sync)\n"
         f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"

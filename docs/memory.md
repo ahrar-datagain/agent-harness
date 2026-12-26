@@ -269,8 +269,8 @@ never opened, and `status` counts them.
 
 ## What a session hears
 
-- `harness brief` and a handoff say in one line how many notes there are and how to ask, wherever this caller gets some. They
-  list the folder and open no note.
+- `harness brief` says in one line how many notes there are and how to ask, wherever this caller gets some. It lists the
+  folder and opens no note.
 - `harness doctor` has one row: how many notes, a folder nobody can open or place, and a `MEMORY.md` at 80% of what a session
   loads.
 - `harness memory status` has the rest: notes by type, what no longer holds and why, what could not be read, the lines of

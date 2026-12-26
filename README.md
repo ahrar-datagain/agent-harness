@@ -124,7 +124,7 @@ More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)
 | What is open, and who has it? | `harness work status` | Work items and their tickets |
 | What did we decide, and why? | `harness memory find "export format"` | Short dated notes, and which of them still hold |
 | Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed. With `--owner`: what the owner typed on any of the machines |
-| How does the next agent take over? | `harness work handoff` | A short packet for a new session |
+| Who leads now? | `harness desk take-over THREAD` | The new lead gets all that lies on the desk of the one before, and what its agents say from then on |
 
 All of this stays on your own machines. Tickets and published pages are on Colophon.
 
@@ -208,7 +208,6 @@ and never keep an agent from working.
 | `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet. With only the number of a ticket, the ticket |
 | `harness work submit` | Hands in an exact commit and its checks |
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
-| `harness work handoff` | A short packet so that a new session goes on where this one stops |
 | `harness work status` · `sync` | What is open · sends what waited for a connection |
 | `harness team` | For a lead: who owes what, corrections that have to reach everybody, and handing over the lead |
 

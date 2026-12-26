@@ -1,4 +1,4 @@
-"""Structural Context Pack & Clean Context-Reset Handoff (`harness work context` / `handoff`).
+"""Structural Context Pack (`harness work context`).
 
 Gives Claude (Fable 5.2 / Opus 5.5), Codex (GPT-6.3 Astra), and Antigravity instant
 cross-repository architectural visibility in a compact ~1,500-2,500 token map so agents
@@ -24,12 +24,11 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     consult,
     files,
-    leak,
     paths,
     radar,
     receipts,
@@ -39,7 +38,6 @@ from harness_core import (
     workspace_policy,
 )
 from harness_core.errors import HarnessError
-from harness_core.leak.review import WorkspaceScan
 
 _PARSER_VERSION: Final = "v1"
 _MAX_CACHE_ROWS: Final = 20_000
@@ -534,206 +532,3 @@ def format_work_context_text(ctx: Mapping[str, Any], *, max_chars: int = 9000) -
             rendered[: max_chars - 40] + "\n... (truncated; pass --full for more)"
         )
     return rendered
-
-
-def build_work_handoff(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    *,
-    work_id: str = "",
-    raw_targets: Sequence[str] = (),
-    ruleset: leak.Ruleset | None = None,
-    now: int | None = None,
-    mode: Literal["work", "lead", "check"] = "work",
-    draft: bool = False,
-    in_flight: Sequence[str] = (),
-    carry: Sequence[str] = (),
-    notes: Mapping[str, str] | None = None,
-    source: Path | None = None,
-) -> dict[str, Any]:
-    """Build a leak-screened structured clean-reset handoff packet for seeding a fresh thread."""
-    from harness_core.memory import notice
-
-    ws = workspace.resolve()
-    if ruleset is None:
-        ruleset = WorkspaceScan(config).ruleset(ws)
-    if mode != "work":
-        from harness_core import handoff
-
-        if (
-            mode not in ("lead", "check")
-            or work_id
-            or raw_targets
-            or (mode == "check" and (notes is not None or source is not None or draft))
-        ):
-            raise HarnessError("handoff_invalid_selection")
-        if notes is not None and (
-            notes.keys() != handoff.NOTES.keys()
-            or not all(type(v) is str and v.strip() for v in notes.values())
-        ):
-            raise HarnessError("handoff_invalid_notes")
-        ctx = handoff.collect_state(
-            config,
-            ws,
-            actor,
-            full=mode == "lead",
-            named=in_flight,
-            source=source,
-            now=now,
-        )
-        in_flight = [radar.actor_ref(value) for value in in_flight]
-        verdict = handoff.safe_point(ctx, in_flight=in_flight, carry=carry)
-        if mode == "check":
-            hits = _handoff_hits(ws, verdict, "", "", ruleset)
-            if hits:
-                return {
-                    "safe": False,
-                    "reasons": [{"code": "leak_detected", "subject": "verdict"}],
-                }
-            return verdict
-        peers, carried = set(in_flight), set(carry)
-        for owner in ctx["threads"]:
-            owner["in_flight"] = owner["thread_id"] in peers
-        for item in ctx["work"]:
-            item["carried"] = item["id"] in carried
-        ctx.update(
-            notes=notes,
-            safe_point=verdict,
-            draft=draft or notes is None or not verdict["safe"],
-        )
-        markdown = handoff.render(ctx, verdict, notes)
-        if asking := notice.hint(config, ws):
-            markdown += f"\n## Project notes\n\n{asking}\n"
-        hits = _handoff_hits(ws, ctx, markdown, markdown, ruleset)
-        if hits:
-            return {
-                "ok": False,
-                "mode": mode,
-                "leak_hits": hits,
-                "markdown": "",
-                "context": None,
-            }
-        return {
-            "ok": bool(verdict["safe"] or draft),
-            "mode": mode,
-            "leak_hits": [],
-            "workspace": ws.name,
-            "work_id": "",
-            "draft": ctx["draft"],
-            "safe_point": verdict,
-            "markdown": markdown,
-            "context": ctx,
-        }
-    if in_flight or carry or notes is not None or source is not None or draft:
-        raise HarnessError("handoff_invalid_selection")
-    ctx = build_work_context(
-        config, ws, actor, raw_targets=raw_targets, work_id=work_id, full=False, now=now
-    )
-    brief_lines: list[str] = []
-    scan_lines: list[str] = []
-
-    def _add(raw_ln: str, scan_ln: str | None = None) -> None:
-        brief_lines.append(raw_ln)
-        scan_lines.append(raw_ln if scan_ln is None else scan_ln)
-
-    _add(f"# Clean Context-Reset Handoff Packet ({ws.name})")
-    _add("")
-    _add(
-        f"- Workspace: `{ws}`",
-        scan_ln=f"- Workspace: `<WORKSPACE_ROOT:{ws.name}>`",
-    )
-    aw = cast(dict[str, Any] | None, ctx.get("active_work"))
-    if aw is not None:
-        _add(f"- Work Item: `{aw['id']}` [{aw['status']}] — {aw['title']}")
-        if aw.get("branch"):
-            _add(f"- Branch/Checkout: `{aw['branch']}` ({aw.get('checkout', 'root')})")
-        if aw.get("last_receipt_id"):
-            _add(
-                f"- Last Verification Receipt: `{aw['last_receipt_id']}` (tree `{str(aw.get('last_tree_sha', ''))[:12]}`)"
-            )
-    ev = cast(dict[str, Any], ctx.get("evidence") or {})
-    gaps = cast(list[str], ev.get("gaps", []))
-    if gaps:
-        _add("")
-        _add("## Remaining Evidence Gaps Before Completion")
-        for g in gaps:
-            _add(f"- {g}")
-    sugg = cast(list[str], ctx.get("suggested_files", []))
-    if sugg:
-        _add("")
-        _add("## Key Files to Inspect First")
-        for p in sugg:
-            _add(f"- `{p}`")
-    _add("")
-    _add("## Next Commands in Fresh Session")
-    _add("- `harness work context` — reload structural route/schema map")
-    _add(
-        "- `harness consult --mode evaluate` — dispatch independent cross-provider evaluation"
-    )
-    if asking := notice.hint(config, ws):
-        _add(f"- {asking}")
-
-    markdown = "\n".join(brief_lines)
-    scan_text = "\n".join(scan_lines)
-    hits = _handoff_hits(ws, ctx, markdown, scan_text, ruleset)
-    return {
-        "ok": len(hits) == 0,
-        "workspace": str(ws),
-        "work_id": str(aw["id"]) if aw else "",
-        "leak_hits": hits,
-        "markdown": markdown if not hits else "",
-        "context": ctx if not hits else None,
-    }
-
-
-def _handoff_hits(
-    ws: Path,
-    ctx: dict[str, Any],
-    markdown: str,
-    scan_text: str,
-    rs: leak.Ruleset,
-) -> list[dict[str, Any]]:
-    scan_res = leak.scan_text(rs, scan_text, path="work_handoff.md")
-    hits = [
-        {"pattern": h.pattern_id, "line": h.line, "col": h.col} for h in scan_res.hits
-    ]
-    # Also scan unmasked markdown for non-path.home secrets/denylist terms.
-    raw_scan = leak.scan_text(rs, markdown, path="work_handoff.md")
-    for h in raw_scan.hits:
-        if h.pattern_id == "path.home":
-            continue
-        hd = {"pattern": h.pattern_id, "line": h.line, "col": h.col}
-        if hd not in hits:
-            hits.append(hd)
-    # Scan EVERY raw string field in `ctx` directly via `leak.scan_fields` (never via JSON-escaped
-    # strings, so unicode, quotes, and backslashes in denylist terms are never missed)!
-    ctx_fields_scan = leak.scan_fields(rs, ctx, path="work_handoff_context")
-    for h in ctx_fields_scan.hits:
-        if h.pattern_id == "path.home":
-            continue
-        hd = {"pattern": h.pattern_id, "line": h.line, "col": h.col}
-        if hd not in hits:
-            hits.append(hd)
-    # Also scan `ctx` fields for foreign `path.home` leaks after masking ONLY exact trusted
-    # workspace root.
-    ws_str = str(ws)
-
-    def _mask_trusted(val: Any) -> Any:
-        if isinstance(val, str):
-            return val.replace(ws_str, "<WORKSPACE>")
-        if isinstance(val, list):
-            return [_mask_trusted(x) for x in cast(list[Any], val)]
-        if isinstance(val, dict):
-            return {k: _mask_trusted(v) for k, v in cast(dict[str, Any], val).items()}
-        return val
-
-    ctx_home_scan = leak.scan_fields(
-        rs, _mask_trusted(ctx), path="work_handoff_context"
-    )
-    for h in ctx_home_scan.hits:
-        if h.pattern_id == "path.home":
-            hd = {"pattern": h.pattern_id, "line": h.line, "col": h.col}
-            if hd not in hits:
-                hits.append(hd)
-    return hits

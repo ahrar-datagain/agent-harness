@@ -69,7 +69,7 @@ An uncommitted edit cannot grant itself that allowance.
 ### Private workspace checks
 
 Workspace checks block names on the local list by default. When a private
-workspace is allowed to share those names in reviews, handoffs and tickets,
+workspace is allowed to share those names in reviews and tickets,
 its maintainer can set this in the workspace's `.harness.toml`.
 
 ```toml
@@ -82,7 +82,7 @@ expressions (`re:`), secret and credential checks still apply. Set
 `private_names = "block"` or remove the key to restore the default.
 
 The setting applies to `land-check`, `consult`, `work start`,
-`submit`, `done`, `sync`, `handoff` and an explicit `leak scan`
+`submit`, `done`, `sync` and an explicit `leak scan`
 in an unprotected product repository. Linked checkouts can inherit their original container's
 policy. An invalid setting stops the check.
 

@@ -82,9 +82,8 @@ comes again later.
 ## How agents come upon it
 
 Where there are settings, every session begins with one line: that there is such a text, up
-to which night, and the command to search it. A [lead's hand-off](coordination.md) carries the same line,
-and the [general rules](shared-rules.md) can tell agents who see it to look there before they ask a
-person again. Without settings nothing is said, and nothing to an agent that
+to which night, and the command to search it. The [general rules](shared-rules.md) can tell agents who see it to look
+there before they ask a person again. Without settings nothing is said, and nothing to an agent that
 [`readers`](#its-settings) leaves out.
 
 ## What lies in the folder

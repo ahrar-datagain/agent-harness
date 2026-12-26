@@ -11,6 +11,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "`git merge --ff-only`, and close its item with `harness work done ITEM --sha COMMIT`.",
     ("work", "land"): "`harness work land` is gone: `harness work done ITEM --sha COMMIT` closes an item by the commit "
     "that has landed.",
+    ("work", "handoff"): "`harness work handoff` is gone: whoever leads in another thread's place runs `harness desk "
+    "take-over THREAD` there once, and a helper gets what it needs with its next piece by itself.",
     ("hooks", "team"): "`harness hooks team` is gone: who else changes the same place comes by itself, and "
     "`harness radar` shows it when asked.",
     ("hooks", "ticket"): "`harness hooks ticket` is gone: `harness work` acts on a ticket and says itself what is "

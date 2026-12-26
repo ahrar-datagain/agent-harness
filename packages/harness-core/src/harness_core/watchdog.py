@@ -15,13 +15,13 @@ import re
 import sqlite3
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, cast
 
 from harness_core import files, paths, radar
 from harness_core.errors import HarnessError, render
-from harness_core.handoff_interval import locked_slot, observe, read_slot, stripe
 
 FAILURE_LOOP_THRESHOLD: Final = 3
 EDIT_CHURN_THRESHOLD: Final = 6
@@ -37,10 +37,6 @@ def thread_slot(config: paths.HarnessPaths, thread_id: str) -> Path:
     return config.state / "radar" / "watchdog" / (key + ".json")
 
 
-# Preserve private slot helpers used by older integrations.
-_thread_slot = thread_slot
-
-
 def _streaks_index(config: paths.HarnessPaths) -> Path:
     return config.state / "radar" / "watchdog" / "streaks.json"
 
@@ -53,6 +49,25 @@ def _fast_read_json(path: Path) -> dict[str, Any]:
         return cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
     except OSError, ValueError:
         return {}
+
+
+def _stripe(slot: Path) -> Path:
+    # Bounded permanent lock files even with many short-lived native sessions.
+    return slot.parent / (".slot-" + slot.stem[:2] + ".lock")
+
+
+@contextmanager
+def _locked_slot(
+    config: paths.HarnessPaths, thread_id: str
+) -> Generator[tuple[Path, dict[str, Any]]]:
+    """One serialized update per event."""
+    slot = thread_slot(config, thread_id)
+    files.ensure_private_dir(slot.parent, base=config.state)
+    with files.exclusive_lock(_stripe(slot), timeout_s=0.25):
+        data = files.read_state(slot)
+        if not isinstance(data, dict):
+            raise HarnessError("watchdog_slot_invalid")
+        yield slot, cast(dict[str, Any], data)
 
 
 def write_slot(path: Path, data: dict[str, Any]) -> None:
@@ -109,86 +124,13 @@ def _update_streak_index(
 
 
 def _warning(exc: BaseException) -> None:
-    print("warning handoff " + render(exc), file=sys.stderr)
+    print("warning watchdog " + render(exc), file=sys.stderr)
 
 
-def _track(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    kind: str,
-    count: int,
-    ts: int,
+def remember_target(
+    config: paths.HarnessPaths, workspace: Path, actor: radar.Actor
 ) -> None:
-    from harness_core import telemetry
-
-    try:
-        telemetry.record(
-            config, workspace, actor, kind, count=count, now=ts, strict=True
-        )
-    except (OSError, HarnessError, sqlite3.Error) as exc:
-        _warning(exc)
-
-
-def record_packet(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    packet: dict[str, Any],
-) -> None:
-    status: dict[str, Any] = packet["context"]["observations"] or {}
-    _track(
-        config,
-        workspace,
-        actor,
-        "handoff_packet_written",
-        int(status.get("observed_events", 0)),
-        int(time.time()),
-    )
-
-
-def record_observation(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    *,
-    kind: str,
-    boundary: str = "",
-    now: int | None = None,
-) -> None:
-    """Count an outer CLI attempt, a confirmed commit or a compaction. The packet of a hand-over shows the counts."""
-    if actor.provider == "shell":
-        return
-    ts = int(time.time()) if now is None else now
-    try:
-        with radar.open_db(config, workspace) as conn:
-            if not radar.effective_settings(conn)["enabled"]:
-                return
-        with locked_slot(config, actor, ts) as (slot, cur):
-            observe(cur, kind=kind, ts=ts, boundary=boundary)
-            write_slot(slot, cur)
-    except (OSError, HarnessError, sqlite3.Error, ValueError) as exc:
-        # Radar reports damaged workspace policy once at SessionStart.
-        # A commit observation must stay advisory without repeating that warning.
-        if not (
-            kind == "commit"
-            and isinstance(exc, HarnessError)
-            and exc.code.startswith("workspace_policy_")
-        ):
-            _warning(exc)
-
-
-def command_result(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    name: str,
-    report: Mapping[str, Any],
-) -> None:
-    passed = report.get("ok") is True
-    record_observation(
-        config, workspace, actor, kind="command", boundary=name if passed else ""
-    )
+    """A routing hint that can't be kept never fails the command it came with."""
     try:
         radar.remember_message_target(config, workspace, actor)
     except (OSError, sqlite3.Error, HarnessError) as exc:
@@ -201,7 +143,7 @@ def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
     if not root.is_dir():
         return 0
     if root.is_symlink() or root.parent.is_symlink():
-        raise HarnessError("handoff_slot_invalid")
+        raise HarnessError("watchdog_slot_invalid")
     from harness_core import telemetry
 
     cutoff = now - telemetry.RETENTION_DAYS * 86400
@@ -216,7 +158,7 @@ def prune_slots(config: paths.HarnessPaths, *, now: int, apply: bool) -> int:
             ):
                 continue
             if apply:
-                with files.exclusive_lock(stripe(path), timeout_s=0.25):
+                with files.exclusive_lock(_stripe(path), timeout_s=0.25):
                     if (
                         not path.is_file(follow_symlinks=False)
                         or path.lstat().st_mtime >= cutoff
@@ -249,7 +191,7 @@ def record_tool_event(
     ts = int(time.time()) if now is None else now
     clean_target = " ".join(target.split()).strip()[:120]
     try:
-        with locked_slot(config, actor, ts) as (slot, cur):
+        with _locked_slot(config, actor.thread_id) as (slot, cur):
             if shadow:
                 raw_counts = cur.setdefault("identity_shadow", {})
                 counts = cast(dict[str, int], raw_counts)
@@ -260,16 +202,11 @@ def record_tool_event(
                     _warning(HarnessError("radar_shadow_invalid"))
                 else:
                     counts[shadow] = counts.get(shadow, 0) + 1
-            echo = (
-                observe(cur, kind="edit", ts=ts)
-                if tool_name in _EDIT_TOOLS and actor.provider != "shell"
-                else ""
-            )
             nudge = _streak(
                 config, ws, actor, cur, tool_name, clean_target, ws_id, ts, failed
             )
             write_slot(slot, cur)
-        return "\n".join(filter(None, (nudge, echo)))
+        return nudge
     except (OSError, HarnessError, ValueError) as exc:
         _warning(exc)
         return ""
@@ -394,36 +331,17 @@ def _streak(
 
 
 def clear_actor(config: paths.HarnessPaths, actor: radar.Actor) -> None:
-    """Fold observations before clearing streaks. A native close cannot clear its host."""
-    ids = radar.actor_ids(actor)
-    if actor.steerable and any(
-        thread_slot(config, tid).exists() for tid in ids - {actor.thread_id}
-    ):
-        try:
-            with locked_slot(config, actor, int(time.time())) as (target, data):
-                if "handoff" in data:
-                    write_slot(target, {"handoff": data["handoff"]})
-        except (OSError, HarnessError) as exc:
-            _warning(exc)
-    for tid in ids:
+    for tid in radar.actor_ids(actor):
         clear_thread(config, tid)
 
 
 def clear_thread(config: paths.HarnessPaths, thread_id: str) -> None:
-    """Keep counters and one-hop redirects across reconnects until normal slot GC."""
     slot = thread_slot(config, thread_id)
     try:
         if slot.exists():
-            with files.exclusive_lock(stripe(slot), timeout_s=0.25):
-                current = read_slot(slot)
-                keep = {
-                    k: current[k] for k in ("handoff", "handoff_thread") if k in current
-                }
-                if not keep:
-                    # harness: allow-private-unlink Empty private radar/watchdog slot under the same stripe lock.
-                    slot.unlink(missing_ok=True)
-                elif keep != current:
-                    write_slot(slot, keep)
+            with files.exclusive_lock(_stripe(slot), timeout_s=0.25):
+                # harness: allow-private-unlink Private radar/watchdog slot of an ended session under its stripe lock.
+                slot.unlink(missing_ok=True)
     except (OSError, HarnessError) as exc:
         _warning(exc)
     idx = _streaks_index(config)

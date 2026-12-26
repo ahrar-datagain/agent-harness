@@ -215,8 +215,7 @@ one digit too many would stay.
 
 A page can go in before there are [settings](#settings). `next` waits for them where placeholders are in use.
 
-`release` gives it back for whoever has it and for whoever gave it. Given numbers hold up no hand-off to another lead.
-Its text says how many there are.
+`release` gives it back for whoever has it and for whoever gave it.
 
 Reservations are kept once for each repository, whether you ask in it, in a worktree or in the folder above it. Those of
 older versions stay where they are and are read along. The other way round it does not work: an older harness does not
@@ -262,9 +261,7 @@ read, says how old they are, and names no next number. The reader in the backgro
 minutes, and only while somebody works here. Nothing is decided by this copy. `harness work done` doesn't ask either:
 a number that lands here is settled there once the line is fetched there.
 
-`harness work handoff` and `harness move` name the numbers from this copy too, and the hand-off says how old it is. A
-number that was asked for on this machine holds up a hand-off here, as before. One that was asked for on another machine
-is only named, also on the machine that has the list.
+`harness move` names the numbers from this copy too.
 
 What was reserved here before stays in the list here, and `release` finds it.
 

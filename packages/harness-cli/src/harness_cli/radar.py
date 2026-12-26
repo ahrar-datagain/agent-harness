@@ -966,7 +966,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     )
     from harness_core import watchdog
 
-    watchdog.command_result(config, ws, actor, "verify", report)
+    watchdog.remember_target(config, ws, actor)
     if opts.json:
         print(json.dumps(report))
     else:

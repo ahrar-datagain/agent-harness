@@ -403,37 +403,9 @@ _ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
 TESTED_MIGRATION = 164
 
 
-def folders(threads: Collection[str]) -> dict[str, str]:
-    """The folder T3 itself records for each of these threads, where it records one.
-
-    A thread in the project's main checkout has none, and an archived or deleted thread
-    works nowhere. A host that cannot be read shows nothing, so a caller that needs a
-    folder shown is refused and never given a guess.
-    """
-    if not threads:
-        return {}
-    try:
-        with reader() as db:
-            db.set_authorizer(_sync_authorize)
-            rows = db.execute(
-                f"""SELECT t.thread_id, {_field("t", "$.worktreePath")}
-                      FROM json_each(?1) asked CROSS JOIN {_THREADS} t
-                     WHERE t.thread_id=asked.value
-                       AND {_field("t", "$.archivedAt")} IS NULL
-                       AND {_field("t", "$.deletedAt")} IS NULL""",
-                (json.dumps(sorted(threads)),),
-            )
-            return {
-                thread: folder
-                for thread, folder in rows
-                if isinstance(folder, str) and folder
-            }
-    except OSError, sqlite3.Error, HarnessError:
-        return {}
-
-
 def working_in(folders: Collection[str]) -> dict[str, list[str]]:
-    """The threads T3 records for each of these folders. The other way round from `folders`, with the same limits."""
+    """The threads T3 records for each of these folders. An archived or deleted thread works nowhere, and a host that
+    cannot be read shows nothing."""
     if not folders:
         return {}
     found: dict[str, list[str]] = {}

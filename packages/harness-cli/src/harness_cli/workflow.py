@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import dataclasses
 import json
 import os
@@ -1173,51 +1172,6 @@ def _run_work(
         help="Emit extended text budget instead of compact ~2k-token summary.",
     )
 
-    ho_p = sub.add_parser(
-        "handoff",
-        parents=[sub_common],
-        help="Build a leak-screened compact handoff packet for fresh-session / post-compaction continuation.",
-    )
-    ho_p.add_argument("work_id", nargs="?", default="")
-    ho_p.add_argument(
-        "--files", action="append", help="Optional explicit target files."
-    )
-
-    mode = ho_p.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--lead",
-        action="store_true",
-        help="Save a screened workspace packet in harness state.",
-    )
-    mode.add_argument(
-        "--check",
-        action="store_true",
-        help="Check transfer safety only (0 safe, 3 unsafe).",
-    )
-    ho_p.add_argument(
-        "--in-flight",
-        action="append",
-        default=[],
-        metavar="THREAD_ID",
-        help="Account for a peer holding claims or open work (repeatable).",
-    )
-    ho_p.add_argument(
-        "--draft",
-        action="store_true",
-        help="Save an explicitly unprepared lead draft even if local checks fail.",
-    )
-    ho_p.add_argument(
-        "--carry",
-        action="append",
-        default=[],
-        metavar="WORK_ID",
-        help="Carry an open work ID (repeatable).",
-    )
-    ho_p.add_argument(
-        "--notes",
-        choices=["-"],
-        help="Read decisions, in_flight, unverified and next_action as a JSON object on stdin.",
-    )
     done_p = sub.add_parser(
         "done",
         parents=[sub_common],
@@ -1333,7 +1287,6 @@ def _run_work(
             "submit",
             "done",
             "sync",
-            "handoff",
             "status",
             "list",
             "config",
@@ -1549,7 +1502,7 @@ def _run_work(
             use_cache=not opts.no_cache,
             allow_cross_thread=opts.allow_cross_thread,
         )
-        watchdog.command_result(config, ws, actor, "work " + action, res)
+        watchdog.remember_target(config, ws, actor)
         res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
@@ -1592,72 +1545,6 @@ def _run_work(
             )
         return 0
 
-    if action == "handoff":
-        from harness_core import handoff
-
-        from . import skills as authoring
-
-        if (opts.lead or opts.check) and (opts.work_id or opts.files or project_key):
-            cli.error(
-                "Workspace handoffs cannot select one work item, project or file."
-            )
-        if not (opts.lead or opts.check) and (opts.in_flight or opts.carry):
-            cli.error("--in-flight and --carry require --lead or --check.")
-        if (opts.notes or opts.draft) and not opts.lead:
-            cli.error("--notes and --draft require --lead.")
-        source = None
-        if opts.lead:
-            try:
-                source = authoring.checkout(None)
-            except HarnessError as exc:
-                if exc.code != "skill_checkout_missing":
-                    raise
-                # A non-managed installation has no comparable source revision.
-                source = None
-        try:
-            ho = context_pack.build_work_handoff(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                raw_targets=_split_csv(opts.files),
-                ruleset=ruleset,
-                mode="lead" if opts.lead else "check" if opts.check else "work",
-                draft=opts.draft,
-                in_flight=opts.in_flight,
-                carry=opts.carry,
-                notes=handoff.parse_notes(sys.stdin.read()) if opts.notes else None,
-                source=source,
-            )
-        except HarnessError as exc:
-            if exc.code not in ("handoff_invalid_selection", "handoff_invalid_notes"):
-                raise
-            cli.error(exc.code)
-        if opts.check:
-            if as_json:
-                print(json.dumps(ho))
-            else:
-                print(handoff.describe_verdict(ho))
-            return 0 if ho["safe"] else 3
-        if opts.lead and ho["ok"]:
-            target = handoff.save_packet(config, ws, ho)
-            ho["saved_path"] = str(target.relative_to(config.state))
-            watchdog.record_packet(config, ws, actor, ho)
-        if as_json:
-            print(json.dumps(ho, indent=2))
-        elif not ho["ok"] and ho.get("safe_point"):
-            print(handoff.describe_verdict(ho["safe_point"]))
-        elif not ho["ok"]:
-            print("Handoff withheld by leak screening.", file=sys.stderr)
-        else:
-            if opts.lead:
-                print(f"Saved in harness state at {ho['saved_path']}")
-                with contextlib.suppress(HarnessError):
-                    machine, thread = desk.me()
-                    print(f"What agents say to you comes to the next lead once they run: `harness desk take-over {thread} --at {machine}`")  # fmt: skip
-            print(ho["markdown"])
-        return 0 if ho["ok"] else 3
-
     if action == "submit":
         res = _ticket_call(
             action,
@@ -1681,7 +1568,7 @@ def _run_work(
             ),
         )
         if not opts.strict or res["ok"]:
-            watchdog.command_result(config, ws, actor, "work " + action, res)
+            watchdog.remember_target(config, ws, actor)
         res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
@@ -1762,7 +1649,7 @@ def _run_work(
             lambda: work.done_work(config, ws, actor, **kwargs),
         )
         res["donts"] = donts
-        watchdog.command_result(config, ws, actor, "work " + action, res)
+        watchdog.remember_target(config, ws, actor)
         decided = cast(dict[str, Any], res.get("decision") or {})
         main = cast(dict[str, str], decided.get("main_folder") or {})
         if main:
