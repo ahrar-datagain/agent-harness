@@ -8,6 +8,7 @@ T3 is asked right before whether that stop is still the last thing that has happ
 kept apart by the store. Nothing here touches an account or a sign-in: it only names another provider and sends a message."""
 
 import json
+import platform
 import re
 import sqlite3
 import time
@@ -584,14 +585,28 @@ def handed_on(firm: Iterable[Part], talk: Iterable[Part], done: Iterator[Part]) 
     return [*got]
 
 
+def _machine(value: str) -> bool:
+    """Whether this is what one of our machines is called, also without the beginning: "checks-4" of "acme-checks-4". Beside it can
+    be what makes it bold or ends the sentence."""
+    value = value.strip("*_.,:;()")
+    try:
+        names = [*host.settings(paths.resolve()).get("machines", {})]
+    except HarnessError:
+        names = []
+    return bool(value) and any(f"-{name}".endswith(f"-{value}") for name in (*names, platform.node()))  # fmt: skip
+
+
 def secret(text: str) -> str:
-    """What in this text could open something. Not a hash or an ID beside such a word, and not the sign-in of a database that a
-    script makes on this machine for itself."""
+    """What in this text could open something. Not a hash, an ID or the name of one of our machines beside such a word, and not the
+    sign-in of a database that a script makes on this machine for itself."""
     for one in credential_text.find(text):
         value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]  # fmt: skip
         if (
             one.sure
-            and not (one.kind.startswith("possible") and _HASH.fullmatch(value))
+            and not (
+                one.kind.startswith("possible")
+                and (_HASH.fullmatch(value) or _machine(value))
+            )
             and not (
                 one.kind.startswith(_GUESSED)
                 and _HERE.search(before + text[one.start : one.end + 80])
