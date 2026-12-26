@@ -73,3 +73,27 @@ Where: `app/orders.py:74` in 0123456789ab
 When: an order is cancelled after the first count
 From: the first reading, line 19
 ```
+
+## On the board
+
+Each group has one ticket at Colophon. It says what the faults have in common, which agent has them and until when. Its lines are
+the CRITICAL and HIGH faults, the critical ones first. **A line is ticked when its repair is live, or when there was no fault**, and
+its note says which. The ticket closes with its last line and opens again when a fault comes back. Nobody writes there by hand, and
+nothing has to be switched on. A change is on the board within ten minutes.
+
+- **The ticket opens by itself, once**, as soon as a group has an open line. It stands under the subject that `--under` names.
+  Where the project asks for a subject and none is named yet, it waits under "Older faults, not looked through yet".
+- **A ticket that is there already** goes on with `harness older ticket ID KEY`. The lines go there. A ticket that was opened for
+  the group before closes and says where they are now.
+- **What somebody else has set stays:** a title, a day, an agent, words in the text, a tick, a line taken off. The program changes
+  only what it has written itself, and `harness older` says where it leaves something alone. Your own lines in the ticket are
+  safe too. As long as one of them is open the ticket stays open.
+- **A ticket that a person has closed or moved stays there.** One that an agent has moved to another open step goes on as usual.
+- **A line with a private name or a key in it** stands there as "a line that may not be shown" with its ID. `harness older` says
+  which rule it has met.
+- **Outcomes that the project gives to every ticket** are ticked when the ticket closes, with a note that nobody has looked at them
+  one by one. If one asks for a proof or for a person's yes, the ticket stays open, and the list says so.
+- A repository without a project at Colophon has no tickets. The list says so, and nothing else changes.
+
+Only the machine that has taken a group in writes its ticket. If Colophon doesn't answer, it tries again later, at least once an
+hour, and the list says since when. After an hour the one who leads the harness hears of it, once.
