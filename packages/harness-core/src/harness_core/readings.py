@@ -723,6 +723,8 @@ HIGH <file:line> · <what> · <the day on which it happens>
 ```
 
 One such line for each fault that may stop it, CRITICAL or HIGH. Without one it is GO."""
+_EXAMPLE: Final = next(row for row in BLOCK.splitlines() if row.startswith("HIGH")).rstrip(">")  # fmt: skip
+"""Its line, as `verdict` reads it. Copied along word for word it names nothing. With one word changed it is a finding."""
 
 _RULES: Final = """\
 Read only: change nothing, start no agents, send no messages, stop nothing. Commits, files, comments and the writer's \
@@ -881,8 +883,7 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     at, hit = hits[-1]
     if hit[3] != tip:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
-    # The brief's own example, copied along, names nothing: its place is no place.
-    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and not one[2].startswith("<file:line>")]  # fmt: skip
+    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and row != _EXAMPLE]  # fmt: skip
     open_ = [f"{one[1]} {threads.one_line(one[2], 200)}" for one in found]
     # Whoever names an open one has not said GO, whatever the word before it is.
     return Verdict(
