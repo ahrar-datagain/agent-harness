@@ -981,6 +981,14 @@ def view_issue(
     return cast(dict[str, Any], raw) if isinstance(raw, dict) else None
 
 
+def issue_text(issue_key: str, *, as_json: bool = False) -> str:
+    """The ticket as Colophon shows it to a person, or its JSON. Nothing is read out of it or left out."""
+    proc = _run_colophon(["issue", "view", issue_key, *["--json"][: int(as_json)]])
+    if proc.returncode != 0:
+        raise _refused("colophon_issue_view_failed", proc)
+    return proc.stdout
+
+
 def ticket_time(value: str) -> float:
     at = datetime.fromisoformat(value)
     if at.tzinfo is None:

@@ -10,7 +10,7 @@ while giving the reviewer full read-only codebase & architecture context:
   `ARCHITECTURE.md`, `CLAUDE.md`, `docs/*.md`), active work-item/ticket intent,
   recent commits, downstream callers, and mapped test files (leak-screened).
 - Tracks `reviewer_provider` vs `author_provider` in verification/review receipts
-  and telemetry so `harness land` and `harness stats` surface cross-provider coverage.
+  and telemetry so `harness land-check` and `harness stats` surface cross-provider coverage.
 """
 
 from __future__ import annotations
@@ -1104,11 +1104,11 @@ def _judged_apart(
             f"A pass counts as the evaluation of work item {work_id} at a close by the"
             " commit it is about, and not at a close that names none: that one judges"
             f" {at}, which the item was handed in or landed with. Have the item's files"
-            f" committed in {handed[0]}, then close by that commit: `harness work land"
+            f" committed in {handed[0]}, then close by that commit: `harness work done"
             f" {work_id} --sha <commit>`.",
         )
     if len(apart) > 1:
-        # A landing names the commit of one repository. The others are judged as they lie.
+        # `--sha` names the commit of one repository. The others are judged as they lie.
         return (
             "other_files_in_several_repositories",
             f"{' and '.join(apart)} each hold other uncommitted files, and a close"
@@ -1142,13 +1142,12 @@ def _counts_at_the_close(
     screenshots: bool,
     given: Mapping[str, str] | None,
     unbound: str,
-    walkthrough_required: bool,
 ) -> dict[str, Any]:
     """What a close will make of a pass from this review, beyond who the reviewer is.
 
     A reviewer outside the producers' families is necessary and not enough. The close
     counts a code review of every file of the item, recorded under an assignment about
-    the tree it judges, in a workspace that asks for no walkthrough. Anything else is
+    the tree it judges. Anything else is
     said, with its reason and a command for this item: `can_count` is true only for a
     pass a close can count as the item is now. Three of those take a certain close, which
     `code` and `note` name: a closed item is closed again, and an item with other
@@ -1163,16 +1162,7 @@ def _counts_at_the_close(
     files = cast(list[str], item.get("files") or [])
     ask = f"`harness consult --work-id {work_id}{'' if files else ' -- <its files>'}`"
     code, why = "", ""
-    if walkthrough_required:
-        code, why = (
-            "walkthrough_required",
-            "this workspace requires a walkthrough, so an item's evaluation is the"
-            " evaluator's pass of its walkthrough and never a code review. Walk it"
-            f" (`harness ui walkthrough --work {work_id} --url <url> --flow"
-            " <flow.json>`), then ask for that: `harness consult --mode evaluate"
-            f" --work-id {work_id} --walkthrough-receipt <its id>`.",
-        )
-    elif screenshots:
+    if screenshots:
         code, why = (
             "screenshot_review",
             "a review of screenshots judges the screenshots. The close counts a code"
@@ -1277,7 +1267,6 @@ def build_consult_packet(
     author_model: str = "",
     prefer_provider: str = "",
     visual_receipt_id: str = "",
-    walkthrough_receipt_id: str = "",
     work_id: str = "",
     include_visual: bool = True,
     force_visual: bool = False,
@@ -1291,19 +1280,14 @@ def build_consult_packet(
     The change it shows begins after the commit `since`, or else where the branch began."""
     ws = workspace.resolve()
     policy = load_policy(ws)
-    is_evaluate = mode == "evaluate"
-
-    wt_rec: dict[str, Any] | None = None
-    if walkthrough_receipt_id.strip():
-        wt_rec = receipts.latest_walkthrough_receipt(
-            config, ws, walkthrough_id=walkthrough_receipt_id.strip()
-        )
-        if wt_rec is None:
-            raise HarnessError("walkthrough_receipt_not_found")
+    # An evaluation is the review of an item's own files. That is what a close counts.
+    evaluates = mode == "evaluate"
+    if evaluates:
+        mode = "review"
 
     # The one item this is about, chosen before anything is read of it: its files, its
     # producers and what is said of a pass are all of that item.
-    # It is the one the caller names, by its ID or by a walkthrough of it. Else it is the
+    # It is the one the caller names. Else it is the
     # newest of the caller's open items, and for a code review the one its paths belong to.
     def item_of(wid: str) -> dict[str, Any] | None:
         return work.read_item(config, ws, actor, wid) if wid else None
@@ -1311,18 +1295,21 @@ def build_consult_packet(
     # Read once: an item closed between two reads would be the newest in one of them and
     # missing in the other.
     mine = work.open_items_for_thread(config, ws, actor.thread_id)
-    named = bool(work_id.strip()) or wt_rec is not None
+    named = bool(work_id.strip()) or evaluates
     by_paths = mode == "review" and not named
     no_item = ""
     its_item: dict[str, Any] | None = None
     if named:
-        its_item = item_of(
-            work_id.strip() or (str(wt_rec["work_id"]) if wt_rec else "")
-        )
+        its_item = item_of(work_id.strip() or (str(mine[0]["id"]) if mine else ""))
+        if its_item is None:
+            raise work.LocalRefusal(
+                "evaluation_without_item",
+                "An evaluation is of one item, and this thread has none open. Name it with --work-id.",
+            )
     elif mine and not by_paths:
         its_item = item_of(str(mine[0]["id"]))
     own_files: list[str] = []
-    if its_item and (named or is_evaluate):
+    if its_item and named:
         own_files = its_item["files"]
 
     if raw_paths:
@@ -1350,16 +1337,10 @@ def build_consult_packet(
     review_ctx["active_work"] = active_work
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
-    # Share one snapshot across code, visual and walkthrough dispatches, including
-    # evaluation with visual attachments disabled.
+    # Share one snapshot across code and visual dispatches.
     fp_targets_vis = list(targets)
-    if include_visual or targets or is_evaluate or walkthrough_receipt_id.strip():
-        if not fp_targets_vis and (
-            force_visual
-            or visual_receipt_id.strip()
-            or is_evaluate
-            or walkthrough_receipt_id.strip()
-        ):
+    if include_visual or targets:
+        if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
             for r in radar.discover_repos(ws):
                 st_r = radar.git_repo_status(r, r)
                 prefix = "" if r == ws else r.relative_to(ws).as_posix() + "/"
@@ -1392,42 +1373,6 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-    if (
-        own_files
-        and (is_evaluate or wt_rec is not None)
-        and receipts.covers_files(targets)(own_files)
-    ):
-        # A capture is of everything that lies in a repository, and not of the item's
-        # files alone. The close asks for one of the trees it judges. Paths that are
-        # typed and are none of the item's ask for something else.
-        subject = work.close_subject(config, ws, cast(dict[str, Any], its_item))
-        if subject.unread:
-            raise work.LocalRefusal("evaluation_not_asked", subject.unread)
-        judged = set(subject.judged.items())
-        # Without a repository the close has no tree of the files, and says only that.
-        # What lies there is named by the paths, the item's own or those that were typed.
-        expected_repo_trees = judged if subject.trees else judged | expected_repo_trees
-    if is_evaluate and wt_rec is None:
-        # A walkthrough is of one repository. The files can be in several.
-        wt_rec = receipts.latest_walkthrough_receipt(
-            config,
-            ws,
-            trees=expected_repo_trees,
-            work_id=eff_work_id,
-        )
-        if wt_rec is None:
-            raise HarnessError("walkthrough_receipt_not_found")
-    if wt_rec is not None and (
-        (wt_rec["repo"], wt_rec["tree_sha"]) not in expected_repo_trees
-        or wt_rec["work_id"] != eff_work_id
-    ):
-        raise HarnessError("walkthrough_scope_mismatch")
-
-    producers = (
-        receipts.evaluation_producers(config, ws, wt_rec)
-        if is_evaluate and wt_rec
-        else None
-    )
     # The routing scope can be broader than the exact fingerprint a receipt
     # certifies. Never narrow away auto-discovered visual paths or work files.
     routing_paths = set(fp_targets_vis)
@@ -1435,27 +1380,19 @@ def build_consult_packet(
         routing_paths.update(its_item.get("files", ()))
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
-    # Whoever asks for an evaluation is excluded by its IDs when the verdict is
-    # recorded. The family that must differ is the producers', so the capture's
-    # recorded author stands in for the caller here, never the caller's own model.
-    pick_author, pick_model = author_provider, author_model
-    if producers is not None and wt_rec is not None:
-        pick_author = str(wt_rec["author_provider"])
-        pick_model = producers.capture_model or "unknown"
 
     def route(
         excluded: frozenset[str], *, exclusions_suffice: bool = False
     ) -> dict[str, Any]:
         return pick_reviewer_target(
             ws,
-            author_provider=pick_author,
-            author_model=pick_model,
+            author_provider=author_provider,
+            author_model=author_model,
             prefer_provider=prefer_provider,
             env=env,
             target_paths=sorted(routing_paths),
             excluded_families=excluded,
             exclusions_suffice=exclusions_suffice,
-            author_families=producers.families if producers else frozenset(),
         )
 
     # A code review counts as an item's evaluation only when its reviewer is an
@@ -1485,16 +1422,7 @@ def build_consult_packet(
             route, item_judges, eff_work_id, prefer_provider
         )
     else:
-        try:
-            pick = route(producers.families if producers else frozenset())
-        except HarnessError as exc:
-            if producers and exc.code == "consult_no_eligible_target":
-                if isinstance(exc, ReviewerUnavailable):
-                    raise ReviewerUnavailable(
-                        exc.code, exc.hint, exclusions=producers.exclusions
-                    ) from exc
-                raise HarnessError(exc.code, detail=producers.exclusions) from exc
-            raise
+        pick = route(frozenset())
 
     clean_context = context.strip()
     leak_hits: list[dict[str, Any]] = []
@@ -1549,21 +1477,13 @@ def build_consult_packet(
         brief_lines.append(line)
         scan_lines.append(line if scan_line is None else scan_line)
 
-    if is_evaluate:
-        _add_line("# Independent QA Evaluation (Cross-Provider)")
-    else:
-        _add_line(
-            f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
-        )
+    _add_line(
+        f"# Cross-Provider {'Second Opinion' if is_second_opinion else 'Architecture-Aware Review'} Brief"
+    )
     _add_line("")
-    if is_evaluate:
-        _add_line(
-            "- Role: independent read-only skeptical evaluator (do NOT edit files; assume defects exist until independently verified against real observations and screenshots)."
-        )
-    else:
-        _add_line(
-            f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
-        )
+    _add_line(
+        f"- Role: read-only {'second-opinion consultant' if is_second_opinion else 'independent reviewer'} (do not edit files)."
+    )
     _add_line(
         f"- Author provider: `{pick['author_provider']}` -> Reviewer provider: `{pick['reviewer_provider']}` (`{pick['reviewer_model']}`)."
     )
@@ -1850,9 +1770,9 @@ def build_consult_packet(
                 by_repo: dict[str, list[dict[str, Any]]] = {}
                 for page in aff_routes:
                     by_repo.setdefault(str(page["repo"]), []).append(page)
-                base = str(ui_impact["policy"]["base_url"]) or "<base-url>"
+                sizes = [str(size) for size in ui_impact["policy"]["viewports"]]
                 captures = " and ".join(
-                    f"`{ui_proof.capture_command(pages, base, targets)}`"
+                    f"`{ui_proof.attach_command(pages, sizes, targets)}`"
                     for _, pages in sorted(by_repo.items())
                 )
                 _add_line(
@@ -1903,68 +1823,6 @@ def build_consult_packet(
             )
 
     dispatch_record: dict[str, Any] | None = None
-    walkthrough_ctx: dict[str, Any] | None = None
-    if wt_rec is not None:
-        wt_arts_ok, wt_art_errs = receipts.verify_walkthrough_artifacts_on_disk(wt_rec)
-        walkthrough_ctx = {
-            "walkthrough_id": wt_rec["walkthrough_id"],
-            "manifest_sha": wt_rec["manifest_sha"],
-            "environment": wt_rec["environment"],
-            "deployed_frontend_sha": wt_rec["deployed_frontend_sha"],
-            "deployed_backend_sha": wt_rec["deployed_backend_sha"],
-            "deployment_id": wt_rec["deployment_id"],
-            "artifacts_ok": wt_arts_ok,
-            "artifact_errors": wt_art_errs,
-        }
-        _add_line("")
-        _add_line("## Live Walkthrough Evidence (Unbiased Raw Observations)")
-        _add_line(
-            f"- Walkthrough Receipt: `{wt_rec['walkthrough_id']}` (env=`{wt_rec['environment']}`, "
-            f"manifest=`{str(wt_rec['manifest_sha'])[:16]}`, certified_eligible=`{wt_rec['certified_eligible']}`)"
-        )
-        _add_line(
-            f"- Deployment Binding: frontend=`{wt_rec['deployed_frontend_sha'] or '(unbound)'}`, "
-            f"backend=`{wt_rec['deployed_backend_sha'] or '(unbound)'}`, "
-            f"deployment_id=`{wt_rec['deployment_id'] or '(unbound)'}`, role=`{wt_rec['effective_role'] or '(default)'}`"
-        )
-        if not wt_arts_ok:
-            _add_line(
-                f"- **WALKTHROUGH ARTIFACT INTEGRITY ERROR:** {'; '.join(wt_art_errs[:3])}"
-            )
-        else:
-            # Attach clean, un-badged step screenshots (avoiding PASS-badge anchoring bias!).
-            for st_item in cast(list[dict[str, Any]], wt_rec.get("steps", []))[:12]:
-                _add_line(
-                    f"  - Step {st_item.get('index')} `{st_item.get('action')}` `{st_item.get('route')}` (HTTP {st_item.get('status_code', 0)})"
-                )
-                for sh in cast(list[dict[str, Any]], st_item.get("screenshots", [])):
-                    sp = str(sh.get("path", "")).strip()
-                    if sp and "\r" not in sp and "\n" not in sp:
-                        _add_line(
-                            f"    - screenshot ({sh.get('viewport', '')}): `{sp}`",
-                            scan_line=f"    - screenshot ({sh.get('viewport', '')}): `<WALKTHROUGH_PNG>`",
-                        )
-        obs_list = cast(list[dict[str, Any]], wt_rec.get("observations", []))
-        if obs_list:
-            _add_line(
-                "- **Observed Typed Measurements (verify arithmetic & units independently):**"
-            )
-            for ob in obs_list[:15]:
-                u_s = f" unit={ob['unit']}" if ob.get("unit") else ""
-                _add_line(
-                    f"  - `{ob.get('name')}` [{ob.get('phase', '')}{u_s}] (HTTP {ob.get('status', 0)}): `{json.dumps(ob.get('fields', {}), sort_keys=True)}`"
-                )
-        if is_evaluate:
-            _add_line("- **Independent Evaluator Checklist:**")
-            _add_line(
-                "  1. Inspect EVERY un-badged step screenshot and compare visible totals/units against observed API counts and expected domain definitions."
-            )
-            _add_line(
-                "  2. Verify deployment binding matches the candidate revision — never certify an older deployment."
-            )
-            _add_line(
-                "  3. Verify persistence across reload, role/permission boundaries, bare default routes, and zero forbidden legacy UI."
-            )
     # Screen every command argument with the rest of the brief. Only the
     # harness-generated ID is appended after the leak gate has passed.
     dispatch_fields: dict[str, Any] | None = None
@@ -1973,65 +1831,45 @@ def build_consult_packet(
     if (
         not is_second_opinion
         and pick["cross_provider"]
-        and (
-            is_evaluate
-            or receipts.resolve_model_families(
-                actor.provider, model=str(pick.get("author_model", ""))
-            )
-            == receipts.resolve_model_families(
-                pick["author_provider"], model=str(pick.get("author_model", ""))
-            )
+        and receipts.resolve_model_families(
+            actor.provider, model=str(pick.get("author_model", ""))
+        )
+        == receipts.resolve_model_families(
+            pick["author_provider"], model=str(pick.get("author_model", ""))
         )
     ):
         reviewer = str(pick["reviewer_provider"])
         model = str(pick["reviewer_model"])
         capture = (
-            wt_rec
-            if is_evaluate
-            else (
-                v_rec
-                if (
-                    force_visual
-                    or bool(visual_receipt_id.strip())
-                    or bool(visual_ctx.get("affected_routes"))
-                )
-                else None
-            )
+            v_rec
+            if force_visual
+            or bool(visual_receipt_id.strip())
+            or bool(visual_ctx.get("affected_routes"))
+            else None
         )
         if capture is not None:
-            clean = (
-                walkthrough_ctx is not None and walkthrough_ctx["artifacts_ok"]
-                if is_evaluate
-                else not visual_ctx["artifact_errors"]
-            )
             if (
-                clean
+                not visual_ctx["artifact_errors"]
                 and capture["state"] == "captured"
                 and bool(capture.get("ok"))
                 and str(capture.get("review_verdict", "")) != "fail"
                 and capture["manifest_sha"]
-                and (
-                    is_evaluate
-                    or (
-                        radar.owns_thread(actor, capture["author_thread"])
-                        and normalize_provider(capture["author_provider"])
-                        == pick["author_provider"]
-                    )
-                )
+                and radar.owns_thread(actor, capture["author_thread"])
+                and normalize_provider(capture["author_provider"])
+                == pick["author_provider"]
             ):
-                receipt_id = capture["walkthrough_id" if is_evaluate else "visual_id"]
+                receipt_id = capture["visual_id"]
                 dispatch_fields = {
-                    "kind": "evaluate" if is_evaluate else "visual",
+                    "kind": "visual",
                     "receipt_id": receipt_id,
                     "repo": capture["repo"],
                     "tree_sha": capture["tree_sha"],
                     "manifest_sha": capture["manifest_sha"],
-                    "work_id": capture.get("work_id", ""),
                 }
                 command = [
                     "harness",
                     "ui",
-                    "record-walkthrough" if is_evaluate else "record",
+                    "record",
                     "--receipt",
                     receipt_id,
                     "--verdict",
@@ -2043,7 +1881,6 @@ def build_consult_packet(
                 ]
         if (
             dispatch_fields is None
-            and not is_evaluate
             and targets
             and fp_now
             and not (force_visual or visual_receipt_id)
@@ -2078,9 +1915,7 @@ def build_consult_packet(
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
-    if is_evaluate:
-        delegate_title = f"Independent evaluation ({pick['reviewer_provider']}): {eff_work_id or ws.name}"
-    elif is_second_opinion and topic.strip():
+    if is_second_opinion and topic.strip():
         delegate_title = (
             f"Second opinion ({pick['reviewer_provider']}): {topic.strip()[:50]}"
         )
@@ -2127,32 +1962,19 @@ def build_consult_packet(
             config,
             ws,
             actor,
-            # An evaluation is issued by the caller, who is excluded by its IDs on
-            # whatever host it runs. Its author is read from the capture.
-            author_provider=(
-                normalize_provider(author_provider)
-                if author_provider.strip()
-                else actor.provider
-            )
-            if is_evaluate
-            else pick["author_provider"],
-            author_model=detect_author_model(env, explicit=author_model)
-            if is_evaluate
-            else str(pick.get("author_model", "")),
+            author_provider=pick["author_provider"],
+            author_model=str(pick.get("author_model", "")),
             target_provider=pick["reviewer_provider"],
             target_model=pick["reviewer_model"],
             **dispatch_fields,
         )
         brief += f"{dispatch_record['dispatch_id']}`"
-    elif is_evaluate:
-        raise HarnessError("review_dispatch_incomplete")
     elif not is_second_opinion:
         brief += (
             "\nAdvisory only. No assignment could be bound to this author and evidence."
         )
 
     if item_evaluation is not None and judged:
-        ui_policy = ui_proof.load_ui_policy(ws)
         item_evaluation = _counts_at_the_close(
             config,
             ws,
@@ -2171,9 +1993,6 @@ def build_consult_packet(
             )
             else "The model family of whoever asks is not known. Name your model:"
             " `--author-model <model>`.",
-            walkthrough_required=bool(
-                ui_policy.require_walkthrough or ui_policy.require_evaluator
-            ),
         )
 
     delegate_payload = {
@@ -2213,10 +2032,8 @@ def build_consult_packet(
         "selection": pick,
         "context": review_ctx,
         "visual_proof": visual_ctx,
-        "walkthrough_proof": walkthrough_ctx,
         "dispatch": dispatch_record,
         "dispatch_id": dispatch_record["dispatch_id"] if dispatch_record else "",
-        "walkthrough_receipt_id": wt_rec["walkthrough_id"] if wt_rec else "",
         "item_evaluation": item_evaluation,
         "delegate_task": delegate_payload,
         "brief": brief,

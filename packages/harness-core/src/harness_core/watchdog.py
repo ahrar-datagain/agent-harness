@@ -185,11 +185,7 @@ def command_result(
     name: str,
     report: Mapping[str, Any],
 ) -> None:
-    passed = report.get("ok") is True and (
-        name != "land"
-        or report.get("applied") is True
-        or report.get("verdict") == "FAST_FORWARDED"
-    )
+    passed = report.get("ok") is True
     record_observation(
         config, workspace, actor, kind="command", boundary=name if passed else ""
     )

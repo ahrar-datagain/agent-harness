@@ -86,7 +86,7 @@ harness vault sign-in shop-admin --start URL --proof "Orders"       # begin ther
 
 The harness opens a browser of its own, types the password on an address of the entry, and names a file with the session. The
 next agent gets the same one, for as long as the site accepts it. **Use it where it lies, and don't sign out at the end**, because
-that ends it for everybody: `harness ui walkthrough --storage-state FILE`, or `new_context(storage_state=FILE)` in your own
+that ends it for everybody: `new_context(storage_state=FILE)` in your own
 Playwright. If a second file is named, it goes into `add_init_script`. It needs Node.js, Playwright and Chrome, as the walks do.
 
 - **The answer says what is missing and who can do it.** For a code ask the person once, on a card, and run the same command with

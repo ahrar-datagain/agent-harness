@@ -33,10 +33,10 @@ from harness_core import (
     who_has,
 )
 from harness_core.errors import HarnessError
-from harness_core.landed_sources import few
 from harness_core.leak.repository import OID, lines, offline
 from harness_core.neighbours_list import digest
 from harness_core.processes import finish_group
+from harness_core.screen import few
 from harness_core.shared_give import LIMIT_S, NUMBER, VERSION, called, sent
 
 type Row = dict[str, Any]

@@ -178,3 +178,12 @@ def data(value: Any) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return [data(one) for one in cast(Iterable[Any], value)]
     return data(str(value)) if isinstance(value, Path) else value
+
+
+def few(shown: Sequence[str]) -> str:
+    more = f" and {len(shown) - 5} more" if len(shown) > 5 else ""
+    return ", ".join(shown[:5]) + more
+
+
+def named(names: Sequence[str]) -> str:
+    return few([repr(name) for name in names])

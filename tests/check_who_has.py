@@ -4,9 +4,9 @@
 
 On 711 collected days a close was refused because of commits that are not the item's own.
 They come down to the kinds of commits below. Each kind is made once here, the list is asked
-for it, and that answer counts for all its days. On 24 December 2026 it was 613 of 711. On
-seven nobody can say which commit was handed in. On the others somebody had deleted the
-branch, and nobody had handed the commit in or landed it. So no trace was left that a list
+for it, and that answer counts for all its days. On 24 December 2026 it was 613 of 711, and
+594 since no landing is written down any more. On seven nobody can say which commit was
+handed in. On the others somebody had deleted the branch, and nobody had handed the commit in. So no trace was left that a list
 could show.
 
 A kind says who made the commit, where their branch is now, what was handed in, and what was
@@ -19,8 +19,6 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 from typing import Any, Final
 
@@ -28,7 +26,6 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path[:0] = [str(path) for path in sorted((ROOT / "packages").glob("*/src"))]
 
-import harness_cli  # noqa: E402
 from harness_core import paths, radar, who_has, work  # noqa: E402
 from harness_core.leak.repository import git  # noqa: E402
 
@@ -109,18 +106,12 @@ class Day:
         )
         assert closed["ok"]
 
-    def land(self, branch: str, key: str = "") -> str:
-        words = ["land", branch, "--apply", "--keep", "--workspace", str(self.root)]
-        before, began = self.head(self.root), int(time.time())
-        with redirect_stdout(StringIO()):
-            harness_cli.main([*words, *(["--work", key] if key else [])])
-        assert self.head(self.root) != before
-        # It has the time of the clock on the wall.
-        with radar.open_db(self.config, self.root, write=True) as db:
-            db.execute(
-                "UPDATE landed SET at=? WHERE at BETWEEN ? AND ?",
-                (next(self.clock), began, int(time.time())),
-            )
+    def land(self, branch: str) -> str:
+        """As people land: the line moves forward, or takes a copy of each commit that it lacks."""
+        if self.git(self.root, "merge-base", "HEAD", branch) == self.head(self.root):
+            self.git(self.root, "merge", "-q", "--ff-only", branch)
+        else:
+            self.git(self.root, "cherry-pick", f"HEAD..{branch}")
         return self.head(self.root)
 
     def store(self, asked: str, *values: Any) -> None:
@@ -255,7 +246,7 @@ def make(day: Day, kind: str) -> tuple[str, list[str]]:
         if "a copy" in landing:
             day.commit(day.root, f"ahead-{next(day.clock)}")
         before = day.head(day.root)
-        landed = day.land("b1", "EX-1" if "for an item" in landing else "")
+        landed = day.land("b1")
         assert (landed != commit) is ("a copy" in landing)
         if "lost" in landing and who != "landing":
             day.git(day.root, "reset", "-q", "--hard", before)

@@ -527,8 +527,6 @@ def test_successor_reconciles_old_launch_without_another_dispatch(
         == start["effect"]
     )
     p.send("accept", who=NEXT, position=5)
-    with pytest.raises(HarnessError):
-        engine.admit_launch(p.store, LEAD, start["delegate_task"])
     p.denied("assigned", "dispatch", "new", NEXT, version=2, generation=2)
     p.send(
         "bind",

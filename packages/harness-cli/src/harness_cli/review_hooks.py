@@ -34,11 +34,10 @@ from . import hooks
 from .discovery import agent_home, locations
 from .probes import Check
 
-Feature = Literal["scale", "ux", "radar", "waiting", "handed"]
+Feature = Literal["scale", "radar", "waiting", "handed"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
-    "ux": "harness_core.ux.hooks",
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
@@ -206,8 +205,7 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
         return handed.OTHER_EVENTS if acp or is_codex else handed.EVENTS
     if feature == "radar":
         return radar.ACP_EVENTS if acp else radar.EVENTS
-    events = scale.ACP_EVENTS if acp else scale.EVENTS
-    return (*events, "PreToolUse") if feature == "ux" else events
+    return scale.ACP_EVENTS if acp else scale.EVENTS
 
 
 def for_home(
@@ -231,9 +229,7 @@ def for_home(
     remove = action == "remove"
     preview = action == "show" or dry
     events = events_for(feature, acp, is_codex)
-    runtime = (
-        None if remove or feature == "ux" else installed_runtime(config.home, feature)
-    )
+    runtime = None if remove else installed_runtime(config.home, feature)
     order = tuple(reversed(events)) if remove else events
 
     def plan(event: str) -> settings.Change:
@@ -278,7 +274,7 @@ def for_home(
         return True
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print(
-            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('ux', 'radar', 'handed') else ''} show."
+            f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('radar', 'handed') else ''} show."
         )
         return False
     if not is_codex or approved_stay:
@@ -692,7 +688,7 @@ def _runtime_check(
                     def build(
                         ev: str, state: Path, is_codex: bool, acp: bool
                     ) -> settings.Registration:
-                        return entry(cast(Feature, family), ev, state, is_codex, acp)
+                        return entry(family, ev, state, is_codex, acp)
 
                     good = for_home(family, build, config, path, "add", False, acp=acp)
             plans = {ev: plan(ev) for ev in events}

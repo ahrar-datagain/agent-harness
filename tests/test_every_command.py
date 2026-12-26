@@ -4,6 +4,7 @@ Whoever adds a command writes one line for it here. A new test file is hardly ev
 
 import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,7 @@ from tests import limits
 from tests.copies_repo import skip_copy_sync
 
 import harness_cli
+from harness_cli import gone
 
 HELP: Final = "usage"
 # What is typed one after the other, how it ends, and words that have to stand in the answer.
@@ -33,7 +35,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
     ],
     # The change has no test, and nobody asks for one.
     "verify": [("src/shop.py", 0, "verify: OK")],
-    "land": [("check src/shop.py", 0, "land-check: OK")],
     "lock": [
         ("acquire deploy", 0, "Acquired lock 'deploy'"),
         ("status", 0, "deploy"),
@@ -58,6 +59,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "copies": [
         ("status", 1, "There is no copy"),
         ("write", 0, "Everything is in it."),
+        ("write --gives-way", 0, "Everything is in it."),
         ("status", 0, ""),
     ],
     "reach": [("HEAD~1..HEAD", 0, "")],
@@ -87,7 +89,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "tk": [("projects", 3, "tickets_unconfigured")],
     "project": [("nothing", 2, "usage: harness project add")],
     "release": [("--help", 0, HELP)],
-    "ux": [("inventory", 3, '"stage": "inventory"')],
     "hooks": [("status", 3, "No approved workspace hooks found.")],
     "compact": [("status", 3, "Claude Code")],
     "neighbours": [("", 0, "")],
@@ -143,6 +144,8 @@ def test_it_works_from_beginning_to_end(
         with open(os.devnull) as nothing:
             monkeypatch.setattr(sys, "stdin", nothing)
             ended = harness_cli.main([command, *words.split()])
+        # A reader in the background limits itself by one. Left behind, it would end all tests two minutes later.
+        signal.alarm(0)
         out, err = capfd.readouterr()
         assert (ended, "Traceback" in err) == (code, False), (words, out, err)
         assert says.lower() in (out + err).lower(), (words, out, err)
@@ -155,6 +158,48 @@ def test_no_command_is_left_out(capsys: pytest.CaptureFixture[str]) -> None:
     assert harness_cli.main(["--help"]) == 0
     older = capsys.readouterr().out.rsplit("{", 1)[1].split("}")[0].split(",")
     assert {*STEPS} == {*named, *older, "neighbours", "handed-there"}
+
+
+def test_a_command_that_is_gone_says_what_does_its_job_now(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    there = harness_cli._COMMANDS  # pyright: ignore[reportPrivateUsage]
+    for words in gone._GONE:  # pyright: ignore[reportPrivateUsage]
+        assert harness_cli.main([words[0], "--workspace", "x", *words[1:], "-h"]) == 2
+        out, err = capsys.readouterr()
+        was, now = err.split(" is gone: ")
+        assert (out, was) == ("", f"`harness {' '.join(words)}`")
+        named = [one.split() for one in now.split("`")[1::2]]
+        assert all(one[1] in there for one in named if one[0] == "harness"), now
+    # The check that people also type like this is no landing, and stays.
+    assert not gone.said(["land-check", "src"])
+    assert harness_cli.main(["land", "check", "--help"]) == 0
+    assert "usage: harness land-check" in capsys.readouterr().out
+    assert harness_cli.main(["--version"]) == 0
+    assert "which is not an installed version" in capsys.readouterr().out
+
+
+def test_a_ticket_is_printed_as_its_own_program_prints_it(
+    shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    program = shop.parent / "tickets"
+    program.write_text(
+        '#!/bin/sh\n[ "$1 $2 $3" = "issue view EX-12" ] || { echo no such ticket >&2; exit 1; }\n'
+        '[ -n "$4" ] && echo "{}" || printf "EX-12  Shelf\\nTo do\\n"\n'
+    )
+    program.chmod(0o755)
+    monkeypatch.setenv("HARNESS_COLOPHON_BIN", str(program))
+    for words in ("show EX-12", "show ex-12", "context EX-12"):
+        assert harness_cli.main(["work", *words.split()]) == 0
+        assert capfd.readouterr().out == "EX-12  Shelf\nTo do\n", words
+    assert harness_cli.main(["work", "show", "EX-12", "--json"]) == 0
+    assert capfd.readouterr().out == "{}\n"
+    assert harness_cli.main(["work", "show", "EX-13"]) == 1
+    assert "no such ticket" in capfd.readouterr().out
+    # With a file of that name it is about the file, as before.
+    (shop / "EX-12").touch()
+    assert harness_cli.main(["work", "context", "EX-12"]) == 0
+    assert "Shelf" not in capfd.readouterr().out
 
 
 def test_it_starts_as_a_program_of_its_own(shop: Path) -> None:

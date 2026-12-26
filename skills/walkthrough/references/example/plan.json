@@ -1,5 +1,4 @@
 {
-  "schema": "harness-ux/1",
   "workflow": "Review a mixed selection",
   "basis": "inferred",
   "before": "A reviewer has filtered a queue and selected records across pages.",

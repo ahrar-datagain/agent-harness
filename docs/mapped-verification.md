@@ -73,7 +73,7 @@ For proof, the verifier checks the first committed settings in owner order.
 Deleting a working file cannot hide a committed owner policy. In a plain
 container with its own settings outside Git, the container's policy overrides
 the member's file for both execution and proof. Changes there have no
-history or approval from a landing line, so keep the settings in a repository
+history or approval from a published line, so keep the settings in a repository
 or accept that limitation.
 
 Verification trusts `origin/qa`, `origin/main` and `origin/master`. Keep
@@ -100,7 +100,7 @@ The run must cover each required test for the source that selects it, using
 the required runner command. Additional tests on a branch are welcome.
 Settings for unrelated sources leave that comparison unchanged. If a
 requirement is missing, a fresh local check can still pass with a warning.
-Strict hand-in, proof at close and landing with `--run-tests` all refuse a
+A strict hand-in and the proof at the close both refuse a
 missing requirement, even when the run itself recorded the omission.
 Run with the settings on the line named in the message. To rename a test,
 first land the new test and its mapping while keeping the old file. Then
@@ -132,8 +132,7 @@ an existing item preserves its original observation. The warning records
 neither the contents of the file nor the exact moment it was edited.
 
 The grade from `proof_plan.recorded` describes the original run. Reading
-it does not recheck the proof or look for a later failure. In particular,
-a landing that reuses a cached pass can miss a later failed run. A null
+it does not recheck the proof or look for a later failure. A null
 grade gives no tested proof. The proof object itself can be null when
 there is no tested result to describe.
 
@@ -152,23 +151,8 @@ there is no tested result to describe.
 | `proof_other_targets` | The recorded check covered a different set of paths. | null |
 | `proof_missing` | No tested receipt was found for this tree and selection. | null |
 
-For a repository inside a multi-repository workspace, a branch name
-can miss a receipt because the workspace records paths with the member
-prefix. Give `harness land --run-tests` the path to the clean task
-checkout as its source and keep the same `--repo` selection. That
-landing runs the member's tests with the mappings and runner declared by
-the owning workspace. Use member-relative paths inside the checkout and
-member-prefixed paths from the container.
-
-A landing with `--run-tests` asks the source commit which tests belong to it, by
-the settings that hold here and by its own `.harness.toml`. A deleted file, both
-names of a renamed one and a path that gets other tests there count as changed.
-Each of these tests has to have run. A failed check of the same content stops the
-landing until a newer one passes with the same files and tests, in the checkout or
-in the folder around several repositories. A failure in another repository alone
-does not count. A landing by path reads whole files, and `harness verify` compares
-lines, so what failed there in a whole file needs a landing by path to pass. Only if
-no test belongs to it and no check has failed, it lands and says so.
+In a workspace of several repositories use member-relative paths inside the
+checkout and member-prefixed paths from the container.
 
 ## Deleted paths in strict checks
 

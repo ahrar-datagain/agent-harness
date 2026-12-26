@@ -625,7 +625,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
     )
     rows.append(
         "Counts cover observed Radar edits, confirmed Claude commits and outer command attempts "
-        "(verify/verify-changed, work verify, work submit, land --apply, work land/done), including failures. "
+        "(verify/verify-changed, work verify, work submit, work done), including failures. "
         "Reported compactions are counted separately."
     )
     section("Repositories and leftovers", state["parity"]["repos"])

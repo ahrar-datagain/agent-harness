@@ -37,9 +37,8 @@ an error, `arch.conflict_marks`, in files of every kind: code, lists, JSON, SQL 
 
 | Where | What it looks at |
 | --- | --- |
-| `harness land check`, `harness verify` | What is new in the files that you name, as they are in the checkout |
-| `harness land BRANCH` | What the branch adds to the line |
-| `harness sensors`, and the tests of a landing (`--run-tests`) | All of each file, also marks that were there before |
+| `harness land-check`, `harness verify` | What is new in the files that you name, as they are in the checkout |
+| `harness sensors` | All of each file, also marks that were there before |
 
 An old clash that only moved is not new, also when its file has another name now. One kind of mark alone is no clash: a row of
 seven `=` also stands under a heading. While you solve a clash, the notes after each save don't speak of it.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
 
 from . import focus, measurement, workflows
 from .commands import (
@@ -1079,7 +1078,6 @@ def refresh(
     *,
     ticket_receipt: str | None = None,
     expected_ticket: str | None = None,
-    before_commit: Callable[[Doc], None] | None = None,
 ) -> Doc:
     """Bind the session to a reviewed task, never infer application from a read."""
     with store.open(write=True) as db:
@@ -1147,7 +1145,7 @@ def refresh(
             ON CONFLICT(actor) DO UPDATE SET task=excluded.task""",
             (who, name),
         )
-        result: Doc = {
+        return {
             **v.overview(),
             "task": v.one(name),
             **(
@@ -1156,9 +1154,6 @@ def refresh(
                 else {}
             ),
         }
-        if before_commit is not None:
-            before_commit(result)
-        return result
 
 
 def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
@@ -1182,57 +1177,3 @@ def handover(store: Store, who: str, *, operator: bool = False) -> Doc:
                     (who, v.meta["updated"]),
                 )
         return report
-
-
-def admit_launch(
-    store: Store, who: str, packet: Doc, *, instance: str | None = None
-) -> None:
-    """Consume only the currently pending exact host call. Lost replies stay unresolved."""
-    # The host may spell out its defaults. Other modes, provider choices,
-    # authority, checkout and task fields remain bound to the reservation.
-    packet = dict(packet)
-    for field, default in (
-        ("mode", "async"),
-        ("runtimeMode", "inherit"),
-        ("interactionMode", "inherit"),
-    ):
-        if packet.get(field) == default:
-            packet.pop(field)
-    eid = opaque(packet.get("clientRequestId"))
-    with store.open(write=True) as db:
-        v = View(store, db, who)
-        require(instance is None or instance == v.meta["instance"], "policy")
-        require(not v.frozen and v.lead, "handover")
-        slot = db.execute(
-            """SELECT e.task,e.version,e.generation,l.signature,l.consumed
-         FROM effects e JOIN launches l ON l.id=e.id WHERE e.id=? AND e.state='pending' AND e.kind='launch'
-         AND NOT EXISTS (SELECT 1 FROM events WHERE seq>e.seq AND kind='settings'
-            AND (json_type(detail,'$.routing') IS NOT NULL OR json_type(detail,'$.budget') IS NOT NULL
-                 OR json_type(detail,'$.model') IS NOT NULL OR json_type(detail,'$.provider') IS NOT NULL
-                 OR json_type(detail,'$.model_options') IS NOT NULL))""",
-            (eid,),
-        ).fetchone()
-        require(
-            slot
-            and not slot["consumed"]
-            and slot["signature"] == digest(packet)
-            and v.meta["generation"] == slot["generation"],
-            "launch",
-        )
-        t = v.one(slot["task"])
-        require(
-            not t["hold"]
-            and not t["cancelled"]
-            and not t["owner"]
-            and not t["waiting"]
-            and not t["stale_evidence"]
-            and t["version"] == slot["version"],
-            "stale",
-        )
-        require(
-            db.execute(
-                "UPDATE launches SET consumed=1 WHERE id=? AND consumed=0", (eid,)
-            ).rowcount
-            == 1,
-            "launch",
-        )

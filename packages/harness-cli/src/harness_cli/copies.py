@@ -2,12 +2,20 @@
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from harness_core import copies, copies_back, copies_text, paths
+from harness_core import (
+    copies,
+    copies_back,
+    copies_night,
+    copies_text,
+    paths,
+    room,
+)
 from harness_core.errors import HarnessError
 from harness_core.move_there import No
 
@@ -23,6 +31,8 @@ _HINTS = {
     "copies_project_unknown": "No project here has this name. Give a folder of it, or the end of its name as the list shows it.",
     "state_lock_busy": "Another run is at work.",
 }
+
+_HELD = "Somebody holds this machine, for example for a release. The nightly run tries it again."
 
 
 def run(argv: Sequence[str]) -> int:
@@ -55,6 +65,12 @@ def run(argv: Sequence[str]) -> int:
         metavar="PROJECT",
         help="ask the server of this project where its lines stand, if this machine may do that. `all` asks for each. Nothing "
         "is fetched. Repeat for more",
+    )
+    write.add_argument(
+        "--gives-way",
+        action="store_true",
+        help="what the timer calls every night: begin nothing while somebody holds this machine or writes the copy, and end with "
+        "0 once it is written, also if somebody has to look at something",
     )
     status = what.add_parser(
         "status", allow_abbrev=False, help="how old the copy is, and what is missing"
@@ -94,6 +110,10 @@ def run(argv: Sequence[str]) -> int:
     config = paths.resolve()
     if args.what == "back":
         return _back(config, args)
+    nightly = args.what == "write" and args.gives_way
+    if nightly and room.paused(config):
+        print(_HELD, file=sys.stderr)
+        return os.EX_TEMPFAIL
     try:
         if args.what == "write":
             root, state = copies.write(
@@ -105,22 +125,24 @@ def run(argv: Sequence[str]) -> int:
         if exc.code not in _HINTS:
             raise
         print(_HINTS[exc.code], file=sys.stderr)
-        return 1
+        return os.EX_TEMPFAIL if nightly and exc.code == "state_lock_busy" else 1
     if not state:
         print(f"There is no copy in {root} yet. Start one: harness copies write")
         return 1
     left = copies_text.lacking(state)
+    # Nearly every copy has something to look at. That is no failure of the run, which the timer would tell a person about.
+    code = int(copies_night.failed(state) if nightly else bool(left))
     if args.json:
         short = {name: copies_text.counted(its) for name, its in left.items()}
         said = {"folder": str(root), "at": state["at"], "missing": short}
         print(json.dumps(said, ensure_ascii=False))
-        return int(bool(left))
+        return code
     days = int((time.time() - state["at"]) / 86_400)
     if days > 1:
         print(f"This copy is {days} days old.")
     print(copies_text.summary(state))
     print(f"Read it: {root / copies_text.LIST}")
-    return int(bool(left))
+    return code
 
 
 def _back(config: paths.HarnessPaths, args: argparse.Namespace) -> int:

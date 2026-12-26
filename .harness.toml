@@ -7,7 +7,6 @@ high_risk_paths = [
   "packages/harness-core/src/harness_core/work.py",
   "packages/harness-core/src/harness_core/ui_proof.py",
   "packages/harness-core/src/harness_core/consult.py",
-  "packages/harness-core/src/harness_core/land.py",
   "packages/harness-core/src/harness_core/locks.py",
   "packages/harness-core/src/harness_core/leak/",
   "packages/harness-core/src/harness_core/creds.py",
@@ -78,6 +77,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/copies_allowed.py" = ["tests/test_copies.py", "tests/test_copies_allowed.py"]
 "packages/harness-core/src/harness_core/copies_back.py" = ["tests/test_copies_back.py"]
 "packages/harness-core/src/harness_core/copies_compare.py" = ["tests/test_copies.py"]
+"packages/harness-core/src/harness_core/copies_night.py" = ["tests/test_copies.py"]
 "packages/harness-core/src/harness_core/copies_pieces.py" = ["tests/test_copies.py", "tests/test_hidden_files.py"]
 "packages/harness-core/src/harness_core/copies_text.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
 "packages/harness-core/src/harness_core/credential_text.py" = ["tests/test_copies_allowed.py", "tests/test_credential_text.py", "tests/test_history.py"]
@@ -106,14 +106,6 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/history_t3.py" = ["tests/test_history.py"]
 "packages/harness-core/src/harness_core/history_text.py" = ["tests/test_history.py"]
 "packages/harness-core/src/harness_core/installation.py" = ["packages/harness-cli/tests/test_release_placements.py"]
-"packages/harness-core/src/harness_core/land.py" = [
-  "tests/test_damaged_names.py",
-  "tests/test_harness_v3.py",
-  "tests/test_landing_refusals.py",
-  "tests/test_landing_retry.py",
-  "tests/test_parity.py",
-  "tests/test_workspace_members.py",
-]
 "packages/harness-core/src/harness_core/leak/builtins.py" = ["packages/harness-core/tests/leak/test_leak_patterns.py"]
 "packages/harness-core/src/harness_core/leak/denylist.py" = ["packages/harness-core/tests/leak/test_leak_denylist.py"]
 "packages/harness-core/src/harness_core/leak/repository.py" = [

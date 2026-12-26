@@ -358,35 +358,10 @@ def actor_for_thread(thread: str) -> str:
     return digest(["t3", thread])
 
 
-def remember_root(
-    config: paths.HarnessPaths, conversation: object, root: object
-) -> None:
-    """Pin one top-level native identity per thread, never the chat or raw IDs."""
-    thread = os.getenv("T3CODE_THREAD_ID")
-    if (
-        not thread
-        or not conversation
-        or conversation != root
-        or conversation != os.getenv("ANTIGRAVITY_CONVERSATION_ID")
-    ):
-        return
-    if os.getenv("ANTIGRAVITY_ROOT_CONVERSATION_ID"):
-        return
-    from harness_core import files
-
-    folder = config.ensure_state_dir(config.state / "team-gates" / "origins")
-    slot = folder / (actor_for_thread(thread) + ".json")
-    expected = {"root": digest([thread, conversation])}
-    if files.read_state(slot) != expected:
-        files.update_state(slot, lambda _: {"root": expected["root"]})
-
-
 def session(
     env: Mapping[str, str] | None = None,
     *,
     child: object = None,
-    acp_conversation: object = None,
-    acp_root: object = None,
 ) -> str:
     """A provider restart in the same T3 thread keeps its identity. Native children do not."""
     e = os.environ if env is None else env
@@ -406,32 +381,9 @@ def session(
         )
         if e.get(k)
     ]
-    # A CLI invoked by a child receives environment markers but no hook
-    # payload. Never let an unclassified conversation inherit a T3 lead ID.
+    # Never let a conversation that nobody has named as the root inherit a T3 lead ID.
     conversation = e.get("ANTIGRAVITY_CONVERSATION_ID")
-    root = e.get("ANTIGRAVITY_ROOT_CONVERSATION_ID")
-    thread = e.get("T3CODE_THREAD_ID")
-    if (
-        not root
-        and conversation
-        and not child
-        and isinstance(acp_conversation, str)
-        and isinstance(acp_root, str)
-        and acp_conversation == acp_root == conversation
-    ):
-        root = conversation
-    if env is None and thread and conversation and not root:
-        from harness_core import files, paths
-
-        slot = (
-            paths.resolve().state
-            / "team-gates"
-            / "origins"
-            / (actor_for_thread(thread) + ".json")
-        )
-        if files.read_state(slot) == {"root": digest([thread, conversation])}:
-            root = conversation
-    if conversation and conversation != root:
+    if conversation and conversation != e.get("ANTIGRAVITY_ROOT_CONVERSATION_ID"):
         children.append(("ANTIGRAVITY_CONVERSATION_ID", conversation))
     if child:
         require(child in [v for _, v in children], "unknown_child")

@@ -178,26 +178,6 @@ def clash_finding(path: str, line: int) -> SensorFinding:
     )
 
 
-def clashes_brought(
-    workspace: Path, repo: Path, before: str, after: str
-) -> list[SensorFinding]:
-    """The rule for what a commit brings, in files of every kind. What was there before is not its doing.
-
-    The folder around several repositories can have settings too, and names a file from there.
-    """
-    said = [("", load_config(repo))]
-    if workspace != repo and repo.is_relative_to(workspace):
-        prefix = repo.relative_to(workspace).as_posix() + "/"
-        said.append((prefix, load_config(workspace)))
-    if any(CLASH in cfg.disabled_rules for _, cfg in said):
-        return []
-    return [
-        clash_finding(path, line)
-        for path, line in clash_left.brought(repo, before, after)
-        if not any(cfg.ignores(prefix + path) for prefix, cfg in said)
-    ]
-
-
 def load_config(workspace: Path) -> SensorConfig:
     """Load optional per-workspace `.harness-sensors.json` config. Without one that counts, all rules hold."""
     said = workspace_policy.beside(workspace.resolve(), CONFIG)

@@ -259,7 +259,7 @@ follows, and no second number. If you have found it in the list and written its 
 
 `status` asks as well. **A turn never does.** It shows the reservations of that machine as they were when they were last
 read, says how old they are, and names no next number. The reader in the background brings them at most every 15
-minutes, and only while somebody works here. Nothing is decided by this copy. Landing and `work done` don't ask either:
+minutes, and only while somebody works here. Nothing is decided by this copy. `harness work done` doesn't ask either:
 a number that lands here is settled there once the line is fetched there.
 
 `harness work handoff` and `harness move` name the numbers from this copy too, and the hand-off says how old it is. A

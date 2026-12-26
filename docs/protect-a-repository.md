@@ -81,10 +81,9 @@ To allow a name in a private workspace, list it as a literal. Regular
 expressions (`re:`), secret and credential checks still apply. Set
 `private_names = "block"` or remove the key to restore the default.
 
-The setting applies to `land-check`, `land`, `consult`, `work start`,
-`submit`, `land`, `done`, `sync`, `handoff` and an explicit `leak scan`
-in an unprotected product repository. A landing reads the destination
-workspace's policy. Linked checkouts can inherit their original container's
+The setting applies to `land-check`, `consult`, `work start`,
+`submit`, `done`, `sync`, `handoff` and an explicit `leak scan`
+in an unprotected product repository. Linked checkouts can inherit their original container's
 policy. An invalid setting stops the check.
 
 In allow mode, stderr includes `leak private_names=allow allowed_matches=N`,
@@ -211,7 +210,7 @@ are checked in the source commits. A merge can also keep what one of its
 sides had taken out. No commit shows that as a change, so the check compares
 each merge with what both sides go on from. It names the merge if the value is
 still there at the end of the push. One more commit that takes it out is
-enough. `harness land` does the same. A value that was in the same file before
+enough. A value that was in the same file before
 the change is allowed. In another file it counts as new, also if the file only
 got another name: an approval holds for one file.
 

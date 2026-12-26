@@ -4,6 +4,12 @@
 given, what happens when Colophon refuses a call, and how a work item that is still waiting for its ticket
 is completed.
 
+## Read a ticket: `harness work show`
+
+`harness work show TICKET` prints the ticket as `colophon issue view TICKET` does: the text, what is done, the comments. A work item
+instead of the number shows the ticket of that item, and without either it is the ticket of your own item. With `--json` it is data.
+`harness work context TICKET`, with nothing but the number, answers the same.
+
 ## Which ticket program runs
 
 The harness runs the ticket program that is named: by `HARNESS_COLOPHON_BIN`, or by the `binary` argument
@@ -140,7 +146,7 @@ is `colophon project list`.
 
 - `harness work sync`: each `errors` line has a matching entry in `error_details` (`scope`, `op`, `code`,
   `reason`, `hints`). In text the reason and each hint follow the `!` line.
-- `harness work submit`, `land`, `done`: the reason is printed, and under `--json` an object with
+- `harness work submit`, `done`: the reason is printed, and under `--json` an object with
   `ok: false`, `action`, `code`, `reason` and `hints`. The exit status is 1, as before.
 - `harness work start`: a create that Colophon refuses exits 1 and prints the reason and the command that
   completes the item. The work item is saved as `[pending-sync]`; under `--json` the result has `ok: false`
@@ -291,10 +297,10 @@ This work item belongs to another thread. To act on it on purpose, run the same 
 ```
 
 The action in that command is the one the command line parsed. Under `--json` the same is one object with
-`ok`, `code`, `hint` and `command`, for every one of the five actions. The error line itself goes to
+`ok`, `code`, `hint` and `command`, for every one of the four actions. The error line itself goes to
 standard error, as for any other refusal.
 
-The option is taken by `work start --work`, `work verify`, `work submit`, `work land` and `work done`. It lets
+The option is taken by `work start --work`, `work verify`, `work submit` and `work done`. It lets
 a caller who is not an owner do what the owner can, and each change is recorded.
 
 **The record.** Whenever a caller who is not an owner changes an item that has one, the item's history gets
@@ -308,7 +314,7 @@ that build wrote one only under the option.
 - **A command typed at a plain terminal** has an ID of its own, `shell:` and the number of its process, so
   a person's next command is another caller. At a terminal, name the work item and add the option.
 - **A caller with no usable thread ID** acts on no work item and starts none, with or without the option:
-  `work start`, `start --work`, `verify`, `submit`, `land` and `done` end with
+  `work start`, `start --work`, `verify`, `submit` and `done` end with
   `work_caller_unidentified` before anything is read from or sent to Colophon. An ID is read in one form
   by every comparison: without the padding around it, and only when every character in it can be seen. An
   ID that is empty, or holds a control or format character such as a null or a zero-width space, is no ID.
@@ -375,7 +381,7 @@ Each way is a command that works for that item:
 Under `--json` the same is one object: `ok`, `code`, `hint` and `commands`.
 
 The pending create of a closed item is still its owner's: `harness work start --work` asks for the owner or
-the option there too. The commands that close an item (`work land`, `work done`) accept another thread on a closed item without the
+the option there too. The command that closes an item (`work done`) accepts another thread on a closed item without the
 option, as earlier builds do, and that change is recorded like any other thread's.
 
 ## What was found: `harness work add`

@@ -22,6 +22,7 @@ from typing import Final, NamedTuple
 from zoneinfo import ZoneInfo
 
 from harness_core import (
+    copies_night,
     desk,
     disk_night,
     files,
@@ -148,11 +149,13 @@ def _runs(config: paths.HarnessPaths) -> Iterator[str]:
         user_timer.systemctl("daemon-reload")
     except HarnessError:
         # Without it nothing is written, or files would lie there that nobody starts, and every session would hear of them.
-        yield f"the timers for the disk and the daily text, and the service for commits: {_SILENT}"
+        yield f"the timers for the disk, the daily text and the copy of unfinished work, and the service for commits: {_SILENT}"
         return
     parts: dict[str, Callable[[], None]] = {
         "disk, every hour": disk_night.apply,
         "daily text": _text,
+        # After the daily text, whose settings say when the night is.
+        "copy of unfinished work": copies_night.apply,
         "commits to one place": partial(_commits, config),
     }
     yield from _each(parts)

@@ -58,10 +58,6 @@ TEAM_DEFERRED: Final = (
     "Run harness brief for the full count or harness team catch-up for your assignments. "
     + _BUDGET_SETTING
 )
-NOTICE_DEFERRED: Final = (
-    "Some team updates were not computed within the read budget. "
-    "Run harness team catch-up for your assignments. " + _BUDGET_SETTING
-)
 _MAX_SCRATCH_ENTRIES: Final = 2000
 _SHELL_TOOLS: Final[frozenset[str]] = frozenset(
     {"Bash", "run_command", "exec_command", "shell", "Shell"}

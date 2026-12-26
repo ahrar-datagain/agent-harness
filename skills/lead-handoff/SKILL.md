@@ -118,8 +118,8 @@ the runtime gap.
 
 The packet shows how long the thread has worked: observed Radar edits,
 confirmed Claude commits, outer command attempts including failures
-(`verify` and its `verify-changed` alias, `work verify`, `work submit`,
-`land --apply`, `work land` and `work done`) and reported compactions.
+(`verify` and its `verify-changed` alias, `work verify`, `work submit`
+and `work done`) and reported compactions.
 Nothing reminds you of a hand-over. `harness stats` counts packet writes.
 `harness gc --fix` removes watchdog slots idle for 30 days.
 

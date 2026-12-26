@@ -72,7 +72,7 @@ nobody waits for an answer.
 | `harness radar` | Every machine with its threads and when it was last heard, and what this thread shares with others |
 | `harness radar threads` | Every open thread that works in these repositories: state, files, migrations, address. `--all` for every project, `--json` for all of it |
 | `harness radar who PATH` | Who changes this file, on which machine and in which function |
-| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and lies, who handed it in, which landing brought it. With `--get` [it comes here](#a-commit-from-another-machine---get) |
+| `harness radar who --commit COMMIT` | [What is known of a commit](#whose-is-this-commit-harness-radar-who---commit), here and at the shared place: where it was made and lies, and who handed it in. With `--get` [it comes here](#a-commit-from-another-machine---get) |
 | `harness brief` | The other machines in one line, and what is not settled yet |
 
 ## Whose is this commit: `harness radar who --commit`
@@ -85,7 +85,6 @@ bd57aaf  24 Dec 15:03  Writer  Read the pins once
     24 Dec 15:05     EX-1 handed it in, open, ticket last seen as 'In Review'.
     24 Dec 15:11     EX-3 handed it in, open. It was already there when EX-3 started.
     24 Dec 15:17     EX-2, which asks, handed it in, open. It was already there when EX-2 started.
-    24 Dec 15:23     Landing fdd3dae of 'b1', made from bd57aaf. On 'main'.
 05ad472  24 Dec 15:15  Writer  Sort the slots by time
     Made on 'b2'. On 'b2'.
     24 Dec 15:17     EX-2, which asks, handed it in, open.
@@ -102,20 +101,17 @@ to say it named the wrong item on some ordinary day.
 
 | What it says | Where that is from |
 | --- | --- |
-| Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase, a pick or a landing makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
+| Made on 'b1' | Git's log of that branch says that this very commit was made there. A rebase or a pick makes a commit of its own. If 'b1' is not among the branches after it, it was most likely amended, rebased or reset since |
 | On 'main', 'b3' | The branches that have it now, here and at the server as of the last fetch: first the published line and the root's branch, then those that went on from it the least. Five at most, and how many more |
 | Git has it under 'refs/lead/x' | The list knows no branch that has it, only this name. Of all such names it says one: first a folder without a branch ("HEAD in …"), then a tag or what a lead keeps, then what T3 keeps for itself |
-| EX-1 handed it in | A hand-in of that item had it. What a landing wrote onto the item is no hand-in |
+| EX-1 handed it in | A hand-in of that item had it |
 | It was already there when EX-3 started | The start of that item. So EX-3 went on from the commit, or had made it before |
 | Its last hand-in, from …, is not known to have it | That item has handed in again since. Usually it amended the commit |
-| Landing fdd3dae of 'b1' | What was landed, for which item, and one branch where the result is now, the published line before all others. The time is when that was written down first. A landing that began on top of the commit is not shown |
-| time not stored | An older version landed it, and wrote down no time. These come last |
-| may have brought it | Nobody knows if the commit was there before that landing. Where it began is not written down or not in Git here, or the history here was fetched in part |
 
 - **It never says that something did not happen.** Git throws commits away, the store forgets, and there are other
   machines. If the list knows no more of a commit, its branches or its other name, the author and those machines are the
   way to whoever made it.
-- **What nobody can look into here is named once at the end,** and the command exits with 1: a landing or a hand-in whose
+- **What nobody can look into here is named once at the end,** and the command exits with 1: a hand-in whose
   commits are not all in Git here, a hand-in that names no commit (it was not committed, or an older version did not
   write it down), a history that was fetched in part, a tag or another name below which Git has lost a commit, a damaged
   store, and a branch, a tag or a folder that Git itself cannot read, with the command that
@@ -125,8 +121,7 @@ to say it named the wrong item on some ordinary day.
 - If Git has lost a commit below a branch, a hand-in or a commit that you ask for, it answers nothing about that
   repository. Then the list says so, and which command names what is lost.
 - **It knows this workspace on this machine.** A folder with several repositories is one workspace, and each of them is
-  another, for threads that have that one alone. So ask there as well, with `--workspace`. Of the landings in a
-  repository the store keeps the last 250 or so, and versions from before 24 December kept the last one alone.
+  another, for threads that have that one alone. So ask there as well, with `--workspace`.
 - A submodule counts as a part of the repository that names it. Its own commits are not listed.
 - Known, and left as it is: of a commit that was made on two branches in the same second, the list names one. Git's log
   doesn't tell it where a commit without a title was made, or a pick of one that is called "fast-forward".
@@ -181,7 +176,7 @@ is not there for anybody, also not by its number.
 | A machine in `[machines]` of the place | All that, if the machine that made it lets it go on to that one ([who may have what](commits.md)) |
 | A machine that stands only in `[helpers]`, or one that the place doesn't know | Branches of this harness's own repository, and no word on who works there |
 
-On 613 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
+On 594 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
 into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
 after a change.
 

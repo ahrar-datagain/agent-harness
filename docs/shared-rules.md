@@ -25,8 +25,8 @@ card. Otherwise keep the single opt-in card. Close private test contexts
 and their browser on every exit. Leave shared services and other tabs
 alone. See [teardown and cancellation](../skills/walkthrough/references/record.md).
 
-Version 7 names [walkthrough](../skills/walkthrough/SKILL.md), which replaces
-`video-walkthrough` and `workflow-ux`, and says when to use it and when not.
+Version 7 names [walkthrough](../skills/walkthrough/SKILL.md) and says when to
+use it and when not.
 Codex shows its model only the names of skills, so these lines are what starts
 it there for frontend work. The choice of a browser stays as it was.
 
@@ -43,6 +43,8 @@ older one, which has no `harness vault`, agents ask as before.
 
 Version 9 names the command that [signs in](vault.md#sign-in-with-a-name) with a name of the
 vault and hands over the session.
+
+Version 10 leaves out two older names of `walkthrough` and a command that is gone.
 
 Run these commands from the harness checkout. If an older checkout reports
 “This repository has no team rules yet,” it has no `team/agents.md`. Setup

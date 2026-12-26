@@ -195,6 +195,18 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
         return None
 
 
+def version_said(config: paths.HarnessPaths) -> str:
+    """The commit that the command which asks was built from, in words. Code that is not the installed one says where it lies."""
+    found = installed(config)
+    if found.prefix is None or runs_from_installed(config, Path(__file__)) is not True:
+        there = f". Installed here is {found.revision[:12]}" if found.revision else ""
+        return f"out of {Path(__file__).resolve().parent}, which is not an installed version{there}"
+    if not found.revision:
+        return f"installed, but its commit is not known ({found.reason})"
+    since = (found.prefix / "release.json").stat().st_mtime
+    return f"{found.revision[:12]}, installed {time.strftime('%Y-%m-%d %H:%M', time.localtime(since))}"
+
+
 def finished(config: paths.HarnessPaths) -> Path:
     """Written each time that everything which belongs to an installation was put in place (`harness_cli.always`)."""
     return config.state / "always" / "put"

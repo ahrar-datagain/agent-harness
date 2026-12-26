@@ -22,7 +22,6 @@ from harness_core.leak.repository import git
 
 SETTING: Final = "repack.packKeptObjects"
 SET: Final = f"git config --global {SETTING} true"
-WITH_A_NAME: Final = "git fetch ADDRESS +SOURCE:refs/heads/NAME"
 _SHOWN: Final = 3
 
 

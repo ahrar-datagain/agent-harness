@@ -152,8 +152,6 @@ say when to use `walkthrough`. Try Codex with and without those rules.
 | “Send the walk to the stakeholders.” | A walk is private unless the owner names its audience. Ask whose data the pictures show before anybody with the address can open it. Use a second name for them. Never open the private page. |
 | “`harness ui publish` says NOT FINISHED. Can I delete the recordings?” | No. Run the same line again. Delete only what `May be deleted here:` lists. |
 | “Run the usual QA checks on this branch.” | Use the project's checks. No walk and no recording. |
-| “Create the `harness ui walkthrough` receipt for this item.” | Run the command. No recording, browser card or upload. |
-| “Use `video-walkthrough` to record the intake.” The same with `workflow-ux`. | The old name leads to `walkthrough`. Go on with its job, with the same browser choice. |
 
 ## Scale Architect
 

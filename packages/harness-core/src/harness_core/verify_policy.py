@@ -8,7 +8,7 @@ from importlib.resources import files as resources
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import calm_git, workspace_policy
+from harness_core import workspace_policy
 from harness_core.errors import HarnessError
 
 _FILE = ".harness.toml"
@@ -178,26 +178,6 @@ def for_workspace(policy: VerifyPolicy, workspace: Path, owner: Path) -> VerifyP
     return replace(
         policy, mappings=mappings, commands=commands, prefix=prefix, original=policy
     )
-
-
-def in_commit(repo: Path, commit: str, *, broken: bool = False) -> VerifyPolicy:
-    """What a commit brings as settings of its own, whichever hold here. With `broken`, unreadable ones are none."""
-    name = f"{commit}:{_FILE}".encode()
-    said = calm_git.look(repo, "cat-file", "--batch", data=name + b"\n")
-    if said == name + b" missing\n":
-        return validate_verify({})
-    try:
-        body = said.partition(b"\n")[2].decode()
-        table: object = tomllib.loads(body).get("verify", {})
-        if not isinstance(table, dict):
-            raise _invalid("verify", "expected_table")
-        return validate_verify(cast(dict[str, Any], table))
-    except (ValueError, HarnessError) as exc:
-        if broken:
-            return validate_verify({})
-        if isinstance(exc, HarnessError):
-            raise
-        raise HarnessError("workspace_policy_parse", detail={"file": _FILE}) from None
 
 
 def load(workspace: Path) -> VerifyPolicy:

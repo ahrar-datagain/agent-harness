@@ -8,7 +8,6 @@ import dataclasses
 import json
 import os
 import shlex
-import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -22,7 +21,6 @@ from harness_core import (
     context_pack,
     desk,
     evals_api,
-    land,
     leak,
     locks,
     migration_giver,
@@ -42,10 +40,9 @@ from harness_core import (
     work,
     workspace_policy,
 )
-from harness_core.errors import HarnessError, render
+from harness_core.errors import HarnessError
 from harness_core.stopping import listening
 
-from . import leak as leak_cli
 from . import pieces as pieces_cli
 from . import place as place_cli
 from . import private_list
@@ -571,7 +568,7 @@ def run_migration(argv: Sequence[str]) -> int:
             if others:
                 print(
                     f"Note: {len(others)} other active reservation(s) exist; "
-                    "Lead will serialize & re-chain cleanly at land time via 'harness land'."
+                    "the lead brings them into one line when they land."
                 )
         return 0 if res["ok"] else 3
 
@@ -652,15 +649,6 @@ def run_migration(argv: Sequence[str]) -> int:
     return code
 
 
-def _applied(report: Mapping[str, Any]) -> str:
-    """The first line of every landing that put its commit on the root checkout, now or before."""
-    before = "ALREADY " if report.get("already_applied") else ""
-    return (
-        f"{before}APPLIED, do not re-apply: commit {report['landed_sha']} is on the root"
-        f" checkout of {report['repo']}."
-    )
-
-
 def _print_settings_warning(result: Mapping[str, Any]) -> None:
     if notice := result.get("settings_warning"):
         print(f"  [warning] {notice}")
@@ -670,7 +658,7 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
     """An item that was closed, and what the close is worth."""
     rel = res["released"]
     tr = f", transition={res['transitioned_to']}" if res.get("transitioned_to") else ""
-    # What the close is worth: certified, with what it says of a deployment, verified
+    # What the close is worth: certified, verified
     # with the first part it lacks, or closed without verification, with what was not.
     lacks: list[str] = []
     if res.get("unverified_close"):
@@ -679,7 +667,7 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
     elif res.get("certified"):
         cert_s = " [CERTIFIED]"
         stated = cast(dict[str, Any], res["decision"]["certification"])
-        lacks = [*stated["reasons"], work.deployment_said(stated)]
+        lacks = [*stated["reasons"]]
     else:
         dec = cast(dict[str, Any], res.get("decision") or {})
         stated = cast(dict[str, Any], dec.get("certification") or {})
@@ -707,714 +695,11 @@ def _print_closed(action: str, res: Mapping[str, Any]) -> None:
             print(f"  [warning] {parity.describe(issue, full=True)}")
 
 
-def _judged_elsewhere(
-    typed: Sequence[str], opts: argparse.Namespace, report: Mapping[str, Any]
-) -> list[str]:
-    """The line for a refused landing whose item is judged in other repositories too: what they ask, and the way on."""
-    decision = cast(dict[str, Any], report.get("completion_decision") or {})
-    if decision.get("ok", True) or not decision.get("elsewhere"):
-        return []
-    there = cast(dict[str, str], decision["elsewhere"])
-    # The same landing, without the item and without the option that needs one.
-    alone: list[str] = ["harness", "land"]
-    words = iter(typed)
-    for word in words:
-        if word == "--work":
-            next(words, None)
-        elif not word.startswith(("--work=", "--require-p")):
-            alone.append(word)
-    look = ["harness", "work", "context", "--work", str(decision["work_id"])]
-    if opts.workspace:
-        look += ["--workspace", str(opts.workspace)]
-    return [
-        f"item_judged_elsewhere: the close of {decision['work_id']} also judges"
-        f" {' and '.join(there)}, which this landing does not change: "
-        + "; ".join(f"{member}: {asked}" for member, asked in there.items())
-        + f". To land this commit and leave the item open: `{shlex.join(alone)}`."
-        f" To see what the item still needs: `{shlex.join(look)}`."
-    ]
-
-
-def _close_after_apply(
-    config: paths.HarnessPaths,
-    ws: Path,
-    actor: radar.Actor,
-    opts: argparse.Namespace,
-    report: Mapping[str, Any],
-    ruleset: leak.Ruleset | None,
-    repeat: str,
-) -> dict[str, Any]:
-    """Close the item by the commit that was just applied, or say why it is still open.
-
-    This never raises. The commit is on the root checkout, and an error that left here
-    would hide that. Whatever keeps the item open, the answer has the same three parts
-    in `not_closed`: that the commit is applied, why the item is open, and the command
-    that closes it (`next_command`) once that is settled. The item is read before it is
-    called open: it can be closed already, before this landing or by this close, and
-    there can be none of that name. `repeat` is the command for this very landing again.
-    """
-    asked = {
-        "require_walkthrough": opts.require_walkthrough,
-        "require_evaluator": opts.require_evaluator,
-        "expected_environment": opts.expected_environment,
-        "expected_frontend_sha": opts.expected_frontend_sha,
-        "expected_backend_sha": opts.expected_backend_sha,
-        "expected_deployment_id": opts.expected_deployment_id,
-    }
-    close = work.Close(
-        "land",
-        opts.work_id,
-        landed_sha=report["landed_sha"],
-        # Another repository of the item can have the same commit.
-        landed_repo=report["repo"],
-        allow_cross_thread=True,
-        **asked,
-    ).command()
-
-    def not_closed(code: str, why: Sequence[str], then: str) -> dict[str, Any]:
-        first, *more = why
-        answer: dict[str, Any] = {
-            "ok": False,
-            "work_id": opts.work_id,
-            "code": code,
-            "not_closed": [
-                _applied(report),
-                f"Work {opts.work_id} is still open: {first}",
-                *more,
-                f"{then} `{close}`.",
-            ],
-            "next_command": close,
-            "reasons": [f"work_not_closed: {code}"],
-        }
-        status = _item_status(config, ws, actor, opts.work_id)
-        if status is None:
-            look = ["harness", "work", "context", "--work", opts.work_id]
-            look += ["--workspace", str(ws)]
-            answer["status"] = "unknown"
-            answer["not_closed"][1:] = [
-                f"Whether work {opts.work_id} is closed is not known: {first} See it"
-                f" with `{shlex.join(look)}`.",
-                *more,
-                f"If it is open, close it once that is settled: `{close}`.",
-            ]
-        elif not status:
-            answer |= {"status": "missing", "next_command": ""}
-            answer["not_closed"][1:] = [
-                f"There is no work item {opts.work_id} in this workspace, so none was"
-                " closed. Name the right one with --work and run the same landing again.",
-                *([] if code == "work_item_not_found" else why),
-            ]
-        elif work.is_closed({"status": status}):
-            # Closed before this landing, or by this close before it stopped.
-            settled = code in ("work_item_closed", "parity_ahead")
-            answer |= {"ok": settled, "status": status, "next_command": ""}
-            answer["reasons"] = [] if settled else [f"close_stopped: {code}"]
-            answer["not_closed"][1:] = [
-                f"Work {opts.work_id} is closed ({status}).",
-                *([] if settled else [f"The close of this landing stopped: {first}"]),
-                *([] if settled else more),
-            ]
-        return answer
-
-    judged = cast(dict[str, Any], report["completion_decision"] or {})
-    if report["applied"] and judged:
-        try:
-            still_open = work.remember_integrated(
-                config,
-                ws,
-                judged,
-                repo=report["repo"],
-                source=opts.source,
-                commit=report["landed_sha"],
-            )
-            if not still_open and report["ok"] and report.get("root_ahead"):
-                return not_closed(
-                    "work_item_closed", ["the item was already closed."], "If open, run"
-                )
-        except Exception as exc:
-            close = repeat
-            return not_closed(
-                exc.code if isinstance(exc, HarnessError) else "internal_error",
-                [f"the applied commit could not be recorded: `{render(exc)}`."],
-                "Check the item and repeat",
-            )
-    if not report["ok"]:
-        # A direct close would not look at what is left here. The landing does, and closes.
-        close = repeat
-        return not_closed(
-            "landing_not_finished",
-            [f"the landing is not finished. {report['apply_error']}"],
-            "When that is settled, close it:",
-        )
-
-    def has_left(why: str) -> dict[str, Any]:
-        nonlocal close
-        close = repeat
-        return not_closed(
-            "root_left_landing",
-            [f"the root was read once more before the close. {why}"],
-            "When the root holds it again, run",
-        )
-
-    if left := land.left_since(report):
-        return has_left(left)
-    stated = cast(dict[str, Any], judged.get("certification") or {})
-    waits = [r for r in stated.get("reasons", ()) if r.startswith("deployment_pending")]
-    if waits:
-        stage = str(stated["basis"]["deployment"]["environment"])
-        walk = ["harness", "ui", "walkthrough", "--work", opts.work_id]
-        walk += ["--workspace", str(ws), "--env", stage, "--flow"]
-        try:
-            work.await_deployment(
-                config,
-                ws,
-                actor,
-                work_id=opts.work_id,
-                landed_sha=report["landed_sha"],
-                landed_repo=report["repo"],
-                environment=stage,
-            )
-        except Exception as exc:
-            return not_closed(
-                exc.code if isinstance(exc, HarnessError) else "internal_error",
-                [f"that it waits for a deployment was not recorded: `{render(exc)}`."],
-                "The command that closes it once the deployment is shown:",
-            )
-        return not_closed(
-            "deployment_pending",
-            [
-                waits[0].split(": ", 1)[1],
-                "Push what landed and have it deployed. Then walk it there:"
-                f" `{shlex.join(walk)} <flow.json>`.",
-            ],
-            "After that, close it:",
-        )
-    try:
-        closed = work.land_work(
-            config,
-            ws,
-            actor,
-            work_id=opts.work_id,
-            landed_sha=report["landed_sha"],
-            landed_repo=report["repo"],
-            allow_cross_thread=True,
-            still=lambda: land.left_since(report, waiting=True),
-            older=_older_comments,
-            ruleset=ruleset,
-            **asked,
-        )
-    except colophon_tickets.TicketCallError as exc:
-        why = _ticket_answer(exc, ruleset) or "It gave no reason."
-        return not_closed(
-            exc.code,
-            [f"Colophon refused a call. {why}", *exc.hints],
-            "When that is settled, close it:",
-        )
-    except Exception as exc:
-        if isinstance(exc, work.LocalRefusal) and exc.code == "root_left_landing":
-            return has_left(exc.said)
-        return not_closed(
-            exc.code if isinstance(exc, HarnessError) else "internal_error",
-            [
-                exc.said
-                if isinstance(exc, work.LocalRefusal)
-                else f"the close stopped with `{render(exc)}`."
-            ],
-            "The command that closes it by this commit:",
-        )
-    if closed["ok"]:
-        return closed
-    issues = closed["decision"].get("parity", {}).get("issues", [])
-    ahead = next(
-        (
-            i
-            for i in issues
-            if i["code"] == "parity_ahead"
-            and i["repo"] == report["repo"]
-            and i["commit"] == report["landed_sha"]
-        ),
-        None,
-    )
-    if ahead:
-        close = repeat
-        return not_closed(
-            "parity_ahead",
-            [
-                "landed here, not pushed yet.",
-                f"As of the last fetch or push, {report['repo']} lacks {report['landed_sha']} on its remote line.",
-                f"Root ahead by {report['root_ahead']} commit(s). Lead runs `{report['push_command']}`.",
-                *(
-                    f"{parity.describe(i, full=True).rstrip('.')}."
-                    f" Run `{i['next_command']}`."
-                    for i in issues
-                    if i["code"] != "parity_ahead" or i["repo"] != report["repo"]
-                ),
-            ],
-            "After the push, repeat",
-        )
-    refused = not_closed(
-        "close_refused",
-        ["the close refused it, for the reasons below."],
-        "When they are settled, close it:",
-    )
-    return {**closed, **refused, "reasons": closed["reasons"]}
-
-
-def _item_status(
-    config: paths.HarnessPaths, ws: Path, actor: radar.Actor, work_id: str
-) -> str | None:
-    """The status an item has now. Empty where there is no such item, None where nobody can tell."""
-    try:
-        item = work.read_item(config, ws, actor, work_id)
-    except HarnessError as exc:
-        return "" if exc.code == "work_item_not_found" else None
-    except sqlite3.Error, OSError:
-        return None
-    return str(item["status"])
-
-
-def _print_after_apply(report: Mapping[str, Any]) -> None:
-    """What the lead does next. The line before it, `_applied`, is on the screen already."""
-    for line in report.get("work_update", {}).get("not_closed", [])[1:]:
-        print(line)
-    if report.get("work_closed"):
-        print(f"Its work item is closed already ({report['work_closed']}).")
-    if (
-        report["push_command"]
-        and report.get("work_update", {}).get("code") != "parity_ahead"
-    ):
-        print(
-            f"Root ahead by {report['root_ahead']} commit(s). Lead runs {report['push_command']}"
-        )
-
-
-def _landing_command(
-    ws: Path,
-    opts: argparse.Namespace,
-    source: str,
-    repo: str,
-) -> str:
-    """The same landing again, for this very commit in this very repository.
-
-    It is made of what was understood, never of the words that were typed: a name can
-    mean another commit by the time that somebody pastes it.
-    """
-    words = ["harness", "land", source] if source else ["harness", "land"]
-    # A child in a plain folder can have the name of that folder.
-    root = (ws / ".git").exists() and repo == radar.repo_key(ws, ws)
-    for option, value in (
-        ("--ff-only", opts.ff_only),
-        ("--apply", opts.apply),
-        ("--keep", not opts.cleanup),
-        ("--rechain-migrations", opts.rechain_migrations),
-        ("--run-tests", opts.run_tests),
-        ("--check-callers", opts.check_callers),
-        ("--require-visual", opts.require_visual),
-        ("--require-visual-review", opts.require_visual_review),
-        ("--require-walkthrough", opts.require_walkthrough),
-        ("--require-evaluator", opts.require_evaluator),
-        ("--json", opts.json),
-    ):
-        words += [option] if value else []
-    # One word each: a value can begin with a dash.
-    for option, value in (
-        ("--into", opts.into_ref),
-        ("--work", opts.work_id),
-        ("--env", opts.expected_environment),
-        ("--expected-frontend-sha", opts.expected_frontend_sha),
-        ("--expected-backend-sha", opts.expected_backend_sha),
-        ("--expected-deployment-id", opts.expected_deployment_id),
-        ("--repo", "." if root else repo),
-        ("--workspace", str(ws)),
-    ):
-        words += [f"{option}={value}"] if value else []
-    return shlex.join(words)
-
-
-def _print_interrupted(
-    ws: Path,
-    opts: argparse.Namespace,
-    said: bool,
-    move: land.Move | None,
-) -> None:
-    """What an interrupted command left, and how to finish it.
-
-    `move` is what it was about to do to the root. Without one it had not come that far.
-    `said` is whether its first line is out.
-    """
-    left: dict[str, Any] = {"applied": False, "landed_sha": "", "root_moved": False}
-    landing = move.landing if move else None
-    later = ""
-    repo = opts.repo or radar.repo_key(ws, ws)
-    if move:
-        repo = move.key
-        left = land.interrupted(move)
-        later = left.pop("later")
-    source = (move.source if move else "") or opts.source
-    again = _landing_command(ws, opts, source, repo)
-    if opts.json:
-        report = {"ok": False, "code": "interrupted", **left, "repo": repo}
-        report |= {"work_id": opts.work_id} if opts.work_id else {}
-        report |= {"later_commits": later} if later else {}
-        print(json.dumps({**report, "next_command": again}), flush=True)
-        return
-    if landing and left["applied"] and not said:
-        print(_applied({**left, "repo": repo}))
-    if left["applied"] is None or left["root_moved"] is None:
-        how = "Whether the commit is on the root checkout is not known."
-        how += f" This command tells: `{again}`."
-    elif landing and left["applied"]:
-        how = "That was after the commit had come to the root."
-        how += f" {later} This finishes the landing without them:" if later else ""
-        how += "" if later else " This command finishes the landing:"
-        how += f" `{again}`."
-    elif left["root_moved"]:
-        at = f"The root was moved from {left['root_before'][:12]} to {left['root_at'][:12]}"
-        how = (
-            f"{at}, its cached line. Nothing else was applied. This command says what is"
-            f" left: `{again}`."
-            if left["applied"]
-            else f"{at} meanwhile, which does not hold what was about to be applied."
-            " Look at it with checkout-audit first."
-        )
-    else:
-        how = "This landing has applied nothing, and the root has not moved."
-    print(f"Interrupted. {how}", flush=True)
-
-
-def _print_finished(report: Mapping[str, Any]) -> None:
-    """The item that a landing closed, and the source that it removed."""
-    if (closed := report.get("work_update")) and "released" in closed and closed["ok"]:
-        _print_closed("land", closed)
-    cln = cast(dict[str, Any] | None, report.get("cleanup"))
-    if cln is not None:
-        rem_wt = len(cast(list[Any], cln.get("removed_worktrees", [])))
-        del_br = len(cast(list[Any], cln.get("deleted_branches", [])))
-        print(
-            f"  Post-land cleanup: removed {rem_wt} merged worktree(s), deleted {del_br} merged branch(es)."
-        )
-
-
-@private_list.with_report
-def run_land(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
-    # Support `harness land check [paths...]` as a clean alias for `harness land-check`.
-    args_list = list(argv)
-    if args_list and args_list[0] == "check":
-        return radar_cli.run_land_check(args_list[1:])
-
-    cli = argparse.ArgumentParser(
-        prog="harness land",
-        description="Pre-landing check (`harness land check [paths]`) or deterministic Lead landing pipeline (`harness land <source>`).",
-    )
-    cli.add_argument(
-        "source",
-        nargs="?",
-        default="",
-        help="Source branch name, commit SHA, worktree directory path, or 'check' for path-scoped land-check.",
-    )
-    cli.add_argument(
-        "--into",
-        dest="into_ref",
-        default="",
-        help="Target ref (default: origin/qa -> origin/main -> HEAD).",
-    )
-    cli.add_argument(
-        "--repo",
-        default="",
-        help="Sub-repository name or relative path (required where more than one can be meant).",
-    )
-    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
-    cli.add_argument(
-        "--work",
-        dest="work_id",
-        default="",
-        help="Optional work-item / Colophon ticket ID to mark landed after --apply succeeds.",
-    )
-    cli.add_argument(
-        "--rechain-migrations",
-        action="store_true",
-        help="Re-chain stale Alembic down_revision onto target head when applying.",
-    )
-    cli.add_argument(
-        "--run-tests",
-        action="store_true",
-        help="Run verify-changed tests in the source worktree (reuses fresh Tree-SHA receipt).",
-    )
-    cli.add_argument(
-        "--apply",
-        action="store_true",
-        help="Cherry-pick commits onto current checkout after all gates pass (dry-run by default).",
-    )
-    cli.add_argument(
-        "--ff-only",
-        action="store_true",
-        help="Fast-forward the clean root to the cached line without applying a source.",
-    )
-    disposal = cli.add_mutually_exclusive_group()
-    disposal.add_argument(
-        "--keep",
-        dest="cleanup",
-        action="store_false",
-        help="Keep the source checkout and branch after apply.",
-    )
-    disposal.add_argument(
-        "--cleanup",
-        action="store_true",
-        default=True,
-        help="After --apply succeeds, safely prune the merged source worktree and merged branch (never deletes unmerged/protected branches).",
-    )
-    cli.add_argument(
-        "--check-callers",
-        action="store_true",
-        help="Run cross-repo FE↔BE route caller drift check and warn on broken frontend call sites.",
-    )
-    cli.add_argument(
-        "--require-visual",
-        action="store_true",
-        help="Block landing if modified UI files lack a fresh Tree-SHA Visual Proof Receipt covering affected bare default routes.",
-    )
-    cli.add_argument(
-        "--require-visual-review",
-        action="store_true",
-        help="Also require a passing multimodal visual review verdict on the Visual Proof Receipt.",
-    )
-    cli.add_argument(
-        "--require-walkthrough",
-        action="store_true",
-        help="Require a fresh sandboxed live QA walkthrough receipt with passing assertions.",
-    )
-    cli.add_argument(
-        "--require-evaluator",
-        action="store_true",
-        help="Require independent cross-provider evaluator approval on the walkthrough receipt.",
-    )
-    cli.add_argument(
-        "--env",
-        dest="expected_environment",
-        default="",
-        help="Expected walkthrough environment label (e.g. qa, staging).",
-    )
-    cli.add_argument(
-        "--expected-frontend-sha",
-        default="",
-        help="Expected deployed frontend revision SHA observed during walkthrough.",
-    )
-    cli.add_argument(
-        "--expected-backend-sha",
-        default="",
-        help="Expected deployed backend revision SHA observed during walkthrough.",
-    )
-    cli.add_argument(
-        "--expected-deployment-id",
-        default="",
-        help="Expected live deployment ID observed during walkthrough.",
-    )
-    cli.add_argument(
-        "--json", action="store_true", default=False, help="Print JSON output."
-    )
-
-    opts = cli.parse_args(args_list)
-    config = paths.resolve()
-    try:
-        ws = parity.checked_workspace(
-            opts.workspace or _resolve_ws(None, config), children=False
-        )
-    except parity.UnsafeCheckout as exc:
-        refusal = land.unsafe_result(exc)
-        print(json.dumps(refusal) if opts.json else refusal["apply_error"])
-        return 3
-    # A linked checkout means its workspace. It is not removed for whoever named it.
-    here, ws = ws, radar.canonical_workspace(ws)
-    # Before anything of this command's own can end it.
-    if opts.apply and opts.work_id:
-        work.acting(config, ws)
-    # Invalid files are command errors. Deployment requirements are evaluated
-    # by the landing decision for both renderers.
-    try:
-        workspace_policy.validate(ws)
-    except HarnessError as exc:
-        if opts.json:
-            print(json.dumps({"ok": False, "code": exc.code, **exc.detail}))
-        raise
-    # Before anything lands. It stops nobody, and whoever lands decides.
-    donts = desk.donts(config.state, radar.current_actor().thread_id, ws)
-    if not opts.json:
-        for told in donts:
-            print(f"  [don't] {told}", flush=True)
-    if opts.ff_only:
-        if (
-            not opts.apply
-            or opts.source
-            or any(
-                x.split("=")[0]
-                not in ("--ff-only", "--apply", "--repo", "--workspace", "--json")
-                for x in args_list
-                if x.startswith("--")
-            )
-        ):
-            cli.error(
-                "--ff-only requires --apply and accepts only --workspace, --repo and --json"
-            )
-        moves: list[land.Move] = []
-        try:
-            result = land.fast_forward(
-                config, here, repo_rel=opts.repo, begun=moves.append
-            )
-            watchdog.command_result(config, ws, radar.current_actor(), "land", result)
-        except KeyboardInterrupt:
-            with contextlib.suppress(OSError):
-                _print_interrupted(ws, opts, False, moves[-1] if moves else None)
-            raise
-        print(
-            json.dumps({**result, "donts": donts})
-            if opts.json
-            else f"{result['repo']} {result['verdict']} {result['apply_error']}"
-        )
-        return 0 if result["ok"] else 3
-    if not opts.source:
-        cli.error("provide a source or --ff-only --apply")
-    if not opts.apply and ("--keep" in args_list or "--cleanup" in args_list):
-        cli.error("--keep and --cleanup require --apply")
-    actor = radar.current_actor()
-    moves: list[land.Move] = []
-    # Read before anything is applied: afterwards it could only fail too late.
-    ruleset = scan.ruleset(ws) if opts.apply and opts.work_id else None
-    said = False
-    try:
-        report = land.land_branch(
-            config,
-            here,
-            actor,
-            opts.source,
-            into_ref=opts.into_ref,
-            repo_rel=opts.repo,
-            rechain_migrations=opts.rechain_migrations,
-            run_tests=opts.run_tests,
-            apply=opts.apply,
-            cleanup=opts.cleanup,
-            check_callers=opts.check_callers,
-            require_visual=opts.require_visual,
-            require_visual_review=opts.require_visual_review,
-            work_id=opts.work_id,
-            require_walkthrough=opts.require_walkthrough,
-            require_evaluator=opts.require_evaluator,
-            expected_environment=opts.expected_environment,
-            expected_frontend_sha=opts.expected_frontend_sha,
-            expected_backend_sha=opts.expected_backend_sha,
-            expected_deployment_id=opts.expected_deployment_id,
-            range_check=lambda repo, expr: leak_cli.range_hits(scan, repo, expr),
-            begun=moves.append,
-        )
-        if elsewhere := _judged_elsewhere(args_list, opts, report):
-            report["reasons"].extend(elsewhere)
-        if len(only := report.get("repos", [])) == 1:
-            report["next_command"] = _landing_command(ws, opts, opts.source, only[0])
-        if (landed := report.get("landed_source")) and (now := report["source_now"]):
-            report["next_command"] = _landing_command(ws, opts, landed, report["repo"])
-            report["other_command"] = _landing_command(ws, opts, now, report["repo"])
-        again = bool(report.get("already_applied"))
-        if (report["applied"] or again) and not opts.json:
-            # Said before anything else is tried: nothing that follows can take it back.
-            print(_applied(report), flush=True)
-            said = True
-        if again and opts.work_id:
-            # A second try leaves an item alone that is closed.
-            status = _item_status(config, ws, actor, opts.work_id) or ""
-            report["work_closed"] = status if work.is_closed({"status": status}) else ""
-        if (
-            (report["applied"] or again)
-            and opts.work_id
-            and not report.get("work_closed")
-        ):
-            source = moves[-1].source if moves else opts.source
-            repeat = _landing_command(ws, opts, source, report["repo"])
-            update = _close_after_apply(
-                config, ws, actor, opts, report, ruleset, repeat
-            )
-            report["work_update"] = update
-            report["ok"] = update["ok"]
-            report["reasons"].extend(update["reasons"])
-        if opts.apply:
-            watchdog.command_result(config, ws, actor, "land", report)
-    except KeyboardInterrupt:
-        if opts.apply:
-            # Who read this can be gone by the same key press.
-            with contextlib.suppress(OSError):
-                _print_interrupted(ws, opts, said, moves[-1] if moves else None)
-        raise
-    report = radar_cli.typed_here(report, ws, config)
-    report["donts"] = donts
-    if "source" not in report:
-        if opts.json:
-            print(json.dumps(report))
-        elif again:
-            _print_after_apply(report)
-            print(f"land ({report['repo']}): {report['verdict']}")
-            for reason in report["reasons"]:
-                print(f"  - {reason}")
-            for warn in report["warnings"]:
-                print(f"  [warning] {warn}")
-            _print_finished(report)
-        else:
-            print(f"{report['repo']} {report['verdict']} {report['apply_error']}")
-            if report.get("other_command"):
-                print(f"To finish that landing: `{report['next_command']}`.")
-                print(f"To land what the name is now: `{report['other_command']}`.")
-            elif report.get("next_command"):
-                print(f"To land it there: `{report['next_command']}`.")
-            if report["push_command"]:
-                print(report["push_command"])
-        return 0 if report["ok"] else 3
-    if opts.json:
-        print(json.dumps(report, indent=2))
-    else:
-        if report["applied"]:
-            _print_after_apply(report)
-        rcpt = cast(dict[str, Any] | None, report.get("receipt"))
-        rcpt_s = f", receipt={rcpt['receipt_id']}" if rcpt else ""
-        print(
-            f"land ({report['repo']}): {report['verdict']} — {report['source']} ({report['source_sha']}) -> "
-            f"{report['into_ref']} ({report['into_sha']}) [+{report['ahead']}/-{report['behind']} commits, "
-            f"{len(report['changed_files'])} file(s){rcpt_s}]"
-        )
-        if not report.get("line_oid"):
-            print(f"  Remote comparison unavailable ({report['line_source']}).")
-        for reason in report["reasons"]:
-            print(f"  - {reason}")
-        for c in report["conflicts"][:10]:
-            print(f"  [conflict] {c}")
-        for h in report["leak_hits"][:10]:
-            print(f"  [leak] {h['path']}:{h['line']}:{h['col']} ({h['pattern']})")
-        for sf in report["sensor_findings"][:10]:
-            print(
-                f"  [{sf['rule']}] {sf['path']}:{sf['line']} — {sf['message']}\n"
-                f"    fix: {sf['fix']}"
-            )
-        for rc in report["migrations"]["rechain_needed"]:
-            print(
-                f"  [rechain] {rc['path']} ({rc['revision']}): "
-                f"down_revision '{rc['current_down']}' -> '{rc['target_down']}'"
-            )
-        for warn in report.get("warnings", []):
-            print(f"  [warning] {warn}")
-        if report["apply_error"]:
-            print(f"  [apply-error] {report['apply_error']}")
-        elif report["applied"]:
-            print(
-                f"  Applied {len(report['commits'])} commit(s); rechained={len(report['rechained'])}."
-            )
-            _print_finished(report)
-        drift = cast(dict[str, Any] | None, report.get("caller_drift"))
-        if drift is not None and not drift.get("ok", True):
-            print(f"  {routes.format_caller_drift_text(drift)}")
-    return 0 if report["ok"] else 3
-
-
-# What a close is worth, as `work done` and `work land` print it.
+# What a close is worth, as `work done` prints it.
 _CLOSE_STATES = (
     " The close prints CERTIFIED (every required criterion rests on machine evidence,"
-    " an independent evaluator passed the item's files on that tree and any required"
-    " deployment was shown), VERIFIED with the part it lacks, or CLOSED-UNVERIFIED."
+    " an independent evaluator passed the item's files on that tree), VERIFIED with the"
+    " part it lacks, or CLOSED-UNVERIFIED."
 )
 
 
@@ -1495,7 +780,6 @@ _OVERRIDE_ACTIONS: Final = (
     "start",
     "verify",
     "submit",
-    "land",
     "done",
 )
 
@@ -1572,7 +856,7 @@ def _print_proof(res: Mapping[str, Any]) -> None:
 
 
 def _close_there(
-    opts: argparse.Namespace, action: str, work_id: str, main: Mapping[str, str]
+    opts: argparse.Namespace, work_id: str, main: Mapping[str, str]
 ) -> str:
     """The close that was asked for, from the folder that can judge the whole item.
 
@@ -1583,7 +867,6 @@ def _close_there(
     options = {field.name for field in dataclasses.fields(work.Close)}
     typed: dict[str, Any] = {k: v for k, v in vars(opts).items() if k in options}
     typed |= {"landed_sha": sha, "work_id": work_id}
-    typed["action"] = "land" if sha else action
     return (
         f"{work.Close(**typed).command()} {shlex.quote('--workspace=' + main['path'])}"
     )
@@ -1671,6 +954,27 @@ def _say_unrecorded(res: dict[str, Any]) -> None:
         )
 
 
+def _ticket_to_show(
+    config: paths.HarnessPaths, ws: Path, actor: radar.Actor, opts: argparse.Namespace
+) -> str:
+    """The number of the ticket that `work show` or a `work context` with nothing but its number asks for."""
+    key = colophon_tickets.ISSUE_KEY_RE
+    if opts.action == "context":
+        alone = cast(list[str], opts.targets)
+        asks_more = opts.route or opts.work_id or opts.remote_specs or opts.full
+        if len(alone) != 1 or asks_more or (ws / alone[0]).exists():
+            return ""
+        return alone[0].upper() if key.fullmatch(alone[0].upper()) else ""
+    if opts.action != "show":
+        return ""
+    if key.fullmatch(opts.target.strip().upper()):
+        return opts.target.strip().upper()
+    item = work.read_item(config, ws, actor, opts.target.strip())
+    if not item["colophon_key"]:
+        raise HarnessError("work_item_has_no_ticket", detail={"work_id": item["id"]})
+    return str(item["colophon_key"])
+
+
 def _older_comments(
     status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
 ) -> Iterator[dict[str, Any]]:
@@ -1735,6 +1039,19 @@ def _run_work(
         help="Skip fetching remote Colophon issues.",
     )
     st_p.add_argument("--limit", type=int, default=25)
+
+    show_p = sub.add_parser(
+        "show",
+        parents=[sub_common],
+        help="Print a ticket as `colophon issue view` does.",
+    )
+    show_p.add_argument(
+        "target",
+        nargs="?",
+        default="",
+        metavar="TICKET",
+        help="Its number, such as EX-12, or a work item. Without one, the ticket of your own item.",
+    )
 
     start_p = sub.add_parser(
         "start",
@@ -1829,7 +1146,6 @@ def _run_work(
     )
     subm_p.add_argument("--note", default="")
     subm_p.add_argument("--strict", action="store_true")
-    subm_p.add_argument("--require-walkthrough", action="store_true")
     subm_p.add_argument("--require-evaluator", action="store_true")
     subm_p.add_argument("--allow-cross-thread", action="store_true")
     subm_p.add_argument("--no-comment", action="store_true")
@@ -1837,9 +1153,11 @@ def _run_work(
     ctx_p = sub.add_parser(
         "context",
         parents=[sub_common],
-        help="Build a compact structural Context Pack (routes, schemas, callers, tests, visual/evidence gaps).",
+        help="What belongs to a change: its routes, schemas, callers, tests and what is not proven yet. With only a ticket number: that ticket.",
     )
-    ctx_p.add_argument("targets", nargs="*", help="Optional target file paths.")
+    ctx_p.add_argument(
+        "targets", nargs="*", help="Files of the change, or a ticket number alone."
+    )
     ctx_p.add_argument(
         "--route", default="", help="Filter routes/schemas by substring."
     )
@@ -1900,54 +1218,29 @@ def _run_work(
         choices=["-"],
         help="Read decisions, in_flight, unverified and next_action as a JSON object on stdin.",
     )
-    land_p = sub.add_parser(
-        "land",
+    done_p = sub.add_parser(
+        "done",
         parents=[sub_common],
-        help="Record landed commit SHA + receipt on Colophon ticket, transition state, and release claims/locks/migrations."
+        help="Close the item, by a commit with --sha, and release its claims, locks and migration numbers."
         + _CLOSE_STATES,
     )
-    land_p.add_argument("work_id", nargs="?", default="")
-    land_p.add_argument(
+    done_p.add_argument("work_id", nargs="?", default="")
+    done_p.add_argument(
         "--sha",
         dest="landed_sha",
         default="",
-        help="ID of the landed commit, full or short. A branch or tag name is refused.",
+        help="Close it by this commit: its ID, full or short. A branch or tag name is refused.",
     )
-    land_p.add_argument(
+    done_p.add_argument(
         "--repo",
         dest="landed_repo",
         default=None,
         help="With --sha: the repository it landed in, where several of the item's have that commit.",
     )
-    land_p.add_argument("--transition", default="")
-    land_p.add_argument("--note", default="")
-    land_p.add_argument("--keep-resources", action="store_true")
-    land_p.add_argument("--require-walkthrough", action="store_true")
-    land_p.add_argument("--require-evaluator", action="store_true")
-    land_p.add_argument("--env", dest="expected_environment", default="")
-    land_p.add_argument("--expected-frontend-sha", default="")
-    land_p.add_argument("--expected-backend-sha", default="")
-    land_p.add_argument("--expected-deployment-id", default="")
-    land_p.add_argument("--unverified-close", action="store_true")
-    land_p.add_argument("--reason", dest="unverified_reason", default="")
-    land_p.add_argument("--allow-cross-thread", action="store_true")
-
-    done_p = sub.add_parser(
-        "done",
-        parents=[sub_common],
-        help="Mark work item done (enforcing the walkthrough gate) and release Radar claims/locks."
-        + _CLOSE_STATES,
-    )
-    done_p.add_argument("work_id", nargs="?", default="")
     done_p.add_argument("--transition", default="")
     done_p.add_argument("--note", default="")
     done_p.add_argument("--keep-resources", action="store_true")
-    done_p.add_argument("--require-walkthrough", action="store_true")
     done_p.add_argument("--require-evaluator", action="store_true")
-    done_p.add_argument("--env", dest="expected_environment", default="")
-    done_p.add_argument("--expected-frontend-sha", default="")
-    done_p.add_argument("--expected-backend-sha", default="")
-    done_p.add_argument("--expected-deployment-id", default="")
     done_p.add_argument(
         "--unverified-close",
         action="store_true",
@@ -2013,14 +1306,23 @@ def _run_work(
     actor = radar.current_actor()
     action = opts.action or "status"
     parsed.update(action=action, json=as_json, workspace=ws)
+    if ticket := _ticket_to_show(config, ws, actor, opts):
+        text = _ticket_call(
+            action,
+            as_json,
+            scan.ruleset(ws),
+            partial(colophon_tickets.issue_text, ticket, as_json=as_json),
+        )
+        print(text.rstrip("\n"))
+        return 0
     # Before anything of these commands' own can end them.
-    if action in ("start", "submit", "land", "done", "sync"):
+    if action in ("start", "submit", "done", "sync"):
         work.acting(config, ws)
-    if action in ("submit", "land", "done"):
+    if action in ("submit", "done"):
         workspace_policy.validate(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
-    if action in ("start", "submit", "land", "done"):
+    if action in ("start", "submit", "done"):
         # In doubt another folder may count as the workspace: an item started there is not found again later.
         workspace_policy.settled(ws)
     ruleset = (
@@ -2029,7 +1331,6 @@ def _run_work(
         in (
             "start",
             "submit",
-            "land",
             "done",
             "sync",
             "handoff",
@@ -2373,7 +1674,6 @@ def _run_work(
                 reviewer_model=opts.reviewer_model,
                 note=opts.note,
                 strict=opts.strict,
-                require_walkthrough=opts.require_walkthrough,
                 require_evaluator=opts.require_evaluator,
                 allow_cross_thread=opts.allow_cross_thread,
                 publish_comment=not opts.no_comment,
@@ -2434,19 +1734,15 @@ def _run_work(
             _print_settings_warning(res)
         return 0 if res["ok"] else 3
 
-    if action in ("land", "done"):
-        fn = work.done_work if action == "done" else work.land_work
+    if action == "done":
         kwargs: dict[str, Any] = {
             "work_id": opts.work_id,
+            "landed_sha": opts.landed_sha,
+            "landed_repo": opts.landed_repo,
             "note": opts.note,
             "transition": opts.transition,
             "release_resources": not opts.keep_resources,
-            "require_walkthrough": opts.require_walkthrough,
             "require_evaluator": opts.require_evaluator,
-            "expected_environment": opts.expected_environment,
-            "expected_frontend_sha": opts.expected_frontend_sha,
-            "expected_backend_sha": opts.expected_backend_sha,
-            "expected_deployment_id": opts.expected_deployment_id,
             "unverified_close": opts.unverified_close,
             "unverified_reason": opts.unverified_reason,
             "allow_cross_thread": opts.allow_cross_thread,
@@ -2455,24 +1751,22 @@ def _run_work(
             "older": _older_comments,
             "ruleset": ruleset,
         }
-        donts: list[str] = []
-        if action == "land":
-            # Before anything is closed. It stops nobody, and whoever lands decides.
-            donts = desk.donts(config.state, actor.thread_id, ws)
-            for told in donts if not as_json else ():
-                print(f"  [don't] {told}", flush=True)
-            kwargs["landed_sha"] = opts.landed_sha
-            kwargs["landed_repo"] = opts.landed_repo
+        # Before anything is closed. It stops nobody, and whoever closes it decides.
+        donts = desk.donts(config.state, actor.thread_id, ws)
+        for told in donts if not as_json else ():
+            print(f"  [don't] {told}", flush=True)
         res = _ticket_call(
-            action, as_json, ruleset, lambda: fn(config, ws, actor, **kwargs)
+            action,
+            as_json,
+            ruleset,
+            lambda: work.done_work(config, ws, actor, **kwargs),
         )
-        if action == "land":
-            res["donts"] = donts
+        res["donts"] = donts
         watchdog.command_result(config, ws, actor, "work " + action, res)
         decided = cast(dict[str, Any], res.get("decision") or {})
         main = cast(dict[str, str], decided.get("main_folder") or {})
         if main:
-            res["next_command"] = _close_there(opts, action, str(res["work_id"]), main)
+            res["next_command"] = _close_there(opts, str(res["work_id"]), main)
         res = radar_cli.typed_here(res, ws, config)
         if as_json:
             print(json.dumps(res, indent=2))
@@ -2698,7 +1992,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         "--mode",
         choices=("review", "second-opinion", "evaluate"),
         default="review",
-        help="Consult mode (default: review; use 'evaluate' for independent walkthrough certification).",
+        help="Consult mode (default: review; 'evaluate' reviews the item's own files, which is what `work done` counts).",
     )
     cli.add_argument(
         "--topic", default="", help="Short focus question or stuck symptom."
@@ -2738,11 +2032,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         "--visual-receipt",
         default="",
         help="Specific Visual Proof Receipt ID (vis-...) to attach to the multimodal review brief.",
-    )
-    cli.add_argument(
-        "--walkthrough-receipt",
-        default="",
-        help="Specific Walkthrough Proof Receipt ID (wt-...) for --mode evaluate.",
     )
     cli.add_argument(
         "--work-id",
@@ -2850,7 +2139,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             author_model=opts.author_model,
             prefer_provider=opts.prefer_provider,
             visual_receipt_id=opts.visual_receipt,
-            walkthrough_receipt_id=opts.walkthrough_receipt,
             work_id=opts.work_id,
             include_visual=True,
             force_visual=opts.visual,
@@ -2883,32 +2171,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             told = {"ok": False, "code": exc.code, "hint": exc.said}
             print(json.dumps(told) if opts.json else exc.said)
             return 1
-        if opts.mode == "evaluate" and exc.code in (
-            "work_provenance_incomplete",
-            "consult_no_eligible_target",
-        ):
-            hint = (
-                f"{receipts.provenance_remedy(exc)} Waivers remain available for unverified work."
-                if exc.code == "work_provenance_incomplete"
-                else "Use an allowed evaluator from a family outside the listed producer families."
-            )
-            # Whose family could not be shown is not a list of excluded families.
-            unknown = exc.detail.get("family_unknown")
-            if opts.json:
-                print(
-                    json.dumps(
-                        {
-                            "ok": False,
-                            "code": exc.code,
-                            "excluded_families": {} if unknown else exc.detail,
-                            **({"family_unknown": unknown} if unknown else {}),
-                            "hint": hint,
-                        }
-                    )
-                )
-            else:
-                print(f"{exc}. {hint}")
-            return 1
         raise
     if opts.json:
         print(json.dumps(packet, indent=2))
@@ -2927,8 +2189,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             )
         if packet.get("dispatch_id"):
             print(f"  Dispatch ID: {packet['dispatch_id']}")
-        if packet.get("walkthrough_receipt_id"):
-            print(f"  Walkthrough: {packet['walkthrough_receipt_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
         for_item = cast(dict[str, Any] | None, packet.get("item_evaluation"))
@@ -2976,7 +2236,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
 
 def run_ui(argv: Sequence[str]) -> int:
-    """Default-route UI visual proof capture, Colophon spec discovery, and multimodal review receipts."""
+    """Which pages a change touches, pictures handed in for a reader, and finished walks on Colophon."""
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace",
@@ -3001,7 +2261,7 @@ def run_ui(argv: Sequence[str]) -> int:
 
     cli = argparse.ArgumentParser(
         prog="harness ui",
-        description="Default-route UI visual proof capture, Colophon spec comparison & multimodal review receipts.",
+        description="Which pages a change touches, pictures handed in for a reader, and finished walks on Colophon.",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument("--repo", default="", help="Sub-repository name or relative path.")
@@ -3025,118 +2285,26 @@ def run_ui(argv: Sequence[str]) -> int:
         help="Also discover matching Colophon design spec sites for affected routes.",
     )
 
-    sp_p = sub.add_parser(
-        "specs",
-        parents=[sub_common],
-        help="Discover Colophon design prototypes/specs matching routes, workspace config, or a ticket.",
-    )
-    sp_p.add_argument(
-        "--routes",
-        action="append",
-        help="Route(s) to match (repeatable or comma-separated).",
-    )
-    sp_p.add_argument(
-        "--ticket",
-        default="",
-        help="Optional Colophon ticket key to inspect context URLs.",
-    )
-    sp_p.add_argument("--query", default="", help="Optional Colophon search query.")
-
-    cap_p = sub.add_parser(
-        "capture",
-        parents=[sub_common],
-        help="Capture real host Chrome/Playwright screenshots of bare default routes (+ optional Colophon spec side-by-side).",
-    )
-    cap_p.add_argument(
-        "paths",
-        nargs="*",
-        help="Optional changed UI file paths for tree-SHA binding / --auto-routes.",
-    )
-    cap_p.add_argument(
-        "--url",
-        dest="base_url",
-        default="",
-        help="Base app URL (e.g. http://localhost:3000).",
-    )
-    cap_p.add_argument(
-        "--routes",
-        action="append",
-        help="Bare route path(s) to capture (e.g. /registry,/config).",
-    )
-    cap_p.add_argument(
-        "--auto-routes",
-        action="store_true",
-        help="Auto-discover bare default routes affected by dirty/specified frontend files.",
-    )
-    cap_p.add_argument(
-        "--spec-url",
-        default="",
-        help="Optional Colophon/design spec URL to screenshot side-by-side.",
-    )
-    cap_p.add_argument(
-        "--spec-slug",
-        default="",
-        help="Optional Colophon site slug to resolve and screenshot side-by-side.",
-    )
-    cap_p.add_argument(
-        "--viewport",
-        action="append",
-        help="Viewport WIDTHxHEIGHT (repeatable or comma-separated; default 1440x900).",
-    )
-    cap_p.add_argument(
-        "--storage-state",
-        default="",
-        help="Optional Playwright storageState JSON for authenticated app routes.",
-    )
-    cap_p.add_argument(
-        "--spec-storage-state",
-        default="",
-        help="Optional Playwright storageState JSON for private Colophon specs.",
-    )
-    cap_p.add_argument(
-        "--wait-selector",
-        default="",
-        help="Optional CSS selector to wait for before screenshotting.",
-    )
-    cap_p.add_argument(
-        "--wait-ms",
-        type=int,
-        default=None,
-        help="Extra settle time in ms (default 800).",
-    )
-    cap_p.add_argument(
-        "--allow-query",
-        action="store_true",
-        help="Allow query params on captured routes (marks query_bypass=true so strict default-route gates know).",
-    )
-    cap_p.add_argument(
-        "--headed",
-        action="store_true",
-        help="Launch headed Chrome instead of headless.",
-    )
-    cap_p.add_argument(
-        "--timeout",
-        type=int,
-        default=30,
-        help="Per-navigation timeout seconds (default 30).",
-    )
-
     att_p = sub.add_parser(
         "attach",
         parents=[sub_common],
-        help="Attach pre-captured PNG screenshot(s) into a verified Tree-SHA Visual Proof Receipt.",
+        help="Hand in PNG screenshots of the changed pages, for the reader and the landing check.",
     )
     att_p.add_argument(
         "paths", nargs="*", help="Optional changed UI file paths for tree-SHA binding."
     )
     att_p.add_argument(
-        "--route", required=True, help="Bare default route path (e.g. /registry)."
+        "--route",
+        required=True,
+        action="append",
+        help="Default route without a query (e.g. /registry). Once for each --image, in the same order.",
     )
     att_p.add_argument(
         "--image",
         required=True,
+        action="append",
         type=Path,
-        help="Actual rendered route PNG screenshot.",
+        help="PNG of that route. All pictures of one change go into one call: only the newest call counts.",
     )
     att_p.add_argument(
         "--spec-image",
@@ -3200,21 +2368,14 @@ def run_ui(argv: Sequence[str]) -> int:
     st_p = sub.add_parser(
         "status",
         parents=[sub_common],
-        help="Inspect the latest Visual or Walkthrough Proof Receipt for the workspace or tree SHA.",
+        help="Show the latest visual proof of the workspace or a tree, or what became of a published walk.",
     )
     st_p.add_argument("--tree-sha", default="", help="Specific git tree SHA.")
     st_p.add_argument(
         "--receipt",
         default="",
-        help="Specific receipt ID (vis-..., wt-... or walk-...).",
+        help="Specific receipt ID (vis-... or walk-...).",
     )
-    st_p.add_argument(
-        "--walkthrough",
-        action="store_true",
-        help="Inspect latest walkthrough receipt instead of visual receipt.",
-    )
-    st_p.add_argument("--work", dest="work_id", default="", help="Filter by work ID.")
-
     rec_p = sub.add_parser(
         "record",
         parents=[sub_common],
@@ -3240,71 +2401,6 @@ def run_ui(argv: Sequence[str]) -> int:
     rec_p.add_argument("--dispatch-id", default="")
     rec_p.add_argument("--require-independent", action="store_true")
     rec_p.add_argument("--summary", default="", help="Concise visual review summary.")
-
-    wt_p = sub.add_parser(
-        "walkthrough",
-        parents=[sub_common],
-        help="Run a trusted sandboxed live Chrome walkthrough with deployment binding and typed assertions.",
-    )
-    wt_p.add_argument(
-        "paths", nargs="*", help="Optional changed paths for tree-SHA binding."
-    )
-    wt_p.add_argument("--url", dest="base_url", default="", help="Base app URL.")
-    wt_p.add_argument(
-        "--routes",
-        action="append",
-        help="Bare route(s) to visit if --flow is omitted (repeatable or comma-separated).",
-    )
-    wt_p.add_argument(
-        "--flow",
-        type=Path,
-        default=None,
-        help="JSON flow file defining steps, observations, and typed assertions.",
-    )
-    wt_p.add_argument(
-        "--work", dest="work_id", default="", help="Work item ID to bind."
-    )
-    wt_p.add_argument("--env", dest="environment", default="local")
-    wt_p.add_argument("--version-url", default="")
-    wt_p.add_argument("--expected-frontend-sha", default="")
-    wt_p.add_argument("--expected-backend-sha", default="")
-    wt_p.add_argument("--expected-deployment-id", default="")
-    wt_p.add_argument("--role", dest="effective_role", default="")
-    wt_p.add_argument("--viewport", default="1440x900")
-    wt_p.add_argument("--storage-state", default="")
-    wt_p.add_argument("--wait-ms", type=int, default=None)
-    wt_p.add_argument("--headed", action="store_true")
-    wt_p.add_argument("--timeout", type=int, default=30)
-
-    rwt_p = sub.add_parser(
-        "record-walkthrough",
-        parents=[sub_common],
-        help="Record an independent evaluator verdict (`pass` | `fail`) on a Walkthrough Proof Receipt.",
-    )
-    rwt_p.add_argument(
-        "--receipt", required=True, help="Walkthrough receipt ID (wt-...)."
-    )
-    rwt_p.add_argument("--verdict", required=True, choices=("pass", "fail"))
-    rwt_p.add_argument(
-        "--reviewer",
-        required=True,
-        help="Evaluator provider (codex, claudeAgent, antigravity).",
-    )
-    rwt_p.add_argument("--model", default="")
-    rwt_p.add_argument("--author-provider", default="")
-    rwt_p.add_argument("--reviewer-thread", default="")
-    rwt_p.add_argument(
-        "--reviewer-run-id",
-        default="",
-        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
-    )
-    rwt_p.add_argument("--dispatch-id", default="")
-    rwt_p.add_argument(
-        "--allow-same-actor",
-        action="store_true",
-        help="Record an advisory note only. Cannot satisfy independent evaluation.",
-    )
-    rwt_p.add_argument("--summary", default="")
 
     opts = cli.parse_args(list(argv))
     if opts.action == "publish":
@@ -3345,74 +2441,15 @@ def run_ui(argv: Sequence[str]) -> int:
             print(ui_proof.format_ui_routes_text(impact, specs=specs_list))
         return 0
 
-    if action == "specs":
-        sp_res = ui_proof.discover_design_specs(
-            ws,
-            routes_list=_split_csv(opts.routes),
-            ticket_key=opts.ticket,
-            query=opts.query,
-        )
-        if as_json:
-            print(json.dumps(sp_res, indent=2))
-        else:
-            specs_found = cast(list[dict[str, Any]], sp_res.get("specs", []))
-            col_s = (
-                "connected"
-                if sp_res["colophon_available"]
-                else f"offline ({sp_res['colophon_error']})"
-            )
-            print(
-                f"Design Specs ({ws.name}, Colophon {col_s}): {len(specs_found)} match(es)"
-            )
-            for s in specs_found:
-                label = s.get("slug") or s.get("title") or s.get("source")
-                rt = f" [{s['route']}]" if s.get("route") else ""
-                print(
-                    f"  - {label}{rt} ({s.get('visibility', '')}) -> {s.get('url', '')}"
-                )
-        return 0
-
-    if action == "capture":
-        author = consult.detect_author_provider()
-        res = ui_proof.capture_visual_proof(
-            config,
-            ws,
-            actor,
-            base_url=opts.base_url,
-            routes_list=_split_csv(opts.routes),
-            auto_routes=opts.auto_routes,
-            raw_paths=opts.paths,
-            repo_filter=repo_rel,
-            spec_url=opts.spec_url,
-            spec_slug=opts.spec_slug,
-            viewports=_split_csv(opts.viewport),
-            storage_state=opts.storage_state,
-            spec_storage_state=opts.spec_storage_state,
-            wait_selector=opts.wait_selector,
-            wait_ms=opts.wait_ms,
-            allow_query=opts.allow_query,
-            headed=opts.headed,
-            timeout_s=opts.timeout,
-            author_provider=author,
-        )
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            print(ui_proof.format_visual_receipt_text(res["receipt"]))
-            for trap in cast(list[dict[str, Any]], res.get("default_view_traps", []))[
-                :5
-            ]:
-                print(f"  [trap] {trap['path']}:{trap['line']} — {trap['message']}")
-        return 0 if res["ok"] else 3
-
     if action == "attach":
         author = consult.detect_author_provider()
+        if len(opts.route) != len(opts.image):
+            cli.error("Name one --route for each --image, in the same order.")
         res = ui_proof.attach_visual_proof(
             config,
             ws,
             actor,
-            route=opts.route,
-            image_path=opts.image,
+            pictures=list(zip(opts.route, opts.image, strict=True)),
             spec_image_path=opts.spec_image,
             compare_image_path=opts.compare_image,
             base_url=opts.base_url,
@@ -3427,97 +2464,6 @@ def run_ui(argv: Sequence[str]) -> int:
         else:
             print(ui_proof.format_visual_receipt_text(res["receipt"]))
         return 0
-
-    if action == "walkthrough":
-        author = consult.detect_author_provider()
-        flow_doc: dict[str, Any] = {}
-        if opts.flow is not None:
-            if not opts.flow.is_file():
-                print(f"Walkthrough flow file not found: {opts.flow}")
-                return 2
-            raw_flow = json.loads(opts.flow.read_text(encoding="utf-8"))
-            if isinstance(raw_flow, dict):
-                flow_doc = cast(dict[str, Any], raw_flow)
-        res = ui_proof.capture_walkthrough_proof(
-            config,
-            ws,
-            actor,
-            base_url=opts.base_url or str(flow_doc.get("base_url") or ""),
-            steps_spec=cast(list[dict[str, Any]], flow_doc.get("steps") or []),
-            routes_list=_split_csv(opts.routes)
-            or cast(list[str], flow_doc.get("routes") or []),
-            observations_spec=cast(
-                list[dict[str, Any]], flow_doc.get("observations") or []
-            ),
-            assertions_spec=cast(
-                list[dict[str, Any]], flow_doc.get("assertions") or []
-            ),
-            work_id=opts.work_id or str(flow_doc.get("work_id") or ""),
-            environment=opts.environment
-            if opts.environment != "local"
-            else str(flow_doc.get("environment") or "local"),
-            expected_frontend_sha=opts.expected_frontend_sha,
-            expected_backend_sha=opts.expected_backend_sha,
-            expected_deployment_id=opts.expected_deployment_id,
-            effective_role=opts.effective_role or str(flow_doc.get("role") or ""),
-            version_url=opts.version_url or str(flow_doc.get("version_url") or ""),
-            viewport=opts.viewport or str(flow_doc.get("viewport") or "1440x900"),
-            storage_state=opts.storage_state,
-            raw_paths=opts.paths,
-            repo_filter=repo_rel,
-            wait_ms=opts.wait_ms,
-            headed=opts.headed,
-            timeout_s=opts.timeout,
-            author_provider=author,
-        )
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            print(ui_proof.format_walkthrough_receipt_text(res["receipt"]))
-        return 0 if res["ok"] else 3
-
-    if action == "record-walkthrough":
-        author = (
-            consult.normalize_provider(opts.author_provider)
-            if opts.author_provider.strip()
-            else ""
-        )
-        reviewer = consult.normalize_provider(opts.reviewer)
-        updated = receipts.record_walkthrough_review(
-            config,
-            ws,
-            walkthrough_id=opts.receipt,
-            verdict=opts.verdict,
-            reviewer_provider=reviewer,
-            reviewer_model=opts.model,
-            author_provider=author,
-            reviewer_thread=opts.reviewer_thread or actor.thread_id,
-            reviewer_run_id=opts.reviewer_run_id,
-            caller_thread=actor.thread_id,
-            caller_provider=actor.provider,
-            dispatch_id=opts.dispatch_id,
-            summary=opts.summary,
-            require_independent=not opts.allow_same_actor,
-        )
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            "ui_walkthrough_review",
-            ok=(opts.verdict == "pass"),
-            meta={
-                "walkthrough_id": updated["walkthrough_id"],
-                "verdict": opts.verdict,
-                "author_provider": updated["author_provider"],
-                "reviewer_provider": updated["reviewer_provider"],
-                "cross_provider": updated["cross_provider"],
-            },
-        )
-        if as_json:
-            print(json.dumps(updated, indent=2))
-        else:
-            print(ui_proof.format_walkthrough_receipt_text(updated))
-        return 0 if opts.verdict == "pass" else 3
 
     if action == "record":
         author = (
@@ -3594,25 +2540,6 @@ def run_ui(argv: Sequence[str]) -> int:
         else:
             print("\n".join(walk.get("lines", ["NOT FINISHED. Run it again."])))
         return 0
-    if getattr(opts, "walkthrough", False) or rcpt_arg.startswith("wt-"):
-        wrec = receipts.latest_walkthrough_receipt(
-            config,
-            ws,
-            repo=repo_rel,
-            tree_sha=getattr(opts, "tree_sha", ""),
-            work_id=getattr(opts, "work_id", ""),
-            walkthrough_id=rcpt_arg,
-        )
-        if as_json:
-            print(json.dumps({"workspace": str(ws), "receipt": wrec}, indent=2))
-        else:
-            print(
-                ui_proof.format_walkthrough_receipt_text(
-                    wrec, repo=repo_rel, work_id=getattr(opts, "work_id", "")
-                )
-            )
-        return 0
-
     rec = receipts.latest_visual_receipt(
         config,
         ws,

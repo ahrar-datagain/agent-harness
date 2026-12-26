@@ -15,7 +15,6 @@ from tests.check_who_has import ACTOR, Day
 from tests.items import config as config
 
 from harness_core import (
-    land,
     move_code,
     parity,
     paths,
@@ -98,18 +97,6 @@ def test_a_fix_that_was_taken_back_and_made_again_is_not_on_the_line(
     line = day.head(day.root)
     assert line != tip
     assert parity.patch_matches(day.root, line, {tip}) == {tip}
-
-
-@BEHIND
-def test_a_branch_lands_whatever_a_clock_said(day: Day, behind: int) -> None:
-    day.commit(day.root, "old")
-    there = day.folder("b1")
-    line = go_on(day, behind)
-    mine = day.commit(there, "mine")
-    comes = land.plan(day.root, line, mine)
-    assert comes.linear and [commit for commit, _ in comes.commits] == [mine]
-    assert comes.behind == 9
-    day.land("b1")
 
 
 @BEHIND
@@ -205,14 +192,12 @@ def test_nobody_puts_a_commit_on_the_line_by_hand(day: Day, how: str) -> None:
     assert parity.outside(day.root, [mine], [more]) == {mine: [line]}
     assert parity.reached(day.root, more, {mine, line}) == {line}
     assert patch_ids(day.root, [more]) == patch_of_it
-    # A move takes the commit along, and a landing brings it.
+    # A move takes the commit along.
     row = {"path": there, "name": "repo", "named": list[str]()}
     row |= dict.fromkeys(("commit", "open", "staged"), mine)
     file = day.at / "bundle"
     assert move_code.pack(row, {"refs": [more]}, "refs/harness-move/x", file)[0]
     assert mine in day.git(day.root, "bundle", "list-heads", str(file))
-    assert land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)["applied"]
-    assert (day.root / "mine").exists() and (day.root / "more").exists()
 
 
 def test_in_any_history_with_any_dates_the_parents_alone_decide(day: Day) -> None:

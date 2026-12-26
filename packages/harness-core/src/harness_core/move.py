@@ -583,11 +583,11 @@ def _stay_open(
     named = ", ".join(f"{key} “{title[:80]}”" for key, title, _ in items[:most])
     one, item = len(items) == 1, items[0][0] if len(items) == 1 else "ITEM"
     more = " and more" if len(items) > most else ""
-    close = ["harness", "work", f"--workspace={place}", "land", item]
+    close = ["harness", "work", f"--workspace={place}", "done", item]
     close += ["--sha=COMMIT", "--allow-cross-thread"]
     said = (
         f"Work item{'' if one else 's'} {named}{more} stay{'s' if one else ''} open on {where}. To close "
-        f"{'it' if one else 'one'}, first bring its new commits there. Then run there, and not `harness work done`: "
+        f"{'it' if one else 'one'}, first bring its new commits there. Then run there: "
         f"`{shlex.join(close)}`"
     )
     several = any(

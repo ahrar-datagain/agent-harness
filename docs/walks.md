@@ -6,8 +6,8 @@ and retention is permitted, the walker creates `~/.local/state/agent-harness/act
 Follow the [record format](../skills/walkthrough/references/action.md#read-the-result) so later walks can use the same
 build, data size and conditions. Finished pictures cannot tell when someone pressed a key.
 
-Use `harness ui walkthrough` when the checks and pictures must prove which build was walked, and `harness ui capture`
-when you need the same default views at several sizes or beside their designs. A hand walk alone cannot supply those receipts.
+Write down which build you walked, as the page itself says it. For a reader who has to see the changed pages, or a check with
+`harness land-check --require-visual`, hand the pictures in with `harness ui attach --route ROUTE --image PNG`, one pair for each page.
 
 One command takes the folder of a finished walk, publishes it as one page, reads every file back and says which files
 may be deleted here.

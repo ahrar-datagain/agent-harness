@@ -9,12 +9,11 @@ from collections.abc import Generator
 from contextlib import contextmanager
 
 import pytest
-from tests.check_who_has import ACTOR, Day
+from tests.check_who_has import Day
 from tests.items import config as config
 from tests.test_only_the_parents_decide import BEHIND, go_on
 from tests.test_only_the_parents_decide import day as day
 
-from harness_core import land
 from harness_core.leak import repository
 from harness_core.leak.repository import Repository
 from harness_core.leak.review import WorkspaceScan
@@ -74,8 +73,6 @@ def test_what_was_never_published_is_found(
         tip = day.commit(there, "more")
     # Of the same text in two commits the first one is named. After a clock that was behind that is the published one.
     assert scanned(day, line, tip) in ({bad[:12]}, {old[:12]})
-    report = land.land_branch(day.config, day.root, ACTOR, "b1", apply=True)
-    assert report["verdict"] == "BLOCKED" and day.head(day.root) == line
 
 
 @BEHIND

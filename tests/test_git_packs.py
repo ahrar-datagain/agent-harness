@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from harness_core import git_packs, land
+from harness_core import git_packs
 from harness_core.errors import HarnessError
 
 REAL = shutil.which("git") or "git"
@@ -296,24 +296,3 @@ def test_an_empty_repository_and_none_at_all(tmp_path: Path) -> None:
     assert git_packs.said([tmp_path / "new", tmp_path / "none"]) == []
     with pytest.raises(HarnessError):
         git_packs.lost(tmp_path)
-
-
-# --- our own fetches ------------------------------------------------------------------------------------------------------
-
-
-def test_a_landing_fetches_a_submodule_commit_with_a_name_and_keeps_one(
-    two: tuple[Path, Path],
-) -> None:
-    source, shop = two
-    names = ("for-each-ref", "--format=%(refname:lstrip=3)", "refs/harness/landing")
-    for step in ("two", "three", "four"):
-        new = commit(source, step)
-        lacking = land.Lacking("libs/shop", new, shop, source)
-        assert land._bring(lacking) == ""  # pyright: ignore[reportPrivateUsage]
-        assert git(shop, *names) == new
-    # Another line keeps its own.
-    git(source, "switch", "-qc", "side", "main~2")
-    other = commit(source, "side")
-    lacking = land.Lacking("libs/shop", other, shop, source)
-    assert land._bring(lacking) == ""  # pyright: ignore[reportPrivateUsage]
-    assert {*git(shop, *names).split()} == {new, other}

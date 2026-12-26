@@ -53,6 +53,3 @@ neutral so an evaluator gets no instructions about controls. Separate plans
 for different goals. Use cases within a plan for role, device, scope, data
 shape, interruption and timing variations. Record the expected disposition
 of every item. The external fixture holds the exact member identities.
-
-If the Harness CLI is available, validate it with `harness ux plan --plan PLAN`.
-Where required, add `--bind --root ROOT` from the editing session.

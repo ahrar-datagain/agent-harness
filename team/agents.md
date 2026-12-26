@@ -1,4 +1,4 @@
-<!-- Team rules, version 9 -->
+<!-- Team rules, version 10 -->
 - **Configurability before customization.** Build a shared capability once.
   Before planning, coding or reviewing business behavior, ask what can vary by
   customer, industry, organization, role, jurisdiction or time. Reuse the
@@ -30,9 +30,8 @@
 - **Walkthroughs.** Use `walkthrough` for frontend work that changes how
   people complete a task: steps, lists, tables, choices, or buttons that
   are hard to tell apart. Also use it to record, review or deliver a
-  walk. It replaces `video-walkthrough` and `workflow-ux`. Skip it for a
-  typo in one label, a screenshot, ordinary QA and the
-  `harness ui walkthrough` command. For a recording, a host-only request
+  walk. Skip it for a typo in one label, a screenshot and ordinary QA.
+  For a recording, a host-only request
   or project rule selects the host immediately. Otherwise ask once per
   session by nonblocking card about Claude for Chrome. Only a direct Yes
   within 60 seconds selects the personal extension. The default, No or

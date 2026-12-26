@@ -71,8 +71,8 @@ flowchart LR
 5. **Hand in.** `harness work submit` names the commit that is meant.
 6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
    reviewer finds goes back to the same writer.
-7. **Land.** Only the lead does this, one change at a time: `harness land BRANCH`. It shows what would happen and
-   changes something only with `--apply`.
+7. **Land.** Only the lead does this, one change at a time. `harness land-check PATH…` says what the change would break
+   and whose files it meets, and `git merge --ff-only BRANCH` [brings it onto the line](docs/parity.md#onto-the-line).
 8. **Release.** All that landed is checked together, on exactly the commit that goes out.
 9. **Walk through it.** For anything a person can see, an agent goes through the running product in a real browser
    and checks the promised results. `harness ui publish` turns the recording into a page.
@@ -80,8 +80,8 @@ flowchart LR
 
 | Word | What it means |
 | --- | --- |
-| `CERTIFIED` | Every promised point rests on evidence a machine produced, and an independent judge passed this exact content. |
-| `VERIFIED, not certified` | The close is in order, but a named part of that is missing. The answer says which, and how to supply it. |
+| `CERTIFIED` | An older version closed it on a recorded walk through the running product, and that still holds. |
+| `VERIFIED, not certified` | The close is in order. What is missing for more has a name: the answer says which part, and how to supply it where that can be done. |
 | `CLOSED-UNVERIFIED` | Closed on purpose without it, with a written reason. Nobody can take it for checked later. |
 
 ### How agents hear of each other
@@ -135,7 +135,7 @@ things do say no, each at a point where the damage would be hard to undo:
 
 - **A push or commit with a key or a private name in it**, where [protection](docs/protect-a-repository.md) is on.
 - **A close that would leave work behind**, or that lacks a proof the project demands.
-- **A landing that fails its checks** or clashes with the line.
+- **A check before landing**, where something fails or clashes with others.
 - **A migration number**, if it isn't certain which one is free.
 
 A refusal says why and what to do next. If the harness doesn't know something, it says "I don't know"
@@ -204,7 +204,8 @@ and never keep an agent from working.
 | `harness work place "WHAT" --files PATH` | Before a thread is opened: who already works on it, where it could collide, which machine has room, and the finished call to start it |
 | `harness work add FILE` | What was found goes into the list of the ticket where it belongs. It shows up to eight for each finding, and you choose |
 | `harness work start` | One work item, bound to its ticket, its thread and its branch. Works without a connection too, and catches up later |
-| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet |
+| `harness work show TICKET` | The ticket itself: what is wanted, what is done, who has it |
+| `harness work context` | For an agent that is new to the task: affected routes, data shapes, callers and tests in one packet. With only the number of a ticket, the ticket |
 | `harness work submit` | Hands in an exact commit and its checks |
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
 | `harness work handoff` | A short packet so that a new session goes on where this one stops |
@@ -216,9 +217,9 @@ and never keep an agent from working.
 | Command | What it offers |
 | --- | --- |
 | `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
-| `harness land check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
+| `harness land-check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
 | `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
-| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists. `harness land check` names by itself those that a change has broken |
+| `harness routes` | All addresses of a web application (FastAPI, Next.js, Express, Hono) and what they take and return, read from the code without starting it. `--check-callers` finds calls from the frontend to an address that no longer exists. `harness land-check` names by itself those that a change has broken |
 | `harness eval` | Turns a bug that was fixed into a permanent check, so that it cannot come back unseen |
 | `harness stats` | What the checks caught, how long they take, which tests are shaky |
 
@@ -228,24 +229,21 @@ and never keep an agent from working.
 | --- | --- |
 | `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness consult --mode evaluate` | An independent judge for the finished product. Without one no close is `CERTIFIED` |
+| `harness consult --mode evaluate` | An independent judge for a finished item: all its files, against what was promised |
 | `harness roster` | Which models are there, how each did on this kind of work here, and which version is in use. A new version is tried first, and a person can always go back |
 
 ### Screens and walks
 
 | Command | What it offers |
 | --- | --- |
-| `harness ui routes` · `specs` | Which pages a change affects · which design belongs to them |
-| `harness ui capture` | Pictures of these pages as a visitor gets them, next to the design |
-| `harness ui walkthrough` | Goes through the running product in a real browser and compares what it finds with what was promised, numbers and units included |
+| `harness ui routes` | Which pages a change affects. `--specs` names the design page that belongs to each |
+| `harness ui attach` | Hands in pictures of these pages, so that the reader sees them: `harness consult --visual` sends them along |
 | `harness ui publish` | Puts a finished walk with its pictures and videos on a page, reads every file back, and says which local copies can go |
-| `harness ux` | Measures how many steps and corrections a task takes, before and after a change |
 
 ### Putting it together
 
 | Command | What it offers |
 | --- | --- |
-| `harness land BRANCH` | For the lead: shows what landing a branch would do. With `--apply` it does it. On request it runs the tests of the branch first and puts its migrations behind those that landed meanwhile |
 | `harness migration` | Every migration on every branch and machine, what doesn't fit, and the next free number, which is given out only once |
 | `harness lock` | For things only one may do at a time, such as a deployment. A lock ends by itself after its time, so nobody waits for an agent that is gone |
 
@@ -255,7 +253,7 @@ and never keep an agent from working.
 | --- | --- |
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
-| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, who handed it in and which landing brought it. A refused close names the command |
+| `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, and who handed it in. A refused close names the command |
 | `harness machines` | Which machine has room now, what runs there, who waits |
 | `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |
 | `harness move thread` | Takes a conversation to another machine with its branches, open changes and notes. If it can't go, everything stays as it was |
@@ -428,15 +426,14 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 
 | What you get | Start here | Guide |
 | --- | --- | --- |
-| Check workspace policy, reviewer selection and walkthrough settings. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
+| Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Review team instructions before adding them to your agents’ personal files. | `uv run harness rules show` | [Shared rules](docs/shared-rules.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
 | Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
-| Measure user journeys and review page changes across providers. | `uv run harness ux --help` | [Measured journeys and evidence](docs/ux.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
-| Keep all unfinished work of a machine as text that anyone can open, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |
+| Keep all unfinished work of a machine as text that anyone can open, anew every night, and bring a piece of it back. | `harness copies` | [A copy of unfinished work](docs/copies.md) |
 | Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |

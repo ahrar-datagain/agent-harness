@@ -43,8 +43,7 @@ nothing to release. The command never pushes.
 
 Then run the full set of checks on that exact commit on one of our own machines.
 [The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
-skills, every test, the browser journeys and the mapped Node tests with Node 22,
-24 and 26. A test that needs a T3 takes its tables from `tests/t3_tables.py`. Nothing compares them with the real T3 any
+skills, every test and the mapped Node tests with Node 22, 24 and 26. A test that needs a T3 takes its tables from `tests/t3_tables.py`. Nothing compares them with the real T3 any
 more, so write them anew with `uv run python -m tests.t3_tables` after a T3 that builds them in another way.
 GitHub starts none of this by itself. The workflow is only there to be started
 by hand, and that uses paid minutes, so ask the owner first.
@@ -61,7 +60,7 @@ The owner decided it on 25 December 2026, and it holds for good: this repository
 `tests/limits.py` holds the numbers. The 101st file is refused in two places: no test runs at all then, and the check
 of a version has a step of its own for it, `uv run python tests/check_release_step.py limits`.
 
-- **A change needs no test of its own.** `harness verify`, `harness land` and the strict hand-in ask for none.
+- **A change needs no test of its own.** `harness verify`, `harness land-check` and the strict hand-in ask for none.
 - **Whoever needs one writes it into a file that is there,** or takes an old one out first. What is worth one: no commit is
   lost, nothing of somebody else is deleted, no secret goes out, versions and migrations fit, no hook blocks or costs time,
   and each command works once from beginning to end (`tests/test_every_command.py`).
@@ -458,6 +457,7 @@ provider settings, before anybody works on the new build:
 | `autoCompactWindow` if it isn't there | Claude Code |
 | [The disk](disk.md): a reading and the leftovers every hour, and a look every night | Linux |
 | [The daily text](history.md) | Linux |
+| [The copy of unfinished work](copies.md), every night after the daily text | Linux |
 | [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
 | [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
 | [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |

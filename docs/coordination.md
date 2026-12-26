@@ -28,10 +28,8 @@ provider. A missing or unreadable project must be reconciled before resuming.
 
 A T3 session normally keeps its identity across a model change in the same thread.
 Identifiable native child agents have separate identities. An Antigravity
-conversation with no matching root marker gets a separate identity to
-avoid inheriting the parent’s permissions. When a top-level provider
-event confirms the same conversation and root, the CLI and the hook
-can share that T3 identity again. Only a digest of that association is kept.
+conversation that isn't named as the root gets a separate identity to
+avoid inheriting the parent’s permissions.
 Each participant
 runs `harness team identity` and gives the lead its opaque value. A lead
 can also derive a T3 identity with `harness team identity --thread THREAD`.
@@ -360,7 +358,7 @@ can create threads. No operator credentials, old conversations or independent
 reviewer notes enter the assignment. The new worker must investigate, apply
 and check. For tickets, select the current ticket first. On later assignments
 use `harness team refresh` without an ID to discover work without changing
-selection, then `refresh TASK`. Summary hooks also identify new assignments.
+selection, then `refresh TASK`.
 The roster returns `changed_during_probe` with the latest page if a worker
 posts an update during the T3 read. New owners can be unconfirmed until a
 later observation. A pending host match helps locate an original start.
@@ -451,8 +449,7 @@ harness team changes --after 0 --limit 50
 Use `harness team board --save` to print the path of a private interactive
 snapshot. A later save by the same participant replaces it. The report
 includes the time zone, unresolved work and delivery gaps. An open task
-and an inbox acknowledgement describe different actions. Local hooks
-can restore a current brief even when direct T3 delivery is off.
+and an inbox acknowledgement describe different actions.
 
 The board counts a task as open until it is cancelled or its independent
 verification is current. A scheduled review, a hold and a self-report
@@ -463,9 +460,6 @@ The brief, handoff, assignments and deadlines use that same result.
 The relay considers retired editions and still checks the current role.
 Access to history alone does not qualify someone for a notice.
 
-In conflict mode, reopening a watched result does not immediately
-reactivate its old path claims. They count again when the current owner
-refreshes beyond the last proof. A reviewer's refresh does not count.
 For a reopened task, the lead can coordinate with its owner and clear
 all claims by revising the task with
 `harness team correct TASK --generation G --version V --reason REASON --claims`.
@@ -478,12 +472,9 @@ it does not answer for is named as `not read`, and everything else is said.
 
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and
-each fetched byte costs one unit. The team count gets the configured allowance. The optional
-team hook shares one allowance across its matching policies, using the
-smallest applicable setting. At the limit, look for “Team board: open
-count not computed” or the corresponding notice message. Other
-workspace warnings remain visible. A stopped notice leaves the inbox
-and hint position alone. Use `harness brief` for the full count or
+each fetched byte costs one unit. The team count gets the configured allowance.
+At the limit, look for “Team board: open count not computed”. Other
+workspace warnings remain visible. Use `harness brief` for the full count or
 `harness team catch-up` for your work. Explicit reads use no such limit.
 
 Use `harness doctor --workspace PATH` to measure current summary costs.
@@ -588,96 +579,29 @@ confirms no effect. If unknown, keep it pending. Use `withdraw` only for
 proposals or approvals that have not started. Neither a notification nor a
 successful review authorizes a live write.
 
-## Provider hooks
+## Notices in T3
 
-```sh
-harness hooks team add --workspace /work/example --mode notify
-harness hooks team status --workspace /work/example
-harness hooks team remove --workspace /work/example --apply
-```
-
-Hooks are strictly opt-in and respect explicit removal. The first command is
-a preview. Review the profiles and mode (`notify` by default; optional
-`conflict` or `guard` only when explicitly requested), then repeat the same
-add command with the printed `--apply-sha256` value to install.
-List additional nested repository roots with repeated `--include-root`.
-The provider registration installs one immutable global dispatcher per active
-event (`agent-harness-team-v1-global-*`) so adding projects, switching modes,
-or updating the local policy never rotates the registered command string.
-In the default advisory-only `notify` mode, `PreToolUse` is not registered at
-all — only non-blocking context hooks (`SessionStart`, `UserPromptSubmit`,
-`PostToolUse`, and `PreInvocation`) are installed, and downgrading or removing
-the last `conflict`/`guard` workspace cleanly vacates `PreToolUse`. Review
-Codex trust in its native `/hooks` interface once for those entries if
-requested. Do not edit trust records by hand.
-
-- `conflict` mode scopes `PreToolUse` intervention to real conflicts and
-  safety boundaries: it blocks overlapping path/resource claims (naming the
-  holding task, owner and peer thread to steer), superseded/paused/challenged
-  or read-only tasks, retired leads, unreserved launches and unauthorized
-  native children. Unclaimed file edits auto-claim their relative path;
-  outside-workspace scratch files, questions, previews, web search,
-  browser/device tools and independent follow-up work while an earlier task
-  awaits a reviewer proceed without ceremony.
-- `notify` mode injects a short context hint on session start and relevant
-  provider events. Claude Code and Codex also use prompt and post-tool
-  events. Antigravity uses the next pre-invocation event. The hook never
-  stores the raw prompt or command.
-- Use `--context summary` in the preview and approval only if those providers
-  may receive the selected task's current objective, inputs, due date and
-  progress. The default `signals` mode sends task and status hints. Oversized
-  summaries prompt a full read, without including partial facts. Neither
-  mode streams chats or private reasoning.
-- Questions and inline previews remain available without an assignment.
-  Guard mode holds covered writes before a current assignment
-  and `apply`, on a changed dependency or ticket, at a lead handover, and
-  during an unresolved action. It lets agents inspect work and call the
-  coordination CLI. A host-exposed delegation must match the pending packet
-  exactly. Destination projects check their own assignment for explicit
-  paths, patch moves and visible working directories, even if the session
-  started under a different policy. A removed policy cannot authorize a
-  new project. Only a selected writer carries a guard outside a working
-  root. A reassignment clears the old selection. Use a separate session
-  for a different starting project.
-  Shell expansion, remote paths and tools without visible target metadata
-  require their own checks. Review any overlapping native hooks.
-  Keep release work in a separate, current integration assignment.
-  A submitted, verified or closed task cannot authorize a release.
-  The lead can inspect host status and steer an active member even when
-  the lead has no open implementation task. Existing release approvals
-  and host permissions still apply.
-- For near-real-time notices, first approve a [local T3 delivery client](../integrations/t3-delivery/README.md)
-  for this workspace with the installer's `--team` option. Initialize
-  the workspace with its exact `--host-project` first. Opt in
-  through operator settings and have each verified T3 participant run
-  `harness team connect`. A successful change then attempts a bounded
-  delivery window. `harness team deliver` drains further windows.
-  `harness team receipts` shows the processing and acknowledgement positions.
-  A queue receipt remains pending. A lost response stays uncertain until
-  the receiver catches up. The client never launches an idle recipient.
-  Ready notices for the lead, the successor and owners or reviewers of
-  unfinished work go first. If their threads are idle, the relay retries.
-  Topic editors and people whose work has reopened still receive relevant
-  reminders, but the relay drops an idle reminder unless the person also
-  has one of those priority roles. Uncertain attempts remain pending.
-  An explicit delivery window returns exit 3 for remaining pages or if
-  any target remains queued, deferred or uncertain. Follow `more` to
-  drain fresh changes. For `pending`, reconcile the retained receipts.
-  Never busy-loop an unavailable recipient. A committed task update keeps its own success
-  receipt even if the notification fails. Check delivery separately.
-  If an older relay passed over a change during an update, the recipient's
-  next team hook can still show it. The hook tracks its own position.
-  Use `harness team inbox` or `harness team catch-up` for an explicit
-  read. Delivery does not replay earlier windows.
-
-Provider sessions may cache registrations. A successful local mode change
-or removal records the previous pin, so the matching old command can
-respect that transition. Reload the provider to receive new notices or
-changed commands. A missing or corrupt policy without a removal receipt
-holds covered writes. Inspection and `harness hooks team status` remain
-available. Remove overlapping registrations in reverse installation order
-for an exact restoration. Otherwise some providers retain empty slots to
-preserve the positions of unrelated trusted handlers.
+For near-real-time notices, first approve a [local T3 delivery client](../integrations/t3-delivery/README.md)
+for this workspace with the installer's `--team` option. Initialize
+the workspace with its exact `--host-project` first. Opt in
+through operator settings and have each verified T3 participant run
+`harness team connect`. A successful change then attempts a bounded
+delivery window. `harness team deliver` drains further windows.
+`harness team receipts` shows the processing and acknowledgement positions.
+A queue receipt remains pending. A lost response stays uncertain until
+the receiver catches up. The client never launches an idle recipient.
+Ready notices for the lead, the successor and owners or reviewers of
+unfinished work go first. If their threads are idle, the relay retries.
+Topic editors and people whose work has reopened still receive relevant
+reminders, but the relay drops an idle reminder unless the person also
+has one of those priority roles. Uncertain attempts remain pending.
+An explicit delivery window returns exit 3 for remaining pages or if
+any target remains queued, deferred or uncertain. Follow `more` to
+drain fresh changes. For `pending`, reconcile the retained receipts.
+Never busy-loop an unavailable recipient. A committed task update keeps its own success
+receipt even if the notification fails. Check delivery separately.
+Use `harness team inbox` or `harness team catch-up` for an explicit
+read. Delivery does not replay earlier windows.
 
 ## Continuity, standby and credentials
 
@@ -718,7 +642,6 @@ Use a single trusted coordinator on the agent host. Other devices use the
 same host for a handoff. Never copy a writable database between hosts to choose a leader.
 Session markers and an interactive terminal help prevent mistakes. They
 cannot authenticate a human or defend against someone with the same OS
-account. Tool guards depend on provider coverage and cannot stop a command
-already in flight or an unhooked terminal. Keep deployment checks, application
+account. Keep deployment checks, application
 authorization and destination-side concurrency controls in force. No automatic
 chat capture, active provider enrollment or publication is required.

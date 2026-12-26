@@ -117,6 +117,7 @@ def choose(
         base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
         if not base.is_absolute():
             return fallback
+        # The name from before: what running sessions chose lies there.
         folder = base / "agent-harness" / "video-walkthrough"
         folder.mkdir(parents=True, mode=0o700, exist_ok=True)
         fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

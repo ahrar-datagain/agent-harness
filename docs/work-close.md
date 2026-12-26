@@ -1,32 +1,28 @@
 # What a close is worth
 
-`harness work done` and `harness work land` print one of three states.
+`harness work done` prints one of three states.
 
 | State | It means |
 | --- | --- |
-| `CERTIFIED` | The close decision passed, a walkthrough of the item was required and accepted, it shows the commit of every repository judged running, and an independent judge passed it. |
-| `VERIFIED, not certified: <reason>` | The close decision passed and a part of that is missing. Each missing part is one line with the command that supplies it. |
+| `CERTIFIED` | An older version closed the item with a recorded walk through the running product, and that still holds. No new close gets there: nothing records such a walk any more. |
+| `VERIFIED, not certified: <reason>` | The close decision passed. Each part that is missing is one line, with the command that supplies it where there is one. |
 | `CLOSED-UNVERIFIED` | The decision did not pass and the item was closed anyway with `--unverified-close --reason ...`. |
 
-A certified close says one thing more: `deployment_shown`, with the commits the walkthrough saw
-running, or `deployment_not_checked`. With `--json` it is
-`decision.certification.basis.deployment.shown`.
-
-A flag such as `--require-walkthrough` or `--require-evaluator` decides only whether a missing part
+`--require-evaluator`, or `[ui] require_evaluator` in the settings, decides only whether a missing review
 stops the close. It never makes a part hold.
 
-An item can be closed again, and everything is asked again. A new walkthrough or a review can certify it then. A
+An item can be closed again, and everything is asked again. A
 close that is refused leaves it closed as it was. Where the item is certified and the same files are
 judged, the certificate stays, and `certificate_kept` names what this close could not show any more, such
 as a folder that was tidied up. `--unverified-close` takes the certificate where the close is refused.
 
 **What is recorded against certified work takes its certificate in the same step**: a rejected code
-review, walkthrough or visual proof, and a failed run. It is taken from every item that was closed on that
-tree and has one of the files. A walkthrough that fails takes it from its own item. A record that does not
+review or visual proof, and a failed run. It is taken from every item that was closed on that
+tree and has one of the files. A record that does not
 say its files, such as the rejection of a visual proof that was made for no item, counts for all of them
 on that tree. A rejection of other files on the same tree still stops the next close, but it takes
 nothing. An older version records a rejection and leaves the certificate. The next close, which is refused
-for it, takes it then. The certificate comes back only with a new close.
+for it, takes it then. Nothing brings a certificate back.
 
 ## Which tree and which commit a close is about
 
@@ -47,7 +43,7 @@ What a path of the item is, a file, a link, a folder or nothing any more, is sai
 judged. For a repository judged by a commit that is the commit's tree, whatever lies in the checkout.
 
 - `harness work done` judges what was said last of the item in each repository: the commit
-  handed in with `harness work submit`, its recorded landing or release, or the commit that
+  handed in with `harness work submit`, or the commit that
   an earlier close was given with `--sha`. Opening a closed item again ends all of it
   ([what counts, and for how long](parity.md#closing-a-work-item)).
   Without a recorded result, the close, the item's page and the review judge the caller's
@@ -81,25 +77,18 @@ judged. For a repository judged by a commit that is the commit's tree, whatever 
   run, so open it again, update the folder and hand it in from there. For `source_gone` its branch or
   folder is gone, and nobody can say whether that work is in what is judged. Bring all of it into one
   checkout and hand the item in from it, or close by its commit. Both say which work is meant.
-- `harness work land <ID> --sha <commit>` judges that commit's tree in the repository of the item that
+- `harness work done <ID> --sha <commit>` judges that commit's tree in the repository of the item that
   has the commit, and reads nothing from that checkout. Every other repository the item touches is
   judged as `harness work done` judges it. `--sha` takes a commit's ID, full or short (four characters
   or more), and the full one is recorded. A name (a branch, a tag, `HEAD`) is refused with the ID to use: a name moves, and
   it can mean another commit in each repository. A branch called like the start of an ID is a name
   too, when it is shorter than that or when the ID alone fits more than one commit. A commit that no repository of the item has is refused, and so is one
-  that several have, because nothing says in which it landed. `--repo <name>` names it, and the command
-  that a landing prints for the close always does.
-- `harness land <source> --work <ID>` judges the item the way the close after it does: the commit it
-  lands in that repository, and every other repository of the item as `harness work done` does. What
-  holds the item in another repository therefore stops the landing before anything is applied, in the dry run too, and
-  the line `item_judged_elsewhere` names the repository and two commands: the same landing without the
-  item, and the one that shows what the item still needs. A landing without `--work` never looks at an
-  item. To land an item one repository at a time, give `--work` to the last landing only.
+  that several have, because nothing says in which it landed. `--repo <name>` names it.
 
 **A file in a submodule is judged by the commit that the repository above names for the submodule**, where
 that repository is judged by a commit: after a hand-in, and by `--sha`. Which commit the submodule has
 checked out decides nothing then. Without either, a close judges what lies in the checkout, and is refused
-while the submodule there is behind the commit named for it. `harness land` says that it is, with the
+while the submodule there is behind the commit named for it. The refusal has the
 command that updates it. A commit of the submodule itself that was given with `--sha` counts until one of
 the repository above is given. If the named commit is not here, the close is refused
 (`submodule_commit_missing`) with the command that brings it. The commit of the repository above is what
@@ -124,8 +113,8 @@ as one of the item's parties. A pass that was not given an added file clears not
 is handed in without that decision, unless a flag asks for it: a rejection that stands is then named at
 the close, which always decides.
 
-The commit that names each of those trees is the landed commit, the one the item was handed in or
-landed with, or the commit checked out in a repository with nothing uncommitted. A repository that is
+The commit that names each of those trees is the landed commit, the one the item was handed in
+with, or the commit checked out in a repository with nothing uncommitted. A repository that is
 judged as it lies with uncommitted changes has a tree and no commit.
 
 A folder that is no Git repository has no tree a change would show in. An item there is verified at most.
@@ -143,84 +132,31 @@ release of claims come after the write. The call waits in the item's queue until
 `harness work sync` sends it when the command is cut off. When Colophon refuses it, the item is put
 back as it was.
 
-## A required walkthrough and a deployment
-
-A required walkthrough and a required deployment are two requirements. A close that requires a
-walkthrough (`--require-walkthrough`, or `[ui] require_walkthrough` or `require_evaluator` in the
-settings) is never refused for a reason of deployment. A revision or a deployment ID the caller names
-(`--expected-frontend-sha`, `--expected-backend-sha`, `--expected-deployment-id`) is compared with
-what the walkthrough recorded, and only a difference refuses: at which address it was recorded
-decides only the state, as below. Which commit has to be running is never the caller's to say: it is
-the one that names the tree being closed.
+## A required deployment
 
 **The settings can require a deployment.** Where the line a repository lands on is listed in
 `require_deployed_on` ([parity.md](parity.md#deployment-lines)), every item with a file in that
-repository closes once a walkthrough shows the commit being closed running in that environment, at
-the environment's own `base_url`. That holds for an item that changes only a document, and for one
-that has not landed yet.
+repository has to be running in that environment before it closes. Nothing in the harness shows that any more. So
+the hand-in goes through and says what the item still waits for (`deployment_pending`), and
+`harness work done` is refused (`deployment_unproven`). Whoever looked themselves closes the item with
+`--unverified-close --reason ...`. If you don't want this step, take the line out of the settings. A
+repository set to `[]` is never asked for, and one the settings do not name is not asked for either.
 
 **A commit is held to every line that really has it**, so to one that has to be deployed as soon as it is
 among them:
 
-- the line it is about to be landed on,
-- the lines a landing put it on, whoever landed it. A landing writes that down, because the root can have
-  another branch checked out later. One that was killed before it could write that down counts while the
-  branch that it was about to move has the commit. One that never got there says nothing. If that branch
-  was deleted or set back since, nothing tells the two apart any more, and the points below are what is
-  left. The same landing once more, right after it was cut off, settles it for good,
+- the line the item kept while it waited,
 - what the root's branch follows, while that branch has the commit,
 - the remote lines that have it, as this checkout last saw them.
 
-Where more than one of them has to be deployed, the first in this order is asked for, and the item's own
-landing before somebody else's. Where none is known (nobody has landed it, or an older build has), it is
-the line the item kept while it waited, else what the root's branch follows. Where that follows none
+Where more than one of them has to be deployed, the first in this order is asked for. Where none is known, it is
+what the root's branch follows. Where that follows none
 either, the close is refused (`deployment_line_unknown`) and asks for the line in `[parity.repos]`.
-
-After all of these come the lines that have another commit, which a landing made of this one. They only
-add: no line above is left out for them. That other commit is what runs there, so the refusal names it
-with the command that closes the item by it.
-
-| Step | What happens |
-| --- | --- |
-| `harness work submit`, `harness land <source> --work <ID> --apply` | Nothing is refused for it: both come before a deployment. Each says what the item still waits for (`deployment_pending`). The landing applies its commit and leaves the item open, as `awaiting_deployment` |
-| `harness ui walkthrough --work <ID> --env <name> --flow <flow.json>` | Walks the environment at the addresses the settings give for it |
-| `harness work done`, `harness work land --sha <commit>` | Refused without such a walkthrough (`deployment_unproven`). With one the item closes, and the evaluation of that walkthrough certifies it |
-
-The walkthrough has to be one of the environment the settings require, by its name, whether or not
-`--env` is given at the close: two environments can have the same address.
-
-The commit that runs has to be the one being closed. Where others landed before the deployment, close
-the item at the deployed commit: verify it there first (`harness work verify <ID>`), since a run
-counts for the tree it ran on. A repository set to `[]` is never asked for, and one the settings do
-not name is not asked for either. An item whose repositories have to be deployed in two environments
-is refused before it lands (`deployment_in_two_environments`), because one walkthrough shows one of
-them. Where nothing of an item can be shown, close it with `--unverified-close --reason ...`.
-
-What the walkthrough shows of the deployment decides what the close is worth. A close that rests on
-a walkthrough is `CERTIFIED` only where that walkthrough shows the commit of every repository
-judged running at the workspace's application address. Otherwise it is `VERIFIED`, with one line
-`deployment_not_shown: <reason>` for each thing that is missing. For a walkthrough close to be
-certified a workspace needs five things:
-
-| It needs | The line when it is missing |
-| --- | --- |
-| `[ui].base_url` set to the application's address, and the walkthrough captured there | `deployment_base_missing`, `deployment_base_mismatch` |
-| the revision read where the settings say: at `[ui].version_url`, or on the pages themselves where that is not set. Where it is set it has to report every service: a page beside it can only disagree. A walkthrough keeps the address, because two deployments can share the application's address and differ in this one alone. A walkthrough an older build recorded does not say it and has to be captured again | `deployment_source_mismatch`, `deployment_source_unnamed`, `deployment_source_unrecorded` |
-| each service mapped to its repository: `[ui].frontend_repo`, `[ui].backend_repo` | `deployment_repo_mapping_required` |
-| the walkthrough run against a deployment of the commit being closed, one that reports the full ID of the commit it runs | `deployment_revision_missing`, `deployment_revision_mismatch`, `deployment_revision_short` |
-| a commit that names the tree: nothing uncommitted in the repository, and a walkthrough recorded for the files of one repository | `<repository> has uncommitted changes`, `<repository> has no commit`, `deployment_commit_missing` |
-
-A walkthrough recorded for the files of two repositories carries their joined name, and no commit is
-named that way: the close is `VERIFIED`. For an item whose files lie in two, record it for the files
-of one of them, against a deployment that reports the revision of both services. A repository that is never
-deployed is said to be so with `<repository> = []` in `[land.environments.<name>.repos]`. A code
-review certifies an item in a workspace that requires no walkthrough and no deployment exactly as
-before: none of this applies to it.
 
 ## The lines of a close
 
 Names of files that are no part of the item are for the screen of the command that ran. The context pack, the hand-off, a
-hand-in and a landing's report carry none, so nothing that is packed, handed on or stored names a file the item never
+hand-in carry none, so nothing that is packed, handed on or stored names a file the item never
 touched.
 
 A line that names a command names one the item takes as the person finds it, and the command says which item it is for, so
@@ -235,10 +171,9 @@ it does not act on another open item of the same caller:
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where `--unverified-close`
   closed it anyway, and as it was where it was refused. An unverified close says what was not verified.
 - A line that says to close the item, or to close it again, repeats the close that was asked for: the same action, commit
-  and repository, `--transition`, `--env`, the `--expected-` and `--require-` options, `--keep-resources` and
+  and repository, `--transition`, `--require-evaluator`, `--keep-resources` and
   `--allow-cross-thread`. A shorter command would ask for another close: it could release claims the first one kept, or ask
-  for no evaluator. A `--note` or `--reason` that was given is named without its text (`--note ...`). A close by a commit
-  that is still to be made leaves the expected revisions open (`--expected-frontend-sha <revision>`).
+  for no evaluator. A `--note` or `--reason` that was given is named without its text (`--note ...`).
 - Where the person asked about another workspace than the one they are in, each command is printed with
   `--workspace=<folder>`. A reason that is stored has no folder in it.
 - Somebody who works on another thread's item is told each command with `--allow-cross-thread`, where it takes that option.
@@ -251,12 +186,12 @@ There are two levels, and every check uses the same one read of the item to deci
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
   owner, whoever asked for `harness work verify` (also where the run came from the cache), made a run it
   rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
-  themselves. A hand-in and a landing look at such a run and record nobody for it, and
+  themselves. A hand-in looks at such a run and records nobody for it, and
   `harness work verify` attaches the item's own run before somebody else's where both count. An ID that cannot be read could be anybody's, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one
   (`review_caller_unidentified`). A rejection is taken from anybody.
 - **An independent judge of the item.** No hand in it, and its model family is known and is not the
-  family of the item's owner, of whoever handed it in, or of the author of the walkthrough or
+  family of the item's owner, of whoever handed it in, or of the author of the
   screenshots being judged. Only the pass of such a judge clears a rejection for the item or counts as
   its evaluation. Verifying bars a thread by its IDs and not by its family.
 
@@ -268,10 +203,8 @@ independent judge of that owner's item.
 the item named with `--work-id`, or for the caller's open item. A caller with several open items means
 the one whose files the paths cover, or else the one they have a part of. Where that is none of them
 or more than one, the command says so, the brief names no item, and nothing is said about
-an evaluation. An item that is named, by `--work-id` or by its walkthrough, is asked about with its
-own files where no path is given, and so is the newest open item with `--mode evaluate`. The
-walkthrough sent for that evaluation is the newest one of the trees a close would judge, with every
-uncommitted file there. Another one that is named is refused (`walkthrough_scope_mismatch`).
+an evaluation. An item that is named by `--work-id` is asked about with its
+own files where no path is given, and so is the newest open item with `--mode evaluate`.
 
 The review goes to a reviewer of a model family outside every family that produced the item, wherever
 the workspace allows one and an assignment can bind its verdict. None binds a reviewer of the caller's
@@ -282,7 +215,7 @@ without the item.
 The command then says whether the close will count a pass of that review, and `--json` carries the same
 under `item_evaluation` (`can_count`, `code`, `note`). A pass is not counted where the reviewer is of a
 producer's family, where the paths leave out a file of the item or the item names none, where the
-review is of screenshots, where the workspace requires a walkthrough, or where no assignment binds a
+review is of screenshots, or where no assignment binds a
 verdict to the review. The last is so when the caller's own model is not known: name it with
 `--author-model`. A review of screenshots evaluates no item, so the item's producers do not decide who
 gets it.
@@ -294,9 +227,9 @@ for.
 
 Three passes count at a certain close only, which `code` and `note` name while `can_count` stays true.
 For a closed item (`item_closed`) it is the item's next close. Where other uncommitted files lie beside
-the item's own (`other_files_uncommitted`) it is a close by commit, `harness work land <ID> --sha
-<commit>`: `harness work done` judges the checkout with those files in it. The same goes for a review of
-something else than the commit the item was handed in with (`judged_as_handed_in`). A landing names the
+the item's own (`other_files_uncommitted`) it is a close by commit, `harness work done <ID> --sha
+<commit>`: without `--sha` it judges the checkout with those files in it. The same goes for a review of
+something else than the commit the item was handed in with (`judged_as_handed_in`). `--sha` names the
 commit of one repository, so where that is so in two or more of the item's repositories a pass is not
 counted until all but one agree (`other_files_in_several_repositories`,
 `handed_in_in_several_repositories`).
@@ -304,7 +237,7 @@ counted until all but one agree (`other_files_in_several_repositories`,
 An owner that gave an item up is still one of its parties. When another thread takes an item over
 (`harness work start --ticket KEY`), the earlier owner's IDs and its model family stay barred beside
 the new owner's. An item started by a thread of one family and taken over by a thread of a second
-can be certified only by a third, so start an item from the thread that will do the work.
+can be judged only by a third, so start an item from the thread that will do the work.
 
 ## What a code review says about an item
 
@@ -334,10 +267,10 @@ those, as it did.
 
 A host that offers the models of more than one vendor says nothing about the family unless the model
 was recorded or the host still has the run. When that is so for the item's owner, for whoever handed
-it in, or for the author of a walkthrough, every vendor the host offers is barred. A judge of another
+it in, or for the author of screenshots, every vendor the host offers is barred. A judge of another
 family is independent of the item, whichever of them ran.
 
-For a walkthrough or screenshots without a saved model the host is asked until an assigned verdict on
+For screenshots without a saved model the host is asked until an assigned verdict on
 them is recorded. The verdict then keeps the answer and its time (`host_model`, `host_model_at`), so a
 pass does not stop counting because a host later deletes the thread. An empty `host_model` says that
 the host was asked and could not show one, and it is not asked again. For the item's owner and for
@@ -347,7 +280,7 @@ A host this build does not know, one that routes to any vendor's models, and a p
 cannot be read bar everybody. Nobody can then be shown to be an independent judge of the item: no pass
 clears a rejection for it and none evaluates it. The line says which producer that is and what can be
 done. A rejection stands until the tree changes. The item can still close as verified. To have the
-work certified, start a fresh item from a thread on a recognised host. Asking for another review does
+work judged, start a fresh item from a thread on a recognised host. Asking for another review does
 not help and is not suggested.
 
 ## Items made before producers were recorded
@@ -357,12 +290,8 @@ and the host named on the item. Where that host belongs to one vendor the
 family is known and the item is judged like any other. When another thread takes such an item
 over, its stored owner is first written down as a producer, so the earlier owner stays barred.
 
-- A walkthrough of such an item still counts. A pass it was given before a reviewer's
-  identity was recorded is nobody's evaluation, so the item closes as verified.
-- To certify it where a walkthrough is required, capture a new walkthrough and ask for its
-  evaluation: `harness ui walkthrough --work <ID> --url <url> --flow <flow.json>`, then
-  `harness consult --mode evaluate --work-id <ID> --walkthrough-receipt <its id>`. Elsewhere, ask for
-  a code review of its files: `harness consult --work-id <ID>`.
+A pass it was given before a reviewer's identity was recorded is nobody's evaluation. Ask for a code review of its
+files: `harness consult --work-id <ID>`.
 
 **Two stated limits.**
 
@@ -370,7 +299,7 @@ over, its stored owner is first written down as a producer, so the earlier owner
    item in only under an explicit flag. A hand-in made before the upgrade is therefore read as the
    owner's. This applies to items handed in before the upgrade and to nothing else: a hand-in on the
    current build records who made it and gets the full rule.
-2. That older build recorded who made a verification receipt, a walkthrough or a screenshot: the
+2. That older build recorded who made a verification receipt or a screenshot: the
    thread and the provider, without the model. The current build does not read that yet. When such
    evidence is used for an item, the item gets a producer record that names nobody. So the
    author of that evidence is not barred by it, and can still evaluate the item, unless it had another hand in the item. Evidence made on the current build names its
@@ -386,17 +315,17 @@ decision, the store itself holds every program to a rule, whatever its version:
   removes by the clock. After the clock has stepped back, that would take a rejection or a failure and
   leave the pass before it, which would count again. Its removal now passes over such a row and ends
   as before. The row goes with the ones before it.
-- **Walkthrough and screenshot verdicts keep their order.** After the first write by this version,
+- **The verdicts on screenshots, and on the walks that older versions recorded, keep their order.** After the first write by this version,
   the store numbers verdicts from every version as they arrive and preserves the rejection a surviving
   pass must answer, even if an older version removes the picture or closes without checking that order.
 - **Where the settings require a deployment, an item is closed as done or landed only by a version that
   asks for it.** The first command of this version that acts on an item marks the workspace, also when
-  it is refused: `harness land --apply --work`, and each `harness work` command that starts, checks,
+  it is refused: each `harness work` command that starts, checks,
   hands in, closes or sends something. What only looks leaves no
   mark. An older version's `harness work done` then ends with
   `error code=internal_error class=IntegrityError` and the item stays open. It writes last, so by then
   it has sent its ticket call and released the claims: the ticket can say Done while the item is open.
-  Close the item with this version once the deployment is shown. A close it writes as unverified goes
+  A close it writes as unverified goes
   through, and so does everything else it does.
 
 The rules are put in by the first write of this version, in the same step as the store's new columns.

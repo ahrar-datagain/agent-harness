@@ -11,7 +11,6 @@ import json
 import os
 import re
 import sqlite3
-import subprocess
 import time
 from collections import Counter
 from collections.abc import Collection, Generator, Iterable, Sequence
@@ -23,7 +22,6 @@ from typing import Any, Final
 from harness_core import files, inbox, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
-from harness_core.leak.repository import offline
 
 DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
@@ -378,23 +376,6 @@ def git_alembic_sources(
     return sources
 
 
-def git_alembic_graphs(
-    repo: Path, rel_dirs: Sequence[str], ref: str
-) -> dict[str, tuple[dict[str, tuple[str, ...]], tuple[str, ...]]]:
-    revisions: dict[str, dict[str, tuple[str, ...]]] = {name: {} for name in rel_dirs}
-    for path, text in git_alembic_sources(repo, rel_dirs, ref).items():
-        revision, downs = sensors.parse_alembic_source(text, filename=Path(path).name)
-        if revision:
-            graph = revisions[str(Path(path).parent)]
-            if revision in graph:
-                raise HarnessError("duplicate_migration_revision", paths=[Path(path)])
-            graph[revision] = downs
-    return {
-        name: (graph, tuple(sorted(set(graph).difference(*graph.values()))))
-        for name, graph in revisions.items()
-    }
-
-
 def _repositories(ws: Path) -> list[tuple[Path, list[Path]]]:
     """Every repository here once, with its checkouts here: its own place before a worktree beside it."""
     found: dict[Path, list[Path]] = {}
@@ -430,23 +411,6 @@ def _resolve_migration_repo(
             own = repo if repo == ws and (repo / folder).is_dir() else top
             return own, radar.repo_key(repo, ws), folder
     return ws, repo_rel or ws.name, ""
-
-
-def resolve_default_base_ref(repo: Path, explicit: str = "") -> str:
-    if explicit:
-        return explicit
-    for cand in ("origin/qa", "origin/main", "origin/master", "HEAD"):
-        proc = subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", cand],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            env=offline(),
-            check=False,
-        )
-        if proc.returncode == 0:
-            return cand
-    return "HEAD"
 
 
 def remember_numbers(

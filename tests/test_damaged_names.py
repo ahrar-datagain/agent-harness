@@ -13,7 +13,6 @@ import pytest
 
 from harness_core import (
     gc,
-    land,
     move_code,
     parity,
     paths,
@@ -70,7 +69,7 @@ def test_what_nobody_can_read_has_pushed_nothing(
     head = git(root, "rev-parse", "HEAD")
 
     def close() -> tuple[str, list[str]]:
-        closed = work.land_work(
+        closed = work.done_work(
             cfg, root, ACTOR, work_id=wid, landed_sha=head, landed_repo="root"
         )
         assert closed["ok"], closed["reasons"]
@@ -232,24 +231,12 @@ def issues(day: Day) -> dict[str, tuple[str, str]]:
     }
 
 
-def ready(day: Day) -> dict[str, Any]:
-    return land.land_branch(day.config, day.root, AUTHOR, "mine")
-
-
 def closes(day: Day) -> dict[str, Any]:
     return work.done_work(day.config, day.root, AUTHOR, work_id="EX-2")
 
 
-@pytest.mark.parametrize("spelled", [""])
-def test_no_landing_and_no_close_is_measured_by_a_damaged_line(
-    day: Day, spelled: str
-) -> None:
+def test_no_close_is_measured_by_a_damaged_line(day: Day) -> None:
     file = hurts(day.root, LINE)
-    refused = land.land_branch(day.config, day.root, AUTHOR, "mine", into_ref=spelled)
-    assert refused["verdict"] == "BLOCKED"
-    assert tells(refused["apply_error"], "Git cannot read origin/main", file)
-    moved = land.fast_forward(day.config, day.root)
-    assert not moved["applied"] and f" mv {file} " in moved["apply_error"]
     assert "git push" not in str(issues(day))
     (code,) = issues(day)
     assert code == "parity_line_missing"
@@ -272,17 +259,13 @@ def doubt(day: Day) -> Iterator[str]:
     folder.chmod(0o700)
 
 
-def test_a_landing_waits_only_for_a_name_that_it_needs(day: Day, doubt: str) -> None:
-    assert ready(day)["verdict"] == "READY"
-    for spelled in ("sub/hidden", "refs/heads/sub/hidden"):
-        refused = land.land_branch(day.config, day.root, AUTHOR, spelled)
-        assert refused["verdict"] == "BLOCKED" and doubt in refused["apply_error"]
-    # Whoever looks at everything hears of it.
+def test_whoever_looks_at_everything_hears_of_names_that_can_be_missing(
+    day: Day, doubt: str
+) -> None:
     asked = parity.leftovers_snapshot(day.config, day.root)
     assert not asked["ready"] and not asked["complete"]
     (issue,) = [i for i in asked["issues"] if "unreadable" in i["code"]]
     assert issue["code"] == "parity_names_unreadable" and doubt in issue["message"]
-    assert doubt not in land.fast_forward(day.config, day.root)["apply_error"]
 
 
 def test_nothing_is_removed_while_names_can_be_missing(day: Day) -> None:
@@ -309,13 +292,9 @@ def test_no_secret_in_a_damaged_name_is_shown_anywhere(day: Day) -> None:
         parity.leftovers_snapshot(day.config, day.root),
         radar.snapshot(day.config, day.root),
         move_code.stays(row, [name]),
-        ready(day),
         closes(day),
     ]
     assert "ghp_" not in json.dumps(shown, default=str)
-    # Whoever names it themselves hears why there is no answer to it.
-    refused = land.land_branch(day.config, day.root, AUTHOR, name)
-    assert "not shown here" in refused["apply_error"]
 
 
 def test_no_item_starts_from_another_line_than_the_damaged_one(day: Day) -> None:

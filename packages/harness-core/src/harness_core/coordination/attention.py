@@ -308,14 +308,3 @@ def deadlines(
         if len(page) > limit
         else None,
     }
-
-
-def crossings(v: View, last: int | None) -> tuple[bool, bool]:
-    """Two indexed existence probes. Exact verification remains a paged read."""
-    if last is None or v.now <= last:
-        return False, False
-    window = v.meta.get("notice_hours", 1) * 3600
-    return (
-        bool(due_window(v, last, v.now - 1, 1)),
-        bool(due_window(v, last + window + 1, v.now + window, 1)),
-    )

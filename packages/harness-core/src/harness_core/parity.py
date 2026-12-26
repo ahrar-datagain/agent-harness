@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import shlex
@@ -200,35 +199,6 @@ def store(repo: Path) -> Path:
         return found
     asked = ("rev-parse", "--path-format=absolute", "--git-common-dir")
     return Path(os.fsdecode(read(repo, *asked)).removesuffix("\n"))
-
-
-def branch_log(repo: Path, branch: str) -> str:
-    """The log of a branch as a file, to see within one command if anybody touched it.
-
-    A branch that is moved, renamed or made again has another one. Empty where Git keeps
-    none. Clean-ups of Git write it anew too, so it is nothing to store.
-    """
-    try:
-        at = (store(repo) / "logs/refs/heads" / branch).lstat()
-    except FileNotFoundError, NotADirectoryError:
-        return ""
-    return f"{at.st_ino}-{at.st_size}-{at.st_mtime_ns}-{at.st_ctime_ns}"
-
-
-def branch_identity(repo: Path, branch: str) -> str:
-    """Tells a branch from one that is made under its name later, as far as Git knows.
-
-    The first line of its log says from what, by whom and in which second it was made.
-    Two that were made in one second look the same, so it is no reason to remove one.
-    Empty where Git keeps no log, or has shortened it to nothing.
-    """
-    try:
-        with (store(repo) / "logs/refs/heads" / branch).open("rb") as log:
-            first = log.readline()
-    except FileNotFoundError, NotADirectoryError:
-        return ""
-    # Who made it is nobody's business.
-    return hashlib.sha256(first).hexdigest()[:32] if first else ""
 
 
 def ref_moves(repo: Path, ref: str) -> list[tuple[str, str, int, str]]:
@@ -1897,24 +1867,6 @@ def _incomplete(issues: Sequence[Row]) -> bool:
     )
 
 
-def of_one(snapshot: Row, repo: Row) -> Row:
-    """The snapshot as if this repository alone had been asked for.
-
-    What is wrong in the settings of the workspace stays. What is wrong in a neighbour
-    is not in it.
-    """
-    others = [i for r in snapshot["repos"] if r is not repo for i in r["issues"]]
-    issues = [i for i in snapshot["issues"] if i in repo["issues"] or i not in others]
-    advisory = snapshot["compact_directories"]
-    return {
-        **snapshot,
-        "ready": not issues and not advisory,
-        "complete": not advisory and not _incomplete(issues),
-        "issues": issues,
-        "repos": [repo],
-    }
-
-
 def _supports_topics(snapshot: Row, *, require_patches: bool) -> bool:
     # Legacy summaries without a level were either full or advisory.
     level = snapshot.get("topic_comparison", "requested")
@@ -1998,10 +1950,6 @@ def task_folder(folder: Path, config: paths.HarnessPaths) -> Path | None:
     ):
         return parent
     return None
-
-
-def safe_checkout(root: Path, *, include_ignored: bool = False) -> bool:
-    return not dirty_entries(root, ignored=include_ignored) and checkout_idle(root)
 
 
 def checkout_idle(root: Path) -> bool:

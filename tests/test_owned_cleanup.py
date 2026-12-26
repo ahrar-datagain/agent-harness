@@ -24,36 +24,24 @@ def workspace(tmp_path: Path) -> Path:
     return repo
 
 
-@pytest.mark.parametrize("kind", ["visual", "walkthrough"])
-def test_pruning_rejects_redirected_root(
-    workspace: Path, tmp_path: Path, kind: str
-) -> None:
+def test_pruning_rejects_redirected_root(workspace: Path, tmp_path: Path) -> None:
     cfg = paths.resolve()
     user = radar.Actor("author", "codex", True)
     fp = receipts.compute_tree_fingerprint(workspace, [])
-    if kind == "visual":
-        record = receipts.save_visual_receipt(
-            cfg,
-            workspace,
-            user,
-            fingerprint=fp,
-            base_url="",
-            routes=["/"],
-            captures=[],
-            ok=False,
-            state="failed",
-            now=1,
-        )
-        name = record["visual_id"]
-        root = receipts.visual_proof_dir(cfg, workspace)
-    else:
-        record = receipts.save_walkthrough_receipt(
-            cfg, workspace, user, fingerprint=fp, base_url="", routes=["/"], now=1
-        )
-        name = record["walkthrough_id"]
-        root = receipts.walkthrough_proof_dir(cfg, workspace)
-        with receipts.open_db(cfg, workspace, write=True) as db:
-            db.execute("UPDATE walkthrough_receipts SET state='failed'")
+    record = receipts.save_visual_receipt(
+        cfg,
+        workspace,
+        user,
+        fingerprint=fp,
+        base_url="",
+        routes=["/"],
+        captures=[],
+        ok=False,
+        state="failed",
+        now=1,
+    )
+    name = record["visual_id"]
+    root = receipts.visual_proof_dir(cfg, workspace)
     outside = tmp_path / "external"
     (outside / name).mkdir(parents=True)
     marker = outside / name / "sentinel"
@@ -64,10 +52,7 @@ def test_pruning_rejects_redirected_root(
         pytest.raises(HarnessError),
         receipts.open_db(cfg, workspace, write=True) as db,
     ):
-        if kind == "visual":
-            receipts._prune_visual_receipts(db, cfg, workspace, now=40 * 86400)  # pyright: ignore[reportPrivateUsage]
-        else:
-            receipts._prune_walkthrough_receipts(db, cfg, workspace, now=40 * 86400)  # pyright: ignore[reportPrivateUsage]
+        receipts._prune_visual_receipts(db, cfg, workspace, now=40 * 86400)  # pyright: ignore[reportPrivateUsage]
     assert marker.read_text() == "protected"
 
 
@@ -82,19 +67,6 @@ def test_file_cleanup_rejects_redirected_parent(tmp_path: Path) -> None:
     with pytest.raises(HarnessError):
         creds.shred(tmp_path / "alias/test.dat", root=tmp_path)
     assert original.read_bytes() == b"synthetic"
-
-
-def test_rechain_rejects_redirected_file(tmp_path: Path) -> None:
-    from harness_core import land
-
-    outside = tmp_path / "external.py"
-    contents = "revision = 'new'\ndown_revision = 'old'\n"
-    outside.write_text(contents)
-    alias = tmp_path / "migration.py"
-    alias.symlink_to(outside)
-    with pytest.raises(HarnessError):
-        land._rewrite_down_revision(alias, "old", "other", root=tmp_path)  # pyright: ignore[reportPrivateUsage]
-    assert outside.read_text() == contents
 
 
 def test_attach_does_not_follow_swapped_directory(
@@ -125,56 +97,9 @@ def test_attach_does_not_follow_swapped_directory(
                 cfg,
                 workspace,
                 radar.Actor("writer", "codex", True),
-                route="/",
-                image_path=source,
+                pictures=[("/", source), ("/orders", source)],
             )
     assert list(outside.iterdir()) == []
-
-
-def test_runner_rechecks_output_identity_and_never_replaces_files(
-    tmp_path: Path,
-) -> None:
-    import shutil
-
-    from harness_core import files, ui_proof
-
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("Node is required for the capture runner")
-    cfg = paths.resolve()
-    folder = files.ensure_private_dir(cfg.state / "output", base=cfg.state)
-    foreign = tmp_path / "outside"
-    foreign.mkdir()
-    info = folder.stat()
-    settings = {
-        "out_dir": str(folder),
-        "dev": str(info.st_dev),
-        "ino": str(info.st_ino),
-        "other": str(foreign),
-    }
-    script = ui_proof._RUNNER_OUTPUT_JS  # pyright: ignore[reportPrivateUsage]
-    script += r"""
-const fs = require('fs');
-const path = require('path');
-output = JSON.parse(fs.readFileSync(process.argv[2]));
-const name = path.join(output.out_dir, 'shot.png');
-writeOutput(name, 'first');
-try {
-    writeOutput(name, 'second');
-    throw new Error('overwrote a file');
-} catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-}
-fs.renameSync(output.out_dir, output.out_dir + '-moved');
-fs.symlinkSync(output.other, output.out_dir);
-writeOutput(path.join(output.out_dir, 'extra.png'), 'never written');
-"""
-    code, _, error = ui_proof._run_capture(  # pyright: ignore[reportPrivateUsage]
-        cfg, node, script, settings, folder, info, 10
-    )
-    assert code != 0 and "Artifact directory changed" in error
-    assert (cfg.state / "output-moved/shot.png").read_text() == "first"
-    assert list(foreign.iterdir()) == []
 
 
 def test_task_directory_moved_before_unlink_keeps_all_links(tmp_path: Path) -> None:

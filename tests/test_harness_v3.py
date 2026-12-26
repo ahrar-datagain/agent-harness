@@ -21,7 +21,6 @@ import pytest
 import harness_cli
 from harness_core import (
     colophon_tickets,
-    land,
     locks,
     paths,
     radar,
@@ -262,10 +261,10 @@ def test_work_lifecycle_colophon_online_offline_sync_and_leak_gate(
     assert "rcpt-" in db_after_submit["comments"][0]["body"]
     assert "cold-review#1" in db_after_submit["comments"][0]["body"]
 
-    # 5. Acquire a lock & migration slot, then `work land` transitions ACME-1 -> done & releases all resources!
+    # 5. Acquire a lock & migration slot, then `work done --sha` transitions ACME-1 -> done & releases all resources!
     locks.acquire_lock(cfg, ws, actor, "qa-deploy")
     locks.allocate_migration(cfg, ws, actor, slug="billing_batch")
-    landed = work.land_work(
+    landed = work.done_work(
         cfg,
         ws,
         actor,
@@ -403,34 +402,11 @@ def test_tree_sha_receipts_cache_invalidation_flakes_and_branch_ast_gate(
     flaky = receipts.flaky_summary(cfg, repo, days=7)
     assert any(f["step"] == "pytest-mapped" for f in flaky["flaky_steps"])
 
-    # 5. `land_branch` scans AST sensors on a committed branch ref (NOT just worktree dirs!).
-    _git(repo, "checkout", "-q", "-b", "feat/bad-loop")
-    (repo / "loop.py").write_text(
-        "def fetch(db, ids):\n"
-        "    out = []\n"
-        "    for i in ids:\n"
-        "        out.append(db.execute('SELECT 1', (i,)))\n"
-        "    return out\n",
-        encoding="utf-8",
-    )
-    _git(repo, "add", "loop.py")
-    _git(repo, "commit", "-q", "-m", "add n+1 loop")
-    _git(repo, "checkout", "-q", "main")
-
-    blocked = land.land_branch(cfg, repo, actor, "feat/bad-loop", into_ref="main")
-    assert blocked["ok"] is False
-    assert blocked["verdict"] == "BLOCKED"
-    assert any(f["rule"] == "arch.n_plus_one_loop" for f in blocked["sensor_findings"])
-    assert any(
-        a["category"] == "sensor" and a["fix"] for a in blocked["actionable_failures"]
-    )
-
-    # Stats reflects p50/p95, cache hit rate, land pass rate, and flaky steps!
+    # Stats reflects p50/p95, cache hit rate and flaky steps!
     stats = telemetry.summarize(cfg, workspace=repo, days=7)
     assert stats["verify_changed"]["cache_hits"] >= 1
     assert stats["verify_changed"]["p50_ms"] is not None
     assert stats["verify_changed"]["p95_ms"] is not None
-    assert stats["land"]["runs"] >= 1
 
 
 def test_ast_routes_fastapi_nested_prefixes_ref_mode_nextjs_and_express(
@@ -672,25 +648,8 @@ def test_routes_check_callers_and_land_caller_drift(
         broken_by_path["/api/v1/orders/typo-missing/extra"]["removed_in_diff"] is False
     )
 
-    # `harness land --check-callers` surfaces caller drift warning clearly!
-    _git(be, "checkout", "-q", "main")
-    cfg = _cfg(tmp_path)
-    actor = radar.current_actor()
-    land_rep = land.land_branch(
-        cfg,
-        ws,
-        actor,
-        "feat/drop-legacy",
-        into_ref="main",
-        repo_rel="backend",
-        check_callers=True,
-    )
-    assert land_rep["caller_drift"] is not None
-    assert land_rep["caller_drift"]["ok"] is False
-    assert any("caller drift" in w.lower() for w in land_rep["warnings"])
 
-
-def test_gc_worktrees_branches_and_land_post_cleanup(
+def test_gc_worktrees_and_branches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -766,37 +725,3 @@ def test_gc_worktrees_branches_and_land_post_cleanup(
     assert {"main", "qa", "shared-line", "feat/unmerged-wip", "feat/wt-dirty"}.issubset(
         remaining_branches
     )
-
-    # 3. `harness land <worktree> --apply --cleanup` lands commit AND cleans up the merged worktree + branch!
-    wt_land = tmp_path / "wt-to-land"
-    _git(repo, "worktree", "add", "-b", "feat/land-me", str(wt_land), "main")
-    (wt_land / "feature.py").write_text("VALUE = 42\n", encoding="utf-8")
-    _git(wt_land, "add", "feature.py")
-    _git(wt_land, "commit", "-q", "-m", "add feature")
-
-    rc_land = harness_cli.main(
-        [
-            "land",
-            str(wt_land),
-            "--workspace",
-            str(repo),
-            "--into",
-            "main",
-            "--apply",
-            "--cleanup",
-            "--json",
-        ]
-    )
-    assert rc_land == 0
-    land_out = json.loads(capsys.readouterr().out)
-    assert land_out["applied"] is True
-    assert (repo / "feature.py").is_file()
-    assert not wt_land.exists()
-    assert len(land_out["cleanup"]["removed_worktrees"]) == 1
-    assert len(land_out["cleanup"]["deleted_branches"]) == 1
-    post_branches = set(
-        _git(
-            repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"
-        ).splitlines()
-    )
-    assert "feat/land-me" not in post_branches

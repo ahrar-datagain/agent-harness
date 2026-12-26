@@ -361,6 +361,34 @@ def _history_checks() -> list[Check]:
     return [text, Check("workspace", "workspace.history_timer", "you", message, step)]
 
 
+def _copies_checks(config: paths.HarnessPaths) -> list[Check]:
+    """The nightly copy of unfinished work, where an installation has put its timer. How late it is stands with all that runs
+    regularly (`late`)."""
+    from harness_core import copies_night, installation
+
+    if sys.platform != "linux" or not installation.finished(config).exists():
+        return []
+    try:
+        timer = copies_night.timer()
+    except HarnessError as exc:
+        timer = exc.code
+    if timer == "ok":
+        said = (
+            copies_night.last(config)
+            or "The first copy of the unfinished work here comes next night."
+        )
+        return [Check("workspace", "workspace.copies", "ok", said)]
+    words = {
+        "none": "The unfinished work here is copied by nobody: the nightly run is missing.",
+        "old": "The timer that copies the unfinished work is not as this version writes it.",
+        "off": "The timer that copies the unfinished work is switched off or does not run.",
+        "elsewhere": "The timer that copies the unfinished work looks in other folders than this session does.",
+    }
+    message = words.get(timer, f"The timer that copies the unfinished work: {timer}.")
+    step = "Run harness skills install."
+    return [Check("workspace", "workspace.copies", "you", message, step)]
+
+
 def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
     """Whether the vault answers, is open and has a copy, only where this machine has a sign-in for it."""
     from harness_core import vault_server
@@ -708,14 +736,18 @@ def ui_policy_check(workspace: Path) -> Check:
         else "unset"
     )
     proof = policy.require_visual_proof or policy.require_visual_review
-    walk = policy.require_walkthrough or policy.require_evaluator
+    unread = (
+        f". Nothing reads {', '.join(policy.unread)} any more: a walk goes out with `harness ui publish`"
+        if policy.unread
+        else ""
+    )
     return Check(
         "workspace",
         "workspace.ui_policy",
         "ok",
         f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
-        f"review={str(policy.require_visual_review).lower()} walkthrough={str(walk).lower()} "
-        f"evaluator={str(policy.require_evaluator).lower()} version={version} assertions={len(policy.assertions)}",
+        f"review={str(policy.require_visual_review).lower()} "
+        f"evaluator={str(policy.require_evaluator).lower()} version={version}{unread}",
     )
 
 
@@ -1014,6 +1046,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     checks.append(ui_policy_check(ws))
     checks.extend(_history_checks())
     checks.extend(_disk_checks())
+    checks.extend(_copies_checks(config))
     checks.extend(_notes_checks(ws, config))
 
     # 5. Verification tooling / check setup
@@ -1100,8 +1133,8 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
 
-    # 7. Visual proof browser runtime (host Chrome / Playwright)
-    br = ui_proof.probe_browser_runtime(ws)
+    # 7. The browser that signs in for `harness vault sign-in`
+    br = ui_proof.probe_browser_runtime()
     if br["ready"]:
         chrome_tag = (
             Path(str(br["chrome_executable"])).name
@@ -1111,18 +1144,18 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         checks.append(
             Check(
                 "workspace",
-                "workspace.visual_proof",
+                "workspace.browser",
                 "ok",
-                f"Visual proof capture ready (`harness ui capture` via {chrome_tag}).",
+                f"A browser for `harness vault sign-in` is here ({chrome_tag}).",
             )
         )
     else:
         checks.append(
             Check(
                 "workspace",
-                "workspace.visual_proof",
+                "workspace.browser",
                 "you",
-                "Visual proof browser runtime unavailable (optional for backend-only repos).",
+                "No browser for `harness vault sign-in` here. Only that command needs it.",
                 str(br["reason"]),
                 True,
             )

@@ -15,13 +15,12 @@ from typing import Any, Literal, NamedTuple, cast
 
 from harness_core import (
     git_version,
-    landed_sources,
-    landings,
     merge_preview,
     parity,
     paths,
     radar,
     receipts,
+    screen,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import lines
@@ -301,7 +300,7 @@ def _unshared(
     `folders` are checkouts of the repository above. Each has a store of its own for every
     submodule, so one can know what the others do not. No remote is asked.
     """
-    from harness_core import land
+    from harness_core import submodule_stores
 
     above = owners(ws, files, {name: judged}).get(name)
     if above is None:
@@ -332,7 +331,7 @@ def _unshared(
 
     def ask(top: str, at: str, part: Part, above: Sequence[Path]) -> Iterator[Unshared]:
         """`at` is its folder in the one above, and `above` where that one can be asked."""
-        stores = [*land.stores(above, at)]
+        stores = [*submodule_stores.stores(above, at)]
         first = next(iter(stores), None)
         commit = given.get(part.key, part.commit)
         if commit != part.commit:
@@ -349,7 +348,7 @@ def _unshared(
             part = there
         commit = part.commit
         broken: dict[str, parity.Way] = {}
-        pushed = land.pushed(stores, commit, broken)
+        pushed = submodule_stores.pushed(stores, commit, broken)
         if broken:
             way = ". ".join(map(str, broken.values()))
             yield Unshared(part.key, top, commit, "unreadable", commit, first, way=way)
@@ -546,85 +545,15 @@ def without_commits(raw: str) -> str:
     return json.dumps(scope, sort_keys=True)
 
 
-def _applied(repo: Path, rows: Sequence[landings.Landing]) -> landings.Landing | None:
-    """Ask the same Git question as landing. A branch switch can leave the result elsewhere."""
-    if not rows:
-        return None
-    head = receipts.git_commit_id(repo)
-    if head and (held := landings.counting(repo, head, rows, rows[0].work_id)):
-        return held
-    # Without the root's evidence an older, anonymous attempt cannot stand
-    # for the work. An applied row still has to pass publication.
-    applied = [r for r in rows if r.applied]
-    results = sorted({r.commit for r in applied})
-    if len(results) > 1:
-        raise landings.SeveralResults(applied[0], results)
-    return next(iter(applied), None)
-
-
-def _fixed(
-    repo: Path,
-    key: str,
-    sources: Sequence[dict[str, str]],
-    records: landings.Records,
-    item: Mapping[str, Any],
-    said: Said,
-) -> str:
-    """Only a hand-in, its exact replacement or an applied landing for this item."""
+def _fixed(sources: Sequence[dict[str, str]], said: Said) -> str:
+    """The commit that a hand-in of this item names for one repository. Empty where it names none."""
     pins = {s["commit"] for s in sources if s["commit"]}
     if len(pins) > 1:
         raise HarnessError("parity_scope_unknown")
-    pin = "" if said.older else next(iter(pins), "")
-    if pin:
-        rows = [r for r in records.landed if r.source_oid == pin]
-    elif said.again or key in said.handed_in:
-        # A hand-in without a commit supersedes any previous result.
-        return ""
-    else:
-        rows = [r for r in records.landed if r.work_id and r.work_id == item.get("id")]
-    try:
-        row = _applied(repo, rows)
-    except landings.SeveralResults as exc:
-        inspect = shlex.join(["git", "-C", str(repo), "log", "--no-walk", *exc.commits])
-        key = str(repo.name)
-        raise UnclearSource(
-            key,
-            f"item_source_unclear: {key}. No single landing can be identified for "
-            f"{exc.landing.source_oid[:12]}. Review the results with `{inspect}`.",
-        ) from exc
-    if row:
-        return row.commit
-    if not pin:
-        return ""
-    return pin
-
-
-def _history(
-    config: paths.HarnessPaths,
-    root: Path,
-    keys: Collection[str],
-    item: Mapping[str, Any],
-) -> dict[str, landings.Records]:
-    """Only what is known to have landed: for this item, or for none that is named.
-
-    A landing that was cut off is among them. Where Git gives no answer about it nothing
-    is decided, so this raises.
-    """
-    with radar.open_db(config, root) as db:
-        history = landings.read(db, sorted(keys)) if db is not None else {}
-    repos = {receipts.canonical_repo_key(r, root): r for r in parity.members(root)}
-    known = dict[str, landings.Records]()
-    for key, records in history.items():
-        try:
-            there = landings.settled(repos[key], records) if key in repos else records
-        except parity.Damaged as exc:
-            raise unclear(key, exc.way) from exc
-        known[key] = there.for_item(str(item.get("id", "")))
-    return known
+    return "" if said.older else next(iter(pins), "")
 
 
 def results(
-    config: paths.HarnessPaths,
     ws: Path,
     item: Mapping[str, Any],
     named: Mapping[str, str],
@@ -639,13 +568,9 @@ def results(
     keys = scope.keys() - named.keys() - chosen.keys()
     if not keys:
         return chosen
-    history = _history(config, root, keys, item)
-    for key, part in owners(root, item["files"]).items():
-        if key in keys:
-            records = history.get(key, landings.Records())
-            fixed = _fixed(part.repo, key, scope[key], records, item, said)
-            if fixed:
-                chosen[key] = fixed
+    for key in owners(root, item["files"]):
+        if key in keys and (fixed := _fixed(scope[key], said)):
+            chosen[key] = fixed
     return chosen
 
 
@@ -1313,7 +1238,7 @@ def _submodule(inside: Path, named: str, part: Part) -> tuple[Open, list[str]]:
     """What it means that Git calls a submodule modified. It looks the same for all of these.
 
     It is changed for this item. Or nobody changed it, and only the repository above names
-    another commit by now: a landing and a pull leave its files as they are. An update
+    another commit by now: a merge and a pull leave its files as they are. An update
     brings it there, but not while files are open that it changes (in the way, with these
     files). Or somebody else has an open file in it.
     """
@@ -1378,7 +1303,6 @@ def _member_issues(
     repo: Row,
     owner: Part | None,
     sources: Sequence[dict[str, str]],
-    records: landings.Records,
     *,
     fixed: str,
     starts: Sequence[str],
@@ -1482,7 +1406,7 @@ def _member_issues(
 
     def lacking(commit: str, *, since: bool = False) -> merge_preview.Preview:
         """What the line does not have of it. Nothing where the line is known to have it."""
-        if any(holds(line, c) for c in records.became(commit)) or (
+        if (
             # The line can have changed the same places again since it got what is judged.
             held
             and not _brings(checks.ask(judged, commit))
@@ -1557,8 +1481,8 @@ def _member_issues(
                 " With it come commits from before the start or from another branch that"
                 f" {label} does not have: {titles(others)}. Look whose they are with"
                 f" `{shlex.join(who)}`. What is the item's own among them has to be published too."
-                " If their branch was landed and removed since, leave them in: have the lead"
-                " publish that landing too, and close again."
+                " If their branch was merged and removed since, leave them in: have the lead"
+                " publish that merge too, and close again."
                 f" If they are somebody else's, hand in a commit without them{without}."
             )
         if own:
@@ -1571,7 +1495,7 @@ def _member_issues(
         return said
 
     def titles(commits: Sequence[str]) -> str:
-        return landed_sources.named([strange()[commit][:60] for commit in commits])
+        return screen.named([strange()[commit][:60] for commit in commits])
 
     def advice(commit: str) -> tuple[str, str]:
         how = f" Have the lead publish {commit} on {label}, then name it."
@@ -1648,7 +1572,7 @@ def _member_issues(
         and checks.own(newer := checks.ask(judged, line, since=True))
     ):
         # What was proved of an earlier round is about these very files, whoever chose them.
-        what = landed_sources.named(newer.changes)
+        what = screen.named(newer.changes)
         way = f"Bring them into {here!r}."
         if holds(current.commit, line):
             way = f"Name that commit: `{close_at(line)}`."
@@ -1700,7 +1624,7 @@ def _member_issues(
         how, commit = " Have the lead publish this result first.", judged
         if line and not _brings(left):
             how = " Its changes are there under another commit. Name that one."
-            commit = next((c for c in records.became(judged) if holds(line, c)), "")
+            commit = ""
         else:
             if not named:
                 how = " If it was squashed, name the published commit. Otherwise have the lead publish the result first."
@@ -1708,7 +1632,7 @@ def _member_issues(
             how += with_it(judged)
         report("parity_item_unpublished", text + how, close_at(commit))
     elif _brings(left):
-        what = landed_sources.named(left.changes)
+        what = screen.named(left.changes)
         tell(
             f"{label} does not have these changes of it: {what}.",
             "unpublished",
@@ -1762,16 +1686,16 @@ def _member_issues(
     if named and (why := not_as_handed_in()):
         tell(why, "handed in", "", next((s["branch"] for s in sources), ""))
     if not chosen and (behind := opened.get((here, "behind"))):
-        from harness_core import land
+        from harness_core import submodule_stores
 
         inside = root.relative_to(workspace)
         moved = [Path(path).relative_to(inside).as_posix() for path in behind]
-        update = land.submodule_update(Path(here), moved)
+        update = submodule_stores.submodule_update(Path(here), moved)
         asks = " What is named is not here yet, so this asks the remote for it."
         report(
             "parity_item_dirty",
-            f"{about} The submodule {landed_sources.named(moved)} in {here!r} does not"
-            " stand at the commit that is named there. Nobody changed it: a landing and a"
+            f"{about} The submodule {screen.named(moved)} in {here!r} does not"
+            " stand at the commit that is named there. Nobody changed it: a merge and a"
             f" pull leave its files as they are.{'' if '--no-fetch' in update else asks}",
             update,
             paths=behind,
@@ -1780,7 +1704,7 @@ def _member_issues(
         report(
             "parity_item_dirty",
             f"{about} A submodule in {here!r} does not stand at the commit that is named"
-            f" there. An update cannot bring it there: {landed_sources.named(stuck)} is"
+            f" there. An update cannot bring it there: {screen.named(stuck)} is"
             " open, and the update would change it. Leave that to whoever has it open, and"
             " close by the commit.",
             close_at(judged),
@@ -1810,7 +1734,7 @@ def _member_issues(
         # In the shared root somebody else's open file is an ordinary day.
         elif seen := [*own, *(others if folder != str(root) else ())]:
             tell(
-                f"Uncommitted in {folder!r}: {landed_sources.named(seen)}.",
+                f"Uncommitted in {folder!r}: {screen.named(seen)}.",
                 "unpublished" if own or not named else None,
                 "",
                 branch,
@@ -1855,7 +1779,7 @@ def _member_issues(
             clash = apart(judged, other, later)
             report(code, f"{about} {message}.{clash}{how}", command)
         elif _brings(left):
-            what = landed_sources.named(left.changes)
+            what = screen.named(left.changes)
             tell(
                 f"{where} at {other} has changes that {label} does not have: {what}."
                 + apart(target, other, left),
@@ -1866,7 +1790,7 @@ def _member_issues(
         elif checks.own(later) and chosen:
             # Whoever names a commit means it, where it is known to be from after the start.
             tell(
-                f"{message}: {landed_sources.named(later.changes)}.",
+                f"{message}: {screen.named(later.changes)}.",
                 None if start else "published",
                 other,
                 place.branch,
@@ -1874,7 +1798,7 @@ def _member_issues(
         elif more:
             elsewhere.append(WorkElsewhere(name, "published", other, place.branch))
 
-    if fixed and fixed != judged and judged not in records.became(fixed):
+    if fixed and fixed != judged:
         answer = checks.ask(judged, fixed, since=True)
         whole = checks.of_the_item(judged, fixed)
         # As above, what was handed in counts from before the start too. And a merge of the
@@ -1903,7 +1827,7 @@ def _member_issues(
             message += apart(judged, fixed, answer) + how
             report("parity_item_unpublished", message, command)
         elif _brings(left := lacking(fixed)):
-            what = landed_sources.named(left.changes)
+            what = screen.named(left.changes)
             message = f"The hand-in {fixed} has changes that {label} does not have"
             tell(f"{message}: {what}.", None, fixed, "")
     if told and line and not chosen:
@@ -1993,7 +1917,6 @@ def close_projection(
     keys = {*held, *scope, *lost} if files else named
     for name in sorted(keys - members.keys()):
         issues.append(_issue("parity_scope_unknown", name, files, inspect_item))
-    history = _history(config, root, keys, item)
     fixed: dict[str, str] = {}
     elsewhere: list[WorkElsewhere] = []
     initial: dict[Path, parity.RefState] = {}
@@ -2002,9 +1925,7 @@ def close_projection(
             repo_path = held[name].repo
             parity.checked_checkout(repo_path, main=repo_path)
             initial[repo_path] = parity.read_refs(repo_path, decides=True)
-            records = history.get(name, landings.Records())
-            result = _fixed(repo_path, name, scope[name], records, item, said)
-            if result:
+            if result := _fixed(scope[name], said):
                 fixed[name] = result
         except UnclearSource as exc:
             issues.append(
@@ -2062,7 +1983,7 @@ def close_projection(
                 {"checkout": checkout, "branch": str(item["branch"]), "commit": ""}
             ]
         # Proof and publication must refer to the same selection, even if a
-        # landing was recorded or retired between the two observations.
+        # hand-in was recorded or retired between the two observations.
         if (
             chosen is not None
             and name in held
@@ -2083,7 +2004,6 @@ def close_projection(
                 repo,
                 held.get(name),
                 sources,
-                history.get(name, landings.Records()),
                 files=files,
                 given=given,
                 named=name in named,

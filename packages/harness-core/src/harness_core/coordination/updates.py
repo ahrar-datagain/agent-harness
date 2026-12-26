@@ -487,35 +487,6 @@ def format_deltas(
     return out
 
 
-def format_delta(
-    v: View, recipient: str, since: int, through: int, *, limit: int = 8
-) -> str:
-    """Concise, leak-screened, role-aware delta for one authorized participant."""
-    return format_deltas(v, [(recipient, since, through)], limit=limit).get(
-        recipient, ""
-    )
-
-
-def auto_register(v: View, thread: str) -> bool:
-    """Automatically bind an active T3 participant route without resending historical noise."""
-    who, db = v.actor, v.db
-    if not thread or not v.meta["host_project"] or actor_for_thread(thread) != who:
-        return False
-    inserted = db.execute(
-        "INSERT OR IGNORE INTO routes(actor,thread) VALUES(?,?)", (who, thread)
-    )
-    if inserted.rowcount:
-        # Anchor new auto-registered routes at the current head so historical noise is never re-sent.
-        head = v.meta["updated"]
-        db.execute(
-            """INSERT INTO sessions(actor,announced,generation,hinted) VALUES(?,?,?,?)
-            ON CONFLICT(actor) DO UPDATE SET announced=max(announced,excluded.announced),generation=excluded.generation""",
-            (who, head, v.meta["generation"], head),
-        )
-        return True
-    return False
-
-
 def connect(store: Store, who: str, thread: str) -> None:
     require(actor_for_thread(thread) == who, "identity")
     with store.open(write=True) as db:

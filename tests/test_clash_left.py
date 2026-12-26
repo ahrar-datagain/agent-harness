@@ -200,59 +200,17 @@ def test_the_check_of_named_files_finds_new_marks_in_any_kind_of_file(
     assert code and len(said["findings"]) == 5
 
 
-def test_a_landing_refuses_a_branch_with_marks(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    branch(repo, "bad", {"list.json": OPEN, "app.py": OPEN})
-    code, said = ask(capsys, repo, "land", "bad", "--into", "main")
-    marked = [(f["path"], f["line"], f["rule"]) for f in said["sensor_findings"]]
-    assert code and marked == [("app.py", 2, RULE), ("list.json", 2, RULE)]
-    assert said["verdict"] == "BLOCKED"
-
-
 def test_marks_that_belong_there_can_be_named(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    (repo / "samples").mkdir()
+    (repo / "samples/clash.txt").write_text(OPEN)
+    asked = "land-check", "samples/clash.txt"
+    code, said = ask(capsys, repo, *asked)
+    assert code and [f["rule"] for f in said["sensor_findings"]] == [RULE]
     allow = json.dumps({"ignore_globs": ["samples/*"]})
-    commit(repo, {sensors.CONFIG: allow})
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    branch(repo, "data", {"samples/clash.txt": OPEN})
-    assert not ask(capsys, repo, "land", "data", "--into", "main")[1]["sensor_findings"]
-
-
-def test_the_folder_around_several_repositories_can_name_them_too(
-    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    around = tmp_path / "around"
-    around.mkdir()
-    api = repo.rename(around / "api")
-    git(api, "remote", "set-url", "origin", str(api))
-    branch(api, "data", {"samples/clash.txt": OPEN})
-    land = ("land", "data", "--repo", "api", "--into", "main")
-    assert ask(capsys, around, *land)[1]["sensor_findings"]
-    allow = json.dumps({"ignore_globs": ["api/samples/*"]})
-    (around / sensors.CONFIG).write_text(allow)
-    assert not ask(capsys, around, *land)[1]["sensor_findings"]
-
-
-def test_a_migration_that_is_chained_again_hides_no_clash_and_adds_none(
-    repo: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    def revision(name: str, down: str) -> dict[str, str | bytes]:
-        text = f"revision = '{name}'\ndown_revision = {down}\n"
-        return {f"alembic/versions/{name}.py": text}
-
-    apart = "far\n" * 30
-    commit(repo, {**revision("001", "None"), "gone.txt": OPEN, "shared.txt": apart})
-    branch(repo, "bad", {**revision("002b", "'001'"), "shared.txt": apart + other(1)})
-    branch(repo, "good", revision("002c", "'001'"))
-    commit(repo, {**revision("002a", "'001'"), "gone.txt": "solved\n"})
-    commit(repo, {"shared.txt": OPEN + apart})
-    for name, marked in (("bad", [("shared.txt", 38)]), ("good", [])):
-        said = ask(capsys, repo, "land", name, "--into", "main")[1]
-        assert said["migrations"]["rechain_needed"], said
-        left = [f for f in said["sensor_findings"] if f["rule"] == RULE]
-        assert [(f["path"], f["line"]) for f in left] == marked, name
+    (repo / sensors.CONFIG).write_text(allow)
+    assert not ask(capsys, repo, *asked)[1]["sensor_findings"]
 
 
 def test_git_fills_in_by_itself_only_where_the_folder_is_and_that_is_said(

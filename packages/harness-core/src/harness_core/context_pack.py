@@ -263,7 +263,6 @@ def build_work_context(
             actor,
             work_id=str(active_item["id"]),
             allow_cross_thread=True,
-            now=ts,
         )
     except workspace_policy.InDoubt as exc:
         undecided = f"Nobody can say whether a close would pass. {exc.said}"
@@ -389,21 +388,13 @@ def build_work_context(
         if syms
     ]
 
-    # 7. Evidence status & gaps (verification, visual proof, walkthrough proof, review).
+    # 7. Evidence status & gaps (verification, visual proof, review).
     evidence_gaps: list[str] = []
     latest_visual: dict[str, Any] | None = None
-    latest_walkthrough: dict[str, Any] | None = None
     fp = receipts.compute_tree_fingerprint(ws, norm_targets) if norm_targets else None
     if fp is not None:
         latest_visual = receipts.latest_visual_receipt(
             config, ws, repo=fp.repo, tree_sha=fp.tree_sha
-        )
-        latest_walkthrough = receipts.latest_walkthrough_receipt(
-            config, ws, repo=fp.repo, tree_sha=fp.tree_sha
-        )
-    if active_item is not None and latest_walkthrough is None:
-        latest_walkthrough = receipts.latest_walkthrough_receipt(
-            config, ws, work_id=str(active_item["id"])
         )
     if capture_routes and (latest_visual is None or not latest_visual.get("ok")):
         evidence_gaps.append(
@@ -462,7 +453,6 @@ def build_work_context(
         "architecture_docs": review_ctx.get("architecture_docs", []),
         "evidence": {
             "visual_receipt": latest_visual,
-            "walkthrough_receipt": latest_walkthrough,
             "gaps": evidence_gaps,
         },
         "suggested_files": suggested_files[:10],

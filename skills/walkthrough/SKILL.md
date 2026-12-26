@@ -1,6 +1,6 @@
 ---
 name: "walkthrough"
-description: "Use for a browser walk, a slow interaction or frontend work that changes how people complete a task: steps, lists, tables, choices, or buttons that are hard to tell apart. Also to record a workflow video, review footage for split-second defects or verify a requested walkthrough upload. Replaces video-walkthrough and workflow-ux. Skip a typo in one label, ordinary checks without a walk, a single screenshot, the harness ui walkthrough command and backend-only edits."
+description: "Use for a browser walk, a slow interaction or frontend work that changes how people complete a task: steps, lists, tables, choices, or buttons that are hard to tell apart. Also to record a workflow video, review footage for split-second defects or verify a requested walkthrough upload. Skip a typo in one label, ordinary checks without a walk, a single screenshot and backend-only edits."
 ---
 
 # Walkthrough
@@ -19,10 +19,6 @@ review or deliver the walk to it. Do only the job that was asked for.
 | Review a supplied recording | [Review the frames](references/review-frames.md) | A browser question, a live site, a rerun |
 | Judge a screen or journey | [Review as a person](references/review-person.md). [Measure](references/measure.md) if effort is claimed. | A recording |
 | Deliver a finished recording | [Deliver](references/deliver.md) | A second recording |
-
-For a `harness ui walkthrough` receipt stop here and run that command. It
-belongs to closing a work item. `harness ux walk` checks a measured run.
-Neither needs a recording, a browser question or an upload.
 
 ## The whole walk
 

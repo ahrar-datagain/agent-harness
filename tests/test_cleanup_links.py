@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 import harness_cli
-from harness_core import gc, land, parity, paths, radar
+from harness_core import gc, parity, paths, radar
 from harness_core.leak.repository import git
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -82,8 +82,6 @@ def test_redirected_registration(
         config=cfg,
         snapshot=before,
         apply=True,
-        only_repo=repo,
-        only_branch="t3/topic",
     )
     assert marker.read_text() == "survives"
     assert git(repo, "branch", "--list", "t3/topic").strip()
@@ -186,8 +184,6 @@ def test_foreign_registration_and_branch_store(
         ws,
         config=cfg,
         snapshot=state,
-        only_repo=api,
-        only_branch="ref-test/owned",
         include_worktrees=False,
         apply=True,
     )
@@ -212,39 +208,6 @@ def test_link_lock_and_real_lock(
     assert not report["ok"] and not real.exists()
     assert alias.is_symlink() and outside.read_text() == "external"
     assert_refused(report, alias)
-
-
-@pytest.mark.parametrize("kind", ["task", "child", "parent", "dangling"])
-def test_land_rejects_source_alias(
-    roots: tuple[paths.HarnessPaths, Path, Path], tmp_path: Path, kind: str
-) -> None:
-    cfg, ws, task = roots
-    repo = ws / "api"
-    moved = tmp_path / "external"
-    git(repo, "worktree", "add", "-qb", "external", str(moved))
-    (moved / "new").write_text("external")
-    git(moved, "add", "--", "new")
-    git(moved, "commit", "-qm", "external")
-    git(repo, "worktree", "remove", str(task / "api"))
-    if kind == "parent":
-        target = moved.parent
-        source = task / "mirror" / moved.name
-        changed = task / "mirror"
-    else:
-        target = moved if kind != "dangling" else tmp_path / "absent"
-        changed = task / "api"
-        source = task if kind == "task" else changed
-    changed.symlink_to(target)
-    head = git(repo, "rev-parse", "HEAD")
-    result = land.land_branch(
-        cfg, ws, radar.current_actor(), str(source), repo_rel="api", apply=True
-    )
-    assert (moved / "new").read_text() == "external" and git(
-        repo, "rev-parse", "HEAD"
-    ) == head
-    assert git(repo, "branch", "--list", "external")
-    assert not result["ok"] and not result["applied"]
-    assert_refused(result, changed)
 
 
 def test_cli_keeps_workspace_spelling(
@@ -289,41 +252,6 @@ def test_doctor_refuses_redirected_workspace(
     assert (task / "api/sentinel").is_file()
 
 
-@pytest.mark.parametrize("what", ["source", "workspace", "repo", "ff"])
-def test_land_cli_checks_before_resolution(
-    roots: tuple[paths.HarnessPaths, Path, Path],
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    what: str,
-) -> None:
-    _, ws, task = roots
-    git(task / "api", "commit", "-qm", "next", "--allow-empty")
-    alias = tmp_path / "alias"
-    alias.symlink_to(
-        task / "api" if what == "source" else ws / "api" if what == "repo" else ws
-    )
-    head = git(ws / "api", "rev-parse", "HEAD")
-    command = [
-        "land",
-        "--workspace",
-        str(alias if what in ("workspace", "ff") else ws),
-        "--repo",
-        str(alias) if what == "repo" else "api",
-        "--apply",
-        "--json",
-    ]
-    command.append(
-        "--ff-only"
-        if what == "ff"
-        else str(alias if what == "source" else task / "api")
-    )
-    assert harness_cli.main(command) == 3
-    assert str(alias) in capsys.readouterr().out
-    assert (task / "api/sentinel").is_file() and git(
-        ws / "api", "rev-parse", "HEAD"
-    ) == head
-
-
 @pytest.mark.parametrize("name", ["node_modules", ".venv", "generated"])
 def test_ignored_file_in_tracked_directory_is_protected(
     roots: tuple[paths.HarnessPaths, Path, Path], name: str
@@ -345,10 +273,9 @@ def test_ignored_file_in_tracked_directory_is_protected(
     generated, protected = parity.cleanup_contents(
         wt, parity.policy(ws)["regenerable_dirs"]
     )
-    result = gc.cleanup_worktrees_and_branches(
-        ws, config=cfg, only_repo=repo, apply=True
-    )
+    result = gc.cleanup_worktrees_and_branches(ws, config=cfg, apply=True)
     assert local.is_file() and local.read_text() == "synthetic sentinel"
     assert not generated and protected == [f"{name}/local.env"]
-    assert not result["removed_worktrees"] and not result["deleted_branches"]
+    gone = [*result["removed_worktrees"], *result["deleted_branches"]]
+    assert "api" not in [one["repo"] for one in gone]
     assert f"{name}/local.env" in str(result["skipped_worktrees"])

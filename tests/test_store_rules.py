@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import harness_cli
-from harness_core import colophon_tickets, land, paths, radar, receipts, work
+from harness_core import colophon_tickets, paths, radar, receipts, work
 from harness_core.errors import HarnessError
 
 WRITER = radar.Actor("writer", "codex", True)
@@ -183,30 +183,19 @@ def test_an_older_version_closes_no_item_where_a_deployment_is_required(
     _older_close(cfg, ws, wid)
 
 
-@pytest.mark.parametrize("asked", ["a close", "a hand-in"])
 def test_an_older_version_does_not_close_what_was_refused_here(
-    cfg: paths.HarnessPaths, ws: Path, asked: str
+    cfg: paths.HarnessPaths, ws: Path
 ) -> None:
     (ws / ".harness.toml").write_text(REQUIRED)
     wid = _started(cfg, ws)
-    if asked == "a close":
-        refused = work.done_work(cfg, ws, WRITER, work_id=wid)
-        assert "deployment_unproven" in " ".join(refused["reasons"])
-    else:
-        refused = work.submit_work(
-            cfg,
-            ws,
-            WRITER,
-            work_id=wid,
-            publish_comment=False,
-            require_walkthrough=True,
-        )
+    refused = work.done_work(cfg, ws, WRITER, work_id=wid)
+    assert "deployment_unproven" in " ".join(refused["reasons"])
     assert not refused["ok"]
     with pytest.raises(sqlite3.IntegrityError, match="a deployment is required"):
         _older_close(cfg, ws, wid)
     # Settings that ask for none any more take the mark away with the next answer.
     (ws / ".harness.toml").write_text("")
-    again = work.done_work(cfg, ws, WRITER, work_id=wid, require_walkthrough=True)
+    again = work.done_work(cfg, ws, WRITER, work_id=wid, require_evaluator=True)
     assert not again["ok"]
     _older_close(cfg, ws, wid)
 
@@ -241,8 +230,8 @@ def _unmark(cfg: paths.HarnessPaths, ws: Path) -> None:
 @pytest.mark.parametrize(
     "asked",
     [
-        "a landing whose source is not committed",
-        "a landing while the private names cannot be read",
+        "a hand-in from the wrong folder",
+        "a close while the line is not fetched",
     ],
 )
 def test_an_older_version_does_not_close_what_was_refused_before_it_was_judged(
@@ -273,18 +262,14 @@ def test_an_older_version_does_not_close_what_was_refused_before_it_was_judged(
         _git(ws, "update-ref", f"refs/remotes/origin/{line}", "one")
     _git(ws, "merge", "-q", "--ff-only", "one")
     _unmark(cfg, ws)
-    landing = ["land", "two", "--apply", "--work", wid, "--workspace", str(ws)]
     if asked == "a hand-in from the wrong folder":
         asks, says = ["work", "submit", wid, "--workspace", str(two)], "source_unclear"
-    elif asked == "a landing whose source is not committed":
-        (two / "app.py").write_text("X = 3\n")
-        asks, says = landing, "dirty"
-    elif asked == "a close while the line is not fetched":
-        _git(ws, "update-ref", "-d", "refs/remotes/origin/stage")
-        asks, says = ["work", "done", wid, "--workspace", str(ws)], "unresolved_remote"
     else:
-        cfg.leak_denylist.mkdir(parents=True)
-        asks, says = landing, "leak"
+        _git(ws, "update-ref", "-d", "refs/remotes/origin/stage")
+        asks, says = (
+            ["work", "done", wid, "--workspace", str(ws)],
+            "unresolved_remote",
+        )
     assert harness_cli.main(asks) != 0
     said = capsys.readouterr()
     assert says in said.out + said.err
@@ -302,15 +287,8 @@ ACTS: dict[str, Act] = {
     "create": lambda c, w, i: work.complete_pending_create(c, w, NOBODY, work_id=i),
     "verify": lambda c, w, i: work.verify_work(c, w, NOBODY, work_id=i),
     "submit": lambda c, w, i: work.submit_work(c, w, NOBODY, work_id=i),
-    "land": lambda c, w, i: work.land_work(c, w, NOBODY, work_id=i),
     "done": lambda c, w, i: work.done_work(c, w, NOBODY, work_id=i),
-    "wait": lambda c, w, i: work.await_deployment(
-        *(c, w, NOBODY), work_id=i, landed_sha="", landed_repo="", environment=""
-    ),
     "sync": lambda c, w, _: work.sync_work(c, w, NOBODY),
-    "landing": lambda c, w, i: land.land_branch(
-        *(c, w, NOBODY, "gone"), apply=True, work_id=i
-    ),
 }
 # What only looks says nothing about the workspace, and writes nothing.
 LOOKS: dict[str, Act] = {
@@ -319,7 +297,6 @@ LOOKS: dict[str, Act] = {
     "decision": lambda c, w, i: work.evaluate_completion_decision(
         c, w, WRITER, work_id=i
     ),
-    "landing": lambda c, w, i: land.land_branch(c, w, WRITER, "gone", work_id=i),
 }
 
 

@@ -97,9 +97,9 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 8505,
+        "bytes": 8476,
         "path": "SKILL.md",
-        "sha256": "51a008132d0eabef7a3aee109379f7929b94974f0edfaa3bd54453ec71b90caf"
+        "sha256": "a1583b3eb610d8afc610d5f3db99783e71cb9849d2f23c61c7ae24296be0d7a2"
       },
       {
         "bytes": 3957,
@@ -309,23 +309,11 @@
         "sha256": "deabddc9284f275859754fbf1e0ce206633405032b2905e0cb30a6c0dab2be5f"
       }
     ],
-    "video-walkthrough": [
-      {
-        "bytes": 694,
-        "path": "SKILL.md",
-        "sha256": "64b4cc08bdb9f9c0f690de9afaa3c37cd51f0680bbdfd8bdbd9fdb64322bcf13"
-      },
-      {
-        "bytes": 209,
-        "path": "agents/openai.yaml",
-        "sha256": "2cbaaa041bcb67d314c0a6fdcb540a466c3561dfe90ff9d9446201a38f73aa19"
-      }
-    ],
     "walkthrough": [
       {
-        "bytes": 4772,
+        "bytes": 4484,
         "path": "SKILL.md",
-        "sha256": "f3112d5122c580fc979b188ea676003caf6841eb6ce630d8a91e1183a9379659"
+        "sha256": "d1790885dd7e4088af276f1daed43efd4f0b4a3d4dedd2e59867b5d965f27f4c"
       },
       {
         "bytes": 10275,
@@ -333,9 +321,9 @@
         "sha256": "3a9f993fecec1a411aa30bf49324d2a644377f071570772e86a5ddb95fd1aec3"
       },
       {
-        "bytes": 3059,
+        "bytes": 2991,
         "path": "references/build.md",
-        "sha256": "1033cbab3e09710bd8d84fa07cf7d879009abfb4c1eb8a5eb840394a7927c618"
+        "sha256": "1ef6ccedf7f05054c4d48334c2c651cf86065e56d1c53a99c1f1d0752f51574e"
       },
       {
         "bytes": 8319,
@@ -343,14 +331,9 @@
         "sha256": "1149f4da4e9c63dc6f4c6382e97ec058ffc980630ab940c5a9af7d0843e81180"
       },
       {
-        "bytes": 677,
-        "path": "references/example/patterns.json",
-        "sha256": "21121458fb0d20c362ab60d5498db5b2e1362ef991e88d778852fd62970a3bce"
-      },
-      {
-        "bytes": 1146,
+        "bytes": 1118,
         "path": "references/example/plan.json",
-        "sha256": "6b338c29a6e1912e42ffbdabaf6684c6e7793edfb0b6846662051dfab2e51242"
+        "sha256": "7881192a54e5b14ca564e3a7e3d2e7ac27223d163425b67657b0b562ccb61fa6"
       },
       {
         "bytes": 3945,
@@ -363,14 +346,14 @@
         "sha256": "9cd363b4673c153eb229880fa51f45eb61999a26148113e2136b05a176b40062"
       },
       {
-        "bytes": 3452,
+        "bytes": 3078,
         "path": "references/measure.md",
-        "sha256": "b9da9643254b0a95a3e6c3f8a8010a13145be19e2dc390a23edd1616d2195559"
+        "sha256": "5dd3c0d650a526f2afdb5f6033c5c8e2e7b6c3ff320cc39448d784f4a5c19bcd"
       },
       {
-        "bytes": 3356,
+        "bytes": 3207,
         "path": "references/plan.md",
-        "sha256": "d779e59d54bd4f2556a376f1ac9b20c65da977fbf22612968307b229e8533881"
+        "sha256": "e08a0d8539e1643e81d09f654f846bc599fde8566e185eaee94ecea00fcc5703"
       },
       {
         "bytes": 5214,
@@ -393,9 +376,9 @@
         "sha256": "80165f008e65a70c69563f3b01d9e8af5d0d490754f57bbdbd1c586cfd84b85f"
       },
       {
-        "bytes": 7170,
+        "bytes": 7242,
         "path": "scripts/browser_choice.py",
-        "sha256": "1addf0ce658784c838ec8545f43450534aa607dc957c7fa8d06ff8a13ec583a7"
+        "sha256": "c96e7e9e74a95629b3ce9054d190cafe59a8be72c1dc8d0eb112e01fe3edfb06"
       },
       {
         "bytes": 6559,
@@ -411,18 +394,6 @@
         "bytes": 15855,
         "path": "scripts/record.py",
         "sha256": "71275a40f1ad3180a446cbfa61eb7cbfb5fa8e0d20609446bef4cb580c3d6464"
-      }
-    ],
-    "workflow-ux": [
-      {
-        "bytes": 695,
-        "path": "SKILL.md",
-        "sha256": "5b382abd03bc64e5e81650bf83b481ee6f16f49d42d18c46c3f231f8cdd1a63b"
-      },
-      {
-        "bytes": 209,
-        "path": "agents/openai.yaml",
-        "sha256": "2cbaaa041bcb67d314c0a6fdcb540a466c3561dfe90ff9d9446201a38f73aa19"
       }
     ]
   }

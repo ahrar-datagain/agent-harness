@@ -135,8 +135,7 @@ thread, or by a unique run interval for the thread at the event's timestamp.
 A second shared by two runs is ambiguous. A cached verification does not
 count as an attempt. A run counts as verified clean when the last check in it
 passed. A test that was written first and failed does not count against it.
-This covers every check, also one that ran no tests. A dry-run land does not
-count as an applied branch.
+This covers every check, also one that ran no tests.
 `harness work submit` records what came of each hand-in, a refused one too. The
 first one of a unit counts for the run that made it: *accepted* when it went
 through and tests ran and passed on exactly this code, *returned* when the code

@@ -10,12 +10,14 @@ from io import TextIOWrapper
 
 from harness_core.errors import HarnessError, value_free_main
 
+from . import gone
+
 _PRIMARY_COMMANDS = {
     "brief": ("harness_cli.radar", "run_brief"),
     "radar": ("harness_cli.radar", "run_radar"),
     "work": ("harness_cli.workflow", "run_work"),
     "verify": ("harness_cli.radar", "run_verify_changed"),
-    "land": ("harness_cli.workflow", "run_land"),
+    "land-check": ("harness_cli.radar", "run_land_check"),
     "lock": ("harness_cli.workflow", "run_lock"),
     "migration": ("harness_cli.workflow", "run_migration"),
     "doctor": ("harness_cli.onboarding", "doctor_main"),
@@ -57,12 +59,10 @@ _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 
 _COMPAT_COMMANDS = {
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
-    "land-check": ("harness_cli.radar", "run_land_check"),
     "team": ("harness_cli.team", "run"),
     "tk": ("harness_tickets.cli", "run"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.release_check", "run"),
-    "ux": ("harness_cli.ux", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "compact": ("harness_cli.compact", "run"),
 }
@@ -86,9 +86,9 @@ def _usage() -> str:
         f"Core autonomous workflow:\n"
         f"  brief       Compact (<10-line) situational project brief for session start / handoff\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
-        f"  work        Unified Colophon work-item lifecycle (start, status, verify, submit, land, done, sync)\n"
+        f"  work        Unified Colophon work-item lifecycle (start, show, status, verify, submit, done, sync)\n"
         f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"
-        f"  land        Pre-landing check (`land check`) and Lead branch landing (`land <branch>`)\n"
+        f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
         f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
         f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
@@ -97,7 +97,7 @@ def _usage() -> str:
         f"  older       Older faults by group and who mends them (add, group, ticket, mended, no, back, give, mender)\n"
         f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop), and what became of the words of the owner (open, note)\n"
         f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
-        f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
+        f"  ui          Put a finished walk on Colophon (publish, status), and pages, pictures and verdicts for a reader (routes, attach, record)\n"
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
@@ -124,7 +124,8 @@ def _usage() -> str:
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
         f"  memory      Find dated notes by asking, record and retire them (find, status, add, retire)\n"
         f"\n"
-        f"Compatibility / opt-in: {{{compat}}}"
+        f"Compatibility / opt-in: {{{compat}}}\n"
+        f"Which version this is: harness --version"
     )
 
 
@@ -143,6 +144,16 @@ def _called(argv: Sequence[str]) -> None:
 
 
 def _dispatch(argv: Sequence[str]) -> int:
+    if list(argv) == ["--version"]:
+        from harness_core import installation, paths
+
+        print("harness " + installation.version_said(paths.resolve()))
+        return 0
+    if list(argv[:2]) == ["land", "check"]:
+        argv = ["land-check", *argv[2:]]
+    if argv and argv[0] in gone.FIRST and (now := gone.said(argv)):
+        print(now, file=sys.stderr)
+        return 2
     if not argv or argv[0] not in _COMMANDS:
         help_requested = bool(argv and argv[0] in ("-h", "--help"))
         stream = sys.stdout if help_requested else sys.stderr

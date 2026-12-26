@@ -8,11 +8,12 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, terminal
+from harness_core import files, paths, terminal
 from harness_core.coordination import (
     attention,
     commands,
@@ -37,8 +38,11 @@ from harness_core.coordination.store import (
 )
 from harness_core.coordination.view import GraphError, View
 from harness_core.errors import HarnessError
-from harness_guardd import team_gate
 
+_CLEAR_CLAIMS = (
+    "After coordinating with the owner, the lead can revise the task and clear all its "
+    "claims with harness team correct TASK --generation G --version V --reason REASON --claims"
+)
 HELP = {
     "label": "Give a session a short display name without changing its permissions.",
     "topic": "Publish a versioned decision, observation, proposal or interface.",
@@ -79,14 +83,14 @@ HELP = {
     "extend": "Extend the review window as the active lead (same generation) or operator.",
 }
 SUGGESTIONS = {
-    "incomplete": "Release requires completed work. " + team_gate.CLEAR_CLAIMS,
+    "incomplete": "Release requires completed work. " + _CLEAR_CLAIMS,
     "graph_cycle": "Prerequisites form a cycle. Ask the lead to check the affected tasks.",
     "graph_missing": "A prerequisite or task event is missing. Ask the lead to check the affected tasks.",
     "model_refused": "No version of this thread's model line can be used here now. harness roster resolve INSTANCE/LINE says why and what settles it. An exact model in the project's settings is taken as written.",
     "already_assigned": "Use harness team refresh to discover your current work. A separate assignment must not replace an active scope.",
     "not_assigned": "Use team refresh to find your roles. In your own user-started T3 thread, use team take to claim separate work. Never ask the user to relay a task ID.",
     "claim_conflict": "Another task holds this resource. Unrelated work can continue. "
-    + team_gate.CLEAR_CLAIMS,
+    + _CLEAR_CLAIMS,
     "transport": "The local T3 client could not confirm the project, running role or assignment. Check the matching client version and the original start before retrying.",
     "thread_role": "Use TASK@VERSION for an unassigned worker, TASK@VERSION:reviewer for an independent reviewer, or TASK@VERSION:replace after a verified handback.",
     "role_changed": "The task has a different owner or reviewer. Recheck the assignment and reconcile its existing start.",
@@ -134,6 +138,54 @@ SUGGESTIONS = {
     "operator": "Only explicit operator-reserved changes require an interactive terminal. Active leads handle settings, standby, check-in, handover, and approvals directly; never ask the user to run --operator extend.",
     "uncertain": "Check the original request in the project history before retrying.",
 }
+
+
+def _ticket_pin(
+    s: Store, task: str, who: str, *, select: bool = False
+) -> tuple[str | None, str | None]:
+    """Fetch outside the work transaction. A different receipt requires another read."""
+    from harness_guardd import ticket_read
+
+    with s.open() as db:
+        row = View(s, db, who).one(task)
+        ticket = row["ticket"]
+        saved = db.execute(
+            "SELECT ticket_receipt FROM seen WHERE task=? AND actor=?", (task, who)
+        ).fetchone()
+        if row["owner"] != who or not ticket:
+            return None, None
+    try:
+        policy = ticket_read.locate(s.config, s.root)
+        slot = ticket_read.session(s.config, None)
+        current = files.read_state(slot)
+        if not isinstance(current, dict) or current.get("key") != ticket:
+            raise ValueError
+        pin = digest(
+            [
+                current.get(k)
+                for k in (
+                    "key",
+                    "version",
+                    "scope",
+                    "projection",
+                    "etag",
+                    "origin",
+                    "policy",
+                )
+            ]
+        )
+        if not select and (not saved or saved[0] != pin):
+            raise ValueError
+        if (
+            ticket_read.authorize(
+                policy, s.config, slot, time.monotonic() + ticket_read.CHECK_SECONDS
+            )
+            or files.read_state(slot) != current
+        ):
+            raise ValueError
+    except Exception:
+        raise HarnessError("team_ticket_refresh") from None
+    return ticket, pin
 
 
 def structured(raw: str) -> object:
@@ -559,16 +611,13 @@ def run(argv: Sequence[str]) -> int:
                     View(store, db, who, operator=args.operator)
                 )
         elif cmd == "refresh":
-            ticket, pin = team_gate.ticket_pin(store, key(args.id), who, select=True)
+            ticket, pin = _ticket_pin(store, key(args.id), who, select=True)
             result = engine.refresh(
                 store,
                 who,
                 args.id,
                 expected_ticket=ticket,
                 ticket_receipt=pin,
-                before_commit=lambda result: team_gate.remember_selection(
-                    store, who, result
-                ),
             )
             notify = bool(result.get("ticket_changed"))
         elif cmd == "inspect":
@@ -629,9 +678,6 @@ def run(argv: Sequence[str]) -> int:
                 store,
                 who,
                 result["id"],
-                before_commit=lambda body: team_gate.remember_selection(
-                    store, who, body
-                ),
             )
             result["next"] = (
                 "Task ready. You own this direct task and can edit its claimed paths immediately."
@@ -668,9 +714,6 @@ def run(argv: Sequence[str]) -> int:
                     store,
                     who,
                     result["id"],
-                    before_commit=lambda result: team_gate.remember_selection(
-                        store, who, result
-                    ),
                 )
                 result["next"] = (
                     "Record your own first assessment before reading author evidence. Use team assess then review."
@@ -704,7 +747,7 @@ def run(argv: Sequence[str]) -> int:
                 "investigate",
                 "measure",
             ):
-                team_gate.ticket_pin(store, key(d.get("id")), who)
+                _ticket_pin(store, key(d.get("id")), who)
             result = (
                 intake.route(store, who, d, operator=args.operator)
                 if cmd == "intake"
@@ -713,7 +756,7 @@ def run(argv: Sequence[str]) -> int:
             notify = not result.get("unchanged") and not result["replayed"]
         else:
             if cmd == "check":
-                team_gate.ticket_pin(store, key(args.id), who)
+                _ticket_pin(store, key(args.id), who)
             with store.open() as db:
                 v = View(store, db, who, operator=args.operator)
                 if cmd == "check":

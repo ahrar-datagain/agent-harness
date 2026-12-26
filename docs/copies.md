@@ -11,8 +11,16 @@ harness copies status             # how old the copy is, and what somebody has t
 harness copies back PROJECT NAME --to FOLDER  # bring one piece back into a clone, in a new folder on a new branch
 ```
 
-**This is not all of it yet.** The copy lies on the same machine, and somebody has to start it. Fetching it from another machine
-every night and tidying up come later.
+**It runs every night by itself,** right after [the daily text](history.md) is written, on every Linux machine with the harness. There is
+nothing to switch on: each installation sets the timer. The time is that of `nightly` in [the settings of the daily text](history.md),
+and five minutes later. If the machine was off, the run comes when it is on again. It gives way to
+[heavy work](room.md) that has the machine for itself, and tries again after 20 minutes, three times. On a Mac start it yourself, or
+have launchd do it.
+
+**If it doesn't come any more,** `harness doctor` says so and what to do, like for every other nightly run. A run fails only if it could copy
+nothing at all, for example because the disk is full. What it could not read of one project is in `LIST.txt`, and `harness doctor` counts it.
+
+**The copy lies on the same machine.** Fetching it from another one and tidying up come later.
 
 ## What you read
 
@@ -220,3 +228,7 @@ both lists name it. Of old states they also say which ones are lost.
 Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many files there are, twice more
 for each checkout, up to three times more for one in which Git was told not to look at some files, and once more for every 200 branches and for every 16 MB of changed text. Only new versions of files are read:
 about 10 MB in a second.
+
+Measured on 27 December 2026 on a busy machine with 29 repositories, 1,048 pieces of unfinished work and a copy of 3 GB: the first run
+took 43 minutes with 36 minutes of processor time, and the next one, with everything read once, 4 minutes with 2. Both stayed under
+400 MB of memory. The timer lets a run take six hours and 4 GB, at the lowest priority.

@@ -19,8 +19,10 @@ from tests.test_credential_text import BODY, KEY
 from harness_cli.copies import run
 from harness_core import (
     copies,
+    copies_night,
     copies_text,
     paths,
+    room,
     threads,
 )
 from harness_core.errors import HarnessError
@@ -787,3 +789,41 @@ def test_a_link_in_the_copy_leads_nobody_out_of_it(
 
 
 # ---- What Git lacks, and submodules ---------------------------------------------------------------------------------------------
+
+
+def test_every_night_it_runs_by_itself_after_the_daily_text(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = paths.resolve()
+    config.ensure_config_dir(config.history_toml.parent)
+    config.history_toml.write_text('time_zone = "Asia/Kolkata"\nnightly = "23:58"\n')
+    service, timer = copies_night.units().values()
+    assert "\nOnCalendar=*-*-* 00:03:00 Asia/Kolkata\n" in timer
+    assert "\nAfter=harness-history.service\n" in service
+    assert f'"{config.home}/.local/bin/harness" copies write --gives-way\n' in service
+    # A checkout changes nothing on its machine.
+    with pytest.raises(HarnessError, match="copies_not_installed"):
+        copies_night.apply()
+    # There is something to look at, which is no failure of the run.
+    (repo.at / "keys.py").write_text(f'KEY = "{KEY}"\n')
+    assert (run(["write"]), run(["write", "--gives-way"])) == (1, 0)
+    assert "1 thing" in copies_night.last(config)
+    # systemd starts one that ends with 75 again.
+
+    def busy(*_: object) -> None:
+        raise HarnessError("state_lock_busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(copies, "write", busy)
+        assert (run(["write"]), run(["write", "--gives-way"])) == (1, 75)
+
+    def held(_: object) -> bool:
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(room, "paused", held)
+        assert run(["write", "--gives-way"]) == 75
+    assert "The nightly run tries it again." in capsys.readouterr().err
+    # A run that could copy nothing is one, and then a person hears of it.
+    monkeypatch.setattr(copies, "FREE_GB", 10**9)
+    assert run(["write", "--gives-way"]) == 1

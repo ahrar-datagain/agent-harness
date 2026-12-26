@@ -21,13 +21,11 @@ relative thresholds. Report absolute observations only.
 
 ## Collect and compare
 
-The Harness CLI is optional for manual review. With it, follow this sequence
-using private inputs. Full input contracts are in the harness checkout under
-`docs/ux.md`. The collector is `integrations/playwright/ux.mjs`.
+Follow this sequence with private inputs.
 
-1. Validate the [plan](example/plan.json). Before giving the task to an
-   evaluator run `harness ux inspect --plan PLAN --brief --case 1`.
-   Inspect the brief for clues. Share only the intended case.
+1. Write the plan down as in the [example](example/plan.json). Give an
+   evaluator only the task and the starting state of the intended case.
+   Look for clues in it first.
 2. Collect the baseline and candidate separately. Have the project driver
    compare the actual role, environment and starting state with the plan.
    Mark the action, visible outcome, reload and independent persisted read.
@@ -36,16 +34,15 @@ using private inputs. Full input contracts are in the harness checkout under
 3. Check each group of competing controls before using it. Measure application
    waits, clicks, key presses and repeated field changes. Observe assistance,
    mistakes and backtracking. Stop the interaction clock before control checks.
-4. Use `harness ux baseline`, `walk` and `compare` with the matching inputs.
-   Keep the same conditions. Include failed and abandoned attempts. Separate
+4. Compare the two runs case by case under the same conditions. Include
+   failed and abandoned attempts. Separate
    human, blind-agent and scripted results. A scripted change measures the
    tested path. Never extrapolate it into time saved by real people.
-5. After the blind task, an independent reviewer can request an unrated form
-   with `harness ux review --template`. Use the [review criteria](review-person.md).
-   Each case needs its own evidence. An unseen criterion stays open.
-6. A trusted job runs `harness ux verify` on approved inputs with externally
-   supplied digests and the exact revision. Preserve separate checks for
-   application authority, money, permissions, integration and deployment.
+5. After the blind task, an independent reviewer rates each case by the
+   [review criteria](review-person.md). Each case needs its own evidence.
+   An unseen criterion stays open.
+6. Keep separate checks for application authority, money, permissions,
+   integration and deployment. A measured journey replaces none of them.
 
 ## If something fails
 

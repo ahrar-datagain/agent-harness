@@ -299,13 +299,6 @@ def summarize(
             "review_packets": 0,
             "receipt_hits": 0,
         },
-        "land": {
-            "runs": 0,
-            "passed": 0,
-            "applied": 0,
-            "pass_rate_pct": None,
-            "receipt_hits": 0,
-        },
         "handoff": {
             "packets_written": 0,
             "last_observed_events": None,
@@ -340,15 +333,6 @@ def summarize(
             "cross_provider_reviews": 0,
             "auth_redirects_caught": 0,
             "console_errors_caught": 0,
-        },
-        "walkthroughs": {
-            "captures": 0,
-            "captures_passed": 0,
-            "capture_pass_rate_pct": None,
-            "reviews": 0,
-            "reviews_passed": 0,
-            "cross_provider_reviews": 0,
-            "assertions_failed": 0,
         },
         "gc": {"runs": 0, "total_cleaned": 0},
         "bloat": bloat_info,
@@ -400,7 +384,7 @@ def summarize(
         fl_recovered = sum(1 for r in fl_rows if int(r["ok"]) == 1)
         fl_still_failing = fl_attempts - fl_recovered
 
-        # 2. land-check + land_branch metrics
+        # 2. land-check metrics
         l_rows = conn.execute(
             f"SELECT ok, meta FROM events WHERE {base_where} AND kind = 'land_check'",
             base_params,
@@ -420,19 +404,6 @@ def summarize(
                 l_pkt += 1
             if bool(m.get("receipt_hit", False)):
                 l_rcpt += 1
-
-        lb_rows = conn.execute(
-            f"SELECT ok, meta FROM events WHERE {base_where} AND kind = 'land_branch'",
-            base_params,
-        ).fetchall()
-        lb_runs = len(lb_rows)
-        lb_passed = sum(1 for r in lb_rows if int(r["ok"]) == 1)
-        lb_applied = sum(
-            1 for r in lb_rows if bool(_parse_meta(r["meta"]).get("applied", False))
-        )
-        lb_rcpt = sum(
-            1 for r in lb_rows if bool(_parse_meta(r["meta"]).get("receipt_hit", False))
-        )
 
         # 4. Watchdog nudges
         wd_counts = {
@@ -524,29 +495,6 @@ def summarize(
                 if bool(m.get("cross_provider", False)):
                     vis_rev_cross += 1
 
-        # 5d. Live walkthrough captures & independent evaluator reviews
-        wt_rows = conn.execute(
-            f"SELECT kind, ok, meta FROM events "
-            f"WHERE {base_where} AND kind IN ('ui_walkthrough_capture', 'ui_walkthrough_review')",
-            base_params,
-        ).fetchall()
-        wt_cap = wt_cap_ok = wt_rev = wt_rev_ok = wt_rev_cross = wt_assert_fail = 0
-        for r in wt_rows:
-            k = str(r["kind"])
-            ok_flag = bool(r["ok"])
-            m = _parse_meta(r["meta"])
-            if k == "ui_walkthrough_capture":
-                wt_cap += 1
-                if ok_flag:
-                    wt_cap_ok += 1
-                wt_assert_fail += int(m.get("failed_assertions", 0) or 0)
-            elif k == "ui_walkthrough_review":
-                wt_rev += 1
-                if ok_flag:
-                    wt_rev_ok += 1
-                if bool(m.get("cross_provider", False)):
-                    wt_rev_cross += 1
-
         # 6. GC runs
         gc_row = conn.execute(
             f"SELECT COUNT(*) AS runs, COALESCE(SUM(count), 0) AS cleaned "
@@ -586,13 +534,6 @@ def summarize(
             "review_packets": l_pkt,
             "receipt_hits": l_rcpt,
         },
-        "land": {
-            "runs": lb_runs,
-            "passed": lb_passed,
-            "applied": lb_applied,
-            "pass_rate_pct": _pct(lb_passed, lb_runs),
-            "receipt_hits": lb_rcpt,
-        },
         "handoff": {
             "packets_written": wd_counts.get("handoff_packet_written", 0),
             "last_observed_events": sample[0] if sample else None,
@@ -627,15 +568,6 @@ def summarize(
             "cross_provider_reviews": vis_rev_cross,
             "auth_redirects_caught": vis_auth_redirects,
             "console_errors_caught": vis_console_errs,
-        },
-        "walkthroughs": {
-            "captures": wt_cap,
-            "captures_passed": wt_cap_ok,
-            "capture_pass_rate_pct": _pct(wt_cap_ok, wt_cap),
-            "reviews": wt_rev,
-            "reviews_passed": wt_rev_ok,
-            "cross_provider_reviews": wt_rev_cross,
-            "assertions_failed": wt_assert_fail,
         },
         "gc": {
             "runs": int(gc_row["runs"]),
@@ -699,13 +631,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
     else:
         lines.append("  land-check:     no runs yet")
 
-    lb = cast(dict[str, Any], summary.get("land", {}))
-    if lb.get("runs"):
-        lines.append(
-            f"  land:           {lb['passed']}/{lb['runs']} passed ({lb['pass_rate_pct']}%, "
-            f"applied={lb['applied']}, receipt-hits={lb.get('receipt_hits', 0)})"
-        )
-
     wd = cast(dict[str, Any], summary.get("watchdog", {}))
     if wd.get("total_nudges") or wd.get("stuck_threads"):
         lines.append(
@@ -720,7 +645,7 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         f"  Handoff · packets written {handoff.get('packets_written', 0)} · observed events at last sample {last if last is not None else 'unavailable'}"
     )
     lines.append(
-        "    Counts Radar edits, confirmed Claude commits and outer attempts including failures (verify/verify-changed, work verify, work submit, land --apply, work land/done)."
+        "    Counts Radar edits, confirmed Claude commits and outer attempts including failures (verify/verify-changed, work verify, work submit, work done)."
     )
     wk = cast(dict[str, Any], summary.get("work", {}))
     if (
@@ -768,24 +693,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
         lines.append(
             f"  visual proof:   captures={vp.get('captures_passed', 0)}/{vp.get('captures', 0)} passed"
             f"{rev_s}"
-        )
-
-    wt = cast(dict[str, Any], summary.get("walkthroughs", {}))
-    if wt.get("captures") or wt.get("reviews"):
-        rev_s = (
-            f", evaluator={wt['reviews_passed']}/{wt['reviews']} pass "
-            f"({wt['cross_provider_reviews']} cross-provider)"
-            if wt.get("reviews")
-            else ""
-        )
-        fail_s = (
-            f", failed-assertions={wt['assertions_failed']}"
-            if wt.get("assertions_failed")
-            else ""
-        )
-        lines.append(
-            f"  walkthroughs:   runs={wt.get('captures_passed', 0)}/{wt.get('captures', 0)} passed"
-            f"{fail_s}{rev_s}"
         )
 
     g = cast(dict[str, Any], summary["gc"])

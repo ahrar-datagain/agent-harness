@@ -2,7 +2,7 @@
 
 Each version that concluded that sent somebody to the wrong place on an ordinary day. So a
 line here is one fact that is written down somewhere: on which branch Git's log says that a
-commit was made, on which it lies, which item handed it in, and which landing brought it.
+commit was made, on which it lies, and which item handed it in.
 Those with a time come in that order. Whoever reads them judges.
 
 No line says that something did not happen. Git throws commits away, the store forgets, and
@@ -15,7 +15,6 @@ The number of commands and of reads does not depend on how many commits are aske
 import json
 import os
 import sqlite3
-import sys
 import time
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -26,7 +25,6 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     damaged_names,
-    landings,
     neighbours,
     own_changes,
     parity,
@@ -38,7 +36,6 @@ from harness_core import (
     work,
 )
 from harness_core.errors import HarnessError
-from harness_core.landed_sources import few
 from harness_core.leak.repository import OID, lines
 
 type Row = dict[str, Any]
@@ -324,7 +321,7 @@ def _names(
 def _made(git: _Git, unread: dict[str, None]) -> dict[str, str]:
     """Each commit that Git's logs say was made on a branch, with that branch.
 
-    A rebase, a pick or a landing makes a commit of its own, however much it looks like another one.
+    A rebase or a pick makes a commit of its own, however much it looks like another one.
     """
     made: dict[str, str] = {}
     # The log of a branch that Git cannot read is still there.
@@ -353,14 +350,11 @@ class _Store:
     """What the store says of one repository."""
 
     items: Mapping[str, _Item]
-    # The oldest first.
-    landed: Sequence[landings.Landing]
     given: Mapping[str, Sequence[tuple[When, str]]]
     began: Mapping[str, Sequence[str]]
 
     def tips(self) -> set[str]:
         found = {commit for some in self.given.values() for _, commit in some}
-        found |= {c for x in self.landed for c in (x.commit, x.source_oid, x.onto)}
         return found.union(*self.began.values()) - {""}
 
     def said(
@@ -371,29 +365,6 @@ class _Store:
         What may have had it too, and nobody can look into any more, goes to `unread`.
         """
         found = list[tuple[When | None, Row]]()
-        for one in self.landed:
-            ends = {one.commit, one.source_oid}
-            has = any(git.holds(end, bits) for end in ends)
-            if git.holds(one.onto, bits) or not has and ends <= git.bit.keys():
-                # It was there before this landing, or is in none of its commits.
-                continue
-            item = self.items.get(one.work_id)
-            row = {"kind": "landing", "item": item.name if item else one.work_id}
-            row |= {"branch": one.branch, "commit": one.commit, "onto": one.onto}
-            row |= {"source": one.source_oid, "on": git.on(git.has.get(one.commit, 0))}
-            row |= {"sure": one.onto in git.bit and not git.cut}
-            if has:
-                # In the same second it comes after what was handed in.
-                found.append(((one.at, sys.maxsize) if one.at else None, row))
-                if one.onto not in git.bit:
-                    # An older version did not write that down, or Git has thrown it away.
-                    unread[f"where the landing {_landing(row)} began"] = None
-                continue
-            # An older version wrote down no time. Then a copy that is still there is as old as its landing.
-            if (one.at or git.times.get(one.commit, made)) >= made:
-                name = _landing(row) + (f" from {clock(one.at)}" if one.at else "")
-                why = "(may have brought it: some of it is not in Git here)"
-                unread[f"the landing {name} {why}"] = None
         for wid, given in self.given.items():
             item = self.items[wid]
             for (at, _), commit in given:
@@ -483,9 +454,7 @@ def _unanswered(name: str, repo: Path, exc: Exception) -> str:
     return f"{name} ({why}): {parity.unreadable(repo)}"
 
 
-def _store(
-    name: str, items: Mapping[str, _Item], landed: Sequence[landings.Landing]
-) -> _Store:
+def _store(name: str, items: Mapping[str, _Item]) -> _Store:
     given = {
         wid: [
             (when, said.get(name, ""))
@@ -496,7 +465,6 @@ def _store(
     }
     return _Store(
         items,
-        landed,
         given,
         {wid: (one.began or {}).get(name, ()) for wid, one in items.items()},
     )
@@ -529,7 +497,7 @@ def listing(
     # In a worktree HEAD is what is checked out there.
     typed = {receipts.canonical_repo_key(r, ws): r for r in parity.members(ws)}
     unread, shut = dict[str, None](), list[str]()
-    items, history = dict[str, _Item](), dict[str, landings.Records]()
+    items = dict[str, _Item]()
     try:
         items = _items(config, root)
         if asks:
@@ -540,11 +508,6 @@ def listing(
                 raise HarnessError("work_item_not_found")
     except (sqlite3.Error, OSError) as exc:
         shut.append(_shut("work items", work.db_path(config, root), exc))
-    try:
-        with radar.open_db(config, root) as db:
-            history = landings.read(db, [*repos]) if db is not None else history
-    except (sqlite3.Error, OSError) as exc:
-        shut.append(_shut("landings", config.state / "radar", exc))
     policy = parity.policy(root)
     found, known = list[Row](), set[str]()
     for name, repo in repos.items():
@@ -559,10 +522,7 @@ def listing(
             if not asked:
                 continue
             known |= {one.word for one in asked}
-            records = history.get(name, landings.Records())
-            if records.damaged:
-                unread[f"a landing in {name}"] = None
-            store = _store(name, items, landings.settled(repo, records).landed[::-1])
+            store = _store(name, items)
             ends = {end for one in asked for end in (one.low, one.high) if end}
             setting = parity.line_override(policy, repo.name)
             git = _Git(repo, setting, ends | store.tips(), meant)
@@ -601,7 +561,7 @@ def _name(ref: str) -> str:
 
 
 def _named(names: Sequence[str]) -> str:
-    return few([_name(one) for one in names])
+    return screen.few([_name(one) for one in names])
 
 
 def clock(at: int) -> str:
@@ -610,26 +570,10 @@ def clock(at: int) -> str:
     return time.strftime("%d %b %H:%M" if this_year else "%d %b %Y", then)
 
 
-def _landing(one: Row) -> str:
-    of = f" of {_name(one['branch'])}" if one["branch"] else ""
-    item = f" for {screen.line(one['item'])}" if one["item"] else ""
-    return one["commit"][:7] + of + item
-
-
 def _sentence(one: Row, asks: str, several: bool) -> str:
     """One fact of the store in words."""
     who = ", which asks" if one["item"] == asks != "" else ""
     it, were = ("them", "They were") if several else ("it", "It was")
-    if one["kind"] == "landing":
-        said = f"Landing {_landing(one)}{who}"
-        if one["source"] != one["commit"]:
-            said += f", made from {one['source'][:7]}"
-        if not one["sure"]:
-            said += (
-                f", may have brought {it}: nobody knows if {were.lower()} there before"
-            )
-        # The first one is the published line, or else the root.
-        return said + "." + (f" On {_name(one['on'][0])}." if one["on"] else "")
     item, state = screen.line(one["item"]), screen.line(one["state"])
     said = f"{item}{who}{',' * bool(who)} handed {it} in, {state}"
     seen = one["ticket"] and screen.line(one["ticket"])
@@ -744,7 +688,7 @@ def lines_of(found: Row) -> list[str]:
         )
     if found["unread"]:
         out.append(
-            f"Nobody can look into this, so something can be missing above: {few(found['unread'])}."
+            f"Nobody can look into this, so something can be missing above: {screen.few(found['unread'])}."
         )
     out += found["shut"]
     if found["unknown"]:

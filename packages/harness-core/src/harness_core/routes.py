@@ -2052,7 +2052,7 @@ def check_route_callers(
 ) -> dict[str, Any]:
     """Cross-repo FE↔BE contract drift check: flag frontend API call sites not backed by mounted backend routes.
 
-    When `backend_ref` is supplied (e.g. a candidate commit SHA during `harness land`), backend routes
+    When `backend_ref` is supplied (e.g. a candidate commit SHA), backend routes
     are resolved from `backend_ref` via batched git reads while frontend callers are inspected from
     `ref` or the working tree.
     """

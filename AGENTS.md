@@ -59,7 +59,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 
 ## Deep Docs (Load On Demand)
 
-- Readiness, cleanup and local landing: [docs/parity.md](docs/parity.md)
+- Readiness, cleanup and how a change gets onto the line: [docs/parity.md](docs/parity.md)
 - Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
 - Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)

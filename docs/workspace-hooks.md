@@ -1,8 +1,7 @@
 # Workspace inbox and guard
 
-For linked assignments, peer updates and lead transfer, see the separate
-[team notification and guard profiles](coordination.md#provider-hooks).
-An existing inbox registration alone does not enroll a project.
+For linked assignments, peer updates and lead transfer, see
+[coordination](coordination.md#notices-in-t3).
 
 A project can already have an inbox reader and a guard that checks proposed
 writes. Starting an agent in a nested Git repository may leave the parent

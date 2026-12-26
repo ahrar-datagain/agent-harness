@@ -92,9 +92,8 @@ Until then:
 
 - **Whatever decides or writes by a setting stops** with
   `workspace_policy_unreadable` and exit status 3: `verify`, `land-check`,
-  `land`, `consult`, `gc --fix`, `ui capture` and
-  `ui walkthrough`, `migration next` and `give`, `work start`, `verify`,
-  `submit`, `land` and `done`.
+  `consult`, `gc --fix`, `migration next` and `give`, `work start`, `verify`,
+  `submit` and `done`.
   `work start` stops with `--project` too, because an item started in doubt
   may be saved where nobody finds it later. `work sync` and `config` stop only
   where they need the project key from the file. With `--project` they go on.
@@ -102,7 +101,7 @@ Until then:
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
   `radar`, `stats`, `gc`, `migration status`, `work status`, `work context`,
-  `ui routes`, `ui specs` and `verify --unmapped`. For `doctor` it is something
+  `ui routes` and `verify --unmapped`. For `doctor` it is something
   to do, so it ends with exit status 3. No hook ever stops.
 
 For a repository, others are read for this only where the file of the folder
@@ -143,8 +142,7 @@ nothing runs in `workspace_policy.only_shows()`.
   `--author-provider` to `harness consult`. On a host that serves two
   vendors' models, the author's family comes from its model: pass
   `--author-model`, or run from a thread whose model the host records.
-  Without either, the review is advisory and an evaluation of that author's
-  capture is refused with `work_provenance_incomplete`. A landing can proceed
+  Without either, the review is advisory. `land-check` goes on
   without a suggested reviewer unless another gate explicitly requires review.
 - `[leak]` defaults to blocking private names. See
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
@@ -178,32 +176,22 @@ effort = "high"
 Provide eligible alternatives for the authors who use this workspace. An
 explicitly requested instance that cannot resolve reports an error. For ordinary
 selection, a failed lookup is reported and the remaining eligible entries can
-still be used. A missing reviewer suggestion does not prevent a landing.
+still be used. A missing reviewer suggestion stops no `land-check`.
 
-## Check UI evidence before capture
+## Pictures of a page
 
-`[ui]` accepts `require_visual_proof`, `require_visual_review`,
-`require_walkthrough` and `require_evaluator`. Each defaults to false.
-Review requires proof. Evaluation requires a walkthrough. Set `base_url`
-to an absolute HTTP(S) URL. A relative `version_url` resolves under that
-base as a directory. A leading slash starts at the origin root. A
-scheme-relative URL is rejected. For separate repositories use
-`frontend_repo` and `backend_repo` to identify their workspace keys.
+`[ui]` accepts `require_visual_proof`, `require_visual_review` and
+`require_evaluator`. Each defaults to false. Review requires proof.
+`harness ui attach` hands the pictures in, and `route_specs` names the design page that belongs to each address. For
+separate repositories use `frontend_repo` and `backend_repo` to identify their workspace keys.
 
-```toml
-[[ui.assertions]]
-kind = "range"
-field = "totals.count"
-min = 0
-```
-
-The loader checks the kind, required fields and value types before capture.
-Supported kinds are `equals`, `range`, `sum`, `partition`, `dom_present`,
-`dom_absent`, `persisted_after_reload`, `permission_denied` and
-`independent_calc`. Actual observations are checked during the walkthrough.
+**Some settings do nothing any more:** `require_walkthrough`, `assertions`, `storage_state`, `spec_storage_state`,
+`frontend_sha_field`, `backend_sha_field`, `deployment_id_field`, `wait_ms`, `max_console_errors` and
+`auth_path_patterns`. They belonged to a browser that the harness drove itself until December 2026. A file that still has them is
+in order, and `harness doctor` names those it finds. A walk goes out with [`harness ui publish`](walks.md).
 
 A malformed file, an unknown option in a recognized table or an invalid
-value stops submission, completion, landing, consultation and UI commands
+value stops submission, completion, `land-check`, consultation and UI commands
 with exit 1. Correct the reported key or line and retry. A newer top-level
 table produces a warning so different harness versions can coexist.
 Radar reports policy problems at session start and remains advisory.
