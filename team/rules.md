@@ -10,9 +10,8 @@ agent software, effort and metric. Date and link the sources. Say where
 evidence is missing or results use different conditions. Keep private details
 out of searches. Project model restrictions and independent review still apply.
 
-Run [controlled comparisons](../benchmarks/README.md) with agents or model
-quota only when the owner explicitly requests a trial. The lead runs at max
-and is never delegated.
+Run trials of agents or models, which cost quota, only when the owner
+explicitly requests one. The lead runs at max and is never delegated.
 For each child, choose a capability class for the role and an effort tier for the work.
 Record the tier and the reason in both the child's title and the ticket.
 For example: `Trace duplicate payments (max: risk of charging twice)`.
