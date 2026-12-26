@@ -552,9 +552,15 @@ def _claim(machine: Machine) -> tuple[int, int, int] | None:
 
 
 def _print_output(output: socket.socket) -> None:
+    """Go on reading when whoever reads us has left, as after `| head`. Else the command there would wait for ever."""
+    read = True
     with suppress(OSError):
         while block := output.recv(1 << 16):
-            files.write_all(1, block)
+            try:
+                if read:
+                    files.write_all(1, block)
+            except OSError:
+                read = False
 
 
 @contextmanager
