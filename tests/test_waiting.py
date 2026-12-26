@@ -243,6 +243,21 @@ def test_each_message_is_shown_in_full_once_and_then_only_counted(
     assert step(one) == ""
 
 
+def test_a_task_is_dropped_only_once_its_sender_has_been_told(
+    one: Machine, queue: Queue
+) -> None:
+    task = {"delegatedTaskId": "t1"}
+    run = queue.put("Is it live?", run=task)
+    said = step(one)
+    told, drop = said.index('t3_thread_send(threadId="mcp:beta"'), said.index(f'"cancel", queuedRunId="{run}"')  # fmt: skip
+    assert said.index("Do now what it says") < told < drop
+    stay: tuple[dict[str, Any], ...] = ({"createdBy": "user"}, {"senderThreadId": None}, {"attachments": [{}]}, {"text": "[reading 0123abcd] Read it"})  # fmt: skip
+    for more in stay:
+        queue.put(run=task, **more)
+        said = step(one)
+        assert "Leave this one in the queue" in said and "cancel" not in said
+
+
 def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) -> None:
     """How something stands is said once in a conversation. What somebody has said or done is never held back."""
     who, helper, at = ("claude", ""), ("claude", "helper"), tmp_path / "told.json"

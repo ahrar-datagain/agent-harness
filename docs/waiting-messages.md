@@ -53,8 +53,12 @@ the oldest. As soon as the old ones have left the queue, T3 lets automatic messa
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
 - One that was sent for a later turn on purpose says so.
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
-  Some only T3 can deliver: the result of a child, one that asks for a fresh session or for a result as data, and a task of its
-  own. They are shown without a call. A message such as `/compact` says that T3 carries out a command itself.
+  Some only T3 can deliver: the result of a child, and one that asks for a fresh session or for a result as data. They are shown
+  without a call. A message such as `/compact` says that T3 carries out a command itself.
+- **A task is done at once.** T3 calls every message to a child of another thread a task and gives each a turn of its own. On 25 and
+  26 December 2026 125 of them waited for more than ten minutes on one machine, the longest for 136. So the thread does it now, tells
+  its sender in one line what came of it if it asks for something, and only then drops it. T3 says only "cancelled" of a dropped one.
+  The order for [a reading](readings.md) stays in the queue, because its verdict counts only at the end of its own turn.
 - A helper inside the turn sees nothing.
 - If T3 cannot be read, the step goes on without this, and `harness radar` names it.
 

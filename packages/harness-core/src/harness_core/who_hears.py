@@ -148,8 +148,11 @@ def _known(world: World) -> _Known:
 
 
 def _outside(world: World, sender: Address, to: Address) -> bool:
-    """Only a known different project counts. Project titles may differ across machines."""
+    """Only a known different project counts, and never whoever gave this thread its work: a lead can work somewhere else.
+    Project titles may differ across machines."""
     to = _now(world, to)
+    if to == _now(world, world.led.get(sender, NOBODY)):
+        return False
     if world.repos.get(sender) and world.repos.get(to):
         return not _shares(world, sender, to)
     a, b = world.projects.get(sender), world.projects.get(to)

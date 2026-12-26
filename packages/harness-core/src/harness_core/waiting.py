@@ -138,7 +138,8 @@ _WORKS: Final = f"""
 """
 
 
-# T3 takes none of these into a turn that runs, and whoever sent it would wait in vain if it was dropped.
+# T3 takes none of these into a turn that runs, and whoever sent it would wait in vain if it was dropped. Only a task can be done
+# before its turn comes (`_now`): T3 calls every message to a child of another thread one, whoever has sent it.
 _FRESH: Final = "it asks for a fresh session"
 _DATA: Final = "whoever has sent it waits for a result as data"
 _TASK: Final = "it is a task of its own, and whoever gave it waits for the result"
@@ -386,12 +387,30 @@ def _whose(left: str) -> str:
     return threads.one_line(f"{NAMES.get(instance, instance)} ({model})", 90)
 
 
+def _now(one: One) -> bool:
+    """Whether a task is no more than the words of an agent who can be told what came of it. Left in the queue such ones pile up, and
+    what comes later waits for hours. The verdict of a reading counts only as the end of its own turn."""
+    if one.alone != _TASK or one.by != "agent" or one.with_:
+        return False
+    from harness_core import readings
+
+    return bool(one.there or one.sender) and not readings.marked(one.first)
+
+
 def _ways(one: One, active: str) -> str:
-    if one.alone:
+    if one.alone and not _now(one):
         return f"Leave this one in the queue. T3 gives it a turn of its own after this one, because {one.alone}."
     maybe = ""
     if _COMMAND.match(one.first) and not one.with_:
         maybe = "If this is a command, leave it: T3 carries it out itself after this turn. If it is none: "
+    if one.alone:
+        # Of a dropped task T3 says only "cancelled", and only to whoever leads this thread. One that asks for nothing gets no
+        # answer, or two children would answer each other for ever.
+        to = (one.machine, one.there) if one.there else (threads.machine(), one.sender)
+        return (
+            f"{maybe}Do now what it says. If it asks for something, tell its sender in one line what came of it, or nobody hears of "
+            f"it: {neighbours.send(*to, '')}. Only then drop it: {_call('cancel', queuedRunId=one.run)}."
+        )
     # T3 shows one that was taken in as a part of the turn. One that was dropped is nowhere in the thread.
     drop = f"If it is of no use any more: {_call('cancel', queuedRunId=one.run)}, and it is gone from this thread."
     if one.by == "user":
@@ -452,7 +471,7 @@ def _again(
     queue: list[One], active: str, shown: dict[str, list[float]], now: float
 ) -> list[str]:
     """One line for what was shown and still waits, once for each such message in a turn."""
-    still = [one for one in queue if one.run in shown and not one.alone]
+    still = [one for one in queue if one.run in shown and (not one.alone or _now(one))]  # fmt: skip
     if not still or now - max(shown[one.run][1] for one in still) < AGAIN_S:
         return []
     for one in still:
@@ -863,16 +882,22 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     return out
 
 
+def _own(alone: str) -> str:
+    if alone == _TASK:
+        return "at one of its next steps, or in a turn of its own after the present one"
+    return f"in a turn of its own after the present one, because {alone}"
+
+
 def _queued(state: Path, args: Row, got: Row) -> str:
     """One line: when it is read, and what is left to do for whoever has sent it, which is mostly nothing."""
     if got.get("delivery") != "queued" or not isinstance(got.get("runId"), str):
         return ""
     to, run, here = str(got["threadId"]), str(got["runId"]), threads.machine()
     machine = str(args.get("environmentId") or here)
-    alone, own = _apart(args, got), "in a turn of its own after the present one"
+    alone = _apart(args, got)
     if machine != here:
         if alone:
-            return f"Thread {to} gets your message {own}, because {alone}. {_NOTHING}"
+            return f"Thread {to} gets your message {_own(alone)}. {_NOTHING}"
         if _elsewhere(state, machine, to):
             return f"Thread {to} reads your message at one of its next steps. {_NOTHING}"  # fmt: skip
         way = _call("promote_to_steer", environmentId=machine, threadId=to, queuedRunId=run, targetRunId="ACTIVE")  # fmt: skip
@@ -892,7 +917,7 @@ def _queued(state: Path, args: Row, got: Row) -> str:
     if not active:
         return f"No turn runs in {name}, so nobody reads your message now. It waits in T3's queue."  # fmt: skip
     if alone:
-        return f"{name} gets your message {own}, because {alone}. {_NOTHING}"
+        return f"{name} gets your message {_own(alone)}. {_NOTHING}"
     sees = _looked(state, to)[1]
     older = sum(one.run != run and not one.ready for one in queue)
     after = f", after {older} that came before it" if older else ""
