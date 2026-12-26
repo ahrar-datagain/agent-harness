@@ -375,7 +375,7 @@ def _desk(said: Any) -> Row:
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             # A machine with an older harness doesn't say these.
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
-            "queued": _those(row.get("queued", []), _id),
+            "word": bool(row.get("word")),
             "ways": _those(row.get("ways", []), _way),
             "to": _addresses(row["to"]) if row.get("to") else "",
         }

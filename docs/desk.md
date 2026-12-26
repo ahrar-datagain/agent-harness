@@ -249,9 +249,10 @@ file can't be read, all threads of that project stay.**
 
 **A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
 provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
-So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
-`t3_thread_send`, with the thread, its machine, the model and the effort. The message in it also tells the reader to give back what its
-new provider has written, because a reader often has orders from several writers. If Codex is among the ways, the line says for what it is
+So their line has the finished call with the provider that has room now: `harness desk let-go-on ID --with claude`. The reader's own
+machine then looks for a secret once more, gives it the provider with the same effort, starts it and takes along what waits for it. It
+also tells the reader to give back what its new provider has written, because a reader often has orders from several writers. A machine
+with an older harness doesn't know that call, and the line says so. If Codex is among the ways, the line says for what it is
 no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
 like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
 says of what kind it is and in which message or command it stands, never the text. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
@@ -261,8 +262,7 @@ the harness has started itself, [the writer gets the call for another reader](re
 **What waits in the queue of a thread goes along to its new provider,** whoever has let the thread go on. With [some of them](waiting-messages.md#what-the-thread-reads)
 T3 keeps the old provider, and would take the thread back with it. So the thread's own machine gives those the new one, as T3
 does it when somebody edits a message: words, sender and attachments stay. That is done right after a start and at every look, also
-for what the user has typed. What looks like a secret stays with the old provider. A lead who lets a reader go on reads that something waits,
-with the calls to read it before, to send it along and to take it out only after that. If the user has written to a thread that stands
+for what the user has typed. What looks like a secret stays with the old provider. If the user has written to a thread that stands
 still, its line says since when nobody has read that.
 
 **If one empty account stops several threads of a lead, all of them stand in one text,** and there is one answer for all. They stop one

@@ -255,9 +255,9 @@ class Ask(NamedTuple):
     at: float
     over: float
     when: float
-    # With what whoever waits for a reader can let it go on, and which messages would take it back to the old provider after that.
+    # With what whoever waits for a reader can let it go on, and whether its machine does what they say of it (`go_on`).
     ways: Sequence[str] = ()
-    queued: Sequence[str] = ()
+    word: bool = False
 
 
 class Mark(NamedTuple):
@@ -572,7 +572,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
-        about = row | whose | {"lead": address(row["lead"]), "ways": (), "queued": ()}
+        about = row | whose | {"lead": address(row["lead"]), "ways": (), "word": False}
         world.asks.append(Ask(**{name: about[name] for name in Ask._fields}))
     for old, new, when in said.get("heirs", ()):
         world.heirs.append((when + shift, address(old), address(new)))
@@ -615,7 +615,7 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         # Nobody need hear of it before then, because it may go on by itself.
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
-        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ()), row.get("queued", ())  # fmt: skip
+        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ()), bool(row.get("word"))  # fmt: skip
         # Whoever gave it its last work waits for it too.
         for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
             world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
@@ -1233,6 +1233,13 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
+def _ways(ask: Ask) -> tuple[str, ...]:
+    """The names of the providers. Each way is INSTANCE/MODEL OPTION…."""
+    from harness_core.goes_on import NAMES
+
+    return tuple(sorted({NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ask.ways}))  # fmt: skip
+
+
 def _all_the_same(text: str, *asks: Ask) -> str:
     from harness_core import goes_on
 
@@ -1251,7 +1258,8 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     if ask.kind == LIMIT and ask.ways:
         from harness_core import goes_on
 
-        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. {goes_on.by_hand(ask.sender, ask.ways, ask.at, ask.queued)}"
+        how = f": {goes_on.one_answer(_ways(ask), ask.id)}" if ask.word else f", but {goes_on.OLDER}"  # fmt: skip
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. You know who wrote it, so you can let it go on now with a provider that has not written what it reads{how}.{goes_on.NOT_CODEX if 'Codex' in _ways(ask) else ''}"
     if ask.kind == LIMIT and ask.meanwhile == ITSELF:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too.{_all_the_same(ask.text, ask)}"
     if ask.kind == LIMIT:
@@ -1273,6 +1281,10 @@ def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], insta
     found = [open_ask(world_, lead, id_) for id_ in dict.fromkeys(ids)]
     if other := [ask.id for ask in found if ask.kind != LIMIT]:
         raise No("desk_not_stopped", f"{', '.join(other)}: no thread whose account is empty. `harness desk` shows which are.")  # fmt: skip
+    if older := [ask.unit for ask in found if not ask.word]:
+        from harness_core.goes_on import OLDER
+
+        raise No("desk_older_harness", f"{', '.join(older)}: {OLDER}. Nothing was changed for the others either.")  # fmt: skip
     _set(state, [(goes(ask.id), now, now, instance, now) for ask in found])
     return found
 
@@ -1318,7 +1330,7 @@ def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
 
 def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
     """One text for many threads that one empty account has stopped, with one answer for all."""
-    from harness_core.goes_on import NAMES, NOT_CODEX
+    from harness_core.goes_on import NAMES, NOT_CODEX, OLDER, one_answer
 
     ways: dict[tuple[str, ...], list[Ask]] = {}
     whys: dict[str, list[Ask]] = {}
@@ -1331,10 +1343,10 @@ def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
         if word := world_.mark(goes(ask.id)).said:
             but = f", but {why}" if why and not ask.ways else ""
             whys.setdefault(f"you have said {NAMES.get(word, word)}{but}", []).append(ask)  # fmt: skip
+        elif ask.ways and ask.word:
+            ways.setdefault(_ways(ask), []).append(ask)
         elif ask.ways:
-            # Each way is INSTANCE/MODEL OPTION….
-            names = tuple(sorted({NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ask.ways}))  # fmt: skip
-            ways.setdefault(names, []).append(ask)
+            whys.setdefault(f"a provider has room, but {OLDER}", []).append(ask)
         else:
             whys.setdefault(why or "they go on or wait by themselves", []).append(ask)  # fmt: skip
 
@@ -1344,10 +1356,8 @@ def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
     many = len({ask.sender for ask in asks})
     out = [f"{many} THREADS ARE STUCK since {clock(min(ask.at for ask in asks))}: {whose} has no room left{until}. A message to one only fails too."]  # fmt: skip
     for names, its in ways.items():
-        ids = " ".join(dict.fromkeys(ask.id for ask in its))
-        call = f"`harness desk let-go-on {ids} --with {names[0].lower()}`"
-        rest = f" (or {' or '.join(name.lower() for name in names[1:])})" if names[1:] else ""  # fmt: skip
-        out.append(f"- These read what others wrote, and there is room with {' and '.join(names)}: {units(its)}. One answer for all: {call}{rest}. Leave out the ID of each that would read what that provider has written.{NOT_CODEX if 'Codex' in names else ''}")  # fmt: skip
+        answer_ = one_answer(names, *dict.fromkeys(ask.id for ask in its))
+        out.append(f"- These read what others wrote, and there is room with {' and '.join(names)}: {units(its)}. One answer for all: {answer_}. Leave out the ID of each that would read what that provider has written.{NOT_CODEX if 'Codex' in names else ''}")  # fmt: skip
     out += [
         f"- {units(its)}: {why}.{_all_the_same(why, *its)}" for why, its in whys.items()
     ]

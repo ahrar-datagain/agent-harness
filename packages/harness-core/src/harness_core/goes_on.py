@@ -33,7 +33,6 @@ from harness_core import (
 )
 from harness_core.desk import World
 from harness_core.errors import HarnessError
-from harness_core.threads import Address
 from harness_core.words import TYPED
 
 if TYPE_CHECKING:
@@ -213,11 +212,10 @@ _STOPS: Final = f"""
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE x.thread_id = t.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
-# What nobody has read of a thread that stands still: what waits in its queue, and what has begun a turn that ended at once. Whether
-# whoever has read it can take it out of the queue, and whether its user has typed it.
+# What nobody has read of a thread that stands still: what waits in its queue, and what has begun a turn that ended at once. And
+# whether its user has typed it.
 _LIES: Final = f"""
-    SELECT k.value, r.run_id, r.requested_at, r.status = 'queued' AND {waiting.KEEPS} AND {waiting.PLAIN}, {TYPED},
-           {_json("m", "text")}
+    SELECT k.value, r.requested_at, {TYPED}, {_json("m", "text")}
       FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
         ON r.thread_id = k.value AND r.status IN ('queued', 'failed')
       CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
@@ -580,7 +578,7 @@ def conversation(thread: str) -> tuple[bool, str]:
         talk = [Part(*one) for one in db.execute(_TALK, (thread,))]
         done = [Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,))]  # fmt: skip
         # What waits goes along with it.
-        lies = [Part("queued", text or "", at) for _, _, at, _, _, text in db.execute(_LIES, (json.dumps([thread]),))]  # fmt: skip
+        lies = [Part("queued", text or "", at) for _, at, _, text in db.execute(_LIES, (json.dumps([thread]),))]  # fmt: skip
     said = [one.text for one in talk if one.kind in ("user_message", "assistant_message")]  # fmt: skip
     short = len(said) < FEW and sum(map(len, said)) < LETTERS
     for one in (*handed_on(talk, done), *lies):
@@ -591,24 +589,12 @@ def conversation(thread: str) -> tuple[bool, str]:
     return short, ""
 
 
-class Lies(NamedTuple):
-    """What nobody has read of a thread that stands still. `queued` are the turns of those messages of agents that would take it
-    back to its old provider, the oldest first, and `typed` is since when words of its user lie there."""
-
-    queued: tuple[str, ...] = ()
-    typed: float = 0
-
-
-def lies(names: Collection[str]) -> dict[str, Lies]:
+def typed(names: Collection[str]) -> dict[str, float]:
+    """Since when words of its user lie at a thread that stands still, and nobody has read them."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_LIES, (json.dumps([*names]),)).fetchall()
-    found: dict[str, Lies] = {}
-    for thread, run, at, plain, typed, text in rows:
-        its = found.get(thread, Lies())
-        # What looks like a secret is not for another provider.
-        queued = (*its.queued, run) if plain and not secret(text or "") else its.queued
-        found[thread] = Lies(queued, its.typed or (_seconds(at) if typed else 0))
-    return found
+    # The oldest comes last, so it stays.
+    return {thread: _seconds(at) for thread, at, typed_, _ in reversed(rows) if typed_}
 
 
 # ---- Who has room -------------------------------------------------------------------------------------------------------
@@ -1133,33 +1119,16 @@ def all_the_same(text: str, *ids: str) -> str:
     return f" If it is to go there all the same: `harness desk let-go-on {' '.join(ids)} --with {kept[1].lower()}`." if kept else ""  # fmt: skip
 
 
-def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[str] = ()) -> str:  # fmt: skip
-    """How whoever waits for a reader lets it go on, with the calls as T3 takes them. `at` is when it stopped, and `queued` are the
-    turns of messages that came for the old provider."""
+OLDER: Final = "its machine has an older harness, so give it another provider yourself with `t3_thread_configure`, and then write to it with `t3_thread_send`"  # fmt: skip
 
-    def model(way: str) -> str:
-        what, *options = way.split(" ")
-        instance, _, name = what.partition("/")
-        said_ = {"instanceId": instance, "model": name, "options": dict(x.split("=", 1) for x in options)}  # fmt: skip
-        return f"modelSelection={json.dumps(said_)}"
 
-    names = [NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ways]
-    where = f'threadId="{thread[1]}", environmentId="{thread[0]}"'
-    others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
-    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that. {_GIVES_BACK} Then go on exactly where you stopped."
-    reads = with_ = after = ""
-    filter_ = NOT_CODEX if NAMES["codex"] in names else ""
-    if queued:
-        its, them = ("a message", "it") if len(queued) == 1 else (f"{len(queued)} messages", "each of them")  # fmt: skip
-        more = "".join(f', and the same with `"{run}"`' for run in queued[1:])
-        reads = f' In its queue lies {its} for the old provider, and T3 would take it back there with that. First read {them}: `t3_queue(action="read", {where}, queuedRunId="{queued[0]}")`{more}.'  # fmt: skip
-        with_ = " with those words behind it"
-        after = f' Only when that is sent, take {them} out of the queue: the same call with `action="cancel"`.'  # fmt: skip
-    return (
-        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}.{filter_}{reads} "
-        f"{'Then' if queued else 'First'} `t3_thread_configure({where}, {model(ways[0])})`, which is {names[0]}.{others} "
-        f'Then `t3_thread_send({where}, mode="auto", message={json.dumps(text)})`{with_}.{after}'
+def one_answer(names: Sequence[str], *ids: str) -> str:
+    """How whoever waits for these readers lets them go on. Their own machine looks for a secret once more, takes along what waits
+    for them, and starts them."""
+    rest = (
+        f" (or {' or '.join(name.lower() for name in names[1:])})" if names[1:] else ""
     )
+    return f"`harness desk let-go-on {' '.join(ids)} --with {names[0].lower()}`{rest}"
 
 
 def gone_on(state: Path, now: float) -> list[tuple[str, float, str, float]]:
