@@ -215,8 +215,9 @@ message to a thread that stands still begins a turn that ends at once, so nobody
 says how many since when, and to read them first and answer what asks something. It quotes none of them.
 
 **A provider has room** if T3 has read less than 80 % in every window that counts for the model, not more than half an hour ago
-and after an account of it was empty here last. At most three threads begin in a minute on one machine, so a very large number
-at once takes longer than ten minutes.
+and after an account of it was empty here last. At most five threads begin in a minute on one machine: first whoever leads
+others, then what names a release in its title, then the others as they have stopped. So a very large number at once takes longer
+than ten minutes.
 
 **These stay with their own provider:** readers, by their title; one whose title says why it is with its provider ("Claude because
 …"); one whose beginner nobody knows; and one in whose conversation something looks like a password, a key or a code, as far as
@@ -252,6 +253,19 @@ does it when somebody edits a message: words, sender and attachments stay. That 
 for what the user has typed. What looks like a secret stays with the old provider. A lead who lets a reader go on reads that something waits,
 with the calls to read it before, to send it along and to take it out only after that. If the user has written to a thread that stands
 still, its line says since when nobody has read that.
+
+**If one empty account stops several threads of a lead, all of them stand in one text,** and there is one answer for all. They stop one
+after the other. So it comes five minutes after the first of them at the earliest, and as soon as none has stopped for two minutes,
+or ten minutes after the first at the latest:
+
+> 4 THREADS ARE STUCK since 14:45 IST: Codex's account has no room left. They go on by themselves in 18 h at the latest, at 08:00 IST.
+> A message to one only fails too.
+> - These read what others wrote, and there is room with Claude: REVIEW K2, REVIEW K7. One answer for all:
+>   `harness desk let-go-on 3f2a91 77c0de --with claude`. Leave out the ID of each that would read what that provider has written.
+> - ORDERS: no other provider has room that may take it.
+
+Their own machine lets them go on then, at its pace. A thread that its project has named stays all the same, and so does one whose
+history holds something like a secret.
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
 themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.

@@ -13,7 +13,7 @@ from typing import Any
 
 from harness_cli import board as board_cli
 from harness_cli import reach, readings, words
-from harness_core import board, desk, parity, paths, threads, who_hears
+from harness_core import board, desk, goes_on, parity, paths, threads, who_hears
 from harness_core import readings as core
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
@@ -39,6 +39,7 @@ As a lead:
   harness desk                      what lies there. At a shell without a thread: what no lead hears of
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
+  harness desk let-go-on ID ... --with PROVIDER    stopped threads go on with it, from their own machine and at its pace
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
@@ -332,7 +333,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     lines, asks = world.of(mine)
     my_lines, my_asks = world.said_by(mine)
     notes = core.on_desk(state, world, [*lines, *my_lines], now)
-    out = [desk.asked(world, ask, now) for ask in asks]
+    out = [*dict.fromkeys(desk.together(world, asks, now).values())]
     out += [desk.shown(line, now, notes.get(line.key, "")) for line in lines]
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
@@ -381,7 +382,7 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
     """At a shell without a thread. Reading it there changes nothing for anybody."""
     world = _world(state, mine)
     lines, asks = world.of(mine)
-    out = [desk.asked(world, ask, now) for ask in asks]
+    out = [*dict.fromkeys(desk.together(world, asks, now).values())]
     out += [desk.shown(line, now) for line in lines]
     if out:
         out = [f"What no lead hears of: {len(asks)} open, {len(lines)} lines", *out]
@@ -415,6 +416,16 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
         call = desk.message(world, to, f'To "{ask.text}": {text}')
         out = f"{ask.unit} rests. This brings it to them: {call}"
     return {"ok": True, "id": ask.id, "to": list(to)}, [out]
+
+
+def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    whose = {name.lower(): (instance, name) for instance, name in goes_on.NAMES.items()}
+    instance, name = whose[opts.with_]
+    asks = desk.go_on(state, _world(state, mine), mine, opts.ids, instance, now)
+    desk.spread(state, now)
+    units = ", ".join(dict.fromkeys(ask.unit for ask in asks))
+    out = f"{units}: from their own machine, at most {goes_on.MOST} in a minute, with {name}. If it has no room, or a conversation holds something like a secret, your desk says so."
+    return {"ok": True, "ids": [ask.id for ask in asks], "with": instance}, [out]
 
 
 def _anybody() -> Address:
@@ -457,6 +468,9 @@ def run(argv: Sequence[str]) -> int:
     answer = sub.add_parser("answer", allow_abbrev=False, help="answer an agent")
     answer.add_argument("id")
     answer.add_argument("text")
+    go_on = sub.add_parser("let-go-on", allow_abbrev=False, help="stopped threads go on with another provider")  # fmt: skip
+    go_on.add_argument("ids", nargs="+", metavar="ID")
+    go_on.add_argument("--with", dest="with_", required=True, choices=[name.lower() for name in goes_on.NAMES.values()])  # fmt: skip
     take = sub.add_parser("take", allow_abbrev=False, help="a line is dealt with")
     take.add_argument("units", nargs="+", metavar="UNIT")
     over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")  # fmt: skip
@@ -478,11 +492,16 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="include units dealt with more than a day ago",
     )
-    for one in (say, close, answer, take, over, units):
+    for one in (say, close, answer, go_on, take, over, units):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     does: dict[str | None, Does] = {
         **{None: _shown, "say": _say, "close": _close, "units": _units},
-        **{"answer": _answer, "take": _take, "take-over": _take_over},
+        **{
+            "answer": _answer,
+            "take": _take,
+            "take-over": _take_over,
+            "let-go-on": _go_on,
+        },
     }
     for add in MORE:
         does.update(add(sub))
@@ -495,6 +514,7 @@ def run(argv: Sequence[str]) -> int:
             None,
             "units",
             "answer",
+            "let-go-on",
             "take",
             *readings.ANYBODY,
             *board_cli.ANYBODY,

@@ -53,7 +53,7 @@ EACH_S: Final = 300
 RETRY_S: Final = 180
 """So long T3 may take until a message shows. If the thread still stands there then, it is sent once more."""
 MINUTE_S: Final = 60
-MOST: Final = 3
+MOST: Final = 5
 """So many begin on one machine in the same minute, so that forty at once empty neither the next account nor the machine."""
 AGAIN_S: Final = 3600
 """So often at most a thread goes on with the same provider."""
@@ -321,6 +321,8 @@ class Stop(NamedTuple):
     # most often long gone, and only T3 still has a note of it. And since when the thread stands still.
     behind: Literal["", "old", "fresh"] = ""
     stood: float = 0
+    # With which provider its lead has said that it goes on.
+    word: str = ""
 
 
 class Step(NamedTuple):
@@ -694,9 +696,12 @@ def step(
     lately = {instance for instance, at in before if at > now - AGAIN_S}
     if stop.now.instance not in lately and has(stop.now):
         return Step(SENT, stop.at + LATE_S, way=stop.now)
+    if stop.word and stop.stays not in (_NAMED, _UNREAD_RULE):
+        # Only its lead knows who wrote what it reads.
+        stop = stop._replace(stays="")
     if stop.stays and stop.stays != _READER:
         return waits._replace(why=stop.stays)
-    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
+    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way) and stop.word in ("", way.instance)]  # fmt: skip
     if stop.stays:
         # Until nothing of it runs in the background T3 refuses another provider, and the calls would fail.
         short, holds = looks(stop) if free and not stop.behind else (False, "-")
@@ -795,6 +800,9 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
         return took.rowcount == 1
 
 
+_GIVES_BACK: Final = "Of what you still have to read, give back what your new provider has written, and say so."
+
+
 def words(stop: Stop, way: Way, ended: bool = False) -> str:
     """`ended` is whether something of it that ran in the background was ended for that."""
     whose = NAMES.get(stop.by, stop.by)
@@ -816,6 +824,8 @@ def words(stop: Stop, way: Way, ended: bool = False) -> str:
         if ended
         else "If something of yours was running in the background, look first how it stands."
     )
+    if way.instance != stop.by and reads(stop.title):
+        behind += f" {_GIVES_BACK}"
     return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
@@ -930,7 +940,7 @@ def _lets_go(state: Path) -> None:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
     done: list[tuple[str]] = []
-    # harness: allow-loop-io as many as were started since the last look, three in a minute at most
+    # harness: allow-loop-io as many as were started since the last look, five in a minute at most
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             if held:
@@ -987,9 +997,17 @@ def look(state: Path, world: World, now: float) -> float:
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
     named = _never(found) if found else {}
+    words_ = {ask.sender[1]: world.mark(desk.goes(ask.id)).said for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
+    leading = {world.now(lead) for lead in world.led.values()}
+
+    def turn(stop: Stop) -> tuple[int, float]:
+        """Whoever leads others goes on first, and then what a release waits for."""
+        first = 0 if (world.here, stop.thread) in leading else 1 if "release" in stop.title.lower() else 2  # fmt: skip
+        return first, stop.at
+
     has: Room | None = None
     todo: list[tuple[Stop, Step]] = []
-    for stop in sorted(found.values(), key=lambda stop: stop.at):
+    for stop in sorted(found.values(), key=turn):
         who = world.here, stop.thread
         if who_hears.not_known(world, who):
             stop = stop._replace(stays=stop.stays or "nobody knows who began it")
@@ -1000,11 +1018,11 @@ def look(state: Path, world: World, now: float) -> float:
         has = has or room()
         old = of.get(stop.run)
         busy = bool(old and old["busy"] and stop.behind)
-        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays)
+        stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=words_.get(stop.thread, ""))  # fmt: skip
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
         todo.append((stop, step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))))  # fmt: skip
     news |= _note(state, of, todo, now)
-    # harness: allow-loop-io three in a minute at most, and none after LONG_S
+    # harness: allow-loop-io five in a minute at most, and none after LONG_S
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now, ours)
@@ -1071,6 +1089,9 @@ def said(state: Path) -> dict[str, Said]:
     }
 
 
+NOT_CODEX: Final = " Does it read who may see what, or a sign-in? Then not Codex: its own filter stops that midway."
+
+
 def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[str] = ()) -> str:  # fmt: skip
     """How whoever waits for a reader lets it go on, with the calls as T3 takes them. `at` is when it stopped, and `queued` are the
     turns of messages that came for the old provider."""
@@ -1084,9 +1105,9 @@ def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[st
     names = [NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ways]
     where = f'threadId="{thread[1]}", environmentId="{thread[0]}"'
     others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
-    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that. Of what you still have to read, give back what your new provider has written, and say so. Then go on exactly where you stopped."
+    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that. {_GIVES_BACK} Then go on exactly where you stopped."
     reads = with_ = after = ""
-    filter_ = " Does it read who may see what, or a sign-in? Then not Codex: its own filter stops that midway." if NAMES["codex"] in names else ""  # fmt: skip
+    filter_ = NOT_CODEX if NAMES["codex"] in names else ""
     if queued:
         its, them = ("a message", "it") if len(queued) == 1 else (f"{len(queued)} messages", "each of them")  # fmt: skip
         more = "".join(f', and the same with `"{run}"`' for run in queued[1:])

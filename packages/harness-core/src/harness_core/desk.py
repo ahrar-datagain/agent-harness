@@ -1257,6 +1257,95 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     return f"{ask.unit} {KINDS[ask.kind]}, {since(now - ask.when)} ago: {ask.text}{until}{way}"
 
 
+def goes(id_: str) -> str:
+    """The mark with which a lead has said how a stopped thread goes on."""
+    return f"goes:{id_}"
+
+
+def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], instance: str, now: float) -> list[Ask]:  # fmt: skip
+    """These stopped threads go on with this provider. Their own machine starts them, at its pace."""
+    found = [open_ask(world_, lead, id_) for id_ in dict.fromkeys(ids)]
+    if other := [ask.id for ask in found if ask.kind != LIMIT]:
+        raise No("desk_not_stopped", f"{', '.join(other)}: no thread whose account is empty. `harness desk` shows which are.")  # fmt: skip
+    _set(state, [(goes(ask.id), now, now, instance, now) for ask in found])
+    return found
+
+
+GATHER_S: Final = 120
+GATHERED_S: Final = 300
+"""When an account runs empty its threads stop one after the other. Their lead hears of all of them at once: when none has stopped
+for two minutes, or five minutes after the first of them was due."""
+
+
+def gathers(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> float:
+    """Until when more stopped threads of this lead are waited for. 0 if none of these is due yet."""
+    stuck = [ask for ask in asks if ask.kind == LIMIT and ask.when <= now]
+    first = min((due(ask) for ask in stuck), default=now + 1)
+    return min(max(ask.when for ask in stuck) + GATHER_S, first + GATHERED_S) if first <= now else 0  # fmt: skip
+
+
+def gathered(asks: Collection[Ask], now: float, due: Callable[[Ask], float]) -> list[Ask]:  # fmt: skip
+    """What a lead hears of now. With the first stopped thread that is due come all the others that nobody lets go on."""
+    until = gathers(asks, now, due)
+    return [ask for ask in asks if (0 < until <= now and ask.when <= now if ask.kind == LIMIT else due(ask) <= now)]  # fmt: skip
+
+
+def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
+    """What stands on a desk for each of these. Threads that one empty account has stopped have one text for all of them."""
+    groups: dict[tuple[str, str], list[Ask]] = {}
+    for ask in asks:
+        whose = ask.text.partition(" has no room left")[0]
+        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT else ("", ask.id)  # fmt: skip
+        groups.setdefault(key_, []).append(ask)
+    said: dict[str, str] = {}
+    for (kind, whose), its in groups.items():
+        one = {ask.sender for ask in its}
+        if len(one) < 2:
+            said |= {ask.id: asked(world_, ask, now) for ask in its}
+        elif kind == WENT:
+            text = "; ".join(dict.fromkeys(f"{ask.unit} {ask.text}" for ask in its))
+            said |= dict.fromkeys((ask.id for ask in its), f"{len(one)} threads have gone on, and there is nothing to do: {text}.")  # fmt: skip
+        else:
+            said |= dict.fromkeys((ask.id for ask in its), _stuck(world_, whose, its))
+    return {ask.id: said[ask.id] for ask in asks}
+
+
+def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
+    """One text for many threads that one empty account has stopped, with one answer for all."""
+    from harness_core.goes_on import NAMES, NOT_CODEX
+
+    ways: dict[tuple[str, ...], list[Ask]] = {}
+    whys: dict[str, list[Ask]] = {}
+    until = ""
+    # Whoever leads one and gave it its last work has it twice.
+    for ask in {ask.id: ask for ask in asks}.values():
+        why, dot, end = ask.text.partition(" has no room left")[2].partition(". It goes on by itself")  # fmt: skip
+        why = why.removeprefix(", and ")
+        until = until or f". They go on by themselves{end}"[: 400 * bool(dot)]
+        if word := world_.mark(goes(ask.id)).said:
+            but = f", but {why}" if why and not ask.ways else ""
+            whys.setdefault(f"you have said {NAMES.get(word, word)}{but}", []).append(ask)  # fmt: skip
+        elif ask.ways:
+            # Each way is INSTANCE/MODEL OPTION….
+            names = tuple(sorted({NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ask.ways}))  # fmt: skip
+            ways.setdefault(names, []).append(ask)
+        else:
+            whys.setdefault(why or "they go on or wait by themselves", []).append(ask)  # fmt: skip
+
+    def units(its: Sequence[Ask]) -> str:
+        return ", ".join(dict.fromkeys(ask.unit for ask in its))
+
+    many = len({ask.sender for ask in asks})
+    out = [f"{many} THREADS ARE STUCK since {clock(min(ask.at for ask in asks))}: {whose} has no room left{until}. A message to one only fails too."]  # fmt: skip
+    for names, its in ways.items():
+        ids = " ".join(dict.fromkeys(ask.id for ask in its))
+        call = f"`harness desk let-go-on {ids} --with {names[0].lower()}`"
+        rest = f" (or {' or '.join(name.lower() for name in names[1:])})" if names[1:] else ""  # fmt: skip
+        out.append(f"- These read what others wrote, and there is room with {' and '.join(names)}: {units(its)}. One answer for all: {call}{rest}. Leave out the ID of each that would read what that provider has written.{NOT_CODEX if 'Codex' in names else ''}")  # fmt: skip
+    out += [f"- {units(its)}: {why}." for why, its in whys.items()]
+    return "\n".join(out)
+
+
 def named(ask: Ask, now: float) -> str:
     """Only that it is there. `harness desk` has all of it."""
     return f"{ask.unit} {({**KINDS, **OUTSIDE})[ask.kind]}, {since(now - ask.when)} ago"
@@ -1448,7 +1537,7 @@ def _for_lead(
     known = [ask for ask in unread if ask.id in named]
     told = [line for line in fresh if line.short in named]
     done.read(lead, told, known, now)
-    late = [ask for ask in unread if ask not in known and now - ask.when >= _grace(ask)]
+    late = gathered([ask for ask in unread if ask not in known], now, lambda ask: ask.when + _grace(ask))  # fmt: skip
     fresh = [line for line in fresh if line not in told]
     if fresh and not begins:
         with migration_view.opened(store(state)) as db:
@@ -1459,7 +1548,12 @@ def _for_lead(
             fresh = [line for line in fresh if line.ready]
     # Those that are ready first. Of the others the newest say the most.
     fresh.sort(key=lambda line: (not line.ready, -line.when))
-    texts = [(ask.id, asked(found, ask, now)) for ask in late[:SHOWN]]
+    # Those with one text for all of them count as one.
+    whose, all_ = dict[str, str](), together(found, late, now)
+    for id_, text in all_.items():
+        whose.setdefault(text, id_)
+    texts = [(id_, text) for text, id_ in whose.items()][:SHOWN]
+    of = {id_: whose[text] for id_, text in all_.items()}
     notes = _notes(state, found, fresh[:SHOWN], now)
     texts += [(x.key, shown(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
     out, names = _fits(texts, room - len(HEAD) - 80)
@@ -1468,7 +1562,7 @@ def _for_lead(
             return []
         return _still(state, found, lead, asks, now, done)
     first = [line for line in fresh if line.key in names]
-    new = [ask for ask in late if ask.id in names]
+    new = [ask for ask in late if of[ask.id] in names]
     if more := len(fresh) - len(first):
         out.append(f"{more} more line{'s' if more > 1 else ''}: `harness desk`.")
     if more := len(asks) - len(new):

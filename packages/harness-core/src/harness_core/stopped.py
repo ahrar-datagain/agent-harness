@@ -406,14 +406,24 @@ def _deaf(state: Path, names: Collection[str], tried: Collection[str], now: floa
     return dict.fromkeys(new, now) | {who: at for who, at in since.items() if who in names}  # fmt: skip
 
 
+def _wakes(unheard: Collection[tuple[Ask, Hears]]) -> dict[Address, list[Ask]]:
+    """What each lead hears that has to be woken for it."""
+    of: dict[Address, list[Ask]] = defaultdict(list)
+    for ask, hears in unheard:
+        if hears.whom and hears.how == who_hears.WAKE:
+            of[hears.whom].append(ask)
+    return of
+
+
 def _tells(state: Path, world: World, now: float) -> str:
     """Returns what could not be done, and nothing if all is well."""
     began = time.monotonic()
-    due = [one for one in _unheard(world) if _acts(world, *one) and _due(one[0]) <= world.at]  # fmt: skip
+    unheard = [one for one in _unheard(world) if _acts(world, *one)]
+    due = [one for one in unheard if _due(one[0]) <= world.at]
     of: dict[Address, list[Ask]] = defaultdict(list)
-    for ask, hears in due:
-        if hears.whom and hears.how == who_hears.WAKE:
-            of[hears.whom].append(ask)
+    for lead, asks in _wakes(unheard).items():
+        if its := desk.gathered(asks, world.at, _due):
+            of[lead] = its
     # Give a reader time to start, and an urgent message carrying the same line time to arrive.
     ready = [
         (line, to) for line, to in _ready(world) if now - line.when >= desk.GRACE_S
@@ -439,8 +449,9 @@ def _tells(state: Path, world: World, now: float) -> str:
         known |= named
         left = [ask for ask in asks if ask.id not in named]
         # All of it in one message, or there would be a second one for the rest.
-        lines = {ask.id: desk.asked(world, ask, now) for ask in left[: desk.SHOWN]}
-        lines |= {ask.id: desk.named(ask, now) for ask in left[desk.SHOWN :]}
+        lines = desk.together(world, left, now)
+        shown = [*dict.fromkeys(lines.values())][: desk.SHOWN]
+        lines |= {ask.id: desk.named(ask, now) for ask in left if lines[ask.id] not in shown}  # fmt: skip
         new = [line for line in units if line.short not in named]
         for index, line in enumerate(new):
             text = (
@@ -586,7 +597,11 @@ def _next(state: Path, world: World, now: float) -> float:
     def until(when: float) -> float:
         return when if when > now else now + EACH_S
 
-    for ask, hears in _unheard(world):
+    unheard = _unheard(world)
+    for asks in _wakes([one for one in unheard if _acts(world, *one)]).values():
+        if (gathers := desk.gathers(asks, now, _due)) > now:
+            at.append(gathers)
+    for ask, hears in unheard:
         if hears.whom and hears.how == who_hears.LATER:
             # Then whoever is above hears it, on whichever machine.
             at.append(until(max(ask.when, world.last.get(hears.whom, 0)) + who_hears.HOUR_S))  # fmt: skip

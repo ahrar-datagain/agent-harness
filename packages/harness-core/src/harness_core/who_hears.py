@@ -501,7 +501,8 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         asks = move_there.asks(whom[1])
     if asks:
         return False
-    text = "\n".join([head, *(lines[key] for key in new)])
+    # Several can have one text for all of them.
+    text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     with suppress(move_t3.Changed):
         move_t3.t3("thread", "send", whom[1], "-", text=text, seconds=ANSWER_S)
         claimed(state, whom[1], "woke", new, now)
