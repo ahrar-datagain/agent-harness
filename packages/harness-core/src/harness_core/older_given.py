@@ -350,6 +350,7 @@ class _Round:
     groups: dict[str, Group]
     crew: dict[Address, Mender]
     limited: dict[Address, float] = field(default_factory=dict[Address, float])
+    bad: dict[str, Any] = field(default_factory=dict[str, Any])
     archived: set[Address] = field(default_factory=set[Address])
     busy: set[Address] = field(default_factory=set[Address])
     picks: list[str] = field(default_factory=list[str])
@@ -381,13 +382,20 @@ class _Round:
         return who not in self.crew and self.ready(who)
 
     def ready(self, who: Address) -> bool:
-        return who not in self.limited and available(self.world, who)
+        return (
+            who not in self.limited
+            and not older.away(self.world, who[0], self.now)
+            and available(self.world, who)
+        )
 
     def keep(self, item: Fault | Group, who: Address, manual: bool) -> bool:
         """One failed look cannot end an assignment. A silent machine is no evidence about its threads."""
         if manual and who in self.archived:
             return False
-        if self.world.machines.get(who[0], "unknown") and not manual:
+        if (
+            self.world.machines.get(who[0], "unknown")
+            or older.away(self.world, who[0], self.now)
+        ) and not manual:
             return True
         if self.ready(who):
             if item.unheard:
@@ -1201,6 +1209,27 @@ def _reports(r: _Round, mail: Mail) -> None:
         if severe or now >= first + _HOUR / 2:
             _ring(world, mail, lead, unit, text, first)
     days = older.daily(r.state, world, now, leads=leads)
+    bad = Counter[Address]()
+    if r.bad:
+        end = older.evening(now).timestamp()
+        by_reader = {r.faults[key].reader: lead for key, lead in leads.items()}
+        # One report can have several lines that the intake could not place.
+        counted: set[tuple[Address, float, str]] = set()
+        for row in r.bad.values():
+            if row["at"] > end:
+                continue
+            reader = row["reader"][0], row["reader"][1]
+            report = reader, row["at"], row["source"]
+            if report in counted:
+                continue
+            counted.add(report)
+            lead = (
+                by_reader.get(reader)
+                or who_hears.leads(world, reader)
+                or world.now(reader)
+            )
+            bad[lead] += 1
+            days.setdefault(lead, older.Daily(end, 0, 0, 0, 0, 0, False))
     missing: dict[Address, Counter[Address]] = defaultdict(Counter)
     for key in open_groups:
         group = r.groups.get(key)
@@ -1216,7 +1245,7 @@ def _reports(r: _Round, mail: Mail) -> None:
             if group.unheard + 86400 <= days[recipient].at:
                 missing[recipient][group.who] += 1
     for lead, day in days.items():
-        if lead[0] == world.here and lead in open_ and day.open:
+        if lead[0] == world.here and (lead in open_ and day.open or bad[lead]):
             count = crew[lead]
             more = (
                 " More open for the second day running. Start one more mender."
@@ -1224,6 +1253,8 @@ def _reports(r: _Round, mail: Mail) -> None:
                 else ""
             )
             text = f"Yesterday {day.yesterday} open. New {day.new}. Mended {day.mended}. No fault {day.none}. Now {day.open} open. {count} menders working.{more}"
+            if bad[lead]:
+                text += f" Not understood: {bad[lead]}. See `harness older`."
             if absent := missing.get(lead):
                 names = ", ".join(
                     f"{world.titles.get(who, (who[1], 0))[0]} ({number})"
@@ -1271,8 +1302,17 @@ def _snapshot(state: Path, world: World, now: float) -> _Round:
         and world.states.get(ask.sender) in ("failed", "completed")
         and ask.meanwhile != desk.AGAIN
     }
+    bad = older.misunderstood(world)
     return _Round(
-        state, world, now, words.zone() if facts else None, facts, groups, crew, limited
+        state,
+        world,
+        now,
+        words.zone() if facts or bad else None,
+        facts,
+        groups,
+        crew,
+        limited,
+        bad,
     )
 
 
@@ -1282,7 +1322,7 @@ def _alarm(r: _Round, mail: Mail) -> None:
 
     now = r.now
     live = [f for f in r.faults.values() if f.state in (older.OPEN, older.MENDED)]
-    if not live:
+    if not live and not r.bad:
         return
     tonight = datetime.fromtimestamp(now, r.zone).replace(
         hour=21, minute=0, second=0, microsecond=0
@@ -1290,6 +1330,11 @@ def _alarm(r: _Round, mail: Mail) -> None:
     if tonight.timestamp() <= now:
         tonight += timedelta(days=1)
     waits = [tonight.timestamp()]
+    waits.extend(
+        last + older.AWAY_S
+        for machine, last in r.world.listed.items()
+        if machine != r.world.here and machine in r.world.older
+    )
     if any(
         any(not n.step_only for n in messages)
         for who, messages in mail.items()
@@ -1327,6 +1372,11 @@ def look(state: Path, world: World, now: float) -> None:
     """Right after intake. The caller reports a busy or broken list and retries on the next look."""
     r = _snapshot(state, world, now)
     if not r.faults:
+        if r.bad:
+            _reports(r, {})
+            _alarm(r, {})
+        else:
+            _write_reports(r, {})
         return
     _recover(r)
     try:

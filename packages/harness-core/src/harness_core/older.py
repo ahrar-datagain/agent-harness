@@ -32,8 +32,12 @@ from harness_core.threads import Address
 OPEN, LIES, MENDED, CLOSED, NOT = "open", "lies", "mended", "closed", "not"
 WEEK: Final = 7 * 86400
 READER_S: Final = 10 * 60
+AWAY_S: Final = 3600
 ID: Final = re.compile("[0-9a-f]{8}")
 COMMIT: Final = re.compile("[0-9a-f]{7,64}")
+MENDS: Final = re.compile(
+    r"^Mends:[ \t]+([0-9a-f]{8}(?:[ \t]+[0-9a-f]{8})*)[ \t]*$", re.M
+)
 
 
 class Fault(NamedTuple):
@@ -145,6 +149,59 @@ def register(state: Path, who: Address, lead: Address, repo: str, now: float) ->
     desk.spread(state, now)
 
 
+def unregister(state: Path, world: desk.World, mine: Address, now: float) -> int:
+    """Stop automatic work and release it together. Work given by hand stays with its writer."""
+    units = groups(state, world, now)
+    if not any(m.who == mine for m in menders(state, world)):
+        return 0
+    open_lines = {
+        f.id: f
+        for f in known(state, world, now).values()
+        if not f.manual
+        and f.state == OPEN
+        and f.who
+        and who_hears.same(world, f.who, mine)
+    }
+    active = {f.group for f in open_lines.values()}
+    returned = {
+        g.id: dict(
+            who=None, since=0, asked=0, due=0, unheard=0, why="The mender stopped"
+        )
+        for g in units.values()
+        if g.id in active
+        and not g.over
+        and not g.manual
+        and g.who
+        and who_hears.same(world, g.who, mine)
+    }
+    lines = {
+        f.id: dict(
+            who=None,
+            since=now,
+            due=0,
+            told=0,
+            asked=0,
+            unheard=0,
+            why="The mender stopped",
+        )
+        for f in open_lines.values()
+        # A critical line can have reached this mender before its group.
+        if f.group in returned
+        or (f.weight == "CRITICAL" and f.group in units and not units[f.group].who)
+    }
+    with writing(state) as db:
+        changed(db, now)
+        # The earlier registration may still be on the machine the thread left.
+        db.execute(
+            "INSERT OR REPLACE INTO menders VALUES(?, '', '', ?)",
+            ("\t".join(mine), now),
+        )
+        put(db, lines, now)
+        put(db, returned, now, grouping=True)
+    desk.spread(state, now)
+    return len(returned)
+
+
 _decoded: dict[Path, tuple[str, Row]] = {}
 
 
@@ -181,7 +238,8 @@ def _read(state: Path) -> Row:
         "bad": bad,
         "faults": {key: json.loads(data) for key, data in rows},
         "groups": {key: json.loads(data) for key, data in groups_},
-        "menders": people,
+        "menders": [row for row in people if row[2]],
+        "stopped": [[who, at] for who, _, repo, at in people if not repo],
         "events": events,
     }
     _decoded.clear()
@@ -270,6 +328,26 @@ def _view(world: desk.World) -> _View:
     if world.older_view is None:
         world.older_view = _View(neighbours_list.World({}), {})
     return cast(_View, world.older_view)
+
+
+def projects(world: desk.World) -> dict[str, str]:
+    """Overlapping checkouts connect every repository of a project, even through a third checkout."""
+    parent: dict[str, str] = {}
+
+    def root(repo: str) -> str:
+        parent.setdefault(repo, repo)
+        while parent[repo] != repo:
+            parent[repo] = parent[parent[repo]]
+            repo = parent[repo]
+        return repo
+
+    for repos in world.repos.values():
+        if repos:
+            project = root(min(repos))
+            for repo in repos:
+                project, other = sorted((project, root(repo)))
+                parent[other] = project
+    return {repo: root(repo) for repo in parent}
 
 
 def repositories(state: Path) -> dict[str, Path]:
@@ -361,7 +439,7 @@ def left_out(state: Path, world: desk.World) -> list[str]:
 
 
 def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
-    return dict(_snapshot(state, world, now).units)
+    return _homes(_snapshot(state, world, now).units, world, now)
 
 
 def arrived(world: desk.World, one: Fault) -> float:
@@ -388,13 +466,41 @@ def locations(world: desk.World) -> dict[str, set[str]]:
 
 
 def reader_until(world: desk.World, one: Fault) -> float:
-    return arrived(world, one) + READER_S
+    return arrived(world, one) + (120 if one.weight == "CRITICAL" else READER_S)
+
+
+def away(world: desk.World, machine: str, now: float) -> bool:
+    return machine != world.here and now - world.listed.get(machine, now) >= AWAY_S
+
+
+def _homes[T: (Fault, Group)](
+    rows: Mapping[str, T], world: desk.World, now: float
+) -> dict[str, T]:
+    """One live substitute per repository, chosen from the same lists on every machine.
+    Keep the original home on disk so it can resume after the next exchange."""
+    result = dict(rows)
+    if not any(away(world, machine, now) for machine in world.older):
+        return result
+    chosen: dict[str, str] = {}
+    for machine, repos in locations(world).items():
+        if machine != world.here and (
+            machine not in world.older
+            or world.machines.get(machine, "unknown")
+            or away(world, machine, now)
+        ):
+            continue
+        for repo in repos:
+            chosen[repo] = min(machine, chosen.get(repo, machine))
+    for key, one in rows.items():
+        if away(world, one.home, now) and one.repo in chosen:
+            result[key] = one._replace(home=chosen[one.repo])
+    return result
 
 
 def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
     """A forwarded report can get here before the reader's machine takes it in.
     Give that machine the first decision, also if it first sees our copy through the exchange."""
-    facts = dict(_snapshot(state, world, now).faults)
+    facts = _homes(_snapshot(state, world, now).faults, world, now)
     places = None
     for key, one in facts.items():
         reader = one.reader[0]
@@ -432,7 +538,11 @@ def _snapshot(state: Path, world: desk.World, now: float) -> _View:
         ),
     )
     crew: dict[Address, Mender] = {}
+    stopped: dict[Address, float] = {}
     for part in all_.values():
+        for name, at in part.get("stopped", ()):
+            who = threads.follow(world.moves, neighbours.address(name))
+            stopped[who] = max(stopped.get(who, 0), at)
         for name, lead, repo, at in part.get("menders", ()):
             who = threads.follow(world.moves, neighbours.address(name))
             if who not in crew or at > crew[who].at:
@@ -448,7 +558,10 @@ def _snapshot(state: Path, world: desk.World, now: float) -> _View:
     view = _view(world)
     view.local = own
     view.nearby = None
-    view.menders = sorted(crew.values(), key=lambda m: (m.at, m.who))
+    view.menders = sorted(
+        (m for m in crew.values() if m.at > stopped.get(m.who, -1)),
+        key=lambda m: (m.at, m.who),
+    )
     if editions[1] and (last := _last.get(editions)):
         view.faults, view.units, view.events = last.faults, last.units, last.events
         view.half = last.half
@@ -579,6 +692,22 @@ class Daily(NamedTuple):
     growing: bool
 
 
+def evening(now: float) -> datetime:
+    """The most recent 21:00 on the owner's clock."""
+    end = datetime.fromtimestamp(now, words.zone() or UTC).replace(
+        hour=21, minute=0, second=0, microsecond=0
+    )
+    return end if end.timestamp() <= now else end - timedelta(days=1)
+
+
+def misunderstood(world: desk.World) -> Row:
+    """The same entries the list shows. A forwarded copy counts once."""
+    parts = {**world.older, world.here: _view(world).local or {}}
+    return {
+        key: row for part in parts.values() for key, row in part.get("bad", {}).items()
+    }
+
+
 def days(
     state: Path,
     world: desk.World,
@@ -589,12 +718,7 @@ def days(
     given: Mapping[str, Address] | None = None,
 ) -> dict[Address, list[Daily]]:
     """Replay state changes at local 21:00 boundaries. Late arrivals belong to the day they happened."""
-    zone = words.zone() or UTC
-    end = datetime.fromtimestamp(now, zone).replace(
-        hour=21, minute=0, second=0, microsecond=0
-    )
-    if end.timestamp() > now:
-        end -= timedelta(days=1)
+    end = evening(now)
     view = _snapshot(state, world, now)
     faults, units, events = view.faults, view.units, view.events
     each = defaultdict[Address, list[tuple[float, str, str]]](list)

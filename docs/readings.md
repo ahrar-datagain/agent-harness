@@ -156,8 +156,9 @@ the person editing that function now, then the person who wrote those lines in t
 three open faults. A thread that has stopped or a child that has finished gets no new work.
 
 When the same report reaches two machines, the reader's machine assigns it first. The machine that received
-a forwarded copy takes over if the reader lacks the repository, or at the latest ten minutes after the copy
-came in if the report still has no assignment.
+a forwarded copy takes over if the reader lacks the repository. The longest it waits for an assignment is
+two minutes for a critical fault and ten for a high one, from the time the copy arrived. If the original
+machine falls silent for an hour, one machine with the repository takes over assignment and publication checks.
 
 The rest go to the project's menders, one group at a time. A mender's worktree must have all the repositories in
 the group. A critical fault goes first, even in the middle of another repair. Then come groups with the most high
@@ -198,13 +199,16 @@ worktree. A critical fault or half an hour of waiting wakes a resting lead. Anot
 critical fault has waited over an hour or more than 24 lines have no writer.
 
 At 21:00 the lead sees yesterday's open count, new faults, repairs, dismissals, the current open count and how
-many menders are working. Two days of growth in a row call for another mender.
+many menders are working. It also counts reports the harness could not understand. See `harness older` for
+the missing information. Two days of growth in a row call for another mender.
 
 ### At the end of a repair
 
 The first command in a mender's own thread is `harness older mender`. Before ending the turn, write down
 outstanding tickets, dates, branches, agreements and who is waiting on the page it names. Keep that page
 current and within 40 lines. Read it first. Check all the lines in the published version.
+To stop taking groups, run `harness older mender --stop`. Unfinished automatic groups go back for
+reassignment. Your notes, hand assignments and repairs awaiting publication stay in place.
 Before coding, name the shared place, rule out another explanation and list the paths around the repair.
 With several files or at least three faults, send those three lines to the lead first. Start after an answer
 or 30 minutes. Move unrelated lines out. Repair the cause once and check each line again.
@@ -218,7 +222,9 @@ when its cause explains it. Put two or more with their own cause into a new grou
 by itself. New lines here wait for a break in other work or an hour, except for a critical one.
 
 Put `Mends: 3fa1b2c4 77b0c1d2` on a line of its own in the commit message, naming only the faults it ends.
-If only your checkout has the change, record the commit by hand. It must change the file or an earlier name of it.
+If only your checkout has the change, record the commit by hand. In the original repository it must change
+the file or an earlier name of it. In another repository of the same project it must name the fault in
+`Mends:`. After a request for changes, name the replacement commit so its reading counts.
 
 ```sh
 harness older mended 3fa1b2c4 --commit COMMIT

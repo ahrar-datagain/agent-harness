@@ -25,16 +25,42 @@ from harness_core.errors import HarnessError
 from harness_core.threads import Address
 
 
-def _commit(repo: Path | None, one: older.Fault, name: str) -> str:
-    if not repo:
+def _commit(
+    config: paths.HarnessPaths, world: desk.World, one: older.Fault, name: str
+) -> str:
+    """The original file proves a local repair. A sibling repository needs the explicit fault number."""
+    if not older.COMMIT.fullmatch(name):
+        raise ValueError("Give the commit number of the repair.")
+    local = places_trip.repositories(config, Path.cwd())
+    repo = local.get(one.repo) or older.folder(config.state, one.repo)
+    if not repo or not (tip := places_trip.resolve_ref(repo, name)):
+        projects = older.projects(world)
+        project = projects.get(one.repo, one.repo)
+        found: set[str] = set()
+        # harness: allow-loop-io one commit in the repositories of this project
+        for key, folder in (older.repositories(config.state) | local).items():
+            if key == one.repo or projects.get(key, key) != project:
+                continue
+            if number := places_trip.resolve_ref(folder, name):
+                body = own_changes.ask(
+                    folder,
+                    "log",
+                    "-1",
+                    "--no-show-signature",
+                    "--format=%B",
+                    number,
+                    "--",
+                )
+                if any(one.id in row.split() for row in older.MENDS.findall(body)):
+                    found.add(number)
+        if len(found) == 1:
+            return found.pop()
+        if found:
+            raise ValueError(
+                "More than one commit matches. Give the full commit number."
+            )
         raise ValueError(
-            "This repository is not here. Run the command in the checkout with the repair."
-        )
-    if not older.COMMIT.fullmatch(name) or not (
-        tip := places_trip.resolve_ref(repo, name)
-    ):
-        raise ValueError(
-            "There is no such commit here. Give its number in this repository."
+            f"No matching repair here. In another repository of this project, the commit must name `Mends: {one.id}`."
         )
     changed = own_changes.ask(
         repo,
@@ -317,6 +343,9 @@ def _do(opts: argparse.Namespace, now: float) -> str:
     state = config.state
     world = desk.world(state, mine[0])
     if opts.verb == "mender":
+        if opts.stop:
+            count = older.unregister(state, world, mine, now)
+            return f"You are no longer a mender. Automatic groups returned: {count}. Work given by hand stays with you."
         return _register(config, world, mine, now)
     all_ = older.known(state, world, now)
     groups = older.groups(state, world, now)
@@ -335,7 +364,9 @@ def _do(opts: argparse.Namespace, now: float) -> str:
         return _group(opts, state, world, mine, now, groups[opts.id], lines, crew)
     if not (one := all_.get(opts.id)):
         raise ValueError("No such fault. See `harness older --all`.")
-    if one.state not in (older.OPEN, older.LIES):
+    if one.state not in (older.OPEN, older.LIES) and not (
+        opts.verb == "mended" and one.state == older.MENDED
+    ):
         raise ValueError(
             f"That fault is already {one.state}. See `harness older --all`."
         )
@@ -356,10 +387,9 @@ def _do(opts: argparse.Namespace, now: float) -> str:
         )
     changes: dict[str, Any]
     if opts.verb == "mended":
-        repo = places_trip.repositories(config, Path.cwd()).get(
-            one.repo
-        ) or older.folder(state, one.repo)
-        tip = _commit(repo, one, opts.commit)
+        tip = _commit(config, world, one, opts.commit)
+        if one.state == older.MENDED and one.commit == tip:
+            return f"{one.id}. Repair {tip} is already waiting for publication."
         changes = dict(state=older.MENDED, commit=tip, over=now)
         text = f"Repair {tip} recorded. The fault closes when the repair is published."
     elif opts.verb == "no":
@@ -412,7 +442,13 @@ def run(argv: Sequence[str]) -> int:
     for verb in ("mended", "no", "back", "give", "mender"):
         command = sub.add_parser(verb, allow_abbrev=False)
         command.add_argument("--json", action="store_true")
-        if verb != "mender":
+        if verb == "mender":
+            command.add_argument(
+                "--stop",
+                action="store_true",
+                help="Stop taking groups automatically and return unfinished automatic groups.",
+            )
+        else:
             command.add_argument("id", metavar="ID")
         if verb == "mended":
             command.add_argument("--commit", required=True)

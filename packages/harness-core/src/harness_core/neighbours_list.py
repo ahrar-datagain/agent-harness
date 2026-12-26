@@ -702,6 +702,9 @@ def _older(said: Row) -> Row:
                 [_id(key), _time(at), _texts(20)(kind)]
                 for key, at, kind in said.get("events", ())
             ],
+            "stopped": [
+                [_addresses(who), _time(at)] for who, at in said.get("stopped", ())
+            ],
             "menders": people,
         }
     return {}
