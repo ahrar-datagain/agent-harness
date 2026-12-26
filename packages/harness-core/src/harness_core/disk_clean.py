@@ -30,7 +30,7 @@ __all__ = [
     "Folder",
     "clean",
     "found",
-    "nightly",
+    "hourly",
 ]
 
 NAME: Final = "temporary-folders"
@@ -63,6 +63,8 @@ _PYTEST: Final = re.compile(r"pytest-\d+|garbage-[0-9a-f-]{36}")
 _GO: Final = re.compile(r"go-(build|link-?)\d+")
 _GO_TEST: Final = re.compile(r"Test[^/]*\d+")
 """Go numbers the folders in it: 001, 002. Nothing else lies there."""
+_STOPPED_S: Final = disk.HOUR
+"""So long after its last change a run of pytest may go that was stopped before its end. pytest itself waits three days."""
 _SESSION: Final = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -90,9 +92,10 @@ class _Inside(NamedTuple):
 _NOTHING: Final = frozenset[str]()
 
 
-def _inside(path: str, work: bool, until: float) -> _Inside:
+def _inside(path: str, work: bool, until: float, unseen: float) -> _Inside:
     """All that lies in it, without ever following a link, or up to the first thing that was touched after `until`. A
-    repository counts where somebody may have `work` in it: tests make repositories all the time."""
+    repository counts where somebody may have `work` in it: tests make repositories all the time. `unseen` is how long
+    somebody can have read something without Linux writing it down."""
     me, size, last, why = os.getuid(), 0, 0.0, ""
     shut: list[str] = []
     sockets: set[str] = set()
@@ -122,7 +125,7 @@ def _inside(path: str, work: bool, until: float) -> _Inside:
             # Whoever only reads it needs it as well: a program that starts from there every day. Linux writes down the first
             # reading after a change, and then one a day at most. So the last one can have been a day later.
             again = info.st_atime > max(info.st_mtime, info.st_ctime)
-            last = max(last, info.st_atime + (disk.DAY if again else 0))
+            last = max(last, info.st_atime + (unseen if again else 0))
             if work and os.path.basename(at) == ".git":
                 why = "a Git worktree is in it"
         elif stat.S_ISSOCK(info.st_mode):
@@ -148,6 +151,8 @@ class _Used(NamedTuple):
     whole: tuple[str, ...]
     # Sockets that somebody listens on, of which only the last part of the name is known.
     sockets: frozenset[str]
+    # The numbers of all processes, in a sandbox also the one that it has there.
+    numbers: frozenset[str]
 
     def why(self, path: str, sockets: frozenset[str]) -> str:
         if path in self.folders or sockets & self.sockets:
@@ -168,7 +173,7 @@ def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Use
     keeps = [*keeps, *map(os.path.realpath, keeps)]
     # A container that has the whole machine, to watch it, uses none of it.
     whole = [*(one for one in has if one.startswith(f"{temp}/")), *keeps]
-    names, sessions = _named(temp, proc)
+    names, sessions, numbers = _named(temp, proc)
     # A socket has only a number among the files of a process. Its name stands here, whoever has it, and as it was given: a
     # program can have been in the folder when it gave it.
     sockets: set[str] = set()
@@ -186,13 +191,17 @@ def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Use
             folders.add(name)
             name = os.path.dirname(name)
     return _Used(
-        frozenset(folders), frozenset(sessions), tuple(whole), frozenset(sockets)
+        frozenset(folders),
+        frozenset(sessions),
+        tuple(whole),
+        frozenset(sockets),
+        frozenset(numbers),
     )
 
 
-def _named(temp: str, proc: Path) -> tuple[set[str], set[str]]:
-    """The places that any process has or names, and the conversations that one was started with."""
-    names, sessions, spaces = set[str](), set[str](), set[str]()
+def _named(temp: str, proc: Path) -> tuple[set[str], set[str], set[str]]:
+    """The places that any process has or names, the conversations that one was started with, and their numbers."""
+    names, sessions, spaces, numbers = set[str](), set[str](), set[str](), set[str]()
     # In a list of files a name goes on to the end of its line. What a program was started with is anybody's text, so there
     # it is read in two ways.
     listed = re.compile(rf"(?<=\s){re.escape(temp)}/.*$", re.MULTILINE)
@@ -202,6 +211,12 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str]]:
     ]
     from_disk = _source(temp, proc)
     for one in proc.glob("[0-9]*"):
+        numbers.add(one.name)
+        status = ""
+        with suppress(OSError):
+            status = _text(one / "status")
+        if inner := re.search(r"^NSpid:(.*)$", status, re.MULTILINE):
+            numbers.update(inner[1].split())
         for name in ("cmdline", "environ"):
             with suppress(OSError):
                 text = _text(one / name)
@@ -209,9 +224,8 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str]]:
                     names.update(form.findall(text))
                 if name == "cmdline":
                     sessions.update(_SESSION.findall(text))
-        with suppress(OSError):
-            if not _mine(one):
-                continue
+        if not _mine(status):
+            continue
         for name in ("cwd", "exe"):
             with suppress(OSError):
                 names.add(os.readlink(one / name))
@@ -230,7 +244,7 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str]]:
                     # In a sandbox the same folder can have another name.
                     if disk_ == from_disk[0] and source.startswith(from_disk[1]):
                         names.add(from_disk[2] + source[len(from_disk[1]) :])
-    return names, sessions
+    return names, sessions, numbers
 
 
 def _text(file: Path) -> str:
@@ -250,9 +264,9 @@ def _source(temp: str, proc: Path) -> tuple[str, str, str]:
     return disk_, source.rstrip("/"), at.rstrip("/")
 
 
-def _mine(process: Path) -> bool:
+def _mine(status: str) -> bool:
     """What a process of one's own hides, as an agent for keys does, belongs to root in the list. Here it says whose it is."""
-    said = re.search(r"^Uid:\s+(\d+)", _text(process / "status"), re.MULTILINE)
+    said = re.search(r"^Uid:\s+(\d+)", status, re.MULTILINE)
     return bool(said and said[1] == str(os.getuid()))
 
 
@@ -378,6 +392,18 @@ def _folders(at: str | Path) -> list[str]:
     return found
 
 
+def _run_of(path: str) -> str:
+    """The number of the process that has this run of pytest. It stands in a lock that pytest takes away at its end, so
+    whoever finds one has a run that goes on, or one that was stopped hard. Our own look must not count as a reading."""
+    quietly = os.O_RDONLY | getattr(os, "O_NOATIME", 0)
+    try:
+        with open(f"{path}/.lock", opener=lambda at, _: os.open(at, quietly)) as lock:
+            number = lock.read(20).strip()
+    except OSError, ValueError:
+        return ""
+    return number if number.isdecimal() else ""
+
+
 def _look(
     home: Path,
     path: str,
@@ -386,24 +412,28 @@ def _look(
     ask: Callable[[], _Used],
 ) -> tuple[Folder, tuple[str, ...]]:
     """`ask` comes last, so that nothing happens between its answer and the end of the folder."""
-    days = 3 if kind == "agent" else 1
+    run = _run_of(path) if kind == "pytest" else ""
+    age = _STOPPED_S if run else (3 if kind == "agent" else 1) * disk.DAY
     try:
-        inside = _inside(path, kind == "agent", now() - days * disk.DAY)
+        unseen = 0 if run else disk.DAY
+        inside = _inside(path, kind == "agent", now() - age, unseen)
     except FileNotFoundError:
         # Somebody is at work in it at this moment.
         return Folder(path, kind, 0, now(), LATELY), ()
     except OSError:
         return Folder(path, kind, 0, now(), "not all of it can be read"), ()
     size, last, why, shut, sockets = inside
-    if now() - last < days * disk.DAY:
+    if now() - last < age:
         return Folder(path, kind, size, last, LATELY), ()
     used = ask()
+    if run in used.numbers:
+        return Folder(path, kind, size, last, "its run goes on"), ()
     if kind == "agent":
         # Without a conversation it may be over, or go on on another machine. Then something may lie there for somebody.
         talked = _talked(home, os.path.basename(path))
-        days = 3 if talked else 14
+        age = (3 if talked else 14) * disk.DAY
         last = max(last, talked)
-    if now() - last < days * disk.DAY:
+    if now() - last < age:
         why = LATELY
     return Folder(path, kind, size, last, why or used.why(path, sockets)), shut
 
@@ -493,10 +523,10 @@ def clean(config: paths.HarnessPaths, now: Callable[[], float] = time.time) -> D
     return Done(gone, left, refused)
 
 
-def nightly(
+def hourly(
     config: paths.HarnessPaths, wanted: bool, now: Callable[[], float] = time.time
 ) -> None:
-    """What the timer does once a night. It says of itself what every cleaner says.
+    """What the timer does every hour. It says of itself what every cleaner says.
     Nothing that goes wrong with that stops the look that comes after it."""
     done = clean(config, now) if wanted else None
     with suppress(OSError, HarnessError):

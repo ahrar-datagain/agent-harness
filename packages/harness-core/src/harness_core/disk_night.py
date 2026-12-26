@@ -1,5 +1,5 @@
-"""The hourly run that keeps the free space of this machine. Once a night it clears the temporary folder and looks at the
-whole disk."""
+"""The hourly run that keeps the free space of this machine. It clears the temporary folder each time, and once a night it
+looks at the whole disk."""
 
 import shlex
 import time
@@ -39,11 +39,14 @@ def hourly(
     # On a disk that is quite full nothing can be kept. The clean-up has to come all the same.
     with suppress(OSError, HarnessError):
         said = disk.note(config, now())
-    first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
-    if not (first or due(looked(said, now()), now())) or room.paused(config):
+    if room.paused(config):
         return None
-    # First, so that the look sees the disk as it is afterwards.
-    disk_clean.nightly(config, True, now)
+    # Where tests are stopped by their time limit, a day leaves a hundred folders. And first, so that the look sees the disk as
+    # it is afterwards.
+    disk_clean.hourly(config, True, now)
+    first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
+    if not (first or due(looked(said, now()), now())):
+        return None
     try:
         return disk_look.look(config, now=now)
     except HarnessError as exc:
@@ -83,9 +86,9 @@ def apply() -> None:
 
 
 def remove(config: paths.HarnessPaths) -> bool:
-    """Whoever switches it off doesn't miss what it did at night."""
+    """Whoever switches it off doesn't miss what it did."""
     there = HOURLY.remove()
-    disk_clean.nightly(config, wanted=False)
+    disk_clean.hourly(config, wanted=False)
     return there
 
 

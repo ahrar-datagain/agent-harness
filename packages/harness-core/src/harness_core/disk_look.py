@@ -137,7 +137,7 @@ def settings(config: paths.HarnessPaths) -> Settings:
     try:
         said: Any = tomllib.loads(raw.decode("utf-8")) if raw is not None else {}
         named: Any = said.pop("owners", {})
-        # What an older version asked here. The temporary folder is cleared every night on every machine now.
+        # What an older version asked here. The temporary folder is cleared every hour on every machine now.
         said.pop("clean", None)
         if said:
             raise ValueError

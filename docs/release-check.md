@@ -456,7 +456,7 @@ provider settings, before anybody works on the new build:
 | [The listener](listener.md) that answers all hooks, and its entries | the machine, and each agent that is set up here |
 | The hook [after a card](waiting-messages.md#the-hooks) | each agent that is set up here |
 | `autoCompactWindow` if it isn't there | Claude Code |
-| [The disk](disk.md): a reading every hour, and every night a look and the leftovers | Linux |
+| [The disk](disk.md): a reading and the leftovers every hour, and a look every night | Linux |
 | [The daily text](history.md) | Linux |
 | [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
 | [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |

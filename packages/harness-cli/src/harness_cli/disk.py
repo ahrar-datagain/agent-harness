@@ -329,7 +329,7 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         print("Old enough, and stays all the same")
     for one in sorted(stay, key=lambda one: -one.size)[:10]:
         print(f"{disk.gb(one.size):>6}  {one.path}: {one.why}")
-    print("The timer removes this every night. At once: `harness disk clean --apply`.")
+    print("The timer removes this every hour. At once: `harness disk clean --apply`.")
     return 0
 
 

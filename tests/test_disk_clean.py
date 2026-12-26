@@ -194,6 +194,33 @@ def test_the_last_run_of_pytest_stays(temp: Temp) -> None:
     assert temp.found() == {"pytest-1": ""}
 
 
+def test_a_run_that_was_stopped_goes_after_an_hour_and_one_that_goes_on_stays(
+    temp: Temp,
+) -> None:
+    """pytest writes its number into the lock. In a sandbox that is the number that it has in there."""
+    for run, number in ("pytest-1", "71"), ("pytest-2", "72"), ("pytest-3", "7"):
+        temp.file(temp.runs / run / ".lock", number)
+    temp.file(temp.runs / "pytest-4/file")
+    temp.days = 0.5 / 24
+    lock = temp.runs / "pytest-1/.lock"
+    read = lock.stat().st_atime_ns
+    assert {*temp.found().values()} == {disk_clean.LATELY}
+    assert lock.stat().st_atime_ns == read
+    temp.days = 2 / 24
+    for name in "72", "73":
+        process(temp.proc, name, [], os.getuid() + 1)
+    with (temp.proc / "73/status").open("a") as status:
+        status.write("NSpid:\t73\t7\n")
+    goes_on = "its run goes on"
+    assert temp.found(apply=True) == {
+        "pytest-1": "",
+        "pytest-2": goes_on,
+        "pytest-3": goes_on,
+        "pytest-4": disk_clean.LATELY,
+    }
+    assert not (temp.runs / "pytest-1").exists()
+
+
 def test_a_link_leads_nowhere(temp: Temp) -> None:
     kept = temp.file(temp.config.home / "notes/file")
     folder = temp.file(temp.runs / "pytest-1/file").parent
@@ -523,12 +550,12 @@ def test_a_container_can_have_it_under_another_name(temp: Temp) -> None:
     assert "a container" in temp.found()["pytest-1"]
 
 
-# --- Every night -----------------------------------------------------------------------------------------------------
+# --- Every hour ------------------------------------------------------------------------------------------------------
 
 
 @pytest.fixture
-def nightly(temp: Temp, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
-    """What happens in one hour of the night."""
+def timer(temp: Temp, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """What happens in one run of the timer."""
     done: list[str] = []
 
     def look(*_: object, **__: object) -> dict[str, Any]:
@@ -557,21 +584,19 @@ def _night() -> float:
 
 
 @pytest.mark.parametrize("older", ["", "clean = true\n", "clean = false\n"])
-def test_it_goes_every_night_by_itself(
-    temp: Temp, nightly: list[str], older: str
-) -> None:
+def test_it_goes_every_hour_by_itself(temp: Temp, timer: list[str], older: str) -> None:
     temp.file(temp.config.disk_toml, older)
     folder = temp.file(temp.runs / "pytest-1/file", "x" * 100_000)
-    disk_night.hourly(temp.config, _night)
-    assert nightly == ["clean", "look"] and not folder.exists()
+    disk_night.hourly(temp.config, lambda: _night() + 9 * disk.HOUR)
+    assert timer == ["clean"] and not folder.exists()
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert row["removed"] >= 100_000 and not row["could"] and not row["refused"]
 
 
-def test_to_clear_once_by_hand_promises_nothing(temp: Temp, nightly: list[str]) -> None:
+def test_to_clear_once_by_hand_promises_nothing(temp: Temp, timer: list[str]) -> None:
     temp.file(temp.runs / "pytest-1/file")
     assert harness_cli.main(["disk", "clean", "--apply"]) == 0
-    assert nightly == ["clean"] and disk_cleaners.read(temp.config) == {}
+    assert timer == ["clean"] and disk_cleaners.read(temp.config) == {}
 
 
 def test_without_the_timer_nobody_misses_it(temp: Temp) -> None:
@@ -582,7 +607,7 @@ def test_without_the_timer_nobody_misses_it(temp: Temp) -> None:
 
 
 def test_on_a_full_disk_it_comes_all_the_same(
-    temp: Temp, nightly: list[str], monkeypatch: pytest.MonkeyPatch
+    temp: Temp, timer: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = temp.file(temp.runs / "pytest-1/file")
 
@@ -593,11 +618,11 @@ def test_on_a_full_disk_it_comes_all_the_same(
     monkeypatch.setattr(disk_cleaners, "report", full)
     monkeypatch.setattr(files, "ensure_private_dir", full)
     disk_night.hourly(temp.config, _night)
-    assert not folder.exists() and nightly == ["clean", "look"]
+    assert not folder.exists() and timer == ["clean", "look"]
 
 
 def test_what_it_must_not_or_cannot_do_is_heard(
-    temp: Temp, nightly: list[str], monkeypatch: pytest.MonkeyPatch
+    temp: Temp, timer: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     temp.file(temp.runs / "pytest-1/file", "x" * 100_000)
     now = temp.now
@@ -606,19 +631,19 @@ def test_what_it_must_not_or_cannot_do_is_heard(
         raise OSError(16, "Device or resource busy")
 
     monkeypatch.setattr(shutil, "rmtree", fails)
-    disk_clean.nightly(temp.config, True, now)
+    disk_clean.hourly(temp.config, True, now)
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert row["could"] >= 100_000 and not row["removed"] and not row["refused"]
 
     docker(temp, "exit 1")
-    disk_clean.nightly(temp.config, True, now)
+    disk_clean.hourly(temp.config, True, now)
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert "Docker doesn't answer" in row["refused"]
 
 
 def test_the_command_shows_before_it_removes(
     temp: Temp,
-    nightly: list[str],
+    timer: list[str],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:

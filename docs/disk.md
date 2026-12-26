@@ -9,7 +9,7 @@ harness disk                     # the last look, at once
 harness disk --owner Codex       # the largest folders of one owner
 harness disk look                # look at the whole disk now: about a minute for three million files
 harness disk clean               # which leftovers of tests, builds and agents may go; --apply removes them at once
-harness disk hourly              # the timer: a reading every hour, a look every night. Each installation sets it
+harness disk hourly              # the timer: a reading and the leftovers every hour, a look every night. Each installation sets it
 harness disk cleaned NAME ...    # for programs that clean up, at the end of each run
 ```
 
@@ -106,18 +106,25 @@ One that finds nothing to remove is well, however long that lasts.
 
 ## What may go by itself
 
-The timer removes it every night before the look. `harness disk clean` shows what would go now, and with `--apply` it goes at
-once.
+The timer removes it every hour. `harness disk clean` shows what would go now, and with `--apply` it goes at once.
 
 | In `/tmp`, by the names that the programs give | Goes after |
 | --- | --- |
 | Runs of pytest (`pytest-of-*/pytest-N`), but not the last one | 1 day |
+| Of these, one that was stopped before its end, as by a time limit | 1 hour |
 | Tests and builds of Go (`go-build…`, `TestName…/001`) | 1 day |
 | The scratch folder of a Claude conversation on this machine | 3 days, also since its last word |
 | One whose conversation isn't on this machine. It may have moved, or something lies there for somebody | 14 days |
 
-The days begin when anything in it was written, moved or read last. Linux writes down the first reading after a change and then
-one a day, so what was read counts a day longer. **It stays all the same if**
+The time begins when anything in it was written, moved or read last. Linux writes down the first reading after a change and then
+one a day, so what was read counts a day longer.
+
+pytest itself keeps three runs. One that was stopped hard leaves its lock behind, and then pytest waits three days: on 26 December
+2026 a hundred of them had 9 GB on one machine by noon. The number of its process stands in the lock. If no process has it any
+more, also in no sandbox, that run is over, and an hour counts, without the day for what was read. That holds for the tests of
+every project.
+
+**It stays all the same if**
 
 - a program works in it, has a file of it open or in memory, listens on a socket in it, or was started with its name. That is
   asked again right before a folder goes, if the last answer is older than a second,
