@@ -193,6 +193,10 @@ def _made(said: Any) -> list[Any]:
 
 def _person(said: Row) -> Row:
     return {
+        "ranges": [
+            [_id_or_none(key), _texts(400)(path), _time(at), _number(a), _number(b)]
+            for key, path, at, a, b in said.get("ranges", ())
+        ],
         "keys": _table(said["keys"], _id, _made),
         "loose": _table(said["loose"], _texts(400), _places),
     }
@@ -660,6 +664,17 @@ def _older(said: Row) -> Row:
             for who, lead, repo, at in said.get("menders", ())
         ]
         return {
+            "edition": _id_or_none(said.get("edition", "")),
+            "trouble": _list(said.get("trouble", []), _texts(200)),
+            "bad": {
+                _id(k): {
+                    "reader": [_id(x) for x in r["reader"]],
+                    "at": _time(r["at"]),
+                    "why": _texts(500)(r["why"]),
+                    "source": _texts(200)(r["source"]),
+                }
+                for k, r in said.get("bad", {}).items()
+            },
             "faults": _table(
                 said["faults"], _id, partial(change, keys=older.Fault._fields)
             ),
@@ -850,6 +865,9 @@ class World:
     changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(
         default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]]
     )
+    ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(
+        default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]]
+    )
     # By machine: what it has for new work.
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
     # Our forgotten pull requests by their address, as they were seen last. Who has linked each, and since when it is over.
@@ -1001,6 +1019,7 @@ def _world(
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.
     first: dict[tuple[str, str], tuple[float, Address]] = {}
+    ranges: list[tuple[str, str, str, Address, float, int, int]] = []
     made: list[tuple[str, Address, str, float, Row]] = []
     for _, shift, said in repos:
         id_ = said["id"]
@@ -1009,6 +1028,8 @@ def _world(
             who = threads.follow(all_.moved, address(person))
             if who not in all_.people:
                 continue
+            for key, path, when, a, b in about.get("ranges", ()):
+                ranges.append((id_, key, path, who, when + shift, a, b))
             for key, (when, at) in about["keys"].items():
                 if (id_, key) not in done:
                     made.append((id_, who, key, shift, at))
@@ -1017,6 +1038,9 @@ def _world(
             for path, places in about["loose"].items():
                 times = {place: when + shift for place, when in places.items()}
                 all_.add(id_, path, who, times)
+    for id_, key, path, who, when, a, b in ranges:
+        if not key or first.get((id_, key), (0, ("", "")))[1] == who:
+            all_.ranges.setdefault((id_, path), []).append((who, when, a, b))
     for id_, who, key, shift, at in made:
         if first[id_, key][1] == who:
             for path, places in at.items():

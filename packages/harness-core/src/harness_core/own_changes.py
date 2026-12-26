@@ -32,7 +32,7 @@ type Diffs = dict[Path, tuple[list[Any], dict[str, tuple[Any, dict[str, str]]]]]
 """What Git has said of the open files of each checkout, for whoever asks again: for which commit and which rules, and by
 file for which `sign`."""
 
-READER: Final = "3"
+READER: Final = "4"
 """What a commit says depends on these rules. Raise it with them."""
 COPIES_S: Final = 90 * 86_400
 """How far back a commit on a published line is recognised as a copy."""
@@ -132,6 +132,7 @@ def _hunks(text: str) -> Places:
     """The places of each file in a patch without context. Lines of the content begin with a sign, so none is taken for
     a head."""
     found: dict[str, dict[str, Any]] = {}
+    lines: dict[str, list[str]] = defaultdict(list)
     at: dict[str, Any] = {}
     path, mark = "", None
     for line in text.split("\n"):
@@ -142,15 +143,30 @@ def _hunks(text: str) -> Places:
             at = found.setdefault(path, {})
         elif path and line.startswith("@@ "):
             place = place_in(path, line.partition(" @@")[2])
+            if not place and (hunk := re.search(r" \+(\d+)(?:,(\d+))? @@", line)):
+                start = int(hunk[1])
+                lines[path].append(f"{start}:{start + max(1, int(hunk[2] or 1)) - 1}")
             mark = at.setdefault(place, hashlib.blake2b(digest_size=6))
     return {
         # A change at the top of a file as well says nothing more than the functions do.
         path: {
-            name: one.hexdigest() for name, one in at.items() if name or len(at) == 1
+            name: one.hexdigest()
+            + ("," + ",".join(lines[path]) if not name and lines[path] else "")
+            for name, one in at.items()
+            if name or len(at) == 1
         }
         or {"": ""}
         for path, at in found.items()
     }
+
+
+def ranges(places: Mapping[str, Any]) -> list[tuple[int, int]]:
+    """Only for a file without a named place. The mark keeps the lines of the existing diff."""
+    if "" not in places:
+        return []
+    return [
+        (int(a), int(b)) for a, b in re.findall(r",(\d+):(\d+)", str(places[""][1]))
+    ]
 
 
 def attributes(folder: Path) -> str:

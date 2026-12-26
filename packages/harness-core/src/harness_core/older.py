@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
@@ -121,8 +122,14 @@ def writing(state: Path) -> Any:
     return migration_view.writing(state, store(state), wait=0.25, also=_DDL)
 
 
+def changed(db: sqlite3.Connection, now: float) -> None:
+    # Advancing the message cursor alone must not invalidate the decoded list of faults.
+    neighbours_list.keep(db, now, edition=token_hex(12))
+
+
 def register(state: Path, who: Address, lead: Address, repo: str, now: float) -> None:
     with writing(state) as db:
+        changed(db, now)
         db.execute(
             "INSERT OR REPLACE INTO menders VALUES(?,?,?,?)",
             ("\t".join(who), "\t".join(lead), repo, now),
@@ -130,27 +137,44 @@ def register(state: Path, who: Address, lead: Address, repo: str, now: float) ->
     desk.spread(state, now)
 
 
+_decoded: dict[Path, tuple[str, Row]] = {}
+
+
 def everywhere(state: Path, now: float) -> Row:
+    return desk.kept("older", state, lambda: _read(state), store(state))
+
+
+def _read(state: Path) -> Row:
     """Only local changes go into the exchange. A machine that has none need not create a store."""
     with migration_view.opened(store(state), 0.1) as db:
         if db is None:
             return {}
+        db.execute("BEGIN")
+        edition = str(migration_view.kept(db, "edition").get("edition", ""))
+        if edition and (old := _decoded.get(state)) and old[0] == edition:
+            return old[1]
         rows = db.execute("SELECT id, fields FROM older").fetchall()
         groups_ = db.execute("SELECT id, fields FROM older_groups").fetchall()
         events = db.execute("SELECT id, at, state FROM older_days").fetchall()
         people = db.execute("SELECT who, lead, repo, at FROM menders").fetchall()
-    return {
+        bad = migration_view.kept(db, "bad").get("bad", {})
+    result: Row = {
+        "edition": edition,
+        "bad": bad,
         "faults": {key: json.loads(data) for key, data in rows},
         "groups": {key: json.loads(data) for key, data in groups_},
         "menders": people,
         "events": events,
     }
+    _decoded.clear()
+    _decoded[state] = edition, result
+    return result
 
 
 type Changes = Mapping[str, Mapping[str, Any]]
 
 
-def _put(
+def put(
     db: sqlite3.Connection, changes: Changes, now: float, *, grouping: bool = False
 ) -> None:
     """One statement for the whole reading or assignment. A late writer cannot overwrite a newer field."""
@@ -162,6 +186,7 @@ def _put(
             raise HarnessError("older_bad_change")
         rows.extend([key, k, [now, v]] for k, v in change.items() if k != "id")
     if rows:
+        changed(db, now)
         if not grouping:
             events = [
                 [key, item.get("at", now), item["state"]]
@@ -192,9 +217,9 @@ def say_many(
 ) -> None:
     if changes or groups:
         with writing(state) as db:
-            _put(db, changes, now)
+            put(db, changes, now)
             if groups:
-                _put(db, groups, now, grouping=True)
+                put(db, groups, now, grouping=True)
         desk.spread(state, now)
 
 
@@ -212,7 +237,14 @@ class _View:
 
     work: neighbours_list.World
     writers: Row
+    local: Row | None = None
+    faults: dict[str, Fault] = field(default_factory=dict[str, Fault])
+    units: dict[str, Group] = field(default_factory=dict[str, Group])
+    events: dict[tuple[float, str], str] = field(
+        default_factory=dict[tuple[float, str], str]
+    )
     menders: list[Mender] = field(default_factory=list[Mender])
+    nearby: dict[tuple[str, str], set[str]] | None = None
 
 
 def _view(world: desk.World) -> _View:
@@ -221,7 +253,7 @@ def _view(world: desk.World) -> _View:
     return cast(_View, world.older_view)
 
 
-def _repos(state: Path) -> dict[str, Path]:
+def repositories(state: Path) -> dict[str, Path]:
     with neighbours.opened(state) as db:
         ids: dict[str, str] = (
             migration_view.kept(db, "ids").get("ids", {}) if db else {}
@@ -231,7 +263,12 @@ def _repos(state: Path) -> dict[str, Path]:
 
 def folder(state: Path, repo: str) -> Path | None:
     """Only a checkout found locally can be used to read Git."""
-    return _repos(state).get(repo)
+    if here := repositories(state).get(repo):
+        return here
+    with migration_view.opened(store(state)) as db:
+        saved: Row = migration_view.kept(db, "folders") if db else {}
+    last = saved.get("folders", {}).get(repo)
+    return Path(last) if last and Path(last).is_dir() else None
 
 
 def _combine(all_: Row, kind: str) -> dict[str, Row]:
@@ -239,12 +276,21 @@ def _combine(all_: Row, kind: str) -> dict[str, Row]:
     dates: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
     latest: dict[str, Row] = defaultdict(dict)
     homes: dict[str, tuple[float, str]] = {}
-    for machine, part in sorted(all_.items()):
+    for part in all_.values():
         for key, fields in part.get(kind, {}).items():
             if "home" in fields and "at" in fields:
                 first = fields["at"][1], fields["home"][1]
                 homes[key] = min(first, homes.get(key, first))
+    for machine, part in sorted(all_.items()):
+        for key, fields in part.get(kind, {}).items():
+            # Another machine can have taken in the same report before the two met. Ignore its
+            # initial values but keep later answers and ticket changes.
+            duplicate = (
+                "home" in fields and key in homes and fields["home"][1] != homes[key][1]
+            )
             for name, (stamp, value) in fields.items():
+                if duplicate and stamp == fields["home"][0]:
+                    continue
                 if (stamp, machine) > dates[key].get(name, (-1, "")):
                     dates[key][name] = stamp, machine
                     latest[key][name] = value
@@ -262,20 +308,36 @@ def _combine(all_: Row, kind: str) -> dict[str, Row]:
 
 
 def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
-    all_ = {**world.older, world.here: everywhere(state, now)}
-    return {key: Group(**row) for key, row in _combine(all_, "groups").items()}
+    return dict(_snapshot(state, world, now).units)
 
 
 def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
-    all_ = {**world.older, world.here: everywhere(state, now)}
-    latest = _combine(all_, "faults")
+    return dict(_snapshot(state, world, now).faults)
+
+
+_last: dict[tuple[Path, tuple[tuple[str, str], ...]], _View] = {}
+
+
+def _snapshot(state: Path, world: desk.World, now: float) -> _View:
+    local = everywhere(state, now)
+    if world.older_view is not None and _view(world).local is local:
+        return _view(world)
+    all_ = {**world.older, world.here: local}
+    editions = (
+        state,
+        tuple(
+            sorted(
+                (m, part["edition"]) for m, part in all_.items() if part.get("edition")
+            )
+        ),
+    )
     crew: dict[Address, Mender] = {}
     for part in all_.values():
         for name, lead, repo, at in part.get("menders", ()):
             who = threads.follow(world.moves, neighbours.address(name))
             if who not in crew or at > crew[who].at:
                 crew[who] = Mender(who, world.now(neighbours.address(lead)), repo, at)
-    if latest and world.older_view is None:
+    if world.older_view is None:
         with neighbours.opened(state) as db:
             work = neighbours_list.active(db) if db else neighbours_list.World({})
         with migration_view.opened(store(state)) as db:
@@ -283,8 +345,23 @@ def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
                 migration_view.kept(db, "writers").get("writers", {}) if db else {}
             )
         world.older_view = _View(work, authors)
-    _view(world).menders = list(crew.values())
-    return {key: Fault(**row) for key, row in latest.items()}
+    view = _view(world)
+    view.local = local
+    view.nearby = None
+    view.menders = sorted(crew.values(), key=lambda m: (m.at, m.who))
+    if editions[1] and (last := _last.get(editions)):
+        view.faults, view.units, view.events = last.faults, last.units, last.events
+        return view
+    view.faults = {key: Fault(**row) for key, row in _combine(all_, "faults").items()}
+    view.units = {key: Group(**row) for key, row in _combine(all_, "groups").items()}
+    view.events = {
+        (at, key): kind
+        for _, part in sorted(all_.items())
+        for key, at, kind in part.get("events", ())
+    }
+    _last.clear()
+    _last[editions] = view
+    return view
 
 
 def menders(state: Path, world: desk.World) -> list[Mender]:
@@ -298,13 +375,54 @@ def work(world: desk.World) -> neighbours_list.World:
     return _view(world).work
 
 
+def covers(world: desk.World, mender: Mender, repo: str) -> bool:
+    return repo in world.repos.get(mender.who, ()) or repo == mender.repo
+
+
+def owner(
+    state: Path, world: desk.World, group: Group | None, one: Fault
+) -> Address | None:
+    """One pool of menders for all the subjects of the same project."""
+    for m in menders(state, world):
+        if covers(world, m, one.repo) and who_hears.reach(world, m.who).how in (
+            who_hears.STEP,
+            who_hears.WAKE,
+        ):
+            return world.now(m.lead)
+    if group and group.lead:
+        return world.now(group.lead)
+    return subject(state, world, one) or who_hears.leads(world, one.reader)
+
+
+def near(world: desk.World, one: Fault) -> list[Group]:
+    """A common file suggests other open groups to read. It never decides the assignment."""
+    view = _view(world)
+    if view.nearby is None:
+        view.nearby = {}
+        for f in view.faults.values():
+            g = view.units.get(f.group)
+            if g and not g.over and not g.rest and f.state not in (CLOSED, NOT):
+                view.nearby.setdefault((f.repo, f.path), set()).add(g.id)
+    return [
+        view.units[key]
+        for key in sorted(view.nearby.get((one.repo, one.path), set()))
+        if key != one.group
+    ]
+
+
 def _there(world: desk.World, one: Fault, whole: bool) -> list[tuple[Address, float]]:
     work = _view(world).work
     found: dict[Address, float] = {}
     for path, place in [(one.path, one.place), *one.names]:
+        if not whole and not place:
+            for who, when, a, b in work.ranges.get((one.repo, path), ()):
+                if a - 40 <= one.line <= b + 40:
+                    person = threads.follow(world.moves, who)
+                    found[person] = max(found.get(person, 0), when)
+            continue
         for who, places in work.changes.get((one.repo, path), {}).items():
             if places and (whole or place in places):
-                person = world.now(who)
+                person = threads.follow(world.moves, who)
                 at = max(places.values()) if whole else places[place]
                 found[person] = max(found.get(person, 0), at)
     return sorted(found.items(), key=lambda item: (-item[1], item[0]))
@@ -312,7 +430,7 @@ def _there(world: desk.World, one: Fault, whole: bool) -> list[tuple[Address, fl
 
 def at_it(world: desk.World, one: Fault) -> list[tuple[Address, float]]:
     """Open edits to just this function. A whole file claim is not evidence of an edit to a particular line."""
-    return _there(world, one, False) if one.place and not one.gone else []
+    return _there(world, one, False) if not one.gone else []
 
 
 def subject(state: Path, world: desk.World, one: Fault) -> Address | None:
@@ -363,14 +481,8 @@ def days(
     )
     if end.timestamp() > now:
         end -= timedelta(days=1)
-    faults = known(state, world, now)
-    units = groups(state, world, now)
-    events: dict[tuple[float, str], str] = {}
-    for _, part in sorted(
-        ({**world.older, world.here: everywhere(state, now)}).items()
-    ):
-        for key, at, kind in part.get("events", ()):
-            events[at, key] = kind
+    view = _snapshot(state, world, now)
+    faults, units, events = view.faults, view.units, view.events
     each = defaultdict[Address, list[tuple[float, str, str]]](list)
     if not by_lead:
         each[desk.NOBODY] = []
