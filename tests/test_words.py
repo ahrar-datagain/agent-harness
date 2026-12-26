@@ -201,7 +201,7 @@ def test_after_a_break_the_open_ones_come_back_word_for_word_once(
     three = desk.says("Forget the export")
     desk.step()
     desk.note(one, matter="The list", to="working", said="a writer is at it")
-    desk.note(two, matter="Blue", to="done", said="live since noon")
+    desk.note(two, matter="Blue", to="done", said="live since noon", seen="the page at 12:00")  # fmt: skip
     if kind == "a fresh session":
         desk.run_("running", desk.now + 1, desk.now + 1, freshContext=True)
     else:
@@ -348,18 +348,21 @@ def test_nothing_is_overwritten_and_the_last_note_counts(desk: Desk) -> None:
     one = desk.says("Blue please")
     desk.note(one, matter="Blue", to="working", said="begun")
     desk.note(matter="1", to="done", said="live since noon")
-    assert "Done since yesterday (1)\n    1  Blue. live since noon. (12:02)" in desk.open()  # fmt: skip
+    assert "Being worked on (1)\n    1  Blue. Finished, not seen yet. live since noon. (12:02)" in desk.open()  # fmt: skip
+    desk.note(matter="1", seen="blue on the page at 12:02")
+    assert "Done since yesterday (1)\n    1  Blue. live since noon. Seen: blue on the page at 12:02. (12:02)" in desk.open()  # fmt: skip
     # Whoever takes something back says so with a word of its own.
     two = desk.says("No, not blue after all")
-    found = desk.note(two, matter="1", to="done", said="taken back, stays grey")
+    found = desk.note(two, matter="1", to="dropped", said="taken back, stays grey")
     assert len(found["matter"].words) == 2 and "taken back" in desk.open()
     with closing(sqlite3.connect(words.store(desk.state))) as db:
         rows = db.execute("SELECT state, said FROM notes ORDER BY id").fetchall()
-    assert [row[0] for row in rows] == ["working", "done", "done"]
+    assert [row[0] for row in rows] == ["working", "unseen", "done", "dropped"]
     assert rows[1][1] == "live since noon"
-    # A new word alone opens nothing by itself, and closes nothing.
+    # A new word alone opens it again.
     desk.note(desk.says("Is it blue?"), matter="1")
-    assert "Done since yesterday (1)" in desk.open()
+    assert "Heard, not begun (1)\n    1  Blue. It was dropped before this new word." in desk.open()  # fmt: skip
+    desk.note(matter="1", to="dropped", said="stays grey")
     desk.now += 2 * words.DAY_S
     assert "Blue" not in desk.open()
 
@@ -453,7 +456,7 @@ def test_the_two_commands_say_what_somebody_needs_next(desk: Desk) -> None:
     assert desk.run("open", "--word", two) == "Yes, go on\n"
     last = desk.run("open", "--words", "1").split()
     assert last[0] == two
-    found = json.loads(desk.run("note", "--matter", "1", "--state", "done", "--json"))
+    found = json.loads(desk.run("note", "--matter", "1", "--state", "done", "--seen", "the page at 12:04", "--json"))  # fmt: skip
     assert found["ok"] and found["matter"]["state"] == "done" and found["left"] == []
 
 
@@ -493,7 +496,7 @@ def lead(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     first, second, _ = noted(world)["names"].values()
     words.note(world.config.state, "t1", [first], matter="The colour", to="working")
     words.note(world.config.state, "t1", [], matter="1", to="waits", said="Which blue?")
-    words.note(world.config.state, "t1", [second], matter="The speed", to="done")
+    words.note(world.config.state, "t1", [second], matter="The speed", to="done", seen="the page at 12:00")  # fmt: skip
     return world
 
 

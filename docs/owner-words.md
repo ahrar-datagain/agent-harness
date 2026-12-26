@@ -11,7 +11,8 @@ time, and its text is read from T3.
 ## "What is open?"
 
 ```sh
-harness desk open                 # what waits for the owner first, then what is being worked on, heard, and done since yesterday
+harness desk open                 # what waits for the owner first and what was dropped, then what stands switched off, is
+                                  # being worked on, heard, and done since yesterday
 harness desk open --full          # every word in full
 harness desk open --word 3fa2     # all of one word
 harness desk open --words 20      # the last 20 of this thread, also from before anybody kept this
@@ -25,18 +26,31 @@ much is open, and in which thread the list is.
 
 ```sh
 harness desk note 3fa2 91bc --matter "The slow list" --state working --said "a writer is at it"
-harness desk note --matter 4 --state done --said "live since 10:40"
+harness desk note --matter 4 --state done --said "live since 10:40" --seen "/walks/slow-list-1045.png"
+harness desk note --matter 7 --seen "0 test files in the live version at 10:45"
+harness desk note --matter 5 --state dropped --said "nobody has used it for a year"
+harness desk note --matter 6 --state off --said "the lead turns it on at 15:00"
 harness desk note 77d0 --matter 4                 # one more word about the same matter
 harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no matter
 ```
 
 - **`3fa2` is the short name of a word.** Between two steps you read which ones have no note yet: at once when a new one has
   come, and then every ten minutes at most.
-- **A matter has one of four states:** `heard`, `working`, `waits` (for the owner) and `done`. Several words can be about one
-  matter, and one word about several.
+- **A matter has one of six states:** `heard`, `working`, `waits` (for the owner), `done`, `dropped` and `off`. Several words
+  can be about one matter, and one word about several.
+- **`done` is only what was seen.** `--seen` says what was seen, where people use it, and when: a picture by its path or
+  address, or a sentence with place and hour. For something that is gone it is the number on the live version, with the
+  time. "No tests any more" was noted as done one evening, and the next morning 90 of them were still in the live version.
+  Without `--seen` the note is taken all the same, and the matter stays open as "finished, not seen yet", here and in the
+  numbers for other machines. A later note with `--seen` alone ends it.
+- **`dropped`: we don't do it.** `--said` says why. For a day it stands at the top beside what waits for the owner and counts
+  with that, because they have to hear it. Something that another matter has overtaken is dropped, not done.
+- **`off`: it is built, and stands switched off.** `--said` says who turns it on and when. It stays open until another note.
 - **Nothing is closed by itself, and nothing is overwritten.** Each note comes behind the last one, and the last one
-  counts. A matter that is done stays in the list for a day, so that the owner can say if it is not. Then a note opens it
-  again.
+  counts. One without a state leaves the state as it was. A matter that is done stays in the list for a day, so that the
+  owner can say if it is not.
+- **A new word opens what is done or dropped again,** also if the note names no state: "it still isn't there" may be about
+  exactly that. The matter then stands as heard, until somebody has looked with this word in mind.
 - **After a summary, a fresh session or a move the open ones come back word for word,** once, at your first step. A picture
   comes with the path of its file. What doesn't fit is counted, never cut in the middle.
 
@@ -53,13 +67,15 @@ came, and by that they are told apart. A command such as `/compact` is no word.
 | Day | What happens |
 | --- | --- |
 | Only a picture, or a quotation of an agent | Named as `[picture]` or `[quotation]`. The words around it stay whole |
-| The owner takes something back | It is a new word about the same matter. The note says that it was taken back |
+| The owner takes something back | It is a new word about the same matter. The note says `dropped`, and that it was taken back |
 | A lead is finished (settled, archived or deleted) | What it has left open comes to whoever leads in the main folder of the project, once, at the start of its next turn. Whoever writes the next note of it has it. If somebody goes on in the old one, its words are its own again. A conversation that was put away has left nothing |
 | The thread moves (`harness move`) | Its list goes along, with every note and with the words in full. The old machine only says where it is. Until it has arrived, it counts as open there |
 | A person confirms the move days later, or deletes the old entry in T3 | T3 then forgets here all that was said in the thread, and gives on only the text, no picture. So the words are set aside before T3 is asked. If that isn't possible, the thread stays and says why. Whatever comes to it after that is set aside at its next step and at each look |
 | Something was typed just before the click | After the click we look once more, as long as the old entry is there. If it is gone, the move ends all the same, and `harness move` names the time in which nobody could look. The conversation over there has the text of it |
 | An ordinary conversation moves, without another agent in it | Nobody keeps what is said there, so there is no list to take along |
 | Somebody moves it in T3 without `harness move` | The list stays on the old machine, and all others say so. Its words are there as long as nobody deletes the old entry in T3 |
+| It was `done` before anybody asked what was seen | It counts as it did. The next `done` needs `--seen` |
+| The thread moves to a machine with an older harness | What is finished and not seen, dropped or switched off is open there as "heard", with what was said of it |
 | Two notes at the same moment | Both count, one after the other |
 | T3 has deleted a message | The matter stays, and says that the words are gone |
 | A password in a message | It is shown nowhere, also not in the list that moves. At the next step of that thread it goes into the [vault](vault.md) by itself, and the word says under which name it lies there. "The password is wrong on that page" stays as it was said |

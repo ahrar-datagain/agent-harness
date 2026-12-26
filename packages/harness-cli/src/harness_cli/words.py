@@ -15,12 +15,20 @@ For "what is open?" in any thread of the project: what waits for the owner comes
 """
 _NOTE = """\
   harness desk note 3fa2 91bc --matter "The slow list" --state working --said "a writer is at it"
-  harness desk note --matter 4 --state done --said "live since 10:40"
+  harness desk note --matter 4 --state done --said "live since 10:40" --seen "/walks/slow-list-1045.png"
+  harness desk note --matter 7 --seen "0 test files in the live version at 10:45"
+  harness desk note --matter 5 --state dropped --said "nobody has used it for a year"
+  harness desk note --matter 6 --state off --said "the lead turns it on at 15:00"
   harness desk note 77d0 --matter 4                 one more word about the same matter
   harness desk note 1e5a,0c42 --nothing             "yes" and "go on" need no matter
 
 One word can be about several matters: one command for each. Nothing is closed by itself, and nothing is overwritten.
-`done` stays in the list for a day, so that the owner can say if it is not.
+A new word about a matter that is done or dropped opens it again, also without a state.
+`done` without `--seen` is taken, and the matter stays open until a note says what was seen, where people use it, and when:
+a picture by its path or address, or a sentence with place and hour. For something that is gone it is the number on the live
+version, with the time. "No tests any more" was noted as done one evening, and the next morning 90 were in the live version.
+`dropped`: we don't do it, and why. `off`: built, but switched off, and who turns it on when. `done` and `dropped` stay in
+the list for a day, so that the owner hears of it and can say if it is not.
 """
 
 
@@ -58,6 +66,7 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             matter=opts.matter,
             to=opts.state,
             said=opts.said,
+            seen=opts.seen,
             nothing=opts.nothing,
             now=now,
         )
@@ -67,9 +76,14 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
     out = ["Closed, they need nothing."]
     if matter:
         out = [f"Matter {matter.id}, {matter.state}: {matter.title}"]
+    answer: dict[str, Any] = {"matter": matter._asdict() if matter else None}
+    answer["left"] = left
+    if matter and matter.state == words.UNSEEN:
+        ends = f'harness desk note --matter {matter.id} --seen "what was seen, where people use it, and when"'
+        out = [f"Matter {matter.id}, finished, not seen yet, so it stays open: {matter.title}. This ends it: `{ends}`"]  # fmt: skip
+        answer["next"] = ends
     if left:
         out.append(f"Still without a note: {', '.join(left[:10])}")
-    answer = {"matter": matter._asdict() if matter else None, "left": left}
     return {"ok": True, **answer}, out
 
 
@@ -109,6 +123,12 @@ def add(sub: Any) -> Mapping[str, Callable[..., Said]]:
     note.add_argument("--matter", default="", metavar="NUMBER|TITLE")
     note.add_argument("--state", default="", metavar="|".join(words.STATES))
     note.add_argument("--said", default="", metavar="WHAT", help="what became of it")
+    note.add_argument(
+        *("--seen",),
+        default="",
+        metavar="WHAT",
+        help="what was seen where people use it, and when: a picture, or place and hour",
+    )
     note.add_argument("--nothing", action="store_true", help="these need no note")
     for one in (open_, note):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
