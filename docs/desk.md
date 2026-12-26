@@ -311,6 +311,7 @@ themselves. If it has to wait for more than an hour, both hear that at once and 
 | Day | What happens |
 | --- | --- |
 | Two look at the same moment, or T3 is restarting | One of them starts it. If T3 shows nothing after three minutes, it is tried again, and only if the stop is still the last thing that has happened |
+| The last check before sending cannot read T3 | That thread waits for the next look. Its line says why. Other threads can still start and those that started get their waiting messages |
 | T3 refuses another provider, because something of the thread still runs in the background, also a command that is long gone | What the thread has begun in the last turn that did something may end by itself, for ten minutes at most after the stop. After that, and at once if the command is older, Stop is pressed as T3 does it, and it goes on. What still ran is ended with that, and its message says so. What it has delegated goes on, and messages that waited in its queue follow. If its own account has room again within the hour, it waits instead |
 | T3 doesn't let its waiting messages go along | The next look tries it again. Until then the thread reads each at its next step, [without the call that would take it back](waiting-messages.md#what-the-thread-reads) |
 | Somebody has written to it meanwhile, or T3 has started it | Nothing. That is asked right before |

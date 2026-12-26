@@ -1033,12 +1033,14 @@ def _starts(
                 ) as db:
                     if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():  # fmt: skip
                         raise _Later
-            except OSError, sqlite3.Error, HarnessError:
-                _undone(state, stop, 0.0)
-                raise
+            except (OSError, sqlite3.Error, HarnessError) as exc:
+                # Nothing was sent. Leave this one for the next look so the others can start and their queues can resume.
+                raise _Later(
+                    f"the last check could not read T3 ({type(exc).__name__})"
+                ) from exc
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
-    except _Later:
-        _undone(state, stop, 0.0)
+    except _Later as later:
+        _undone(state, stop, 0.0, str(later))
         return False
     except move_t3.Changed, move_t3.Refused, move_t3.Lost:
         # It may have arrived all the same. If it hasn't, it is tried again.
@@ -1157,10 +1159,10 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
             db.executemany("UPDATE desk_limits SET pressed = 0 WHERE run = ?", done)
 
 
-def _undone(state: Path, stop: Stop, at: float) -> None:
+def _undone(state: Path, stop: Stop, at: float, why: str = "") -> None:
     """Nobody is to read that it has gone on. `at` is when it was tried. If it wasn't, nothing that waits for it goes along either."""
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END WHERE run = ?2", (at, stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END, why = ?2 WHERE run = ?3", (at, why, stop.run))  # fmt: skip
 
 
 def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:  # fmt: skip
