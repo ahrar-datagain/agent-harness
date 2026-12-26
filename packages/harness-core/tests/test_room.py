@@ -1,6 +1,7 @@
 """Who may start. The service manager here is a stand-in. The real one is in test_run_service.py."""
 
 import fcntl
+import json
 import os
 import shutil
 import subprocess
@@ -8,13 +9,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from harness_core import newest, paths, room, run_service
+from harness_core import anywhere, newest, paths, room, run_service, trip
 from harness_core.errors import HarnessError
 from harness_core.room import Ceiling, Reading
 from harness_core.run_service import (
@@ -513,6 +515,90 @@ def test_only_the_measurement_survives_a_probe(
     assert place._earlier(look(2, 16)) is None  # pyright: ignore[reportPrivateUsage]
     stand.fixed = [held(4)]
     assert ask(place, wait=0).reason == "cores_taken"
+
+
+def test_one_observer_many_callers_and_an_expired_answer(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand = Stand()
+    stand.fixed = [held(2)]
+    hint = room.Room(config, services=stand, read=quiet).view(hint=True)
+    assert hint["free"] == [2, 7 * GIB, 7 * GIB]
+    machines = {"here": trip.Machine(("sh", "-c"), sys.executable, "", "folder")}
+    direct: list[int] = []
+    opened: list[int] = []
+
+    def ask(*_: object) -> dict[str, str]:
+        direct.append(1)
+        return {"obstacle": "in_line"}
+
+    @contextmanager
+    def watching(*_: object) -> Generator[Callable[[], dict[str, Any]]]:
+        opened.append(1)
+        yield lambda: hint
+
+    monkeypatch.setattr(trip, "look", ask)
+    monkeypatch.setattr(trip, "watching", watching)
+    monkeypatch.setattr(anywhere, "_MANAGER", config.home)
+    watch = anywhere.Watch(config)
+    watch.tick()
+    assert not watch.active and anywhere.look(machines, ONE)["here"].why == "in_line"
+    watch.tick()
+    path, (thread, stop) = next(iter(watch.active.items()))
+    try:
+        until = time.monotonic() + 3
+        while not path.exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        watch.tick()
+        for _ in range(1000):
+            assert anywhere.look(machines, ONE)["here"] == anywhere.Seen("", 2)
+        assert (
+            anywhere.look(machines, ONE, can=["missing"])["here"].why == "machine_lacks"
+        )
+        assert anywhere.look(machines, ONE, ["missing"])["here"].why == "tool_unknown"
+        assert not anywhere.look(machines, Size(5, GIB, 0))["here"].possible
+        assert anywhere.look(machines, Size(3, GIB, 0))["here"].why == "cores_in_use"
+        assert opened == direct == [1]
+        os.utime(path.with_suffix(".asked"), (1, 1))
+        watch.tick()
+        assert stop.is_set()
+    finally:
+        stop.set()
+        thread.join(3)
+    assert not thread.is_alive()
+    for bad in (json.dumps([time.time() - 4, hint]), "{"):
+        path.write_text(bad)
+        assert anywhere.look(machines, ONE)["here"].why == "in_line"
+    assert len(direct) == 3
+
+
+def test_refusal_wakes_the_next_machine_before_the_first_stops_waiting() -> None:
+    machines = {
+        name: trip.Machine(("sh", "-c"), "", "", name) for name in ("a", "b", "c")
+    }
+    seen = {name: anywhere.Seen("") for name in machines}
+    tried: list[str] = []
+
+    def go(machine: trip.Machine, **kw: Any) -> trip.Arrival:
+        tried.append(machine.folder)
+        if machine.folder == "a":
+            kw["tell"]("cores_taken")
+            kw["stop"].wait(2)
+        elif kw["take"]():
+            return trip.Arrival(Outcome("finished", exit_code=7, ended=True))
+        return trip.Arrival(Outcome("no_room", reason="cores_taken", ended=True))
+
+    start = time.monotonic()
+    name, result = anywhere.travel(
+        machines,
+        seen,
+        go,
+        may=machines.__getitem__,
+        stop=Stop(),
+        tell=lambda _name, _why: None,
+    )
+    assert time.monotonic() - start < 1.5
+    assert (tried, name, result.outcome.exit_code) == (["a", "b"], "b", 7)
 
 
 def test_no_room_and_too_large_are_said_apart(config: paths.HarnessPaths) -> None:

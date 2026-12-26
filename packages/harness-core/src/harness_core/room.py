@@ -746,7 +746,7 @@ class Room:
                 held.append(begin(self.services, self.runs, ask, stop))
             return reason, before
 
-    def view(self, size: Size = LEAST) -> dict[str, Any]:
+    def view(self, size: Size = LEAST, *, hint: bool = False) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
         runs = self.services.runs()
         now = self.read(self.folder, runs)
@@ -772,11 +772,32 @@ class Room:
         except HarnessError as error:
             first = error.code
         minute = self._minute(now, before, runs, keep=False)
+        reason = first or obstacle(size, self.limits, runs, before, now, minute)
+        if hint:
+            # A hint ranks machines for any size. Only _decide can grant a place, with the actual tools and filesystem.
+            ceiling = self.limits.size
+            cores = ceiling.cores - sum(run.size.cores for run in held)
+            memory = min(ceiling.memory, now.memory - self.limits.keep_memory)
+            disk = min(ceiling.disk, now.disk - self.limits.keep_disk)
+            names = host.settings(self.config).get("tools", {})
+            return {
+                "obstacle": reason,
+                "ceiling": [ceiling.cores, ceiling.memory, ceiling.disk],
+                "free": [
+                    min(cores, idle_cores(before, now)),
+                    memory - sum(run.size.memory for run in held),
+                    disk - sum(run.size.disk for run in held),
+                ],
+                "can": sorted(self.limits.can),
+                "tools": sorted(cast(dict[str, Any], names))
+                if isinstance(names, dict)
+                else [],
+            }
         blocked = [way_out(unknown(run)) for run in held if run.unknown]
         held = [run for run in held if not run.unknown]
         return {
             "blocked": blocked,
-            "obstacle": first or obstacle(size, self.limits, runs, before, now, minute),
+            "obstacle": reason,
             "ceiling": self.limits.size.shown(),
             "only_on_cpus": self.limits.only_on,
             "against_sessions": against_sessions(USER_SLICE),

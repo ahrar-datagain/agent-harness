@@ -1,19 +1,22 @@
 """A run finds its machine by itself: the one with the most room now, or else the first one that gets room.
 
-All machines that take this checkout unasked are asked at once. The emptiest one gets the run. If none has room, the run
-stands in line at all of them, and the first one that really has room asks for the content. Only one gets it: the others are
-let go before anything has reached them. So nobody waits at a full machine while another one is empty, and nobody decides
-by what a machine had a while ago.
+Fresh readings from the listener save a round of questions. Otherwise all eligible machines are asked at once.
+The emptiest one gets the first chance. If none has room, the run stands in line at all of them. Only the first
+that really has room gets the content. The others are let go before anything has reached them.
 """
 
+import hashlib
+import json
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from pathlib import Path
 from typing import Any, Final
 
-from harness_core import trip
+from harness_core import files, paths, trip
 from harness_core.errors import HarnessError
 from harness_core.run_service import Size, Stop, never_made, nothing
 from harness_core.trip import Arrival, Machine
@@ -57,6 +60,160 @@ class Seen:
         return not self.why or self.why in _PASSES
 
 
+_MANAGER: Final = Path("/run/systemd/system")
+# Only the listener opens a long-lived line. The two files per destination contain no command or checkout.
+_POLL_S: Final = 2.0
+_FRESH_S: Final = 3.0
+_ACTIVE_S: Final = 600.0
+
+
+def _key(machine: Machine) -> str:
+    # Two names for the same endpoint share a probe. A changed endpoint has no old answers.
+    if machine.reach == ("sh", "-c"):
+        return "here"
+    fields = (*machine.reach, machine.python, machine.uv, machine.folder, machine.shell)
+    return hashlib.sha256("\0".join(fields).encode()).hexdigest()
+
+
+def _folder(config: paths.HarnessPaths) -> Path:
+    return config.state / "room" / "watch"
+
+
+def _recent(
+    machines: Mapping[str, Machine],
+    size: Size,
+    needs: Sequence[str],
+    can: Sequence[str],
+) -> dict[str, Seen] | None:
+    """Signal demand even on a miss. A partial or stale set falls back to the direct questions."""
+    if not _MANAGER.is_dir():
+        return None
+    try:
+        config = paths.resolve()
+        folder = config.ensure_state_dir(_folder(config))
+        files_by_name = {
+            name: folder / _key(machine) for name, machine in machines.items()
+        }
+        now = time.time()
+        for path in files_by_name.values():
+            marker = path.with_suffix(".asked")
+            if not marker.exists() or not 0 <= now - marker.stat().st_mtime < _POLL_S:
+                marker.touch(mode=0o600)
+        said: dict[str, Seen] = {}
+        for name, path in files_by_name.items():
+            at, hint = json.loads(path.read_bytes())
+            if not 0 <= time.time() - at <= _FRESH_S:
+                return None
+            said[name] = _estimate(hint, size, needs, can)
+        return said
+    except OSError, HarnessError, ValueError, TypeError, LookupError, OverflowError:
+        return None
+
+
+def _estimate(
+    hint: dict[str, Any], size: Size, needs: Sequence[str], can: Sequence[str]
+) -> Seen:
+    """Only advertised names guide selection. The helper still finds the programs and checks their versions."""
+    reason = hint["obstacle"]
+    if type(reason) is not str:
+        raise ValueError
+    if "ceiling" not in hint:
+        if not reason:
+            raise ValueError
+        return Seen(reason)
+    if set(needs) - set(hint["tools"]):
+        return Seen("tool_unknown")
+    if set(can) - set(hint["can"]):
+        return Seen("machine_lacks")
+    cores, memory, disk = hint["ceiling"]
+    if size.cores > cores or size.memory > memory or size.disk > disk:
+        return Seen("room_too_large")
+    free, spare, space = hint["free"]
+    if not reason:
+        if size.cores > free:
+            reason = "cores_in_use"
+        elif size.memory > spare:
+            reason = "memory_in_use"
+        elif size.disk > space:
+            reason = "disk_in_use"
+    return Seen(reason, max(0.0, free))
+
+
+def _wanted(path: Path) -> bool:
+    try:
+        return 0 <= time.time() - path.with_suffix(".asked").stat().st_mtime < _ACTIVE_S
+    except OSError:
+        return False
+
+
+def _observe(path: Path, machine: Machine, stop: Stop) -> None:
+    """A single reader for this destination, including during listener replacement. Never hold the room gate."""
+    try:
+        with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
+            with trip.watching(replace(machine, silence=ANSWER_S), stop) as ask:
+                while not stop.is_set() and _wanted(path):
+                    started = time.monotonic()
+                    at = time.time()
+                    hint = ask()
+                    files.atomic_write(
+                        path, json.dumps([at, hint]).encode(), durable=False
+                    )
+                    stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
+    except OSError, HarnessError, trip.Gone:
+        # A broken probe leaves no lasting refusal. Direct queries take over as its answer ages out.
+        stop.wait(ANSWER_S)
+
+
+class Watch:
+    """Owned by the listener. Reload the configured destinations, never take an address from a request file."""
+
+    def __init__(self, config: paths.HarnessPaths):
+        self.config = config
+        self.active: dict[Path, tuple[threading.Thread, Stop]] = {}
+
+    def tick(self) -> None:
+        from harness_core import machines
+
+        folder = _folder(self.config)
+        wanted: dict[Path, Machine] = {}
+        if folder.is_dir():
+            try:
+                rows = machines.load(self.config) | machines.load(
+                    self.config, "helpers"
+                )
+                targets = [
+                    machines.reach(row)
+                    for row in rows.values()
+                    if row.get(machines.ANY)
+                ]
+                targets.append(
+                    Machine(
+                        ("sh", "-c"),
+                        sys.executable,
+                        "",
+                        str(self.config.cache / "trips"),
+                    )
+                )
+                for machine in targets:
+                    path = folder / _key(machine)
+                    if _wanted(path):
+                        wanted[path] = machine
+            except HarnessError:
+                wanted.clear()
+        for path, (thread, stop) in list(self.active.items()):
+            if path not in wanted:
+                stop.set()
+            if not thread.is_alive():
+                del self.active[path]
+        for path in wanted.keys() - self.active.keys():
+            stop = Stop()
+            thread = threading.Thread(
+                target=_observe, args=(path, wanted[path], stop), daemon=True
+            )
+            thread.start()
+            self.active[path] = thread, stop
+
+
 def _ask(
     machine: Machine, size: Size, needs: Sequence[str], can: Sequence[str]
 ) -> Seen:
@@ -83,6 +240,24 @@ def look(
     can: Sequence[str] = (),
 ) -> dict[str, Seen]:
     """Who has room for this now, the emptiest first. Nobody waits for a slow one while another one has room."""
+    said = _recent(machines, size, needs, can)
+    if said is None:
+        said = _direct(machines, size, needs, can)
+    order = {name: i for i, name in enumerate(machines)}
+    return dict(
+        sorted(
+            said.items(),
+            key=lambda row: (bool(row[1].why), -row[1].free, order[row[0]]),
+        )
+    )
+
+
+def _direct(
+    machines: Mapping[str, Machine],
+    size: Size,
+    needs: Sequence[str],
+    can: Sequence[str],
+) -> dict[str, Seen]:
     said = dict[str, Seen]()
 
     def ask(name: str) -> None:
@@ -101,14 +276,7 @@ def look(
             until = min(until, now + min(_SOON_S, now - started))
         time.sleep(0.02)
     # One that has not answered may have room all the same, and is asked later with the others.
-    seen = {name: Seen("in_line") for name in machines} | dict(said)
-    order = [*machines]
-    return dict(
-        sorted(
-            seen.items(),
-            key=lambda row: (bool(row[1].why), -row[1].free, order.index(row[0])),
-        )
-    )
+    return {name: Seen("in_line") for name in machines} | dict(said)
 
 
 def travel(
@@ -127,41 +295,56 @@ def travel(
     names = [name for name, one in seen.items() if one.possible]
     if not names:
         return "", Arrival(nothing("no_room", next((one.why for one in seen.values()), "")))  # fmt: skip
-    head = _ALONE_S if not seen[names[0]].why else 0.0
-    lock, taken = threading.Lock(), threading.Event()
+    until = time.monotonic() + _ALONE_S
+    lock = threading.Lock()
     won, ended = list[str](), dict[str, Arrival]()
     stops = {name: Stop() for name in names}
+    # A refusal releases the next choice at once. After the free choices, everybody queues together.
+    queue = threading.Event()
+    ready = [queue if seen[name].why else threading.Event() for name in names]
+    ready[0].set()
 
     def take(name: str) -> bool:
         """The one moment in which it is decided. Before it nothing has left this machine."""
         with lock:
-            if won:
+            if won or stop.is_set():
                 return False
             won.append(name)
-        taken.set()
         for other, one in stops.items():
             if other != name:
                 one.set()
         return True
 
-    def run(name: str) -> None:
-        if name != names[0] and head and taken.wait(head):
+    def run(index: int, name: str) -> None:
+        ready[index].wait(max(0.0, until - time.monotonic()))
+        if stops[name].is_set() or won:
             return
+
+        def heard(reason: str) -> None:
+            if reason not in ("content", "measuring") and index + 1 < len(names):
+                ready[index + 1].set()
+            tell(name, reason)
+
         try:
             ended[name] = go(
                 machines[name],
                 may=partial(may, name),
                 take=partial(take, name),
                 stop=stops[name],
-                tell=partial(tell, name),
+                tell=heard,
             )
         except (HarnessError, OSError) as error:
             ended[name] = Arrival(never_made(error))
+        finally:
+            if not won and index + 1 < len(names):
+                ready[index + 1].set()
 
     threads = {
-        name: threading.Thread(target=run, args=(name,), daemon=True) for name in names
+        name: threading.Thread(target=run, args=(i, name), daemon=True)
+        for i, name in enumerate(names)
     }
-    for name, thread in threads.items():
+    for gate, (name, thread) in zip(ready, threads.items(), strict=True):
+        stops[name].then(gate.set)
         stop.then(stops[name].set)
         thread.start()
     while not won and any(thread.is_alive() for thread in threads.values()):

@@ -385,10 +385,19 @@ class Front:
         """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""
         saved = tried = time.monotonic()
         hour = time.strftime("%H")
+        watcher = None
+        if sys.platform == "linux" and Path("/run/systemd/system").is_dir():
+            from harness_core.anywhere import Watch
+
+            watcher = Watch(self.config)
         while True:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
             await asyncio.sleep(LOOKS_S)
             now = time.monotonic()
+            if watcher is not None:
+                # An unavailable observer must not interrupt hooks or the next release.
+                with suppress(OSError, HarnessError, RuntimeError):
+                    await asyncio.to_thread(watcher.tick)
             if now - saved > SAVES_S:
                 saved = now
                 self.tidy()

@@ -407,6 +407,30 @@ def look(
     return view
 
 
+@contextmanager
+def watching(machine: Machine, stop: Stop) -> Generator[Callable[[], dict[str, Any]]]:
+    """One private session of the listener, restricted to repeated questions about room."""
+    with _connected(machine, stop, prints=subprocess.DEVNULL) as line:
+        line.send(b"j", json.dumps({"watch": True, "silence": SILENCE_S}).encode())
+
+        def ask() -> dict[str, Any]:
+            line.send(b"?")
+            kind, body = line.receive(line.silence)
+            with _understood():
+                answer = json.loads(body)
+                if kind != b"?" or type(answer["obstacle"]) is not str:
+                    raise ValueError
+                return answer
+
+        try:
+            yield ask
+        finally:
+            with suppress(Gone):
+                line.send(b"k")
+                if line.receive(_LEAVE_S)[0] == b"r":
+                    line.receive(_LEAVE_S)
+
+
 def bring(
     repo: Path,
     commit: str,
@@ -866,6 +890,18 @@ def serve(folder: str, hold: int) -> int:
 def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
     job = json.loads(line.receive()[1])
     line.silence = job["silence"]
+    if job.get("watch"):
+        kept.set()
+        # No job, store or content on this connection. Heartbeats alone cannot keep the watcher alive.
+        while (kind := line.receive(SILENCE_S)[0]) == b"?":
+            try:
+                view = Room(paths.resolve()).view(hint=True)
+            except HarnessError as error:
+                view = {"obstacle": error.code}
+            line.send(b"?", json.dumps(view).encode())
+        if kind != b"k":
+            raise Gone("not_understood")
+        return {}
     if job.get("look"):
         kept.set()
         try:
