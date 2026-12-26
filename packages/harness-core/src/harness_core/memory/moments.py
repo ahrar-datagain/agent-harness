@@ -39,7 +39,7 @@ _NEXT: Final = re.compile(
 """How a message begins that gives a thread something new. Of 31,000 messages in three days a few dozen did."""
 _READER: Final = re.compile(
     r"(?:^|[·:,(] ?)(?:(?:an?|the|cross-provider|final|independent|last|new|outside|second) )*"
-    r"(?:(?:reader|review(?:er)?)s?\b(?!['’]s)|reads\b|reading [0-9a-f]{8}\b|second eyes\b)",
+    r"(?:(?:reader|review(?:er)?)s?\b(?!['’]s)|reads\b|reading [0-9a-f]{8}\b|second eyes\b)|\bre-?check\b",
     re.I,
 )
 """What a reader is called: one part of its title begins so. That a writer's title names a reader somewhere says nothing."""

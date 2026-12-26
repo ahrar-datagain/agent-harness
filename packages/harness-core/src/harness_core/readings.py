@@ -457,8 +457,8 @@ def unnamed(its: Known, lead: Address) -> str:
 
 
 def since_when(piece: Piece, step: Step) -> Reading | None:
-    """The verdict after which only what is new has to be read. None if this reader has to read all of the piece: it is new, or
-    it has said nothing that counts yet."""
+    """The last verdict of this same reader, after which it reads only what is new. None if the reader is new, or has said nothing
+    that counts yet."""
     same = step.before and step.last and step.last.reader == step.before.reader
     return step.last if same and step.last and step.last.tip != piece.tip else None
 
@@ -643,6 +643,25 @@ def leave(state: Path, id_: str) -> None:
 
 # ---- What the reader is told --------------------------------------------------------------------------------------------
 
+FIRST: Final = """\
+YOUR FIRST QUESTION, before any other: is it what the owner asked for? Their own sentence stands at the top of the writer's \
+record (`PIECE.md` in the writer's folder, not in the commit) or in the ticket. If it isn't there: \
+`harness history find --owner "a few of their words"`. Begin your answer with one line, `IS IT THAT: yes`, or instead of \
+"yes": `part of it, missing is ...`, or `no, it is ...`, or `nobody asked for it, a user gets from it ...`."""
+"""Whoever reads a finished piece answers this first, however the order reaches them. `memory.moments` puts the same question
+into orders written by hand."""
+_NOT_IT: Final = """\
+If it is "no", look for no faults in the wrong thing: end with FIX and the one line `HIGH PIECE.md:1 · not what the owner \
+asked for: it is ... · from the first day on`. If a part is missing and the writer doesn't say so, that is such a line too."""
+_FAULTS: Final = "If it isn't \"no\", look for faults now, and assume that there are some until you have looked."  # fmt: skip
+_REPAIR: Final = """\
+THIS IS A REPAIR, so answer two things.
+1. Each earlier point, yes or no, with the place. What is still so goes into the verdict with the weight that you give it today.
+{points}
+2. Everything that uses the repaired part: search for it by its name, list each place, and say whether it still works.
+No new hunt. What you see besides counts only if it is about payments, one client's data in another's hands, or data lost for \
+good, on a day that can really happen here."""
+
 FORM: Final = """\
 Two forms count, and no others:
 
@@ -695,27 +714,52 @@ def _where(piece: Piece, there: bool, called: str) -> str:
     )
 
 
+def _points(found: Sequence[str], same: bool) -> str:
+    """What was open before, as plain questions. Whoever reads how grave somebody called it, or what it came to, repeats that."""
+    rows = [f"- Is this still so: {one.partition(' ')[2]}?" for one in found]
+    if len(found) % FOUND == 0:
+        rest = "your last answer" if same else "the writer's record (`PIECE.md`)"
+        rows.append(f"- {'The others' if found else 'They'} stand in {rest}.")
+    return "\n".join(rows)
+
+
 def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     """What the reader gets. It has no text from a commit in it, only what the writer has said, as a claim."""
     there = bool(called)
     range_ = f"git diff {piece.base} {piece.tip}"
-    head = f"[reading {id_}] "
-    if last := since_when(piece, step):
-        head += f"You gave {last.state.upper()} to {last.tip} of {unit}. Now there is {piece.tip}. Read only what is new, what it touches, and whether each finding of yours that was open is closed."
-        if last.tip in piece.older:
-            range_ = f"git diff {last.tip} {piece.tip}"
-        else:
-            range_ += f". The branch was put on another base. What you have read already is told apart by: git range-diff {last.base}..{last.tip} {piece.base}..{piece.tip}"
-    elif step.before and step.before.tip == piece.tip:
-        head += f"Your last answer about {piece.tip} of {unit} had no verdict in the form that counts. If you have finished reading, give it now. Else finish first."
-    elif step.before:
-        head += f"Your last answer about {step.before.tip} of {unit} had no verdict in the form that counts. Now there is {piece.tip}. Read all that is new in it."
+    head = [f"[reading {id_}]"]
+    last, before = since_when(piece, step), step.before
+    repair = step.last if step.last and step.last.state == FIX else None
+    unsaid = before and before.state == VOID
+    unended = before and before.tip == piece.tip
+    if before and unsaid:
+        head.append(f"Your last answer about {before.tip} of {unit} had no verdict in the form that counts.")  # fmt: skip
+    if unended:
+        head.append("If you have finished reading, give it now. Else finish first.")
+    elif last:
+        now = f"It was repaired since, and now there is {piece.tip}." if repair else f"Now there is {piece.tip}. Read what is new in it, and what that touches."  # fmt: skip
+        head.append(f"You have read {last.tip} of {unit}. {now}")
+    elif unsaid:
+        head.append(f"Now there is {piece.tip}.{'' if repair else ' Read all that is new in it.'}")  # fmt: skip
     else:
-        head += f"You are the independent reader of a finished piece, {unit}. You belong to another provider than its writer. Assume that it has defects until you have looked."
-        if other := step.last:
-            found = "; ".join(other.found) or "none named"
-            head += f" Another reader gave {other.state.upper()} to its commit {other.tip}. Open findings of that one, to be checked like everything else: {found}."
-    out = [head, "", f"The commit: {piece.tip}. What is new: {range_}"]
+        what = "repair" if repair else "finished piece"
+        head.append(f"You are the independent reader of a {what}, {unit}. You belong to another provider than its writer.")  # fmt: skip
+        if step.last:
+            head.append(f"Another reader has read {step.last.tip} of it.")
+    if known_ := last or repair:
+        if known_.tip in piece.older:
+            whole = "" if last else f". The whole piece: {range_}"
+            range_ = f"git diff {known_.tip} {piece.tip}{whole}"
+        else:
+            range_ += f". The branch was put on another base. What was read already is told apart by: git range-diff {known_.base}..{known_.tip} {piece.base}..{piece.tip}"
+    out = [" ".join(head)]
+    # A reader that has begun has this question already. If its answer was "no", that is an earlier point of the repair.
+    if not unended and not (repair and last):
+        out += ["", FIRST, _NOT_IT if repair else f"{_NOT_IT}\n{_FAULTS}"]
+    if repair and not unended:
+        points = _points(repair.found, bool(last))
+        out += ["", _REPAIR.format(points=points)]
+    out += ["", f"The commit: {piece.tip}. What is new: {range_}"]
     out.append(_where(piece, there, called))
     out += [f"{what}: {', '.join(names)}" for what, names in piece.around if names]
     claims = f'"{piece.text}"'
@@ -724,7 +768,8 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     if piece.file:
         claims += f" More, {'there' if there else 'here'}: {piece.file}"
     out += ["", f"THE WRITER CLAIMS, and you attack it: {claims}"]
-    out.append("Say for each claim CONFIRMED, REFUTED or UNPROVEN, with the evidence.")
+    if not repair:
+        out.append("Say for each claim CONFIRMED, REFUTED or UNPROVEN, with the evidence.")  # fmt: skip
     out += ["", _RULES, "", FORMED, FORM, "", BLOCK.format(id=id_, tip=piece.tip)]
     return "\n".join(out)
 

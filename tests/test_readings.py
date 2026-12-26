@@ -343,7 +343,8 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
     assert call["tool"] == "t3_thread_send"
     assert call["arguments"]["threadId"].startswith("thread:reader:")
     text = call["arguments"]["message"]
-    assert f"git diff {first} {second}" in text and "You gave FIX to" in text
+    assert f"git diff {first} {second}" in text and f"You have read {first}" in text
+    assert "Is this still so: " in text and HIGH not in text and "FIX to" not in text
     named.ends(named.starts(reading), verdict(reading["id"], "FIX", second, HIGH))
     assert "round 2 of 3" in named.hears()
     later(1)

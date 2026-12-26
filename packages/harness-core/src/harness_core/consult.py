@@ -1590,6 +1590,14 @@ def build_consult_packet(
             + ", ".join(f"`{p}`" for p in high_risk[:6])
         )
 
+    if not is_second_opinion:
+        _add_line("")
+        _add_line("## Your First Question")
+        _add_line(readings.FIRST)
+        _add_line(
+            'If it is "no", that is your only finding: nobody needs a list of faults in the wrong thing.'
+        )
+
     if clean_context:
         _add_line("")
         _add_line("## Goal & System Context")

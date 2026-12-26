@@ -34,8 +34,21 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 3. **GO:** nothing more to do. The line of your unit says it.
 4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
 
+**Keep the owner's own sentence at the top of your `PIECE.md`.** The reader holds your piece against it.
+
 The reader gets everything that your branch has made itself, from its first commit on. What others have made in between comes
 along, because nobody can tell for sure that somebody has read it.
+
+## What a reader answers, and in which order
+
+- **A finished piece: "is it what the owner asked for?" comes first,** held against the owner's own sentence. The answer begins
+  with one line, `IS IT THAT: yes`, or what is missing, or what it is instead. If it is "no", the reader looks for no faults
+  and gives FIX with that one line. A part that is missing without a word of the writer is FIX too.
+- **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
+  points come as plain questions, without how grave somebody called them. The reader hunts for nothing new. What it sees besides
+  counts only if it is about payments, one client's data in another's hands, or data lost for good.
+
+A lead who orders a reading by hand gets the same questions put in by a [note](memory.md#a-lesson-at-its-moment).
 
 ## The verdict
 
@@ -68,7 +81,7 @@ one that is open has not said GO, whatever the word before it is.
 | The reader ends in an error, is stopped, or gives no verdict | It counts as not read, and the writer hears why. After two in a row the lead decides |
 | The reader's account is empty | The writer hears it and says "ready" once more. If a provider has room that has surely written none of it, they get the call for that one, on their own machine. A provider whose own filter has stopped a reader of this piece is left out, unless the lead has named it. Otherwise they read when there is room again, and nothing begins before. If nobody knows the time, it lies on the lead's desk as stuck |
 | Who has written a piece | Every provider that has ever worked in the writer's thread, its helpers that don't only read, and each name under a commit. A commit without a name counts as one of Codex, which mostly signs none. If something of that can't be read, or the writer came from another machine, nobody else reads it |
-| The lead names another reader after a FIX | The new one reads all of it, and gets the open findings of the first |
+| The lead names another reader after a FIX | The new one answers the first question, and then the two of a repair. It gets the points of the first reader, and the command that shows the whole piece |
 | Three times FIX | The lead gets "stuck", with what is open and the proposal to split |
 | The reader went on with another model | Every model that has worked on it since has to be of another provider. T3 doesn't say which run gave the answer |
 | A rebase | It is another commit, so it needs a reading. The reader compares both versions |
@@ -82,6 +95,7 @@ one that is open has not said GO, whatever the word before it is.
 files: everything in the branch that isn't published yet, committed or not. If the branch was made on commits that aren't
 published either, it begins there, and the brief says how many lie below.
 
+- **It begins with the same first question,** also for `--mode evaluate`. A second opinion doesn't get it.
 - **On `main` it shows only what isn't committed**, because nobody can tell there which commits are meant. `--from COMMIT`
   says it, and works on every branch.
 - **24,000 characters fit in.** A file goes in whole or not at all, the critical ones first. The brief names what is missing,
