@@ -35,8 +35,7 @@ invariants mechanically in `sensors.py` and `verify-changed`.
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
-- **Before you read a repair:** `harness reach --users BASE..TIP` names [everything that uses what it changed](docs/reach.md#who-uses-what-was-changed).
-- **Before you hand in:** `harness reach` shows [the places where your rule may be missing](docs/reach.md).
+- **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
 - **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).
 
@@ -60,7 +59,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 
 - Readiness, cleanup and local landing: [docs/parity.md](docs/parity.md)
 - Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
-- Places that a change may have forgotten, how good the list is and what it can't see: [docs/reach.md](docs/reach.md)
+- Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
 - Room for heavy work, and which machine has it: [docs/room.md](docs/room.md)
 - Moving a thread or a project to another machine: [docs/move.md](docs/move.md)
