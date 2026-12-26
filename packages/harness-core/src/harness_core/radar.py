@@ -2952,7 +2952,7 @@ def _scan_post_edit_whispers(
 
     known = partial(migration_view.headers, config.state)
     # Whoever solves a clash saves the file with the other ones still marked.
-    cfg = sensors.load_config(ws).without(sensors.CLASH)
+    cfg = sensors.load_config(ws).without(sensors.CLASH).without("arch.n_plus_one_loop")
     findings = sensors.scan_paths(ws, scannable, config=cfg, known=known)
     by_path: dict[str, list[Any]] = {}
     for f in findings:

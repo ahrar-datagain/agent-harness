@@ -259,7 +259,8 @@ def claude_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClaudeEdit:
 
     src_file = ws_target / "service.py"
     src_file.write_text(
-        "def run(db, ids):\n    for i in ids:\n        db.execute('SELECT 1', (i,))\n",
+        "def run(db, ids):\n    for i in ids:\n        db.execute('SELECT 1', (i,))\n"
+        "    try:\n        db.commit()\n    except Exception:\n        pass\n",
         encoding="utf-8",
     )
 
@@ -293,7 +294,8 @@ def _counted_edit(edit: ClaudeEdit) -> list[str]:
         patch.object(subprocess, "Popen", wraps=subprocess.Popen) as processes,
     ):
         msg = edit.send()
-    assert "arch.n_plus_one_loop" in msg
+    assert "arch.n_plus_one_loop" not in msg
+    assert "arch.silent_except" in msg
     # Target Radar read, Radar write, telemetry write.
     assert connections.call_count == 3
     processes.assert_not_called()
@@ -409,7 +411,7 @@ def test_damaged_team_hooks_keep_edits_advisory(
                 in out["additionalContext"].splitlines()
             )
         else:
-            assert "arch.n_plus_one_loop" in out["additionalContext"]
+            assert "arch.silent_except" in out["additionalContext"]
             assert "harness_core.coordination.view" not in _imports(radar_result)
         command = shlex.join(
             [
@@ -445,7 +447,7 @@ def test_warm_post_tool_use_latency(warm_edit: ClaudeEdit) -> None:
     msg = warm_edit.send()
     dt_ms = (time.monotonic() - t0) * 1000.0
     assert dt_ms < 250.0, f"Warm PostToolUse took {dt_ms:.1f}ms"
-    assert "arch.n_plus_one_loop" in msg
+    assert "arch.silent_except" in msg
 
 
 def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
@@ -482,7 +484,7 @@ def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
     assert proc.returncode == 0, proc.stderr
     out_json = json.loads(proc.stdout)
     assert out_json["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    assert "arch.n_plus_one_loop" in out_json["hookSpecificOutput"]["additionalContext"]
+    assert "arch.silent_except" in out_json["hookSpecificOutput"]["additionalContext"]
     assert "permissionDecision" not in out_json["hookSpecificOutput"]
     loaded = _imports(proc)
     assert {
