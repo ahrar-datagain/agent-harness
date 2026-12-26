@@ -428,10 +428,11 @@ def fresh(world: World) -> bool:
 _HEAD: Final = "From the harness, not from your user. You rest, and this can't wait (`harness desk` has all of it):"  # fmt: skip
 
 
-def claim(state: Path, who: str, way: str, keys: Collection[str], now: float) -> list[str]:  # fmt: skip
+def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *, at_step: bool = False) -> list[str]:  # fmt: skip
     """Those of these keys that this process is to tell somebody now. None, if another one is just doing it or it went wrong a
-    moment ago."""
-    with desk.writing(state) as db:
+    moment ago. A step has its text ready. Count it as read in the same write, or a busy store between writes would
+    leave a claim for a question nobody heard."""
+    with desk.writing(state, desk.HOOK_S if at_step else 5) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
@@ -442,7 +443,13 @@ def claim(state: Path, who: str, way: str, keys: Collection[str], now: float) ->
                WHERE abs(?3 - at) >= ?4""",
             (who, f"tried:{way}", now, AGAIN_S),
         )
-        return new if mine.rowcount else []
+        if not mine.rowcount:
+            return []
+        if at_step:
+            desk.told(
+                db, who, [f"{way}:{key}" for key in new], now, f"tried:{way}", new
+            )
+        return new
 
 
 def claimed(state: Path, who: str, way: str, keys: Collection[str], now: float) -> None:

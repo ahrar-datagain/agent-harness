@@ -483,10 +483,10 @@ def writing(
 _LED: Final = "SELECT 1 FROM sqlite_master WHERE name = 'desk_led'"
 
 
-def _own(state: Path, now: float) -> Row:
+def _own(state: Path, now: float, wait: float = 1) -> Row:
     """What the threads of this machine have said, and what its leads have done. What is old says nothing any more."""
     found: Row = {"lines": [], "asks": [], "marks": {}, "heirs": [], "blind": [], "led": {}}  # fmt: skip
-    with migration_view.opened(store(state)) as db:
+    with migration_view.opened(store(state), wait) as db:
         if db is None:
             return found
         db.row_factory = sqlite3.Row
@@ -710,7 +710,7 @@ def _broken() -> tuple[type[Exception], ...]:
     return *neighbours.broken(), zlib.error, *odd
 
 
-def world(state: Path, here: str) -> World:
+def world(state: Path, here: str, wait: float = 1) -> World:
     """All of it. What other machines have said went through the door of the list when it came."""
     found = World(here, time.time())
     try:
@@ -718,7 +718,7 @@ def world(state: Path, here: str) -> World:
             _others(found, db)
     except _broken() as exc:
         found.trouble = _TROUBLE.format(type(exc).__name__)
-    own = _own(state, found.at)
+    own = _own(state, found.at, wait)
     _add(found, here, own, 0)
     for id_, (lead, when) in own["led"].items():
         found.led[here, id_] = neighbours.address(lead) if lead else NOBODY
@@ -767,7 +767,7 @@ def kept[T](what: str, state: Path, make: Callable[[], T], *stores: Path) -> T:
 
 def glimpse(state: Path, here: str) -> World:
     """`world` for whoever only reads."""
-    return kept(f"desk {here}", state, lambda: world(state, here), store(state))
+    return kept(f"desk {here}", state, lambda: world(state, here, HOOK_S), store(state))
 
 
 def _led_by(world: World) -> None:
@@ -1071,16 +1071,16 @@ def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
     db.execute("DELETE FROM desk_marks WHERE at < ?", (old,))
 
 
-def _set(state: Path, rows: Collection[_Row]) -> None:
+def _set(state: Path, rows: Collection[_Row], wait: float = 5) -> None:
     """Note what was read or taken. What was read once keeps the time of the first time."""
     if rows:
-        with writing(state) as db:
+        with writing(state, wait) as db:
             _put(db, rows)
 
 
-def note(state: Path, names: Collection[str], now: float) -> None:
+def note(state: Path, names: Collection[str], now: float, wait: float = 5) -> None:
     """A mark of whoever wants to know on all machines that something has been done."""
-    _set(state, [(name, now, 0.0, "", now) for name in names])
+    _set(state, [(name, now, 0.0, "", now) for name in names], wait)
 
 
 def open_ask(world_: World, lead: Address, id_: str) -> Ask:
@@ -1451,10 +1451,15 @@ def _for_lead(
 def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:  # fmt: skip
     """Note that a thread has been told this, and that `over` no longer holds."""
     with writing(state) as db:
-        db.execute(
-            "DELETE FROM desk_told WHERE thread = ? AND what = ?", (thread, over)
-        )
-        _tell(db, [(thread, one) for one in what], now)
+        told(db, thread, what, now, over)
+
+
+def told(db: sqlite3.Connection, thread: str, what: Collection[str], now: float, over: str, marks: Collection[str] = ()) -> None:  # fmt: skip
+    """As `tell`, in the same transaction as the claim and any marks for the other machines."""
+    db.execute("DELETE FROM desk_told WHERE thread = ? AND what = ?", (thread, over))
+    _tell(db, [(thread, one) for one in what], now)
+    if marks:
+        _put(db, [(name, now, 0.0, "", now) for name in marks])
 
 
 def _tell(db: sqlite3.Connection, told: Collection[tuple[str, str]], now: float) -> None:  # fmt: skip

@@ -38,6 +38,7 @@ from harness_core import (
     t3_runs,
     threads,
     who_hears,
+    words,
 )
 from harness_core.desk import Ask, World
 from harness_core.errors import HarnessError
@@ -331,10 +332,18 @@ def tells(state: Path, now: float) -> None:
             cannot = _tells(state, world, now)
         else:
             cannot = "Nobody can be woken from here: T3 can't be read."
+        try:
+            promised = words.wake(state, world, now)
+        except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
+            # A busy list must not delay an earlier alarm for something else.
+            promised = now + EACH_S
+            cannot = (
+                cannot or f"Promised times could not be checked ({type(exc).__name__})."
+            )
         _blind(state, "look", cannot, now)
         # Whoever has just been told waits for nothing more.
         at = _next(state, desk.world(state, here), now)
-        at = min(filter(None, (at, goes)), default=0)
+        at = min(filter(None, (at, goes, promised)), default=0)
         if cannot:
             at = min(at or now + EACH_S, now + EACH_S)
         if at:
@@ -528,10 +537,10 @@ OFF: Final = "HARNESS_DESK_ALARM"
 """Set to `off`, nobody sleeps on this machine. For tests, which would leave them behind."""
 
 
-def look_again(state: Path, key: str, at: float) -> None:
+def look_again(state: Path, key: str, at: float, wait: float = 5) -> None:
     """See to it that somebody on this machine looks again then, for whoever needs it. A new time takes the place of the last
     one under the same key, and 0 takes it away."""
-    with desk.writing(state) as db:
+    with desk.writing(state, wait) as db:
         db.execute("DELETE FROM desk_due WHERE key = ?", (key,))
         if at:
             db.execute("INSERT INTO desk_due VALUES(?, ?)", (key, at))

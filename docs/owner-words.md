@@ -56,6 +56,35 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
 
 Nobody enrols. A lead is a thread to which both the owner and other agents write. An ordinary conversation hears nothing.
 
+## When you give the owner a time
+
+```sh
+harness desk note --matter 4 --state working --said "plan for the tests by 18:00"
+```
+
+At 17:40 the lead gets one question between two steps, or a message if they rest. **Does 18:00 hold?** If it doesn't,
+tell the owner now and put the new time in another note. The harness never sends this to the owner itself.
+
+- Use the owner's clock and include minutes in `--said`. Write `12:00` for noon or `6:00 pm` for six in the evening.
+  The earliest time at least five minutes ahead counts. “17:58: the picture crashed, mend by 18:20” gives 18:20.
+  “About 18:00” counts too. “After”, “since”, “from”, “until”, “not before”, a meeting or a window like
+  “from 17:00 to 18:00” give no deadline.
+- For another day put the day beside the time, as in `12/26 09:00`, `27 Dec, 11:15`, `Dec 27, 11:15`,
+  `Sunday 09:00`, `tomorrow morning, 09:00` or `by 18:00, 27 Dec`. A day at the start of a longer sentence can be
+  missed. Without a day the time is for today, with one exception. From 20:00 on, “by”, “before” or “about” with a
+  time before 06:00 means the next morning. Check what `harness desk open` shows.
+- A new time replaces the old one. A note without a time leaves it alone. Waiting for the owner or closing the matter
+  ends it. Something switched off or finished without `--seen` is still open. A repeated sentence keeps the same day
+  until that time passes. After that the same words can give a new time.
+- Warnings up to ten minutes from now come together. With 5 to 24 minutes' notice the question waits until the time
+  itself. If the machine slept through it, the question says the time has passed. Each time is asked about once.
+  `harness desk open` still says “Late since 18:00” and how long it has been. Times already over an hour past at the
+  first check stay in the list without a question.
+- The lead who wrote the time is asked, or the lead of the matter if the writer is gone. A desk handed over with
+  `harness desk take-over` takes its reminders along in the same project here. If a lead finishes without handing
+  over, the next lead inherits the matter and its reminder at the start of their next turn. Right after a move the
+  question can come twice if the list arrives before the other machine hears that the lead has already been asked.
+
 ## What counts as a word of the owner
 
 Only what they have typed themselves. T3 also calls other things the user's: messages of agents, answers on a card, what a

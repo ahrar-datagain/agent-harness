@@ -27,10 +27,13 @@ from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, tzinfo
 from functools import cache
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from harness_core import files, migration_view, neighbours, paths, t3_runs, threads
 from harness_core.errors import HarnessError
+
+if TYPE_CHECKING:
+    from harness_core import desk, promised
 
 HEARD: Final = "heard"
 WORKING: Final = "working"
@@ -691,17 +694,89 @@ def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     agents write to also what `_open_ones` says of the owner's words."""
     with _t3() as t3:
         known = _take_in(state, t3, me, now, _STEP_S, room >= _VAULT_SAYS)
-        if not known.leads:
-            return known.line
+        said, due = "", ""
         try:
             left = max(0, room - len(known.line) - 2) if known.line else room
-            said = _open_ones(state, t3, known, me, now, begins, left)
-        except migration_view.Late, HarnessError, sqlite3.Error:
-            # Nobody says this line a second time, and the other half comes at a later step.
-            if known.line:
-                return known.line
-            raise
-    return "\n\n".join(filter(None, (known.line, said)))
+            if known.leads:
+                said = _open_ones(state, t3, known, me, now, begins, left)
+            due = _due(
+                state, t3, me, now, left - (len(said) + 2 if said else 0), known.leads
+            )
+        except migration_view.Late, HarnessError, sqlite3.Error, OSError:
+            # What already counted as read must come out even if there is no time for the rest.
+            if not known.line and not said:
+                raise
+    return "\n\n".join(filter(None, (known.line, said, due)))
+
+
+def _promises(
+    db: sqlite3.Connection,
+    at: tzinfo | None,
+    of: Collection[str] | None = None,
+    project: str = "",
+) -> dict[int, promised.Promise]:
+    from harness_core import promised
+
+    return promised.read(db, at, (*OVER, WAITS), of, project)
+
+
+def _due(state: Path, t3: Any, me: str, now: float, room: int, leads: bool) -> str:
+    from harness_core import desk, promised, who_hears
+
+    try:
+        world = desk.glimpse(state, threads.machine())
+        # A lead can take over a desk before anybody has written to its own thread.
+        previous = who_hears.before(world, (world.here, me))
+        if not leads and not previous:
+            return ""
+        here = _where(t3, [me]).get(me)
+        if not here or here.gone:
+            return ""
+        with _opened(state, _STEP_S) as db:
+            if db is None:
+                return ""
+            at = zone()
+            mine = {me, *(name for machine, name in previous if machine == world.here)}
+            # Another lead can have opened a matter that I gave a time to.
+            times = _promises(db, at, mine, here.project)
+            if not times:
+                return ""
+            groups = promised.addressed(
+                db, world, times.values(), lambda ids: _where(t3, ids)
+            )
+        return promised.between(
+            state,
+            world,
+            me,
+            groups.get(me, []),
+            now,
+            room,
+            lambda t: _clock(t, now, at),
+        )
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            return ""  # The desk is busy. The question still belongs to the next step.
+        raise
+
+
+def wake(state: Path, world: desk.World, now: float) -> float:
+    """The same promises for leads who rest. Return when someone has to look again."""
+    from harness_core import promised
+
+    with _opened(state) as db:
+        if db is None:
+            return 0
+        at = zone()
+        if not (all_ := _promises(db, at)):
+            return 0
+        with _t3() as t3:
+            groups = promised.addressed(
+                db, world, all_.values(), lambda ids: _where(t3, ids)
+            )
+    return promised.wake(state, world, now, groups, lambda t: _clock(t, now, at))
 
 
 def _open_ones(
@@ -1105,10 +1180,16 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
             words = [word for one in held.matters for word in one.words] + held.bare
             texts = _texts(db, t3, words) if db else _Texts({}).of
             away = _went(db, t3, me, folder, now)
+            times = (
+                _promises(db, zone(), {one.thread for one in held.matters})
+                if db
+                else {}
+            )
     return {
         **{"project": title, "matters": held.matters, "bare": held.bare, "now": now},
         **{"texts": texts, "names": handles(words), "unread": unread},
         "elsewhere": elsewhere(state, me, title, away),
+        "promises": times,
     }
 
 
@@ -1260,6 +1341,8 @@ def _end(text: str) -> str:
 
 def render(found: Row, full: bool = False) -> list[str]:
     """For the owner: in plain words, what waits for them first."""
+    from harness_core import promised
+
     matters: list[Matter] = found["matters"]
     bare: list[Word] = found["bare"]
     away = [
@@ -1296,7 +1379,10 @@ def render(found: Row, full: bool = False) -> list[str]:
             if one.seen:
                 lies = not full and _PICTURE.fullmatch(one.seen)
                 line += f" Seen: {'[picture].' if lies else _end(one.seen)}"
-            out.append(f"{line} ({_clock(one.at, now, at)})")
+            due = promised.behind(
+                found["promises"].get(one.id), now, lambda t: _clock(t, now, at)
+            )
+            out.append(f"{line} ({_clock(one.at, now, at)}){due}")
             if full:
                 out += map(said, one.words)
             elif one.words:
