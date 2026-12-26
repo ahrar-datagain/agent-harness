@@ -98,7 +98,7 @@ without following a final link and reads at most 256 KB.
 ## Set up
 
 [Each installation](release-check.md#refresh-installed-hooks) has Claude Code ask [the listener](listener.md) at these moments. If its settings don't say when it
-compacts, the installation also writes `autoCompactWindow` = 300,000 there. A value that is there stays. These commands show
+compacts, the installation also writes `autoCompactWindow` = 500,000 there. A value that is there stays. These commands show
 and change the thresholds:
 
 ```sh

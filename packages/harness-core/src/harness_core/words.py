@@ -63,6 +63,10 @@ SAID: Final = 400
 MONTH_S: Final = 30 * DAY_S
 _LONG: Final = 1500
 """Of a longer word the beginning is brought back after a summary, with the command that shows the rest."""
+_AFTER: Final = 2500
+_START: Final = 160
+"""So much comes back after a summary, and so much of each word. The summary itself holds what the owner has written, so here it
+is only what nobody has said anything of yet. Until 26 Dec 2026 it was up to 9,000 letters, and sometimes twice."""
 _READ: Final = 4000
 """So much of a word is looked through between two steps. Somebody can paste a whole log, and the search for passwords in
 that takes as long as all that is said there may take together."""
@@ -782,16 +786,18 @@ def wake(state: Path, world: desk.World, now: float) -> float:
 def _open_ones(
     state: Path, t3: Any, known: _Known, me: str, now: float, begins: bool, room: int
 ) -> str:
-    """After a break what is still open, word for word, and else which words have no note yet. At the beginning of a turn
-    also what a finished thread has left open, once. Whatever does not fit does not count as said, and comes at a later
-    step."""
+    """After a break what is still open, in short, and else which words have no note yet. At the beginning of a turn also
+    what a finished thread has left open, word for word and once. Whatever does not fit does not count as said, and comes at
+    a later step."""
     broke, of = _broke(t3, me, known.came), set[str]()
+    # T3 writes the time of a summary a second time half a minute after it, and that is the same one.
+    anew = _seconds(broke) - _seconds(known.shown) > AGAIN_S
     with _opened(state, _STEP_S) as db:
         if db is None:
             return ""
         ask, said = "SELECT old FROM heirs WHERE thread = ?", ""
         old = {row[0] for row in db.execute(ask, (me,))}
-        if broke > known.shown or begins:
+        if anew or begins:
             held = _held(db, t3, now, me)
             of, why = (
                 _behind(held, me),
@@ -800,15 +806,14 @@ def _open_ones(
                     " else notes something of it:"
                 ),
             )
-            if broke > known.shown:
+            most = _LONG
+            if anew:
                 of.add(me)
-                why = (
-                    "What the owner has said and what is not done yet, word for word, because you began anew at"
-                    f" {_clock(_seconds(broke), now, zone())} and a summary does not say what became of it:"
-                )
+                why = "What the owner has said and what is not done yet, in short:"
+                most, room = _START, min(room, _AFTER)
             else:
                 of -= old
-            again = _again(db, t3, held, of, why, now, room)
+            again = _again(db, t3, held, of, why, now, room, most)
             if again is None:
                 return ""
             said = again
@@ -903,8 +908,9 @@ def _again(
     why: str,
     now: float,
     room: int,
+    most: int,
 ) -> str | None:
-    """What is open in these threads, word for word. Empty if nothing is, and None if there is no room to say it."""
+    """What is open in these threads, of each word at most so much. Empty if nothing is, and None if there is no room to say it."""
     open_ = [one for one in held.matters if one.state != DONE and one.thread in of]
     bare = [word for word in held.bare if word[0] in of]
     if not open_ and not bare:
@@ -915,9 +921,14 @@ def _again(
     def line(word: Word) -> str:
         text = texts(word)
         said = text.whole
-        if text.size > _LONG:
+        if most < _LONG:
+            said = " ".join(text.plain.split())
+            said = said[:most] + "…" * (len(said) > most)
+            # Where a password lies is needed at once, a picture only by whoever opens the word.
+            said = "\n".join([said, *(one for one in text.files.splitlines() if one.startswith("[It lies"))])  # fmt: skip
+        elif text.size > most:
             rest = f"[{text.size} letters in all: `harness desk open --word {names[word]}`]"
-            said = "\n".join(filter(None, (f"{text.plain[:_LONG]}… {rest}", text.files)))  # fmt: skip
+            said = "\n".join(filter(None, (f"{text.plain[:most]}… {rest}", text.files)))  # fmt: skip
         return f"  {names[word]}, {_clock(_seconds(word[1]), now, at)}: {said}"
 
     # First those of which nobody has said anything.

@@ -471,8 +471,8 @@ def test_all_of_it_is_on_and_what_a_person_has_approved_stays_where_it_is(
         assert _put(config) == []
         assert json.loads(approved.read_text())["hooks"]["Stop"][0] == theirs
     # When Claude sums up is the owner's choice, and one that somebody has made stays.
-    assert json.loads(claude.read_text())["autoCompactWindow"] == 300_000
-    claude.write_text(claude.read_text().replace("700000", "300000"))
+    assert json.loads(claude.read_text())["autoCompactWindow"] == 500_000
+    claude.write_text(claude.read_text().replace("500000", "300000"))
     assert _put(config) == []
     assert json.loads(claude.read_text())["autoCompactWindow"] == 300_000
     # Whoever has switched off all hooks of an agent hears of no fault, and nothing changes there.

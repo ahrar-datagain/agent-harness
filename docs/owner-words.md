@@ -51,8 +51,9 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
   owner can say if it is not.
 - **A new word opens what is done or dropped again,** also if the note names no state: "it still isn't there" may be about
   exactly that. The matter then stands as heard, until somebody has looked with this word in mind.
-- **After a summary, a fresh session or a move the open ones come back word for word,** once, at your first step. A picture
-  comes with the path of its file. What doesn't fit is counted, never cut in the middle.
+- **After a summary, a fresh session or a move the open ones come back in short,** once, at your first step. What doesn't
+  fit is counted. `harness desk open --word 3fa2` shows a word whole, with the paths of its pictures. What a finished thread has
+  left open comes word for word.
 
 Nobody enrols. A lead is a thread to which both the owner and other agents write. An ordinary conversation hears nothing.
 

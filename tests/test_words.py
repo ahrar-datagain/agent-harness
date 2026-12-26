@@ -193,7 +193,7 @@ def test_only_what_the_owner_has_typed_counts(
 
 
 @pytest.mark.parametrize("kind", ["compaction"])
-def test_after_a_break_the_open_ones_come_back_word_for_word_once(
+def test_after_a_break_the_open_ones_come_back_in_short_and_once(
     desk: Desk, kind: str
 ) -> None:
     long = "The list must show every bill.\n\nAlso those of last year, and by city."
@@ -207,14 +207,17 @@ def test_after_a_break_the_open_ones_come_back_word_for_word_once(
     else:
         desk.summary(kind=kind)
     said = desk.step()
-    assert said.startswith("What the owner has said and what is not done yet, word for word")  # fmt: skip
-    assert f"Matter 1, being worked on: The list (12:04: a writer is at it)\n  {one}, 12:02: {long}" in said  # fmt: skip
+    assert said.startswith("What the owner has said and what is not done yet, in short")
+    brief = "The list must show every bill. Also those of last year"
+    assert f"Matter 1, being worked on: The list (12:04: a writer is at it)\n  {one}, 12:02: {brief}" in said  # fmt: skip
+    assert len(said) < 2500 and "\n\nAlso" not in said
     assert f"Without a note yet:\n  {three}, 12:04: Forget the export" in said
     assert said.index("Without a note") < said.index("Matter 1")
     assert "And blue" not in said, "what is done is no longer needed"
     assert said.count("harness desk note") == 1
-    # Once, and the ten minutes begin anew.
-    assert desk.step() == "" and desk.step(wait=8 * MIN) == ""
+    # Once, although T3 writes the time of the same summary again a moment later. And the ten minutes begin anew.
+    desk.summary(kind=kind)
+    assert desk.step() == "" and desk.step(wait=6 * MIN) == ""
     assert "Forget the export" in desk.step(wait=3 * MIN)
 
 
