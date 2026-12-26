@@ -225,8 +225,9 @@ says how many since when, and to read them first and answer what asks something.
 
 **A provider has room** if T3 has read less than 80 % in every window that counts for the model, not more than half an hour ago
 and after an account of it was empty here last. T3 reads that by itself only while somebody uses one of its windows, so without them
-an old number stays. If somebody stands still and a number is older than half an hour, the harness has T3 read it again first, once in
-five minutes at most, and once an hour in any case. T3 does that with its own sign-ins. If it can't, that provider has no room. At most five threads begin in a minute on one machine: first whoever leads
+an old number stays. If somebody stands still and a number is older than half an hour, the harness has T3 read it again first, and once
+an hour in any case. A number that leaves no room is read again every five minutes for them, so they also go on soon after somebody
+has signed in with another account. T3 does that with its own sign-ins. If it can't, that provider has no room. At most five threads begin in a minute on one machine: first whoever leads
 others, then what names a release in its title, then the others as they have stopped. So a very large number at once takes longer
 than ten minutes.
 

@@ -659,7 +659,7 @@ def room() -> Room:
 
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         empty = {str(by): _seconds(at) for by, at in db.execute(_EMPTY)}
-    catalog = limits_read.fresh(paths.resolve(), Catalog())
+    catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM)
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
 
