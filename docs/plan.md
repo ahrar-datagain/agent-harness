@@ -405,10 +405,14 @@ map that it could ask, and once with the map's answer to the wish standing in th
 - The program alone, without any model, names 72 % of the files and half of the places.
 - Finding the places is about a third of a whole piece. So for the piece as a whole this will be less than a tenth, not a quarter.
 
+**Now being tried on the same 24 changes:** the two most used ready-made maps, Graphify and CodeGraph, without a network. The best one is taken. Our own only
+stays if it finds more.
+
 **What gets built:**
 
 - *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. The same command answers
-  when somebody asks. The map is made from the commit itself in 4 to 15 seconds, so it is never out of date.
+  when somebody asks. The map is made from the commit itself in seconds, once for each commit, and kept outside the repository. So it is never out of
+  date, nobody edits it, and two agents can't clash over it. Graphify's own way for teams, the map as a file in Git with a merge program of its own, is what we don't do.
 - *For the person:* a page for each project, drawn from the same map each night: the parts of the program and how they hang together,
   where agents are at work now, what changed this week, what is live. It is a page in Colophon (piece 11).
 
@@ -441,12 +445,17 @@ conversation.
 | A page or a walk is published for it | Among its outputs |
 | Its commit is in a version, and the version is live | Done, with the version and the time |
 
-- *Pages that draw themselves:* one starting page for each project, made from what is there: the plan from its file in the repository, how far each
-  piece is, the map (10), the four numbers (3), what is live. No second board, and none kept by hand.
+- *Nothing is published again and again.* Each publish makes a new version of a page, and that has already filled Colophon up once. What changes often is
+  data that Colophon keeps once for each project and draws when somebody opens it: how far each piece is, the four numbers (3), what is live, the
+  map (10). A page is published only for something that is finished: a walk, a report. The board that is published today goes when that is there.
+- *Only one writes.* No agent edits a map, a page or the state of a ticket. One program for each project does it, from the code on the main line and from what
+  the harness knows. It names the version of the ticket it has read, so it never overwrites what a person has just written. What a
+  person or an agent writes themselves stands apart from what the program fills in.
 - *The other way round:* what a person writes, answers or decides in a ticket reaches the agent that works on it, as a word of the person. A
   person who sets a ticket to "start" has started an agent.
 
-**What gets built in Colophon itself:** only what can't be done from outside. First what is there gets filled. Then we see what people still miss.
+**What gets built in Colophon itself:** the starting page of a project that is drawn from this data, with its map. Everything else that people need is there
+and gets filled first. Then we see what they still miss.
 
 **Where:** the queue to the ticket program (`colophon_tickets.py`, `harness work sync`), the desk, the readings, `harness ui publish`. Colophon has the
 calls for all of it: `context update`, `work update`, `issue move`, `issue edit --working-in`, `changes --follow`.
@@ -460,6 +469,10 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 02:20.** The person saw at once what I hadn't: a page that a program publishes every few minutes makes thousands of versions, and what many agents write to breaks.
+  Follows: what changes often is data with one writer, never a page and never a file in the repository.
+- **27 Dec, 02:20.** Maps of code are made by ready tools, and widely used ones: [Graphify](https://github.com/Graphify-Labs/graphify) and [CodeGraph](https://github.com/colbymchenry/codegraph), both free to use, both without a model.
+  I had tried my own first. Follows: before a trial of something of our own, look who does it already, and try that on the same work.
 - **27 Dec, 02:25.** The map as a tool saved 8 %, which can be chance. The same map's answer, put into the order by a program, saved 23 %, in every project.
   Follows, also for other parts: what a program can look up beforehand is handed over from the start. A tool to ask is the second choice.
 - **27 Dec, 02:10.** LEAN took out 19,300 of 273,500 lines without taking anything that was used. The first nightly copy of unfinished work took 43 minutes, the
