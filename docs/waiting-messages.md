@@ -17,8 +17,21 @@ Between two steps, each message in full once, the oldest first:
 > -> Take it into this turn: `t3_queue(action="promote_to_steer", …)`. If it is of no use any more: `t3_queue(action="cancel", …)`,
 > and it is gone from this thread.
 >
-> Each comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do it
-> twice. What you take in has left the queue. A command that runs when it comes may be moved to the background, where it goes on.
+> Each that you don't drop comes once more as a message of its own, soon if you take it in, else after this turn. It is the same
+> one: don't do it twice. What you take in has left the queue. A command that runs when it comes may be moved to the background,
+> where it goes on.
+
+**A message that would take the thread back to a provider it has left has no such call.** Most messages follow the thread. But with
+what its user has typed, and with what was to go into a turn that ended before it was read, T3 keeps the provider and the model
+that the thread had then, and takes it back to those. On 26 December 2026 a reader whose account was empty was taken back to it that
+way, 17 seconds after it had gone on with another one. So the note says why, and:
+
+> -> Don't take it into this turn: it came when you worked with Gemini (gemini-4-neon), and T3 would take you back to that. Do what
+> it says, and drop it only once that is done: `t3_queue(action="cancel", …)`.
+
+In this order, because one that was dropped first is lost if the turn is cut off. What the user has typed and what has an
+attachment is not dropped. **If the thread has left a provider because its account was empty, [its messages go along](desk.md#an-empty-account)**
+soon after, those of the user too. Then the ordinary call is right again.
 
 What is taken in stands in the thread like every other message. **What is dropped stands nowhere any more**, also not for whoever
 has sent it. So a message that the user has typed comes without the call that drops it.
@@ -57,13 +70,15 @@ that for this thread before, here or on its machine. Otherwise it says that nobo
 wait. If the recipient has taken the message in meanwhile, it fails, and nothing is lost by that. In Codex this is an entry of
 its own as well, which has to be trusted.
 
+A message that would take the recipient back to a provider it has left comes without the call, here on the same machine.
+
 If the message did not get through to another machine at all, [it is kept](kept-messages.md).
 
 ## What everybody sees
 
 `harness radar` names each thread, on all machines, whose oldest message has waited for longer than 15 minutes. `harness brief` has
-the first three, in the main folder of a project. **Other machines get the number, the age and whether the thread was stopped,
-never a text and never a sender.**
+the first three, in the main folder of a project. **Other machines get the number, the age, whether the thread was stopped and whether
+one of them would take it back to a provider it has left, never a text and never a sender.**
 
 ## Another hook that does the same
 

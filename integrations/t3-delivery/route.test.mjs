@@ -60,6 +60,7 @@ for (const choice of ["promote", "moved", "lost", "changed"]) {
             reads++ && choice === "changed"
               ? { ...thread, activeRunId: "new" }
               : thread,
+          recentRuns: [{ runId: "waiting" }],
         };
       if (name === "t3_thread_send") {
         sends++;
@@ -103,7 +104,8 @@ for (const bad of [
 test("find a queued receipt beyond the first page", async () => {
   const calls = [];
   const r = await deliver(async (name, body) => {
-    if (name === "t3_thread_read") return { thread };
+    if (name === "t3_thread_read")
+      return { thread, recentRuns: [{ runId: "waiting" }] };
     if (name === "t3_thread_send")
       return { ...receipt, delivery: "queued", runId: "waiting" };
     calls.push(body.cursor ?? body.action);

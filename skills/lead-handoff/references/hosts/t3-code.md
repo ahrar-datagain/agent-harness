@@ -13,7 +13,10 @@
 - Send only authorized handoff messages. For a running recipient, use
   `t3_thread_send` with `mode="steer"`. Verify delivery and the correct run.
   If queued, recheck and use `t3_queue` with `action="promote_to_steer"`
-  and both run IDs where supported. Never restart a run or resend blindly.
+  and both run IDs where supported. Never do that if the thread has changed
+  its provider or model since: `t3_thread_read` shows both for the thread and
+  for each of its `recentRuns`. T3 can keep the old ones with a queued message
+  and take the thread back to them. Never restart a run or resend blindly.
   Use `auto` only for an authorized idle recipient. Read-only children
   receive direction through their active parent.
 - If an authorized cancellation is necessary, use `task_cancel` on the task

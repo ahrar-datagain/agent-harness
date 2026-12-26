@@ -55,7 +55,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         **{"payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _MESSAGES: dict.fromkeys(("message_id", "payload_json"), "TEXT"),
-    _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
+    _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
 }
 _INDEXES: Final = {
     _RUNS + "_thread_status_idx": ("thread_id", "status"),
@@ -72,12 +72,25 @@ def _json(row: str, name: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, '$.{name}') END"
 
 
+def _with(row: str) -> str:
+    """With which provider and model something is to run, and nothing if that can't be read."""
+    return f"{_json(row, 'modelSelection.instanceId')} || '/' || {_json(row, 'modelSelection.model')}"
+
+
+# With some messages T3 keeps the provider that the thread had when they came: with what its user has typed, and with what was to
+# go into a turn that ended before it was read. Taken into a turn such a one brings the old provider back. All others follow the
+# thread: T3 has marked them so, or they are its own word of a child or of something else that has ended.
+KEEPS: Final = f"""coalesce({_json("m", "followsThreadSelection")}, 0) = 0
+           AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL"""
+PLAIN: Final = f"""{_json("m", "createdBy")} = 'agent' AND {_json("m", "attachments[0]")} IS NULL
+           AND coalesce({_json("r", "freshContext")}, 0) = 0 AND coalesce({_json("r", "outputSchema")}, {_json("r", "delegatedTaskId")}) IS NULL"""
+"""One of an agent that has no more than its words, so whoever has read them can take it out of the queue."""
 # The text itself is read only for those that are shown now.
 _QUEUE: Final = f"""
     SELECT r.run_id, r.requested_at, m.message_id, json_array({_json("r", "queueHeld")}, {_json("r", "explicitQueue")},
            {_json("r", "steerWhenReadyRunId")}, {_json("m", "createdBy")}, {_json("m", "senderThreadId")},
            {_json("m", "linkedSender.environmentId")}, {_json("m", "linkedSender.threadId")},
-           coalesce(json_valid(m.payload_json), 0) = 0,
+           CASE WHEN {KEEPS} THEN {_with("r")} END, coalesce(json_valid(m.payload_json), 0) = 0,
            coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NOT NULL,
            {_json("r", "freshContext")}, {_json("r", "outputSchema")} IS NOT NULL, {_json("r", "delegatedTaskId")} IS NOT NULL,
            CASE WHEN {_json("m", "attachments")} IS NULL THEN 0 WHEN json_type(m.payload_json, '$.attachments') = 'array'
@@ -87,7 +100,8 @@ _QUEUE: Final = f"""
      WHERE r.thread_id = ? AND r.status = 'queued' ORDER BY r.requested_at, r.ordinal
 """
 _ACTIVE: Final = f"""
-    SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
+    SELECT r.run_id, {_with("r")}, (SELECT {_with("t")} FROM {_THREADS} t WHERE t.thread_id = r.thread_id)
+      FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
      WHERE r.thread_id = ? AND r.status IN ('preparing', 'starting', 'running', 'waiting') ORDER BY r.ordinal DESC LIMIT 1
 """
 _TEXTS: Final = f"""
@@ -98,8 +112,10 @@ _TITLES: Final = f"""
 """
 # The same words as in the index, or SQLite would not take it.
 _ALL: Final = f"""
-    SELECT r.thread_id, count(r.run_id), min(r.requested_at), max(coalesce({_json("r", "queueHeld")}, 0))
+    SELECT r.thread_id, count(r.run_id), min(r.requested_at), max(coalesce({_json("r", "queueHeld")}, 0)),
+           max(coalesce({KEEPS} AND {_with("r")} <> (SELECT {_with("t")} FROM {_THREADS} t WHERE t.thread_id = r.thread_id), 0))
       FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
+      LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued' GROUP BY r.thread_id
 """
 # When each turn that runs has begun, and when it was last done with a command or a change of a file. Everywhere these two start a hook.
@@ -127,7 +143,7 @@ _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
 
 class One(NamedTuple):
     """A message that waits. `alone` says why nobody but T3 can deliver it, and `with_` how many attachments it has. `first`
-    is how it begins."""
+    is how it begins, and `left` is with which provider and model it would run, if the thread no longer works with that."""
 
     run: str
     at: float
@@ -139,6 +155,7 @@ class One(NamedTuple):
     sender: str
     machine: str
     there: str
+    left: str
     alone: str
     with_: int
     first: str
@@ -172,20 +189,22 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     """What waits for a thread, the oldest first, and the turn that runs there."""
     if not db.execute(f"SELECT 1 FROM {_RUNS} INDEXED BY {_RUNS}_thread_status_idx WHERE thread_id=? AND status='queued' LIMIT 1", (thread,)).fetchone():  # fmt: skip
         return [], ""
+    active, *goes = db.execute(_ACTIVE, (thread,)).fetchone() or ("", None, None)
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
-        held, later, ready, by, sender, machine, there, *alone, with_, first = json.loads(about)  # fmt: skip
+        held, later, ready, by, sender, machine, there, its, *alone, with_, first = json.loads(about)  # fmt: skip
         found.append(
             One(
                 *(run, _seconds(at), str(message or ""), bool(held), bool(later)),
                 *(bool(ready), str(by or ""), str(sender or ""), str(machine or "")),
                 str(there or ""),
+                # What the turn or the thread runs with, whichever of them is newer.
+                str(its) if its and None not in goes and its not in goes else "",
                 next((why for why, so in zip(_ALONE, alone, strict=True) if so), ""),
                 *(int(with_ or 0), str(first or "").lstrip()),
             )
         )
-    active = db.execute(_ACTIVE, (thread,)).fetchone()
-    return found, active[0] if active else ""
+    return found, active
 
 
 # ---- What is kept for a thread ------------------------------------------------------------------------------------------
@@ -345,6 +364,13 @@ def _who(one: One, titles: Mapping[str, str], names: Mapping[str, str]) -> str:
     return "T3 or a tool, not your user"
 
 
+def _whose(left: str) -> str:
+    from harness_core.goes_on import NAMES
+
+    instance, _, model = left.partition("/")
+    return threads.one_line(f"{NAMES.get(instance, instance)} ({model})", 90)
+
+
 def _ways(one: One, active: str) -> str:
     if one.alone:
         return f"Leave this one in the queue. T3 gives it a turn of its own after this one, because {one.alone}."
@@ -358,6 +384,13 @@ def _ways(one: One, active: str) -> str:
     if one.with_:
         many = "an attachment" if one.with_ == 1 else f"{one.with_} attachments"
         drop = f"Don't drop it: it has {many}, and only T3 can give you {'that' if one.with_ == 1 else 'those'}."
+    if active and one.left:
+        whose, stays = _whose(one.left), one.by == "user" or one.with_
+        then = f"and leave it there. {drop}" if stays else f"and drop it only once that is done: {_call('cancel', queuedRunId=one.run)}."  # fmt: skip
+        return (
+            f"{maybe}Don't take it into this turn: it came when you worked with {whose}, and T3 would take you back to that. "
+            f"Do what it says, {then}"
+        )
     if not active:
         return maybe + drop
     take = _call("promote_to_steer", queuedRunId=one.run, targetRunId=active)
@@ -419,7 +452,7 @@ def _again(
 
 HEAD: Final = "Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn."
 TAIL: Final = (
-    "Each comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do"
+    "Each that you don't drop comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do"
     " it twice. What you take in has left the queue. A command that runs when it comes may be moved to the background, where it"
     " goes on."
 )
@@ -684,9 +717,13 @@ def _why(before: list[One], me: str, mode: object, now: float) -> str:
 
 
 _NOW: Final = "Only if it cannot wait, this call makes it part of the turn now. It fails if the recipient has taken it in meanwhile:"
-SEES: Final = f"The recipient sees it at its next step, you need do nothing. {_NOW}"
-MAY: Final = (
-    f"Whether the recipient sees it before its turn ends cannot be known here. {_NOW}"
+_SEES: Final = "The recipient sees it at its next step, you need do nothing."
+_MAY: Final = "Whether the recipient sees it before its turn ends cannot be known here."
+SEES: Final = f"{_SEES} {_NOW}"
+MAY: Final = f"{_MAY} {_NOW}"
+_BACK: Final = (
+    "Don't make it part of the turn with `promote_to_steer`: T3 keeps it for {}, with which that thread no longer works, and would"
+    " take it back to that."
 )
 
 
@@ -797,14 +834,16 @@ def _queued(state: Path, me: str, now: float, args: Row, got: Row) -> str:
         # It has left the queue meanwhile.
         return ""
     title = threads.one_line(titles.get(to, ""), 90)
-    [its] = [one.alone for one in queue if one.run == run]
-    alone = alone or (its if its in (_FRESH, _DATA, _TASK) else "")
+    [its] = [one for one in queue if one.run == run]
+    alone = alone or (its.alone if its.alone in (_FRESH, _DATA, _TASK) else "")
     why = f"because {alone}" if alone else _why(before, me, args.get("mode"), now)
     said = f'T3 has queued your message to "{title}": {why}.'
     if not active:
         return f"{said} No turn runs there, so nobody reads it now."
     if alone:
         return f"{said} {OWN}"
+    if its.left:
+        return f"{said} {_SEES if _looked(state, to)[1] else _MAY} {_BACK.format(_whose(its.left))}"  # fmt: skip
     way = _call("promote_to_steer", threadId=to, queuedRunId=run, targetRunId=active)
     return f"{said} {SEES if _looked(state, to)[1] else MAY} {way}."
 
@@ -832,8 +871,9 @@ def after_sent(payload: Mapping[str, Any], state: Path) -> str:
 
 
 def everywhere(state: Path) -> Row:
-    """How many wait for each thread of this machine, since when, and whether they are held. And which threads are shown
-    their queue at every step. No text and no sender: this goes to the other machines."""
+    """How many wait for each thread of this machine, since when, and whether they are held. Which threads are shown their queue
+    at every step, and for which something waits that would take them back to a provider they have left. No text and no
+    sender: this goes to the other machines."""
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
     reads: list[str] = []
@@ -852,8 +892,9 @@ def everywhere(state: Path) -> Row:
         with suppress(FileNotFoundError):
             os.utime(path, (now, now))
     return {
-        "of": {id_: [n, _seconds(at), int(held)] for id_, n, at, held in rows},
+        "of": {id_: [n, _seconds(at), int(held)] for id_, n, at, held, _ in rows},
         "reads": sorted(reads),
+        "left": sorted(id_ for id_, *_, left in rows if left),
     }
 
 
@@ -862,8 +903,10 @@ def _named(row: Row, now: float) -> str:
     late = f", as of {since(gone)} ago" if (gone := now - row["heard"]) > 600 else ""
     held = ". It was stopped, so nobody reads them" if row["held"] else ""
     many = "1 message waits" if n == 1 else f"{n} messages wait"
+    # The call shows them. What somebody may do with one after that is not the same for these.
+    left = " Don't take them in with `promote_to_steer`: one of them would take the thread back to a provider it has left." if row.get("left") else ""  # fmt: skip
     return (
-        f"{many} for {neighbours.called(row)} on {row['machine']}, the oldest for {since(now - row['at'])}{held}{late}."
+        f"{many} for {neighbours.called(row)} on {row['machine']}, the oldest for {since(now - row['at'])}{held}{late}.{left}"
         f" {_call('list', environmentId=row['environment'], threadId=row['thread'])}"
     )
 

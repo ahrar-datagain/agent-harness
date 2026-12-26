@@ -25,6 +25,10 @@ measured against its own old line, and everything published since then would loo
 
 `a > b` means that b names a as its parent. Migrations with a comma between them do not follow each other.
 
+An end is a revision that no migration in the same folder on that branch follows. The count includes the
+unchanged files. If you edit an earlier revision, the next file still follows it even when that file is already
+published. The warning and the choice of a parent for a new migration use the same count.
+
 `harness brief` and `harness radar` show the same lines. For more, ask:
 
 | Command | Shows |

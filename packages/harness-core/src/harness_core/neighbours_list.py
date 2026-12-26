@@ -305,6 +305,8 @@ def _waits(said: Any) -> Row:
         return {
             "of": dict(_those([*said["of"].items()], one)),
             "reads": _those(said["reads"], _id),
+            # A machine with an older harness doesn't say it.
+            "left": _those(said.get("left", []), _id),
         }
     return {}
 
@@ -364,6 +366,7 @@ def _desk(said: Any) -> Row:
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             # A machine with an older harness doesn't say these.
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
+            "queued": _those(row.get("queued", []), _id),
             "ways": _those(row.get("ways", []), _way),
             "to": _addresses(row["to"]) if row.get("to") else "",
         }
@@ -780,9 +783,10 @@ class World:
     covered: dict[str, float] = field(default_factory=dict[str, float])
     lacks: dict[str, str] = field(default_factory=dict[str, str])
     more: int = 0
-    # By thread: how many messages wait in T3's queue, since when, and whether they are held.
-    waits: dict[Address, tuple[int, float, bool]] = field(
-        default_factory=dict[Address, tuple[int, float, bool]]
+    # By thread: how many messages wait in T3's queue, since when, whether they are held, and whether one of them would take the
+    # thread back to a provider that it has left.
+    waits: dict[Address, tuple[int, float, bool, bool]] = field(
+        default_factory=dict[Address, tuple[int, float, bool, bool]]
     )
     # By machine: why its disk is too full now, or nothing.
     full: dict[str, str] = field(default_factory=dict[str, str])
@@ -901,8 +905,10 @@ def _world(
         all_.full[machine] = said.get("full", "")
         name = machines[machine][0] if machine in machines else "another machine"
         all_.add_pulls(name, shift, said)
-        for id_, (n, at, held) in said.get("waits", {}).get("of", {}).items():
-            all_.waits[machine, id_] = n, at + shift, bool(held)
+        queued = said.get("waits", {})
+        for id_, (n, at, held) in queued.get("of", {}).items():
+            left = id_ in queued.get("left", ())
+            all_.waits[machine, id_] = n, at + shift, bool(held), left
     # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
     # A commit that several say they made belongs to the one that did it first, also between machines.
@@ -1285,10 +1291,11 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         counts[machine] += 1
     waits: list[Row] = [
         {
-            **{"environment": who[0], "thread": who[1], "n": n, "at": at, "held": held},
+            **{"environment": who[0], "thread": who[1], "n": n, "at": at},
+            **{"held": held, "left": left},
             "title": all_.people[who]["title"] if who in all_.people else who[1],
         }
-        for who, (n, at, held) in all_.waits.items()
+        for who, (n, at, held, left) in all_.waits.items()
     ]
     # Each machine knows itself whether somebody there has heard it, and else says nothing (`disk_said.alarm`).
     full = {id_: why for id_, why in all_.full.items() if why}

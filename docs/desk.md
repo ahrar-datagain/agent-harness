@@ -223,9 +223,17 @@ moving, readers that the harness has started, and T3's own children, because T3 
 provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
 So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
 `t3_thread_send`, with the thread, its machine, the model and the effort. If nobody has room, if its conversation holds something
-like a secret, or if something of it still runs in the background, the line only says until when it waits. If a way opens later, that is news once more, and not again if it
+like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
+says of what kind it is and in which message or command it stands, never the text. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
 comes and goes. For readings that
 the harness has started itself, [the writer gets the call for another reader](readings.md#the-days-it-has-to-hold).
+
+**What waits in the queue of a thread goes along to its new provider,** whoever has let the thread go on. With [some of them](waiting-messages.md#what-the-thread-reads)
+T3 keeps the old provider, and would take the thread back with it. So the thread's own machine gives those the new one, as T3
+does it when somebody edits a message: words, sender and attachments stay. That is done right after a start and at every look, also
+for what the user has typed. What looks like a secret stays with the old provider. A lead who lets a reader go on reads that something waits,
+with the calls to read it before, to send it along and to take it out only after that. If the user has written to a thread that stands
+still, its line says since when nobody has read that.
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
 themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.
@@ -234,6 +242,7 @@ themselves. If it has to wait for more than an hour, both hear that at once and 
 | --- | --- |
 | Two look at the same moment, or T3 is restarting | One of them starts it. If T3 shows nothing after three minutes, it is tried again, and only if the stop is still the last thing that has happened |
 | T3 refuses another provider, because something of the thread still runs in the background, also a command that is long gone | What the thread has begun in the last turn that did something may end by itself, for ten minutes at most after the stop. After that, and at once if the command is older, Stop is pressed as T3 does it, and it goes on. What still ran is ended with that, and its message says so. What it has delegated goes on, and messages that waited in its queue follow. If its own account has room again within the hour, it waits instead |
+| T3 doesn't let its waiting messages go along | The next look tries it again. Until then the thread reads each at its next step, [without the call that would take it back](waiting-messages.md#what-the-thread-reads) |
 | Somebody has written to it meanwhile, or T3 has started it | Nothing. That is asked right before |
 | The next provider is empty after five minutes too | The next one that has room, never the same one twice within an hour |
 | It stops again after each of three starts, and no turn has ended well | Its lead decides, and reads that |

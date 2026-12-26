@@ -19,10 +19,10 @@ import struct
 import subprocess
 import time
 import urllib.request
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 from urllib.parse import quote, urlsplit
 
 from harness_core import paths
@@ -37,7 +37,7 @@ _ORDER: Final = "orchestration.dispatchCommand"
 _BUSY: Final = "still running background agents or commands"
 
 type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand"]  # fmt: skip
-type Order = Literal["thread.stop", "queue.resume"]
+type Order = Literal["thread.stop", "queue.resume", "queued-run.edit"]
 
 
 class Changed(Exception):
@@ -274,20 +274,50 @@ def clear(thread: str, move: str) -> None:
 def order(thread: str, what: Order) -> None:
     """Press Stop, which ends what a thread still runs in the background and holds back the messages that wait for it, or let
     go of those messages. What it has delegated goes on in threads of its own."""
+    with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:  # fmt: skip
+        give(thread, {})
 
-    def about(whom: str) -> dict[str, object]:
-        said: dict[str, object] = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
-        return said | ({"stopDelegatedTasks": False} if what == "thread.stop" else {})
+
+@contextmanager
+def _orders(what: Order, more: Mapping[str, object]) -> Generator[Callable[[str, Mapping[str, object]], object]]:  # fmt: skip
+    """Give T3 orders of one kind, after it has shown with a thread that nobody has that it still knows this kind."""
+
+    def give(whom: str, its: Mapping[str, object]) -> object:
+        about = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
+        return asked.ask(_ORDER, {**about, **more, **its}, _ANSWER_S)
 
     with _signed_in() as asked:
         try:
-            asked.ask(_ORDER, about(_NOBODY), _ANSWER_S)
+            give(_NOBODY, {})
         except Refused as no:
             if no.args[0] != what:
                 raise Changed("T3 does not understand the request as it did") from None
         else:
             raise Changed("T3 does not understand the request as it did")
-        asked.ask(_ORDER, about(thread), _ANSWER_S)
+        yield give
+
+
+class Queued(NamedTuple):
+    """A message that waits for a thread, and what it is to run with, in T3's own form."""
+
+    thread: str
+    run: str
+    text: str
+    model: Mapping[str, object]
+
+
+def take_along(waiting: Collection[Queued], same: Callable[[Queued], bool]) -> None:
+    """Let messages run with another provider than the one they came for. T3 does the same when somebody edits one. Its words, who
+    sent it and what is attached to it stay. One that has begun or gone meanwhile is left as it is.
+
+    T3 takes the words with it, and to sign in takes seconds. So `same` says right before each order whether they still stand there,
+    or what somebody has changed in between would be written over."""
+    with _orders("queued-run.edit", {"runId": _NOBODY, "text": "-"}) as give:
+        for one in waiting:
+            if not same(one):
+                continue
+            with suppress(Refused):
+                give(one.thread, {"runId": one.run, "text": one.text, "modelSelection": one.model})  # fmt: skip
 
 
 def environments() -> list[dict[str, Any]]:

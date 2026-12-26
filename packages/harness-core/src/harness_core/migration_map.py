@@ -553,13 +553,26 @@ class _Folder:
     """The migrations of one folder, compared."""
 
     def __init__(self, look: _Look, folder: str, people: dict[str, Row]) -> None:
-        self.look, self.folder, self.people = look, folder, people
+        self.look, self.folder = look, folder
         # The latest time each content came by a commit that is on no line. All else is an earlier state of a line.
         self.new: dict[str, int] = {}
         # Who brought a file in, by its name. Two can have done that, each with one of their own.
         self.homes: dict[str, set[Home]] = defaultdict(set)
         steps = self._history()
         self.held, self.numbers = _fill(look, folder)
+        # An unchanged file can follow a changed one. Count ends before leaving the published files out of the comparison.
+        nodes = {
+            oid: {"number": fact.number, "parents": fact.parents}
+            for oid, fact in look.facts.items()
+            if fact.number
+        }
+        self.people = {
+            p.name: dict(
+                people[p.name],
+                heads=view.ends(nodes[oid] for oid in p.files.values() if oid in nodes),
+            )
+            for p in look.places
+        }
         self.known: dict[str, State] = {}
         # What a line means, where a state is on one.
         self.line: dict[State, str] = {}
@@ -1198,7 +1211,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             given=given,
             dropped=_dropped(folder.rows, people.keys(), last, began),
             reserved=reserved,
-            places=people,
+            places=folder.people,
             unsure=look.unsure,
             unread=look.unread,
             computed=folder.computed,
