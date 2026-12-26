@@ -1832,18 +1832,22 @@ def snapshot(
 
     dirty_alembic_dirs: set[Path] = set()
     dirty_alembic_files: list[str] = []
-    for d in all_dirty:
-        parts = d.path.split("/")
+    viewer = owner_ids(self_thread or "")
+    for _, dirty in mine:
+        path = dirty["path"]
+        parts = path.split("/")
         if (
-            d.path.endswith(".py")
+            path.endswith(".py")
             and len(parts) >= 3
             and parts[-2] == "versions"
             and parts[-3] in ("alembic", "migrations")
         ):
-            full = ws / d.path
+            if advisory and dirty["owners"] and viewer.isdisjoint(dirty["owners"]):
+                continue
+            full = ws / path
             if full.is_file():
                 dirty_alembic_dirs.add(full.parent)
-                dirty_alembic_files.append(d.path)
+                dirty_alembic_files.append(path)
     alembic_warnings = (
         [
             f.to_dict()
@@ -1851,6 +1855,7 @@ def snapshot(
                 ws,
                 dirty_alembic_dirs,
                 touched_files=dirty_alembic_files,
+                advisory=advisory,
                 known=partial(migration_view.headers, config.state),
             )
         ]
@@ -1906,10 +1911,8 @@ def snapshot(
         # At the start of a session the text of the first turn brings them.
         "migration_lines": []
         if advisory
-        else migration_view.brief(config.state, ws, owner_ids(self_thread or "")),
-        "everywhere": neighbours.overview(
-            config.state, owner_ids(self_thread or ""), float(ts)
-        ),
+        else migration_view.brief(config.state, ws, viewer),
+        "everywhere": neighbours.overview(config.state, viewer, float(ts)),
         "pull_requests": pulls.of_project(config.state, ws),
         "alembic_warnings": alembic_warnings,
         "scratch_warnings": [

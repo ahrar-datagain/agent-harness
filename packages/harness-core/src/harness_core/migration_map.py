@@ -18,7 +18,7 @@ import signal
 import sqlite3
 import time
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -1077,7 +1077,7 @@ class _Folder:
             name = "{number} {name} ({at})" if kind == "again" else "{number} ({at})"
             said = [name.format(**r, at=view.at(r)) for r in rows]
             on = {place for r in rows for place in r["places"]}
-            self.warn(kind, rows[0], on, red, sides=said)
+            self.warn(kind, rows[0], on, red, sides=said, numbers=list(sides))
 
     def _objects(self, still: list[State]) -> None:
         """Two migrations that write one function, or change one table, and neither knows the other."""
@@ -1090,11 +1090,11 @@ class _Folder:
             for state in still:
                 for name in self.of[state][kind + "s"]:
                     writers[name].append(state)
-            together: dict[tuple[str, ...], tuple[list[str], set[str]]] = {}
+            together: dict[tuple[tuple[str, str], ...], tuple[list[str], set[str]]] = {}
             for name, all_ in writers.items():
                 found = [self.of[a] for a in all_ if any(strangers(a, b) for b in all_)]
                 first = {row["number"]: row for row in reversed(found)}
-                who = tuple(f"{n} ({view.at(first[n])})" for n in sorted(first))
+                who = tuple((n, view.at(first[n])) for n in sorted(first))
                 about = together.setdefault(who, ([], set()))
                 about[0].append(name)
                 about[1].update(
@@ -1102,12 +1102,38 @@ class _Folder:
                 )
             together.pop((), None)
             for who, (names, places) in together.items():
-                row = {"number": who[0].partition(" ")[0]}
-                self.warn(kind, row, places, kind == "function", names=names, who=who)
+                row = {"number": who[0][0]}
+                self.warn(
+                    kind,
+                    row,
+                    places,
+                    kind == "function",
+                    names=names,
+                    who=tuple(f"{n} ({at})" for n, at in who),
+                    numbers=[n for n, _ in who],
+                )
 
-    def heads(self, label: str) -> list[str]:
-        states = {self.known[oid] for oid in self.held[label].values()}
-        return view.ends(self.of[state] for state in states if state in self.of)
+    def published(self, label: str, ref: str) -> Row:
+        """Look at each line by itself. Different ends on two lines need not mean a split on either one."""
+        states = [self.known[oid] for oid in self.held[label].values()]
+        rows = [self.of[state] for state in states if state in self.of]
+        heads = view.ends(rows)
+        line: Row = dict(label=label, ref=ref, heads=heads)
+        if label.startswith("local "):
+            return line
+        issues: list[str] = []
+        counts = Counter(r["number"] for r in rows)
+        if twice := sorted(
+            (n for n, count in counts.items() if count > 1), key=view.order
+        ):
+            issues.append(f"several files use {view.listed(twice)}")
+        if len(heads) > 1:
+            issues.append(f"{len(heads)} ends, {view.listed(heads)}")
+        if ring := view.ring(rows):
+            issues.append(f"{view.listed(ring)} form a cycle")
+        if issues:
+            line["issues"] = issues
+        return line
 
 
 def _given(look: _Look, folder: _Folder, kept: Row) -> dict[str, Row]:
@@ -1386,10 +1412,7 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
             folder=name,
             giver=there,
             at=began,
-            lines=[
-                dict(label=label, ref=ref, heads=folder.heads(label))
-                for label, ref, _ in look.lines
-            ],
+            lines=[folder.published(label, ref) for label, ref, _ in look.lines],
             tips=[tip for *_, tip in look.lines],
             old_copy=old,
             rules=settings | {"width": width},
@@ -1577,6 +1600,55 @@ def _compact(store: Path) -> None:
             db.execute("VACUUM")
 
 
+def _report(config: paths.HarnessPaths, at: Path, git: Path, maps: list[Row]) -> None:
+    """One desk line for this repository, from the machine that keeps the commits. Only the background reader writes it."""
+    from harness_core import desk, own_changes, shared, threads, who_hears
+
+    state = config.state
+    sender = desk.NOTICED + "migrations:" + view.store(state, git).stem
+    issues = [f"{m['folder']} · {issue}" for m in maps for issue in view.on_line(m)]
+    issues += [
+        f"{m['folder']} · published {w['number']} belongs to another reservation"
+        for m in maps
+        if any(not line["label"].startswith("local ") for line in m["lines"])
+        for w in m["warnings"]
+        if w["kind"] == "held" and not w["places"]
+    ]
+    # A healthy repository usually has nothing to clear. Don't build the world or read history for it.
+    with view.opened(desk.store(state)) as db:
+        query = "SELECT unit, text, at, lead FROM desk_lines WHERE thread = ?"
+        old = db.execute(query, (sender,)).fetchone() if db else None
+    if issues and (keeper := shared.place(config)) and not keeper.here:
+        issues = []
+    if not issues and not old:
+        return
+    lines: dict[str, tuple[str, float]] = {}
+    lead = None
+    now = time.time()
+    if issues:
+        if not (here := threads.machine()):
+            return
+        repo = radar.repo_owner(at) or at
+        world = desk.world(state, here)
+        # An automatic writer works in the repository and has no lead of its own. Follow the ordinary project route.
+        world.repos[here, sender] = [own_changes.identity(repo)]
+        if not (lead := who_hears.of(world, (here, sender)).whom):
+            return
+        unit = desk.clean(f"Migrations in {repo.name}", "repository")
+        more = ". See `harness migration status --all`."
+        detail = threads.one_line(view.listed(issues), desk.LETTERS - len(more))
+        text = desk.clean(detail + more, "published migrations")
+        when = now
+        if old and old[:2] == (unit, text):
+            if old[3] == "\t".join(lead):
+                return
+            when = old[2]
+        lines[unit] = text, when
+    with desk.writing(state) as db:
+        desk.reports(db, sender, lead, lines)
+    desk.spread(state, now)
+
+
 def reader() -> None:
     """Read one repository again, in a process of its own that a turn has started. One at a time, and never for long."""
 
@@ -1599,14 +1671,17 @@ def reader() -> None:
                 # Each repository gets a turn, even if the last one used the rest of the minute.
                 folder = Path(os.fsdecode(note.read_bytes()))
                 note.unlink(missing_ok=True)
-                for _, git in view.checkouts(folder):
+                for at, git in view.checkouts(folder):
                     if view.store(config.state, git).with_suffix(".pending") != note:
                         continue
                     with suppress(*_ERRORS):
                         refresh_if_old(config, radar.canonical_workspace(folder))
-                    each(
+                    maps, broken = each(
                         config, radar.resolve_workspace(folder, config=config), git=git
                     )
+                    if not broken:
+                        with suppress(*_ERRORS):
+                            _report(config, at, git, maps)
                     with suppress(sqlite3.OperationalError, OSError):
                         _compact(view.store(config.state, git))
     except HarnessError as exc:

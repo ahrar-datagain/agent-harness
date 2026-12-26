@@ -895,6 +895,7 @@ def scan_alembic_dirs(
     migration_dirs: set[Path],
     *,
     touched_files: Sequence[str] = (),
+    advisory: bool = False,
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
@@ -905,17 +906,30 @@ def scan_alembic_dirs(
     check_untracked = "arch.alembic_untracked_parent" not in cfg.disabled_rules
     if not check_multi and not check_untracked:
         return []
-    touched_set = {Path(p).name for p in touched_files}
+    # A session can cover several repositories with the same filenames. An explicit check keeps its usual targets.
+    targets: dict[Path | None, set[str]] = {}
+    for name in touched_files:
+        path = ws / name
+        targets.setdefault(path.parent if advisory else None, set()).add(path.name)
     findings: list[SensorFinding] = []
     for folder in sorted(migration_dirs):
-        if not folder.is_dir():
+        touched_set = targets.get(folder if advisory else None, set())
+        if (advisory and not touched_set) or not folder.is_dir():
             continue
         graph = parse_alembic_dir(folder, known)
         try:
             rel_dir = folder.resolve().relative_to(ws).as_posix()
         except ValueError:
             rel_dir = str(folder)
-        if check_multi and len(graph.heads) > 1:
+        # A session hears about a split only if one of its edits is at an end. Verification still checks the whole graph.
+        if (
+            check_multi
+            and len(graph.heads) > 1
+            and (
+                not advisory
+                or any(graph.revisions[h].path.name in touched_set for h in graph.heads)
+            )
+        ):
             labeled = [
                 f"{h}[untracked]" if graph.revisions[h].untracked else h
                 for h in graph.heads[:6]

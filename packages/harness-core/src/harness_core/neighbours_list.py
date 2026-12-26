@@ -1040,7 +1040,8 @@ def overlaps(all_: World, here: str) -> Found:
             meets = partial(_meets, whole) if not place else None
             add({**about, "place": place}, times, meets)
     for (id_, folder, number), rows in numbers.items():
-        if len(rows) > 1:
+        # Even a crowd editing one file has no second migration under this number.
+        if len({name for name, _ in rows.values()}) > 1:
             about = {
                 "id": id_,
                 "repo": all_.names[id_],

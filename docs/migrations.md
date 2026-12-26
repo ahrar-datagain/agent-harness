@@ -12,13 +12,21 @@ never guesses. See [below](#take-a-number).
 At the start of a turn, without asking, at most three lines:
 
 ```
-Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here)
+Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here), the lead gives the real one
 RED: 1158 is 2 different migrations: invoice_dates (invoice-dates), search_index (search). One of them takes another number
 ```
 
-It comes in full at the first turn and whenever something has changed. Otherwise it is one line, and what is red stays
-in it as a count. An agent that has no migration reads one line, and only when something has changed. A folder without
-migrations gets nothing. Where there are more folders than fit, the last line says how many.
+Only a clash involving a migration of this branch or worktree can turn a hint red. Either side counts. In a shared
+checkout a file can name its writer. The hint counts the other clashes at the end. A new clash gets room first, even
+if it is in another repository. A neighbour hears about a shared number only where different files use it.
+
+The first turn shows up to two of your clashes. Later turns count them until something changes. An agent with no
+migration reads one line only when something changes. A folder without migrations gets nothing. Where there are more
+folders than fit, the last line says how many. Ask for `harness migration status` to see inherited clashes too.
+
+Each published line is checked separately. Two files using one revision, a split, a cycle or a published number
+reserved for someone else go in one report on the project lead's desk. The machine that keeps the commits sends it.
+Reading the same problem again leaves it read. A repair clears it. Different ends on two published lines are normal.
 
 **A copy without a published line gets nothing either,** if this machine hands its commits to another one. It would be
 measured against its own old line, and everything published since then would look new. `status` still shows it all.
@@ -181,10 +189,10 @@ the others. These belong to somebody else:
 **What has its file already is simply done,** and the answer lists it. A given number is settled by itself: on a branch
 the list says where it is, and on a line it leaves the list.
 
-If the file is clearly of another ticket or thread, it is not settled but red. Whoever gave the number, whoever it is
-for and the branch that has the file read it. It stays red when the file lands, until somebody releases the number. Only
-tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for yourself what the
-list says.
+If the file clearly belongs to another ticket or thread, its writer gets a red warning. Whoever gave the number and
+whoever it is for still get a note. The clash stays red in `status` when the file lands, until somebody releases the
+number. Only tickets like `SHOP-438` and thread IDs can be told apart like that. With other words compare for
+yourself what the list says.
 
 **Where nobody can read something, a person gives no number either.** A damaged branch, a file that nobody can open or
 a line that is not here can have the very number. So `give` stops for the same reasons as `next`, with exit 3, and says
@@ -263,7 +271,9 @@ placeholder_digits = [4, 6]   # ... and has this many digits is not a real one y
 
 A placeholder is for a project whose migrations get their real number only when they are joined. It is shown as one,
 never counts for the next free number and is never given out. Without the last two settings nothing is a placeholder.
-With them, hints and `status` suggest a placeholder free here, and whoever joins the branches gets a real number with `harness migration next`.
+With them, hints and `status` suggest a placeholder free here. If the open reservations without files name one giver
+through `migration give --by`, the hint names them. Otherwise it says “whoever joins it gives the real one”.
+Whoever joins the branches gets that number with `harness migration next`.
 
 **Install the harness on every machine first, then add the table.** An older one warns about a table that it does not
 know. Until the table is there, the next number is shown as not clear and none is given out.

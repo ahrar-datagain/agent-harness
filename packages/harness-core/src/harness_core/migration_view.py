@@ -197,11 +197,18 @@ def suggestion(m: Row, numbers: Collection[str], proposed: str = "") -> str:
 
 
 def _next(m: Row) -> str:
-    return (
-        m["next"]
-        if m["rules"]["placeholder"] and not m["unsure"]
-        else f"next free {m['next']}"
-    )
+    if not m["rules"]["placeholder"] or m["unsure"]:
+        return f"next free {m['next']}"
+    if not m["next"].startswith("use placeholder "):
+        return m["next"]
+    # A machine that keeps the list is not the person who gives numbers. A thread ID is no name either.
+    names = {s["given_by"] for s in m["reserved"] if s["given_by"] and not s["now"]}
+    by = next(iter(names)) if len(names) == 1 else ""
+    if not by or re.fullmatch(r"\S+:\S+", by):
+        by = "whoever joins it"
+    elif by == "lead":
+        by = "the lead"
+    return f"{m['next']}, {by} gives the real one"
 
 
 def reach(high: int) -> int:
@@ -452,22 +459,60 @@ def _follows(near: list[Row], rows: list[Row]) -> Callable[[Row], bool]:
     return follows
 
 
+def _mine(m: Row, me: Collection[str] | None) -> list[Row]:
+    """The map assigns new files in a worktree too. A copy of somebody else's file is still theirs."""
+    place = next(iter(m["places"]), "")
+    branch = place and "/" + (m["places"][place]["branch"] or "?")
+    shared = place and any(f"/{line['ref']}".endswith(branch) for line in m["lines"])
+    return [
+        r
+        for r in m["migrations"]
+        if place in r["places"]
+        and r["owner"] == place
+        and not (
+            shared and me is not None and r["threads"] and not {*me} & {*r["threads"]}
+        )
+    ]
+
+
+def _involved(w: Row, mine: set[str]) -> bool:
+    """Any side can be ours. Older maps name all sides only in their display text."""
+    if w["number"] in mine:
+        return True
+    if "numbers" in w or "ring" in w:
+        return not mine.isdisjoint(w.get("numbers", w.get("ring", ())))
+    if w["kind"] in ("again", "alike", "numbers", "function", "table"):
+        return any(
+            side.partition(" ")[0] in mine for side in w.get("who", w.get("sides", ()))
+        )
+    return False
+
+
+def _hints(m: Row, me: Collection[str] | None = None) -> Row:
+    """Filter before sorting or taking two, even on the first turn with an older map. Status keeps the whole part."""
+    place = next(iter(m["places"]), "")
+    mine = {r["number"] for r in _mine(m, me)}
+    inherited = m.get("inherited", 0)
+    warnings: list[Row] = []
+    for w in m["warnings"]:
+        if place in w["places"] and _involved(w, mine):
+            warnings.append(w)
+            continue
+        if "slot" in w:
+            # The giver and holder still hear of their reservation, even where the file belongs to somebody else.
+            warnings.append(w | {"places": [], "red": False})
+        inherited += place in w["places"]
+    return m | {"warnings": warnings, "inherited": inherited}
+
+
 def four(m: Row, me: Collection[str]) -> Row:
     """Before mine, mine, after mine, next free, and what does not fit together with others. From one part of the map."""
     place = next(iter(m["places"]), "")
     rows = [r for r in m["migrations"] if r["places"]]
     here = [r for r in rows if place in r["places"]]
-    # In a checkout that several share, whoever is named for a file has it.
-    branch = place and "/" + (m["places"][place]["branch"] or "?")
-    shared = place and any(f"/{line['ref']}".endswith(branch) for line in m["lines"])
-    mine = [
-        r
-        for r in here
-        if r["owner"] == place
-        and not (shared and r["threads"] and not {*me} & {*r["threads"]})
-    ]
+    mine = _mine(m, me)
     mine_ids = {id(r) for r in mine}
-    others = [r for r in here if id(r) not in mine_ids]
+    others = [] if "inherited" in m else [r for r in here if id(r) not in mine_ids]
     near = mine or others
     above = {p for r in near for p in r["parents"]} - {r["number"] for r in near}
     where = {r["number"]: at(r) for r in m["migrations"] + here}
@@ -492,9 +537,14 @@ def four(m: Row, me: Collection[str]) -> Row:
         for s in left[len(left) if last is None else last :]
         if not s["given_by"] and s["owner_thread"] not in ids
     ]
+    inherited = m.get("inherited", 0)
     if place and len(tips := own_ends(m, place)) > 1:
-        both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
-        said.insert(0, (True, riddle(m, place) or both))
+        if "inherited" in m and not any(r["number"] in tips for r in mine):
+            inherited += 1
+        else:
+            both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
+            files_here = m | {"migrations": mine} if "inherited" in m else m
+            said.insert(0, (True, riddle(files_here, place) or both))
     return dict(
         before=[f"{n} ({where.get(n, 'nowhere')})" for n in sorted(above, key=order)],
         mine=_chain(mine),
@@ -510,6 +560,7 @@ def four(m: Row, me: Collection[str]) -> Row:
             if place not in r["places"] and follows(r)
         ],
         next=m["next"],
+        inherited=inherited,
         red=[text for red, text in said if red],
         plain=[text for red, text in said if not red]
         + [*map(say_dropped, m["dropped"])],
@@ -612,12 +663,22 @@ def _ends(m: Row) -> str:
     )
 
 
+def on_line(m: Row) -> list[str]:
+    """Clashes in the published files themselves, independent of which branches are open."""
+    return [
+        f"{line['ref']} · {issue}"
+        for line in m["lines"]
+        for issue in line.get("issues", ())
+    ]
+
+
 def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     """The map as text. For an agent what concerns it, and with `whole` everything."""
     own = part(m, place) | {"reserved": m["reserved"]}
     mine = four(own, me)
     rows = [r for r in m["migrations"] if r["places"]]
-    red = [say(w) for w in _sorted(m) if w["red"]]
+    published = on_line(m)
+    red = published + [say(w) for w in _sorted(m) if w["red"]]
     refs = ", ".join(line["ref"] for line in m["lines"])
     out = [
         f"{m['repo']} · {m['folder']} · {_ends(m)} ({refs}) · {_next(m)}"
@@ -625,7 +686,7 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
     ]
     out.append(f"You ({place or 'on no branch here'}): {in_line(mine, own)}")
     if not whole:
-        out += [f"  RED {text}" for text in mine["red"]]
+        out += [f"  RED {text}" for text in published + mine["red"]]
         out += [f"  {text}" for text in mine["plain"]]
         counts = f"{len(red)} red, {len(rows)} open, {len(m['unread'])} not read"
         return "\n".join(
@@ -796,8 +857,8 @@ def _told(
 
 
 def last(state: Path, at: Path, git: Path) -> list[Row]:
-    """What the last look has of each folder of migrations. Nothing if nobody has looked, or there is none."""
-    return _told(state, at, git)[0] or []
+    """The last hints for this checkout. Nothing if nobody has looked, or there is no folder of migrations."""
+    return [_hints(m) for m in _told(state, at, git)[0] or ()]
 
 
 def copied(there: Row | None, now: float) -> str:
@@ -810,61 +871,87 @@ def copied(there: Row | None, now: float) -> str:
 
 def turn(state: Path, folder: Path, me: Collection[str], now: float) -> str:
     """What an agent reads at the start of a turn: at most three lines, and nothing where there are no migrations."""
-    who = "seen:" + min(me, default="")
-    out: list[str] = []
-    hidden = 0
+    return "\n".join(_lines(state, folder, me, now, remember=True) or ())
+
+
+def _lines(
+    state: Path, folder: Path, me: Collection[str], now: float, *, remember: bool
+) -> list[str] | None:
+    """Give a new clash room even when the workspace has several repositories. Only a turn starts a reading."""
+    who = "seen:" + min(me, default="") if remember else ""
+    known = False
+    notes: list[tuple[Path, Path, Row, Row, bool]] = []
+    told: list[tuple[tuple[bool, bool], str, list[str], Row, Row]] = []
     for at, git in checkouts(folder):
         parts, seen = _told(state, at, git, who)
-        if parts is None and not any((at / name).is_dir() for name in FOLDERS):
+        known |= parts is not None
+        if parts is None and (
+            not remember or not any((at / name).is_dir() for name in FOLDERS)
+        ):
             continue
         news = dict(seen)
-        told = [(_tell(m, me, seen.get(m["folder"]), now), m) for m in parts or ()]
-        # What is new comes first.
-        told.sort(key=lambda one: one[0][0] == seen.get(one[1]["folder"]))
-        for (mark, said), m in told:
-            if _changed_since(m):
-                more = " · something changed here since then, see `harness migration status`"
-                said = [*said[:-1], said[-1] + more] if said else said
-            if len(out) + len(said) > 3:
-                # What was not shown is new the next time as well.
-                hidden += 1
-                continue
-            out += said
-            news[m["folder"]] = mark
-        due = not parts or now - parts[0]["at"] > FRESH_S
+        for m in parts or ():
+            old = seen.get(m["folder"])
+            mark, said, red = _tell(m, me, old, now)
+            told.append(((old == mark, not red), mark, said, m, news))
+        if remember:
+            notes.append(
+                (at, git, seen, news, not parts or now - parts[0]["at"] > FRESH_S)
+            )
+
+    out: list[str] = []
+    hidden = 0
+    for _, mark, said, m, news in sorted(told, key=lambda one: one[0]):
+        if len(out) + len(said) > 3:
+            # What was not shown is new the next time as well.
+            hidden += 1
+            continue
+        if remember and said and _changed_since(m):
+            said[-1] += f" · something changed here since then, {MORE}"
+        out += said
+        news[m["folder"]] = mark
+    for at, git, seen, news, due in notes:
         if (due or news != seen) and _note(
             state, store(state, git), who, news, now, FRESH_S * due
         ):
             _begin(at, state, git)
     if hidden:
         out[-1] += f" · {hidden} more folders, {MORE}"
-    return "\n".join(out)
+    return out if known else None
 
 
 def _tell(
     m: Row, me: Collection[str], seen: object, now: float
-) -> tuple[str, list[str]]:
-    """What to remember, and the lines: all of them if something is new, otherwise one."""
+) -> tuple[str, list[str], bool]:
+    """What to remember, the lines and whether a clash needs room."""
     if m.get("old_copy"):
         # It would call everything new that was published since then. `harness migration status` still shows it.
-        return "", []
-    mine = four(m, me)
-    own = any(mine[key] for key in ("mine", "others", "reserved", "red", "plain"))
+        return "", [], False
+    mine = four(_hints(m, me), me)
+    own = any(mine[key] for key in ("mine", "reserved", "red", "plain"))
     # Whoever has some reads the next number at every turn. That alone is no news.
-    state = {k: v for k, v in mine.items() if k != "next"} if own else mine["next"]
+    state = (
+        {k: v for k, v in mine.items() if k != "next"}
+        if own
+        else [_next(m), mine["inherited"]]
+    )
     mark = hashlib.sha256(json.dumps([state, _ends(m)]).encode()).hexdigest()[:16]
     minutes = int(max(0, now - m["at"])) // 60
     text = f"Migrations{'' if m['folder'] in FOLDERS else ' in ' + m['folder']}: {in_line(mine, m)}"
     text += f" · read {minutes} min ago" if minutes else ""
     text += copied(m.get("giver"), now) if mine["reserved"] else ""
+    count = mine["inherited"]
+    verb = "isn't" if count == 1 else "aren't"
+    other = f" · {count} more that {verb} yours, {MORE}" if count else ""
     if mark == seen:
         red = f" · RED: {len(mine['red'])} open, {MORE}" if mine["red"] else ""
-        return mark, [text + red] if own else []
+        return mark, [text + red + other] if own else [], bool(red)
     out = [text]
     if said := mine["red"] or mine["plain"]:
         more = f" · {len(said) - 2} more, {MORE}" if len(said) > 2 else ""
         out.append(("RED: " if mine["red"] else "Also: ") + " · ".join(said[:2]) + more)
-    return mark, out
+    out[-1] += other
+    return mark, out, bool(mine["red"])
 
 
 def forget(state: Path, folder: Path, me: Collection[str]) -> None:
@@ -880,10 +967,7 @@ def forget(state: Path, folder: Path, me: Collection[str]) -> None:
 
 def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
     """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
-    found = [_told(state, at, git)[0] for at, git in checkouts(folder)]
-    said = [_tell(m, me, None, time.time())[1] for parts in found for m in parts or ()]
-    known = any(parts is not None for parts in found)
-    return [line for lines in said for line in lines][:3] if known else None
+    return _lines(state, folder, me, time.time(), remember=False)
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
