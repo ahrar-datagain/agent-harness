@@ -9,6 +9,7 @@ the store open, as our own listener has all day, holds up nobody."""
 
 import json
 import os
+import re
 import select
 import signal
 import socket
@@ -207,11 +208,16 @@ def _reader(pid: int, store: Path) -> Reader | None:
     ) if modes else None  # fmt: skip
 
 
+_NAME: Final = re.compile(r"[\w.+-]{1,40}")
+
+
 def named(words: list[str]) -> str:
     """The beginning of what a program was started with. If anything in it looks like a secret, only its name."""
     name, *rest = [Path(one).name if one.startswith("/") else one for one in words]
     if credential_text.find(" ".join(words)):
-        return f"{threads.one_line(name, 40)} …"
+        # All that a shell is to do stands in one word, and a secret can be at its beginning.
+        only = _NAME.fullmatch(name) and not credential_text.find(name)
+        return f"{name} …" if only else "a command …"
     return threads.one_line(" ".join([name, *rest]), 50)
 
 
