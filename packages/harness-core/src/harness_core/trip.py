@@ -564,6 +564,21 @@ def _print_output(output: socket.socket) -> None:
 
 
 @contextmanager
+def _forward(output: socket.socket, stop: Stop) -> Generator[None]:
+    """Keep reading the command stream until SSH exits, even if the caller's pipe closes."""
+    with output:
+        forwarding = threading.Thread(target=_print_output, args=(output,), daemon=True)
+        forwarding.start()
+        try:
+            yield
+        finally:
+            forwarding.join(_LEAVE_S if not stop.is_set() else 0.1)
+            if forwarding.is_alive():
+                with suppress(OSError):
+                    output.shutdown(socket.SHUT_RD)
+
+
+@contextmanager
 def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
     """Only fall back before sending the job. Afterwards a lost line means a lost run."""
     streams = None
@@ -577,11 +592,7 @@ def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
             streams = _claim(machine)
     if streams:
         source, sink, stderr = streams
-        with socket.socket(fileno=stderr) as output:
-            forwarding = threading.Thread(
-                target=_print_output, args=(output,), daemon=True
-            )
-            forwarding.start()
+        with _forward(socket.socket(fileno=stderr), stop):
             line = Line(source, sink, stop)
             line.silence = machine.silence or line.silence
             try:
@@ -590,13 +601,16 @@ def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
             finally:
                 line.close()
                 os.close(source)
-                forwarding.join(_LEAVE_S if not stop.is_set() else 0.1)
-                if forwarding.is_alive():
-                    with suppress(OSError):
-                        output.shutdown(socket.SHUT_RD)
     if stop.is_set():
         raise Gone("cancelled")
-    with _connected(machine, stop, prints=1) as fresh:
+    # Giving SSH the caller's stdout directly lets a closed pipe stall the whole channel,
+    # including the result. Keep its command output separate from the protocol stream.
+    read, write = socket.socketpair()
+    with (
+        _forward(read, stop),
+        write,
+        _connected(machine, stop, prints=write.fileno()) as fresh,
+    ):
         yield fresh
 
 

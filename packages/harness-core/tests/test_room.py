@@ -662,6 +662,32 @@ def test_only_one_caller_can_take_the_spare(
     assert not list((config.home / "trips").glob("trip-*"))
 
 
+def test_an_ordinary_trip_still_gets_the_result_after_the_reader_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import files
+
+    writes: list[int] = []
+
+    def gone(fd: int, _data: bytes) -> None:
+        writes.append(fd)
+        raise BrokenPipeError
+
+    monkeypatch.setattr(files, "write_all", gone)
+    # SSH can only deliver its last message once its command output has drained.
+    emit = """
+import os, sys
+sys.stdin.buffer.read(6)
+sys.stderr.buffer.write(b'x' * (4 << 20))
+sys.stderr.buffer.flush()
+os.write(1, b'r' + bytes(4))
+"""
+    machine = trip.Machine((sys.executable, "-I", "-c", emit), "", "", "", bundle=b"x")
+    with trip._private(machine, Stop(), False) as line:  # pyright: ignore[reportPrivateUsage]
+        assert line.receive(5) == (b"r", b"")
+    assert writes == [1]
+
+
 def test_one_git_lookup_for_all_destinations_and_fresh_permission_before_sending(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
