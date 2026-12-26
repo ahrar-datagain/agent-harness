@@ -36,6 +36,8 @@ REOPEN_S: Final = 30 * 86400
 READER_S: Final = 10 * 60
 AWAY_S: Final = 3600
 GIVEN: Final = "Given with the group"
+LEFT: Final = "could not use "
+"""How a machine begins to say that it leaves out a record."""
 ID: Final = re.compile("[0-9a-f]{8}")
 COMMIT: Final = re.compile("[0-9a-f]{7,64}")
 MENDS: Final = re.compile(

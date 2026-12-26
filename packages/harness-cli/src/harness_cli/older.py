@@ -165,7 +165,8 @@ def _list(book: Book, full: bool) -> Answer:
             problem
             for part in world.older.values()
             for problem in part.get("trouble", ())
-            if not problem.startswith(neighbours_list.UNKNOWN)
+            # A record that is left out is named below.
+            if not problem.startswith((neighbours_list.UNKNOWN, older.LEFT))
         )
     )
     out.extend(problems)

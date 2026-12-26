@@ -766,7 +766,6 @@ class _Look:
         if not 0 <= now - last < ALL_S:
             errors = _older(state, seen.machine, now)
             self.keep({"older_at": errors})
-        broken.update(errors)
         try:
             more["older"] = {**older.everywhere(state, now), "trouble": errors}
         except (
@@ -795,6 +794,8 @@ class _Look:
         with neighbours.writing(state) as db:
             cannot_ = [(why, short.get(git, {}).get("id", "")) for why, git in blind]
             cannot_ += [(why, "") for why in sorted(broken)]
+            # No repository is called that, so it stands in no way of the question who works where (`neighbours_place._is_apart`).
+            cannot_ += [(why, "older") for why in errors]
             news = _say_all(db, work, repos, short, heard, cannot_, more, out)
             here = {"id": seen.machine}
             keep(
@@ -1128,7 +1129,7 @@ def _older(state: Path, here: str, now: float) -> list[str]:
             trouble.append(f"could not {what} ({type(exc).__name__})")
     with suppress(*neighbours.broken()):
         half = import_module("harness_core.older").left_out(state, world)
-        trouble += [f"could not use {one}" for one in half]
+        trouble += [older.LEFT + one for one in half]
     return trouble
 
 
