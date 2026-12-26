@@ -523,8 +523,14 @@ def woken(state: Path, whom: Address) -> float:
 # ---- What the harness has to say itself ------------------------------------------------------------------------------
 
 
-def _of_part(world: World, mine: Address, about: str) -> Address | None:
-    """Whoever leads this part of the harness (`desk.PARTS`), or else whoever leads the whole harness."""
+def _of_part(world: World, mine: Address, about: str, repos: Collection[str] = ()) -> Address | None:  # fmt: skip
+    """Whoever leads this part of the harness (`desk.PARTS`), or else whoever leads the whole harness. If it is about the work in
+    some repositories, whoever leads there comes first."""
+    if repos:
+        world.repos[mine] = repos
+        if whom := of(world, mine).whom:
+            return whom
+        del world.repos[mine]
     # Nobody has given this matter its work, and it belongs to this project.
     world.projects[mine] = "agent-harness"
     if about and whose(world, part := (desk.PART, about)) != part:
@@ -551,9 +557,9 @@ def leads_part(
     )
 
 
-def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK) -> bool:  # fmt: skip
-    """One matter of a ``part`` of the harness, on the desk of whoever leads the harness or what it is ``about``, as something that
-    can't wait. The same text stays one, and an empty one says that it is over. Without T3, or if nobody leads it, nobody hears it
+def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK, folder: Path | None = None) -> bool:  # fmt: skip
+    """One matter of a ``part`` of the harness, on the desk of whoever leads the harness, what it is ``about`` or the project in
+    this ``folder``, as something that can't wait. The same text stays one, and an empty one says that it is over. Without T3, or if nobody leads it, nobody hears it
     here, and it is False."""
     if not (here := threads.machine()):
         return False
@@ -562,7 +568,9 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     old = [one for one in world.asks if one.sender == mine and not one.over]
     if [one.text for one in old] == [why] * bool(why):
         return True
-    whom = _of_part(world, mine, about) if why else None
+    # In the home folder lie all projects, so that says nothing.
+    repos = desk.works_in(folder) if why and folder and folder != Path.home() else ()
+    whom = _of_part(world, mine, about, repos) if why else None
     if why and not whom:
         return False
     with desk.writing(state) as db:

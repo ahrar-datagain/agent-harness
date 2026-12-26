@@ -49,6 +49,25 @@ A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at t
 Only a ready answer waiting for Git gets extra time. All its scans share 160 ms, with up to 30 ms
 more to verify the files. If Git is still busy, findings carry their check time and a clean reply waits.
 
+## A command over ssh that nobody waits for any more
+
+sshd doesn't end a command without a terminal when its caller is gone. A long search then reads on for nobody and slows down
+everybody else. Every Linux machine looks for these once a minute (`leftovers.forgotten`, two milliseconds). One is forgotten if
+all three are true:
+
+1. Its topmost program was adopted by the system or by the manager of this user.
+2. It runs in a session of ssh.
+3. Nobody can receive anything from it: no process has its pipe open for reading, and it writes no file.
+
+| It | What happens |
+| --- | --- |
+| only reads: `grep`, `rg`, `ugrep`, `find`, `bfs`, `du`, alone or with plain filters such as `sort` and `head` | After a minute it is ended, with all that it has started |
+| does or may do more: another program, `find -delete`, `rg --pre`, a loop or `$(…)` in its shell | It is never ended. After ten minutes whoever leads that project gets one line with its number. The line goes when it is gone |
+| writes into a file or to a program that is still there, or runs under `nohup` with its output in a file | Nothing |
+
+What was ended last is in `forgotten.json` in the state folder. A caller with a shared connection (`ControlMaster`) is gone only
+when that connection is. To end your own far command with you, start it with `ssh -tt`, or give it a `timeout`.
+
 ## What only one machine wants
 
 Configure local behavior in `host.toml`.

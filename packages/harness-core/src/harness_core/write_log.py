@@ -202,12 +202,12 @@ def _reader(pid: int, store: Path) -> Reader | None:
         return None
     ssh = next((one.partition("=")[2] for one in around if one.startswith("SSH_CONNECTION=")), "")  # fmt: skip
     return Reader(
-        *(pid, int(fields[19]), int(fields[1]), _named(words), ssh.partition(" ")[0]),
+        *(pid, int(fields[19]), int(fields[1]), named(words), ssh.partition(" ")[0]),
         *(modes != {os.O_RDONLY}, output, group.startswith("session-")),
     ) if modes else None  # fmt: skip
 
 
-def _named(words: list[str]) -> str:
+def named(words: list[str]) -> str:
     """The beginning of what a program was started with. If anything in it looks like a secret, only its name."""
     name, *rest = [Path(one).name if one.startswith("/") else one for one in words]
     if credential_text.find(" ".join(words)):
@@ -218,14 +218,14 @@ def _named(words: list[str]) -> str:
 # ---- What is said, and the end ------------------------------------------------------------------------------------------
 
 
-def _began(start: int) -> float:
+def began(start: int) -> float:
     for line in (_PROC / "stat").read_text().splitlines():
         if line.startswith("btime "):
             return int(line.split()[1]) + start / os.sysconf("SC_CLK_TCK")
     return 0.0
 
 
-def _machine(config: paths.HarnessPaths, address: str) -> str:
+def machine(config: paths.HarnessPaths, address: str) -> str:
     """Which of our machines has this address, or the address itself. A machine can have one in the internet and one in our own
     net, and on each of the others either the settings of ssh or the names of the net know it."""
     label = ""
@@ -265,8 +265,8 @@ def _keeps(one: Reader) -> str:
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
     # First the end. To find out the name of a machine can take seconds, and what was seen is old by then.
     why = _keeps(one) or _ends(one, store)
-    where = f", from {_machine(config, one.ssh)}" if one.ssh else ""
-    who = f"`{one.words}` (process {one.pid}{where}, since {desk.clock(_began(one.start))})"  # fmt: skip
+    where = f", from {machine(config, one.ssh)}" if one.ssh else ""
+    who = f"`{one.words}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
     if not why:
         return f"{who} read without a break, and nobody waited for it: ENDED."
     return f"{who} reads without a break. Not ended: {why}."

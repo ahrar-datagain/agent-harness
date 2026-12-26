@@ -385,7 +385,7 @@ class World:
         elif mine[1] and mine in self.repos:
             repos = set(self.repos[mine])
         else:
-            repos = _works_in(Path.cwd())
+            repos = works_in(Path.cwd())
         if not project and not repos:
             raise No(
                 "desk_no_project",
@@ -1394,7 +1394,7 @@ def _above(state: Path, world_: World, thread: str) -> set[Address] | None:
     return found
 
 
-def _works_in(root: Path) -> set[str]:
+def works_in(root: Path) -> set[str]:
     """The repositories of a folder, by the name that they have on every machine."""
     from harness_core import own_changes
 
@@ -1423,7 +1423,7 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
         ]
     said = [ask for ask in found.asks if ask.kind == DONT and found.open(ask)]
     if said:
-        desks, repos = _above(state, found, thread), _works_in(root or Path.cwd())
+        desks, repos = _above(state, found, thread), works_in(root or Path.cwd())
         said = [
             ask
             for ask in said

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, inbox, listener_checks, paths, places
+from harness_core import files, inbox, leftovers, listener_checks, paths, places
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder
 
@@ -433,6 +433,9 @@ class Front:
                 self.tidy()
                 with suppress(OSError, HarnessError):
                     self.costs.save()
+                # What hangs there can be gone in the same moment.
+                with suppress(OSError, HarnessError):
+                    await asyncio.to_thread(leftovers.look, self.config.state)
                 if self.waiting < CROWD and self.hour_is_over():
                     # A worker looks whether somebody has to hear of what is broken here.
                     head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()  # fmt: skip
