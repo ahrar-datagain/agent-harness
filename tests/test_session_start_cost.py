@@ -1,5 +1,6 @@
 """What an agent waits for, at the start of a session and after each step: as little work as possible, and never without an answer."""
 
+import asyncio
 import ctypes
 import http.client
 import json
@@ -21,7 +22,10 @@ import pytest
 from harness_core import (
     leftovers,
     listener,
+    listener_checks,
+    listener_cost,
     listener_service,
+    listener_work,
     migration_map,
     migration_view,
     parity,
@@ -291,6 +295,101 @@ def test_git_has_its_time_only_in_there(shop: Path) -> None:
 
 
 # ---- The one program that answers all hooks (`listener`) ----------------------------------------------------------------
+
+
+def test_only_the_latest_edit_can_speak_and_only_to_its_writer(shop: Path) -> None:
+    started, cancelled = threading.Event(), threading.Event()
+
+    def checker(
+        repo: Path, cmd: list[str], memory: int, seconds: int, stop: threading.Event
+    ) -> tuple[int, bytes]:
+        assert cmd == ["/tool", "./a file.py"]
+        assert memory == 1024 and seconds == 10
+        rows: list[dict[str, Any]] = []
+        for n, text in enumerate((repo / cmd[1]).read_text().splitlines(), 1):
+            if text == "unfinished":
+                started.set()
+                if stop.wait(10):
+                    cancelled.set()
+            if text.startswith("bad"):
+                rows.append(dict(path=cmd[1], rule="R", line=n, column=1, message=text))
+        return int(bool(rows)), json.dumps(dict(tools=["tool"], findings=rows)).encode()
+
+    source = shop / "a file.py"
+    source.write_text("bad in the base\n")
+    git(shop, "add", source.name)
+    git(shop, "commit", "-qm", "base")
+    source.write_text("bad in the base\nbad before the session\n")
+    checks = listener_checks.Checks(listener_cost.Costs(shop.parent / "counts"))
+    settings = {
+        "checks": {str(shop): {"command": ["/tool"], "memory_mib": 1024, "seconds": 10}}
+    }
+
+    def step(cmd: str, who: str = "one") -> listener_checks.Work | None:
+        payload = dict(
+            cwd=str(shop),
+            session_id=who,
+            tool_name="exec_command",
+            tool_input={"cmd": cmd},
+        )
+        event = "PostToolUse" if cmd else "SessionStart"
+        ask = listener_work.Ask("codex", event, payload, shop.parent, 500, 0, [])
+        (request,) = listener_checks.requests(ask, settings)
+        return checks.offer(json.loads(json.dumps(request)))
+
+    async def until(ready: Callable[[], bool]) -> None:
+        async with asyncio.timeout(10):
+            while not ready():
+                await asyncio.sleep(0.01)
+
+    async def exercise() -> None:
+        step("")
+        (work,) = checks.by_agent.values()
+        await until(lambda: work.dirty is not None)
+        source.write_text("unfinished\n")
+        step("echo unfinished > 'a file.py'")
+        await until(started.is_set)
+        original = "bad in the base\nbad before the session\n"
+        source.write_text(original + "bad now\nbad now\n")
+        step("python write.py")
+        await until(lambda: work.ready is not None)
+        assert cancelled.is_set()
+        assert step("pwd", "other") is None
+        assert step("pwd") is work and await checks.valid(work)
+        message = work.take()
+        assert (
+            message.count("bad now") == 2
+            and "base" not in message
+            and "before" not in message
+        )
+        assert not work.take()
+        assert step("git commit -m done") is work
+        assert (await checks.answer(work)).count("bad now") == 2
+        assert step("harness land-check a.py") is None
+        source.write_text(original + "\nbad now\nbad now\n")
+        step("python write.py")
+        await until(lambda: work.ready is not None)
+        assert not work.take()
+        source.write_text(original + "bad but already fixed by delivery\n")
+        step("python write.py")
+        await until(lambda: work.ready is not None)
+        source.write_text(original)
+        assert not await checks.valid(work)
+        await until(lambda: work.ready is not None)
+        assert work.ready and not work.visible and not work.ready.unavailable
+        counts = checks.costs.hour()["checks"]
+        assert counts["findings"] == counts["gone"] == 3
+        assert counts["superseded"] == counts["stale"] == 1
+
+    with (
+        patch.dict(os.environ, {"T3CODE_THREAD_ID": ""}),
+        patch.object(listener_service, "check", checker),
+    ):
+        try:
+            asyncio.run(exercise())
+        finally:
+            checks.stop()
+
 
 SLOW = """
 import os, sys, time

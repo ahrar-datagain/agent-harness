@@ -225,7 +225,8 @@ def _show(config: paths.HarnessPaths) -> int:
         print(f"The listener answers. This release runs since {since}.")
     else:
         print("The listener does not answer. Agents go on without it: harness skills install brings it back.")  # fmt: skip
-    rows = [*listener_cost.cost(config.state).values()][-24:]
+    hours = listener_cost.cost(config.state)
+    rows = [*hours.values()][-24:]
     print(listener_cost.said(config.state) or "No agent has asked it yet.")
     parts: dict[str, list[float]] = {}
     for row in rows:
@@ -234,6 +235,16 @@ def _show(config: paths.HarnessPaths) -> int:
     for name, (n, ms, late) in sorted(parts.items(), key=lambda one: -one[1][1]):
         too_late = f", {late:,.0f} times said one step later" if late else ""
         print(f"  {name:<10} {ms / n:6.2f} ms each time, {n:,.0f} times{too_late}")
+    for hour, row in list(hours.items())[-24:]:
+        if counts := row.get("checks"):
+            wait = counts.get("wait_ms", 0) / max(1, counts.get("started", 0))
+            print(
+                f"  {hour} local checks · {counts.get('completed', 0)} completed, "
+                f"{counts.get('failed', 0)} incomplete, {counts.get('findings', 0)} findings, "
+                f"{counts.get('gone', 0)} gone at recheck, "
+                f"wait {wait:.0f} ms mean / {counts.get('max_wait_ms', 0)} max, "
+                f"{counts.get('over_minute', 0)} over a minute."
+            )
     if sys.platform == "linux":
         print("Heaviest threads in the last hour. " + listener_cpu.COVERAGE)
         biggest = listener_cpu.top(config.state, time.time())
@@ -248,8 +259,28 @@ def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness listener", description=__doc__)
     parser.add_argument("do", nargs="?", choices=("status", "stay"), default="status")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--findings",
+        metavar="ID",
+        help="Show the full list while the checked files are unchanged.",
+    )
     args = parser.parse_args(argv)
     config = paths.resolve()
+    if args.findings:
+        at = listener.address(config.state)
+        reply = (
+            listener.answers(at, findings=args.findings)
+            if at and args.findings.isalnum()
+            else None
+        )
+        if not reply or not reply.get("findings"):
+            print(
+                "These findings have expired or the listener is unavailable.",
+                file=sys.stderr,
+            )
+            return 1
+        print(json.dumps(reply) if args.json else "\n".join(reply["findings"]))
+        return 0
     if args.do == "stay":
         # Without all that a command loads. This program stays for weeks.
         library = str(Path(listener.__file__).resolve().parents[1])

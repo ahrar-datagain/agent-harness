@@ -57,7 +57,40 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
         for root, text in cast(dict[str, object], commands).items()
     ):
         raise _invalid("listener_run_needs_project_paths_and_one_line_commands")
+    checks: object = cast(dict[str, object], listener).get("checks", {})
+    if not isinstance(checks, dict) or any(
+        not root.startswith(("/", "~/")) or not _check(entry)
+        for root, entry in cast(dict[str, object], checks).items()
+    ):
+        raise _invalid("listener_checks_need_project_paths_and_a_command_or_tools")
     return found
+
+
+def _check(entry: object) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    row = cast(dict[str, Any], entry)
+    for key, value in row.items():
+        if key == "jobs":
+            if type(value) is not int or not 1 <= value <= 3:
+                return False
+        elif key in ("memory_mib", "seconds"):
+            if type(value) is not int or value < 1:
+                return False
+        elif (
+            key not in ("command", "tools", "suffixes", "threads")
+            or not isinstance(value, list)
+            or not value
+            and key != "threads"
+            or any(
+                not isinstance(x, str) or not x.strip() or not x.isprintable()
+                for x in cast(list[object], value)
+            )
+        ):
+            return False
+    if "command" in row:
+        return "tools" not in row and row["command"][0].startswith(("/", "~/"))
+    return bool(row.get("tools")) and set(row["tools"]) <= {"ruff", "pyright"}
 
 
 def read(path: Path) -> bytes | None:

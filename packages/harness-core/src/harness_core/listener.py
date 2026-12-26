@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import files, inbox, paths, places
+from harness_core import files, inbox, listener_checks, paths, places
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import Costs, folder
 
@@ -136,13 +136,14 @@ def address(state: Path) -> Address | None:
     return None
 
 
-def answers(at: Address, wait_s: float = 1.0) -> Row | None:
+def answers(at: Address, wait_s: float = 1.0, *, findings: str = "") -> Row | None:
     """What the listener says of itself, or None if nobody answers there."""
     import http.client
 
     line = http.client.HTTPConnection("127.0.0.1", at.port, timeout=wait_s)
     try:
-        line.request("GET", f"/{MARK}/", headers={KEY: at.key})
+        path = "findings/" + findings if findings else ""
+        line.request("GET", f"/{MARK}/{path}", headers={KEY: at.key})
         said = json.loads(line.getresponse().read())
         return cast(Row, said) if isinstance(said, dict) else None
     except OSError, ValueError, http.client.HTTPException:
@@ -168,6 +169,9 @@ class Asked:
     more: Row = field(default_factory=dict[str, Any])
     answered: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
+    checked: list[listener_checks.Work] = field(
+        default_factory=list[listener_checks.Work]
+    )
 
 
 class Worker(NamedTuple):
@@ -186,6 +190,7 @@ class Front:
         self.late = defaultdict[tuple[str, str], list[tuple[float, str]]](list)
         self.last = dict[tuple[str, str], float]()
         self.costs = Costs(folder(config.state) / "costs.json")
+        self.checks = listener_checks.Checks(self.costs)
         self.began = time.time()
         self.runs = release(config)
 
@@ -250,6 +255,13 @@ class Front:
                         and asked.event not in ("PreToolUse", "PreCompact")
                     )
                     self.costs.part(row["part"], row["ms"], late)
+                    for request in row.get("checks", []):
+                        try:
+                            work = self.checks.offer(request)
+                            if work and asked.limit.says and not asked.answered:
+                                asked.checked.append(work)
+                        except OSError, TypeError, ValueError:
+                            self.checks.count("scan_failed")
                     if "said" not in row:
                         continue
                     if late and asked.who[0] and row["said"] and row["part"] != "clock":
@@ -290,6 +302,7 @@ class Front:
         )
         asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body)  # fmt: skip
         late = True
+        checked = ""
         if self.waiting < CROWD:
             self.begin(asked)
             if limit.soon:
@@ -297,6 +310,10 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
+                        # Recheck at delivery, within the original deadline. An unfinished check stays in its own queue.
+                        for work in asked.checked:
+                            if checked := await self.checks.answer(work):
+                                break
         asked.answered = True
         hour = self.costs.hour()
         elapsed = (time.monotonic() - began) * 1000
@@ -308,9 +325,9 @@ class Front:
             hour["steps"] += 1
             hour["late"] += late
         self.last[who] = time.monotonic()
-        return self.reply(asked)
+        return self.reply(asked, checked)
 
-    def reply(self, asked: Asked) -> bytes:
+    def reply(self, asked: Asked, checked: str = "") -> bytes:
         texts, rest = asked.texts, asked.more
         if not asked.limit.says:
             texts, rest = [], {}
@@ -325,9 +342,14 @@ class Front:
                     texts = texts[:n]
                     break
         if asked.provider == "antigravity":
-            return json.dumps(
-                inbox.context(asked.event, True, "\n\n".join(texts))
-            ).encode()
+            out = inbox.context(asked.event, True, "\n\n".join(texts))
+            if checked:
+                out.setdefault("injectSteps", []).extend(
+                    inbox.context(asked.event, True, checked)["injectSteps"]
+                )
+            return json.dumps(out).encode()
+        if checked:
+            texts.append(checked)
         if asked.event == "PreCompact":
             return "\n\n".join(texts).encode()
         if texts:
@@ -366,6 +388,9 @@ class Front:
                             one: heads.get(header(one).lower(), "") for one in PASSES
                         }
                         out = await self.answer(event, provider or "claude", env, body)  # fmt: skip
+                    elif way == "GET" and event == "findings":
+                        rows = await self.checks.findings(provider)
+                        out = json.dumps({"findings": rows}).encode()
                     else:
                         # Whoever asks reads the numbers next, so they are of this moment.
                         self.costs.save()
@@ -418,6 +443,7 @@ class Front:
         for who in [who for who, texts in self.late.items() if texts[-1][0] < old]:
             del self.late[who]
         old = time.monotonic() - LATE_KEPT_S
+        self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
 
@@ -426,7 +452,7 @@ class Front:
         python, library = _installed(self.config)
         for _ in range(100):
             # What the one before has left behind.
-            if os.waitpid(-1, os.WNOHANG)[0] == 0:
+            if self.checks.active or os.waitpid(-1, os.WNOHANG)[0] == 0:
                 break
         tries = await asyncio.create_subprocess_exec(
             *(python, "-I", "-S", "-c", TRIES, library),
@@ -448,6 +474,7 @@ class Front:
             await asyncio.sleep(0.05)
             if not self.jobs and not self.busy:
                 break
+        await self.end_checks()
         self.write_down()
         os.set_inheritable(self.port.fileno(), True)
         os.environ[_SOCKET] = str(self.port.fileno())
@@ -461,12 +488,22 @@ class Front:
             texts = [[*who, *one] for who, rows in self.late.items() for one in rows]
             files.atomic_write(folder(self.config.state) / "late.json", json.dumps(texts).encode())  # fmt: skip
 
-    def ends(self) -> None:
+    async def end_checks(self) -> None:
+        self.checks.stop()
+        if self.checks.active:
+            await asyncio.wait(
+                [w.running for w in self.checks.active if w.running], timeout=3
+            )
+
+    async def ends(self) -> None:
+        await self.end_checks()
         self.write_down()
         os._exit(0)
 
     async def stay(self) -> None:
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self.ends)
+        asyncio.get_running_loop().add_signal_handler(
+            signal.SIGTERM, lambda: self.jobs.add(asyncio.create_task(self.ends()))
+        )
         self.port, self.at = _port(self.config)
         prepare_client(self.config, self.at)
         self.costs.load()

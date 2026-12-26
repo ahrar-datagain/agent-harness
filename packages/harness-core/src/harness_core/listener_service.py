@@ -7,13 +7,16 @@ installation has nothing to start again."""
 import os
 import plistlib
 import pwd
+import secrets
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Final
 
-from harness_core import listener, paths, user_timer
+from harness_core import listener, paths, processes, user_timer
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
 from harness_core.installation import runs_from_installed
@@ -138,3 +141,66 @@ def apply() -> None:
         user_timer.systemctl("restart", UNIT)
     if not up(READY_S, install=True):
         raise HarnessError("listener_silent")
+
+
+# ---- Short-lived checks. Never run a checker in the service that answers hooks.
+
+
+def check(
+    repo: Path, cmd: list[str], memory_mib: int, seconds: int, stop: threading.Event
+) -> tuple[int, bytes]:
+    """Own unit, own budget and a private result. No manager means unavailable, even for the first check."""
+    label = "harness-check-" + secrets.token_hex(12)
+    unit = label + ".service"
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+    launch = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--service-type=exec",
+        "--expand-environment=no",
+        f"--unit={unit}",
+        f"--working-directory={repo}",
+        "--setenv=HOME",
+        "--setenv=PATH",
+        "--property=KillMode=control-group",
+        "--property=OOMPolicy=kill",
+        "--property=CPUWeight=idle",
+        "--property=Nice=15",
+        "--property=MemorySwapMax=0",
+        f"--property=MemoryMax={memory_mib}M",
+        f"--property=RuntimeMaxSec={seconds}",
+        "--property=TimeoutStartSec=5",
+        "--property=TimeoutStopSec=1",
+        "--",
+        *cmd,
+    ]
+    until = time.monotonic() + seconds + 7
+    with (
+        tempfile.TemporaryFile() as out,
+        subprocess.Popen(
+            launch,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        ) as proc,
+    ):
+        try:
+            while not stop.is_set() and time.monotonic() < until:
+                try:
+                    code = proc.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    continue
+                out.seek(0)
+                return code, out.read()
+            raise TimeoutError
+        finally:
+            if proc.poll() is None:
+                processes.finish_group(proc)
+                user_timer.systemctl("stop", unit, check=False)

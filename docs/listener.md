@@ -61,6 +61,16 @@ light = true
 Cleanup receives `{"pids": [[pid, start]], "scope": …, "session": …, "agent": …}` for adopted children
 of finished Claude commands, excluding other units and possible background work. It decides what stays and returns advice.
 
+On Linux under `[listener.checks."~/work/project"]` set `tools = ["ruff", "pyright"]` for Python or give a trusted local
+`command = ["~/bin/quick", "server"]` and `suffixes = [".py"]`. Worktrees inherit their repository’s entry.
+The command receives relative paths in the checkout and returns JSON with completed `tools`, `findings` (path,
+one-based line and column, rule, message, optional fix, and `"new": true` for verified changes including dependencies) and
+optional `unavailable`. Exit 0 means clean, 1 findings and 2 incomplete. Each checker gets a separate service
+with `memory_mib = 2048` and `seconds = 90` by default. `harness listener --findings ID` shows overflow until the next edit.
+Light hosts run only native Ruff. One job runs by default, up to `jobs = 3` with over ten idle cores. Optional
+`threads` selects writers. Omit it to include everyone. `harness listener` shows hourly queue times,
+new findings and findings gone at recheck. The full hand-in check still applies.
+
 ## Which commands used the machine
 
 On Linux the report lists the five busiest Claude threads over the last hour. After matching process start times,

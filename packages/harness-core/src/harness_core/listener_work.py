@@ -202,6 +202,15 @@ def _commands(ask: Ask) -> str:
     return listener_cpu.at_event(ask.state, ask.payload, ask.event, _set(ask))
 
 
+def _checks(ask: Ask) -> Row | str:
+    from harness_core import listener_checks
+
+    own = _set(ask)
+    if sys.platform == "linux" and own.get("checks"):
+        return {"checks": listener_checks.requests(ask, own)}
+    return ""
+
+
 def _leftovers(ask: Ask) -> str:
     """What the commands of this step have left running. Another program of this machine stops it."""
     from harness_core import host, leftovers, paths
@@ -307,7 +316,7 @@ def _unheard(ask: Ask) -> str:
 
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
-_NEXT: Final = (("clock", _clock), ("waiting", _waiting))
+_NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 _CHANGES: Final = (("same file", _same), ("others", _others), ("scale", _slow))
 _TURN: Final = (
     ("scale", _slow),
@@ -315,7 +324,12 @@ _TURN: Final = (
     ("others", _others),
     ("notices", _notices),
 )
-_BEGIN: Final = (("begins", _begins), ("migrations", _migrations), ("others", _others))
+_BEGIN: Final = (
+    ("checks", _checks),
+    ("begins", _begins),
+    ("migrations", _migrations),
+    ("others", _others),
+)
 _END: Final = (("turn ended", _ended),)
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
@@ -346,8 +360,13 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
-        "PreInvocation": (("waiting", _waiting), ("same file", _same), *_TURN),
-        "PostToolUse": _CHANGES,
+        "PreInvocation": (
+            ("checks", _checks),
+            ("waiting", _waiting),
+            ("same file", _same),
+            *_TURN,
+        ),
+        "PostToolUse": (("checks", _checks), *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _END,
     },
@@ -453,6 +472,12 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         except Exception as exc:
             # One that fails takes nothing from the others.
             print(f"{name} not said ({type(exc).__name__}).", file=sys.stderr)
+        if part is _checks:
+            if said:
+                says(
+                    {"part": name, "ms": round(_spent() - began, 3), **cast(Row, said)}
+                )
+            continue
         text, more = _apart(said)
         says({"part": name, "ms": round(_spent() - began, 3), "said": text, "more": more})  # fmt: skip
         if text:
