@@ -141,6 +141,9 @@ def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week
         return kept
     percent, read = max(says.values())
     if percent < top - _FELL:
+        # Only one of them has switched, or its harness is older and doesn't say that its number is an old one.
+        if any(one.percent >= top - _FELL for one in all_.values()):
+            return kept
         # Another account with the same week, or it began again before its time.
         kept = {"until": until, "of": {name: one.percent for name, one in says.items()}}
     was = [*kept.get("was", [])]
