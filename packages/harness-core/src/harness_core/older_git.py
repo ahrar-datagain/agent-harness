@@ -33,9 +33,27 @@ class Version(NamedTuple):
     refs: dict[str, str]
 
 
+def sign(repo: Path) -> tuple[str, str]:
+    """Git replaces a loose ref in its folder, or replaces the packed refs or the table list."""
+    from harness_core import shared_send
+
+    roots = ("refs/heads", "refs/remotes", shared.AREA)
+    return shared_send.sign(parity.store(repo), roots=roots), migration_map.settings_of(
+        repo
+    ).get("live", "")
+
+
 def version(repo: Path) -> Version:
     """The configured live line or the published main line. Never substitute a test line."""
-    refs, _ = parity.ref_inventory(repo)
+    inventory = parity.read(
+        repo,
+        "for-each-ref",
+        "--format=%(objectname)%00%(refname)%00%00%(symref)",
+        "refs/heads",
+        "refs/remotes",
+        f"{shared.AREA}/*/{shared.HEADS}/**",
+    )
+    refs, _ = parity.ref_inventory(repo, inventory)
     live = migration_map.settings_of(repo).get("live")
     wanted = (
         [parity.REMOTE + live]
@@ -296,7 +314,12 @@ def writers(
     """Follow the origin commit through the branch logs. A shared author name or two possible threads proves nothing."""
     if not people:
         return {one.id: {} for one in faults}
-    authors = _authors(repo, version.tip, faults, now) if version.tip else {}
+    current = [
+        one
+        for one in faults
+        if one.state == "open" and one.weight in ("CRITICAL", "HIGH")
+    ]
+    authors = _authors(repo, version.tip, current, now) if version.tip else {}
     wanted = {one.came for one in faults if one.came and COMMIT.fullmatch(one.came)}
     wanted.update(c for _, c in authors.values())
     commits = (
@@ -400,26 +423,38 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
             changes = [c for c, parents in past.items() if len(parents) == 1]
             ids = parity._patch_ids(repo, [*changes, *sorted(pending)])  # pyright: ignore[reportPrivateUsage]
             by_patch: dict[str, str] = {}
+            matches: dict[str, str] = {}
             for row in ids.decode().splitlines():
                 patch, oid = row.split()
                 if oid in past:
                     by_patch.setdefault(patch, oid)
                 elif patch in by_patch:
-                    here[oid] = by_patch[patch]
+                    matches[oid] = by_patch[patch]
+            # With several branches the common base can be much older than one branch.
+            # A matching patch already behind that branch does not publish its new repair.
+            if matches:
+                behind = _included(outside | past, matches.items())
+                here.update((a, b) for a, b in matches.items() if (a, b) not in behind)
     return {word: here[c] for word, c in full.items() if c in here}
 
 
 def repairs(
-    repo: Path, version: Version, faults: Collection[Fault]
+    repo: Path, version: Version, faults: Collection[Fault], returned: Mapping[str, str]
 ) -> dict[str, tuple[str, bool]]:
     """One history for all open lines. A trailer on a branch establishes a mend but cannot close it."""
     if not faults:
         return {}
     since = min(one.at for one in faults) - 86400
     live = _mends(repo, [version.tip], since)
+    # An old trailer must not hide the new repair of a fault reported again.
+    live = {k: v for k, v in live.items() if returned.get(k) != v}
     working = _mends(
         repo,
-        [end for ref, end in version.refs.items() if ref.startswith("refs/heads/")],
+        [
+            end
+            for ref, end in version.refs.items()
+            if ref.startswith("refs/heads/") or shared.named(ref)
+        ],
         since,
         version.tip,
     )
@@ -438,14 +473,34 @@ def contains(repo: Path, pairs: Collection[tuple[str, str]]) -> set[tuple[str, s
     """Which cited versions already include the published repair. Each requested version is one bit."""
     if not pairs:
         return set()
+    return _included(parity.outside(repo, sorted({a for a, _ in pairs}), []), pairs)
+
+
+def _included(
+    history: Mapping[str, list[str]], pairs: Collection[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """Parents follow their children in the history. Carry all requested tips down it together."""
     tips = sorted({a for a, _ in pairs})
     bits = {oid: 1 << i for i, oid in enumerate(tips)}
     has = dict(bits)
     remaining = {b for _, b in pairs}
-    for oid, parents in parity.history(repo, tips)[0].items():
+    for oid, parents in history.items():
         remaining.discard(oid)
         if not remaining:
             break
         for parent in parents:
             has[parent] = has.get(parent, 0) | has.get(oid, 0)
     return {(a, b) for a, b in pairs if has.get(b, 0) & bits[a]}
+
+
+def unique_names(repo: Path, rev: str) -> dict[str, str]:
+    """One tree per cited version. An empty path means the short name is ambiguous."""
+    names: dict[str, str] = {}
+    for raw in parity.read(repo, "ls-tree", "-r", "-z", "--name-only", rev).split(
+        b"\0"
+    ):
+        if raw:
+            path = os.fsdecode(raw)
+            name = path.rpartition("/")[2]
+            names[name] = path if name not in names else ""
+    return names

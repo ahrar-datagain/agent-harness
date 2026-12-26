@@ -389,6 +389,11 @@ def work(world: desk.World) -> neighbours_list.World:
     return _view(world).work
 
 
+def writers(world: desk.World) -> Row:
+    """The evidence already read for this look, before intake checks for newer commits."""
+    return _view(world).writers
+
+
 def covers(world: desk.World, mender: Mender, repo: str) -> bool:
     return repo in world.repos.get(mender.who, ()) or repo == mender.repo
 
@@ -459,13 +464,13 @@ def wrote(state: Path, world: desk.World, one: Fault, now: float) -> Address | N
     if data := _view(world).writers.get(one.id, {}).get("author"):
         when, who = data
         if 0 <= now - when <= WEEK:
-            return world.now((who[0], who[1]))
+            return threads.follow(world.moves, (who[0], who[1]))
     return None
 
 
 def with_writer(state: Path, world: desk.World, one: Fault) -> Address | None:
     if who := _view(world).writers.get(one.id, {}).get("with"):
-        return world.now((who[0], who[1]))
+        return threads.follow(world.moves, (who[0], who[1]))
     return None
 
 
@@ -556,3 +561,10 @@ def daily(
         lead: rows[-1]
         for lead, rows in days(state, world, now, 1, by_lead=True, given=leads).items()
     }
+
+
+def look(state: Path, world: desk.World, now: float) -> None:
+    """Read new findings, follow their places and close published repairs before assigning the next group."""
+    from harness_core import older_take
+
+    older_take.run(state, world, now)

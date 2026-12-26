@@ -500,12 +500,21 @@ def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return words.beside(state, me, now, begins, room)
 
 
+def _older(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from importlib import import_module
+
+    return str(
+        import_module("harness_core.older_given").between(state, me, now, begins, room)
+    )
+
+
 # What the owner has said comes first.
 BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _words,
     _not_sent,
     _readings,
     _desk,
+    _older,
     _handed,
     _builds_on,
 )

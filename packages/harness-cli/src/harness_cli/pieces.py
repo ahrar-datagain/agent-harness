@@ -33,7 +33,7 @@ def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | 
     try:
         found, out = _add(opts, ws, project, rules)
     except FAILS as exc:
-        found = _failed(exc, rules)
+        found = failed(exc, rules)
         out = [found["message"], "Nothing is written."]
     if "failed" in found or found.get("code", "").startswith("colophon_"):
         out += ["Nothing goes in twice, so once that is settled the same command goes on from here:", f"  {shlex.join(['harness', *sys.argv[1:]])}"]  # fmt: skip
@@ -41,7 +41,7 @@ def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | 
     return 0 if found["ok"] else 1
 
 
-def _failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
+def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if isinstance(exc, pieces.No):
         why = exc.said
@@ -54,13 +54,13 @@ def _failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     return {"ok": False, "code": code, "message": why}
 
 
-def _key(given: str) -> str:
+def ticket_key(given: str) -> str:
     if not colophon_tickets.ISSUE_KEY_RE.fullmatch(key := given.strip().upper()):
         raise pieces.No("piece_which", f"{threads.one_line(given, 40)} is no number of a ticket, such as EX-12.")  # fmt: skip
     return key
 
 
-def _project(ws: Path, given: str, keys: Sequence[str]) -> str:
+def project_for(ws: Path, given: str, keys: Sequence[str]) -> str:
     """As it is given, as the tickets say, as this folder says, or by its name. Each is only asked if the ones before don't know."""
     find = colophon_tickets.discover_project
     found = (
@@ -89,8 +89,8 @@ def _targets(given: Sequence[str], count: int) -> dict[int, str]:
         if number and not (number.isdecimal() and 0 < int(number) <= count):
             raise pieces.No("piece_which", f"{threads.one_line(one, 40)}: write --to EX-12, or --to 1=EX-12 2=EX-40 with the numbers shown.")  # fmt: skip
         for n in [int(number) - 1] if number else range(count):
-            if found.setdefault(n, _key(key)) != _key(key):
-                raise pieces.No("piece_which", f"Finding {n + 1} has two tickets: {found[n]} and {_key(key)}. Name one.")  # fmt: skip
+            if found.setdefault(n, ticket_key(key)) != ticket_key(key):
+                raise pieces.No("piece_which", f"Finding {n + 1} has two tickets: {found[n]} and {ticket_key(key)}. Name one.")  # fmt: skip
     return found
 
 
@@ -98,7 +98,7 @@ def _asked(query: str) -> list[pieces.Row]:
     return colophon_tickets.call(["issue", "list", query, "--all", "--limit", "200", "--json"])  # fmt: skip
 
 
-def _fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
+def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
     """Refuse what can't become a line, and what can't take one, before anything is written."""
     from_ = [row["key"] for row in rows]
     keys = [*dict.fromkeys([*from_, *targets])]
@@ -119,7 +119,7 @@ def _fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
 
 
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:  # fmt: skip
-    tickets = [*dict.fromkeys(map(_key, opts.tickets))]
+    tickets = [*dict.fromkeys(map(ticket_key, opts.tickets))]
     screen = rules or leak.Ruleset.local()
 
     def shown(one: str) -> str:
@@ -138,19 +138,19 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
         raise pieces.No("piece_nothing", "\n".join(["There is no finding in it.", *left, *([pieces.FORM] if opts.file else [])]))  # fmt: skip
     colophon_tickets.ensure_no_leaks([(f"finding-{n}", text) for n, text in enumerate(texts, 1)], rules)  # fmt: skip
     to = _targets(opts.to, len(texts))
-    project = _project(ws, given, [*tickets, *to.values()])
+    project = project_for(ws, given, [*tickets, *to.values()])
     # After a break some are closed already. The others keep their number.
     gone = {n for n, row in enumerate(rows) if row["status_category"] == "done"}
     if not to:
         if rows:
-            _fit(rows, [])
-        found, out = _offered(texts, project, tickets)
+            fit(rows, [])
+        found, out = offered(texts, project, tickets)
         return {**found, "left_out": around}, [*out, *left, "Nothing is filed yet. Say where, in the same command: --to 1=EX-12 2=EX-40, or --to EX-12 for all. If none fits, look through all of them, and only then open a new one: " + f"colophon issue list 'project = {project} AND statusCategory != done' --all"]  # fmt: skip
     left += [f"In no ticket yet: {n}. {threads.one_line(text, 100)}" for n, text in enumerate(texts, 1) if n - 1 not in to]  # fmt: skip
     left += [f"Closed already, so nothing is done with it: {tickets[n]}" for n in gone]
     to = {n: key for n, key in to.items() if n not in gone}
     if to:
-        _fit([rows[n] for n in to if rows], [*to.values()])
+        fit([rows[n] for n in to if rows], [*to.values()])
     steps: list[tuple[str, Callable[[], list[str]]]] = []
     for key in dict.fromkeys(to.values()):
         mine = [n for n, one in to.items() if one == key]
@@ -166,7 +166,7 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
             done.append(name)
         except FAILS as exc:
             missing = [one for one, _ in steps[len(done) + 1 :]]
-            found |= {**_failed(exc, rules), "failed": name, "missing": missing}
+            found |= {**failed(exc, rules), "failed": name, "missing": missing}
             out += [f"This failed, or nobody knows: {name}. {found['message']}", *(f"Not begun: {one}." for one in missing)]  # fmt: skip
             break
     return {**found, "done": done, "closed_already": [tickets[n] for n in gone], "left_out": around}, [*out, *left]  # fmt: skip
@@ -176,7 +176,7 @@ def _put(key: str, lines: Sequence[pieces.Row], anew: bool) -> list[str]:
     return [f"  It was there already ({item['state']}): {threads.one_line(item['title'])}" for item in pieces.put(key, lines, anew)]  # fmt: skip
 
 
-def _offered(texts: Sequence[str], project: str, tickets: Sequence[str]) -> Said:
+def offered(texts: Sequence[str], project: str, tickets: Sequence[str]) -> Said:
     suggest = pieces.index([piece for piece in pieces.opened(project) if piece.key not in tickets])  # fmt: skip
     out: list[str] = []
     said: list[list[str]] = []

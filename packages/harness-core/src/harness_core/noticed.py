@@ -240,7 +240,7 @@ _SAID: Final = f"""
 """
 
 
-def _utc(at: float) -> str:
+def utc(at: float) -> str:
     return (
         datetime.fromtimestamp(at, UTC)
         .isoformat(timespec="milliseconds")
@@ -283,26 +283,35 @@ def _ask(until: float, sql: str, *args: str) -> list[tuple[Any, ...]]:
             db.set_progress_handler(None, 0)
 
 
+def message_batches(
+    threads_: Collection[str],
+    pending: Collection[str],
+    since: str,
+    now: float,
+    until: float,
+) -> Iterator[str]:
+    """IDs for each short read of new T3 messages. Include unfinished replies from the previous look."""
+    new = (
+        name
+        for group in batched(threads_, _BATCH)
+        for (name,) in _ask(until, _NEW, json.dumps(group), since, utc(now))
+    )
+    for batch in batched(chain(pending, new), _BATCH):
+        yield json.dumps(batch)
+
+
 def _read(old: Day, now: float, commands: Collection[str]) -> Day:
     until = time.monotonic() + _LIMIT_S
-    start = _utc(now - _DAY)
-    since = _utc(max(old.at, now - _DAY))
+    start = utc(now - _DAY)
+    since = utc(max(old.at, now - _DAY))
     # Only an earlier complaint or unfinished reply needs its thread checked again for deletion.
     earliest = start if old.hits or old.pending else since
     rows = _ask(until, _TREES, paths.APP, paths.APP + radar.MOVED, earliest)
     roots = {thread: root for thread, root in rows if isinstance(root, str) and root}
     hits = [one for one in old.hits if one.thread in roots]
     pending: list[str] = []
-    # A reply still being written at the last look may predate this interval.
-    new = (
-        name
-        for group in batched(roots, _BATCH)
-        for (name,) in _ask(until, _NEW, json.dumps(group), since, _utc(now))
-    )
-    for batch in batched(chain(old.pending, new), _BATCH):
-        for thread, stamp, name, streaming, text in _ask(
-            until, _SAID, json.dumps(batch), start
-        ):
+    for batch in message_batches(roots, old.pending, since, now, until):
+        for thread, stamp, name, streaming, text in _ask(until, _SAID, batch, start):
             if time.monotonic() >= until:
                 raise TimeoutError
             if thread not in roots:

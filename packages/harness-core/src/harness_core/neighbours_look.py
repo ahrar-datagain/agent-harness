@@ -16,6 +16,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from functools import lru_cache, partial
+from importlib import import_module
 from itertools import batched
 from pathlib import Path
 from typing import Any, Final
@@ -32,6 +33,7 @@ from harness_core import (
     neighbours,
     neighbours_clash,
     neighbours_place,
+    older,
     own_changes,
     paths,
     pulls,
@@ -445,7 +447,13 @@ class _Work:
         found: Row = {}
 
         def of(person: Address) -> Row:
-            return found.setdefault(join(person), {"keys": {}, "loose": {}})
+            return found.setdefault(
+                join(person), {"keys": {}, "loose": {}, "ranges": []}
+            )
+
+        def ranges(person: Address, key: str, path: str, places: Row) -> None:
+            for a, b in own_changes.ranges(places):
+                of(person)["ranges"].append([key, path, places[""][0], a, b])
 
         def was(person: Address, key: str, path: str) -> bool:
             keys = before.get(join(person), {}).get("keys", {})
@@ -464,6 +472,7 @@ class _Work:
                                 one for one in folder.people if was(one, key, path)
                             ]
                         for person in people:
+                            ranges(person, key, path, places)
                             said = of(person)["keys"].setdefault(key, [when, {}])
                             said[1][path] = {
                                 name: at_ for name, (at_, _) in places.items()
@@ -471,6 +480,7 @@ class _Work:
                 loose = self.folders[at]["loose"].get(checkout, {})
                 for path, places in loose.items():
                     for person in self.people(at, checkout, path):
+                        ranges(person, "", path, places)
                         times = {name: when for name, (when, _) in places.items()}
                         of(person)["loose"][path] = times
         # Whoever has moved may have taken the folder along, and its log. What was made here is known from before.
@@ -732,6 +742,21 @@ class _Look:
             more["readings"] = readings.everywhere(state, now)
         except ValueError, OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which commits readers have")
+        last, errors = kept.get("older_at", (0.0, []))
+        if not 0 <= now - last < ALL_S:
+            errors = _older(state, seen.machine, now)
+            self.keep({"older_at": errors})
+        broken.update(errors)
+        try:
+            more["older"] = {**older.everywhere(state, now), "trouble": errors}
+        except (
+            *neighbours.broken(),
+            TypeError,
+            LookupError,
+            ImportError,
+            AttributeError,
+        ):
+            broken.add("could not read the older faults")
         try:
             more["words"] = words.everywhere(state, now)
         except OSError, sqlite3.Error, HarnessError:
@@ -1057,6 +1082,32 @@ def _this_machine(db: Any, here: str, now: float) -> None:
     )
 
 
+def _older(state: Path, here: str, now: float) -> list[str]:
+    """A missed reading, a busy desk and an unavailable board are independent failures."""
+    try:
+        world = desk.world(state, here)
+    except (*neighbours.broken(), TypeError, LookupError):
+        return ["could not read the desk for older faults"]
+    trouble: list[str] = []
+    for name, what in (
+        ("older", "read older faults"),
+        ("older_board", "bring older faults to the board"),
+        ("older_given", "give out older faults"),
+    ):
+        try:
+            import_module(f"harness_core.{name}").look(state, world, now)
+        except (
+            *neighbours.broken(),
+            TypeError,
+            LookupError,
+            ImportError,
+            AttributeError,
+            ArithmeticError,
+        ) as exc:
+            trouble.append(f"could not {what} ({type(exc).__name__})")
+    return trouble
+
+
 def _say_all(
     db: Any,
     work: _Work,
@@ -1072,6 +1123,8 @@ def _say_all(
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
     before = own(db, here)
+    if "older" not in more and (last := before.get(THREADS, (0, {}))[1].get("older")):
+        more = {**more, "older": last}
     new: dict[str, Row] = {}
     for git, repo in repos.items():
         last = before.get(names[git], (0, {}))[1]

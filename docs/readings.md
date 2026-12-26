@@ -94,7 +94,7 @@ What was wrong in the version that the work began from goes under `## OLDER` in 
 Each fault gets a number. The piece under review can go on.
 
 ```
-### OLDER
+## OLDER
 
 ### HIGH: a cancelled order still counts in the total
 Where: `app/orders.py:74` in 0123456789ab
@@ -103,6 +103,8 @@ When: an order is cancelled after the first count
 
 Give the commit **the work began from**. Add `With:` and a ticket or commit when another piece has brought
 the fault and has yet to go live. Give each fault its own heading, place and real example.
+Without a commit the harness checks the base of the reading if it knows it, then the live line.
+A file named without a folder must have a unique name in that version.
 
 The harness reads new replies and messages from agents to other threads. On its first look it goes back one day.
 The sender is the reader. A first message, a quotation, a block of code or a form with blanks gives nobody work.
@@ -150,6 +152,9 @@ Giving a key puts the fault on that ticket and remembers the choice for its grou
 ### Bring in an earlier reading
 
 Run `harness older add FILE` in the repository. A file can hold the findings alone, or one group as below.
+To give the group to somebody straight away, add `Who: THREAD` and optionally `Until: 30 Dec 18:00`
+to the heading. The group and its assignment are saved together. If the thread cannot take it, the command
+names the problem and keeps the group.
 Leave out `Ticket:` when no ticket exists. Every fault in a file with a group heading belongs to the group,
 including MEDIUM and LOW. In an ordinary verdict those two weights wait at the place in the code.
 Reading the same file twice adds nothing. Give one repair commit in `Mended:` if it is waiting to go live.
@@ -172,7 +177,7 @@ From: the first reading, line 19
 
 Each group has one ticket at Colophon. It says what the faults have in common, which agent has them and until when. Its lines are
 the faults of the group, the heaviest first, and within a weight as they came. The title of a line is what goes wrong. Its note
-has the place, the day on which it happens and where it was found. **A line is ticked when its repair is live, or when there was no fault**, and
+has the place, the day on which it happens, what is known of its repair and where it was found. **A line is ticked when its repair is live, or when there was no fault**, and
 its note says which. The ticket closes with its last line and opens again when a fault comes back. Nobody writes there by hand, and
 nothing has to be switched on. A change is on the board within ten minutes.
 
@@ -186,7 +191,7 @@ nothing has to be switched on. A change is on the board within ten minutes.
 - **A ticket that a person has closed or moved stays there.** One that an agent has moved to another open step goes on as usual.
 - **A line with a private name or a key in it** stands there as "a line that may not be shown" with its ID. `harness older` says
   which rule it has met.
-- **Outcomes that the project gives to every ticket** are ticked when the ticket closes. The note names the readers who said GO to
+- **Each ticket requires every line to be ticked.** It and those that the project gives to every ticket are ticked when the ticket closes. The note names the readers who said GO to
   the repairs, and says of how many lines no reading was found. If an outcome asks for a proof or for a person's yes, the ticket
   stays open, and the list says so.
 - A repository without a project at Colophon has no tickets. The list says so, and nothing else changes.

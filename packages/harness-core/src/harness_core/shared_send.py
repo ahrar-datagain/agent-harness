@@ -57,10 +57,10 @@ LINE: Final = "line"
 # --- what is new ------------------------------------------------------------------------------------------------------
 
 
-def sign(store: Path) -> str:
+def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
     """The same as long as no name that goes has moved. Git makes a file for each change, so its folder gets a new time."""
     found: list[object] = []
-    for begins in shared.GOES:
+    for begins in roots:
         for folder, folders, _ in os.walk(store / begins):
             folders.sort()
             with suppress(OSError):

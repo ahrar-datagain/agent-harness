@@ -107,6 +107,17 @@ def _coded(text: str) -> tuple[list[tuple[int, str, str]], int]:
     return rows, since if code else 0
 
 
+def prose(text: str) -> str:
+    """Leave out quoted examples and fenced or indented code before looking for instructions to act on."""
+    return "\n".join(
+        line
+        for _, line, code in _coded(text)[0]
+        if not code
+        and not line.startswith("    ")
+        and not line.lstrip().startswith(">")
+    )
+
+
 def below(text: str, name: str) -> str:
     """What stands under the headings with this name, for `findings`. A finding on the same level ends none of them."""
     rows: list[str] = []

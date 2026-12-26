@@ -22,6 +22,7 @@ _PRIMARY_COMMANDS = {
 }
 
 _UTILITY_COMMANDS = {
+    "older": ("harness_cli.older", "run"),
     "desk": ("harness_cli.desk", "run"),
     "handed": ("harness_cli.handed", "run"),
     "ui": ("harness_cli.workflow", "run_ui"),
@@ -94,6 +95,7 @@ def _usage() -> str:
         f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
         f"\n"
         f"Utilities & inspection:\n"
+        f"  older       Older faults by group and who mends them (add, group, ticket, mended, no, back, give, mender)\n"
         f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop), and what became of the words of the owner (open, note)\n"
         f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Default-route visual proof capture, Colophon spec comparison & multimodal review receipts\n"
