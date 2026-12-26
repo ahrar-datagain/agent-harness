@@ -274,7 +274,7 @@ def forgotten() -> list[Program]:
     return out
 
 
-def _together(session: int) -> list[Program]:
+def together(session: int) -> list[Program]:
     """All that this command has started, but what has left its session. Whatever can't be looked at is in it without a name."""
     pids = [int(name) for name in os.listdir(_PROC) if name.isdigit()]
     found = [_program(pid) or Program(pid, _started(pid), 0, session, "?", ()) for pid in pids if _session(pid) == session]  # fmt: skip
@@ -282,9 +282,9 @@ def _together(session: int) -> list[Program]:
     return sorted((one for one in found if one.began), key=lambda one: one.name not in _SHELLS)  # fmt: skip
 
 
-def _heard(all_: Sequence[Program]) -> bool:
+def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> bool:
     """Whether one of these writes to where somebody can still find or receive it: a file, a program, a connection. Then it was
-    meant to go on, and isn't forgotten."""
+    meant to go on, and isn't forgotten. What lies ``beside`` a store and only SQLite writes doesn't count."""
     inside, ends = set[tuple[int, int]](), list[tuple[Path, os.stat_result]]()
     for one in all_:
         if one.name == "?":  # It belongs to somebody else. `_does_more` says so.
@@ -302,7 +302,7 @@ def _heard(all_: Sequence[Program]) -> bool:
     for path, what in ends:
         kind = stat.S_IFMT(what.st_mode)
         # A place for events of the kernel has no kind. A file without a name is one for sorting.
-        if not kind or kind == stat.S_IFREG and not what.st_nlink:
+        if not kind or kind == stat.S_IFREG and not what.st_nlink or any(os.path.samestat(what, one) for one in beside):  # fmt: skip
             continue
         if kind == stat.S_IFCHR and what.st_rdev == os.makedev(1, 3):
             continue
@@ -457,7 +457,7 @@ def _what(config: paths.HarnessPaths, one: Program) -> str:
     from harness_core import desk, write_log
 
     # Only which programs, and never what they were started with. A password can stand anywhere in that.
-    names = dict.fromkeys(each.name for each in _together(one.session))
+    names = dict.fromkeys(each.name for each in together(one.session))
     what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name  # fmt: skip
     try:
         around = (
@@ -486,14 +486,14 @@ def _end(one: Program) -> str | None:
     None if somebody hears it after all."""
     handles: dict[str, int] = {}
     try:
-        for each in _together(one.session):
+        for each in together(one.session):
             with suppress(ProcessLookupError):
                 handles[_key(each)] = os.pidfd_open(each.pid)
         # A number can belong to somebody else a moment later, and these handles can't. So all of it is looked at behind them.
-        all_ = _together(one.session)
+        all_ = together(one.session)
         if not _still(_key(one)) or not all_ or {_key(each) for each in all_} - handles.keys():  # fmt: skip
             return "it was no longer the same when it was looked at again"
-        if _heard(all_):
+        if heard(all_):
             return None
         if why := _does_more(all_):
             return why

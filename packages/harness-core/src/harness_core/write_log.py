@@ -12,7 +12,6 @@ import os
 import select
 import signal
 import socket
-import stat
 import subprocess
 import time
 from contextlib import suppress
@@ -22,6 +21,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     desk,
     files,
+    leftovers,
     machines,
     migration_view,
     neighbours,
@@ -55,11 +55,11 @@ class Reader(NamedTuple):
     # Its program, and the address that it came from if that was over ssh.
     name: str
     ssh: str
-    # Whether it can write into the store, whether it writes a file of its own, and whether it runs in a login session and
-    # not as a service.
+    # Whether it can write into the store, and whether it runs in a login session and not as a service.
     writes: bool
-    output: bool
-    session: bool
+    login: bool
+    # The same for all that one command over ssh has started.
+    session: int
 
     @property
     def key(self) -> str:
@@ -118,7 +118,10 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
         found = {one.key: one for one in readers(store)}
         seen = {key: seen.get(key, now) for key in found or {NOBODY: 0}}
         for key, first in seen.items():
-            if now - first < LONG_S or key in said or (key == NOBODY and size <= HUGE):
+            if now - first < LONG_S or (key == NOBODY and size <= HUGE):
+                continue
+            # Whoever waited for it a minute ago can be gone now. So the reason is looked at again as long as it reads.
+            if key in said and (key == NOBODY or said[key].endswith(_stays(_keeps(found[key], store)))):  # fmt: skip
                 continue
             kept["at"] = now
             if key == NOBODY:
@@ -174,25 +177,16 @@ def readers(store: Path) -> list[Reader]:
 
 def _reader(pid: int, store: Path) -> Reader | None:
     """What a process is now. None if it is gone, belongs to somebody else or doesn't have this store open."""
-    at, modes, output = _PROC / str(pid), set[int](), False
+    at, modes = _PROC / str(pid), set[int]()
     try:
         if at.stat().st_uid != os.getuid():
             return None
         its = store.stat()
-        # SQLite opens these two for writing even for somebody who only reads.
-        beside = [_beside(store, end).stat() for end in ("-wal", "-shm")]
         for handle in os.listdir(at / "fd"):
             with suppress(FileNotFoundError):
-                what = os.stat(at / "fd" / handle)
-                # A file without a name is one for sorting, and nobody else will ever read it.
-                if not stat.S_ISREG(what.st_mode) or not what.st_nlink or any(os.path.samestat(what, one) for one in beside):  # fmt: skip
-                    continue
-                flags = (at / "fdinfo" / handle).read_text().split("flags:", 1)[1]
-                mode = int(flags.split()[0], 8) & os.O_ACCMODE
-                if os.path.samestat(what, its):
-                    modes.add(mode)
-                else:
-                    output |= mode != os.O_RDONLY
+                if os.path.samestat(os.stat(at / "fd" / handle), its):
+                    flags = (at / "fdinfo" / handle).read_text().split("flags:", 1)[1]
+                    modes.add(int(flags.split()[0], 8) & os.O_ACCMODE)
         fields = (at / "stat").read_bytes().rpartition(b")")[2].split()
         name = named(pid)
         around = (at / "environ").read_bytes().decode(errors="replace").split("\0")
@@ -202,7 +196,7 @@ def _reader(pid: int, store: Path) -> Reader | None:
     ssh = next((one.partition("=")[2] for one in around if one.startswith("SSH_CONNECTION=")), "")  # fmt: skip
     return Reader(
         *(pid, int(fields[19]), int(fields[1]), name, ssh.partition(" ")[0]),
-        *(modes != {os.O_RDONLY}, output, group.startswith("session-")),
+        *(modes != {os.O_RDONLY}, group.startswith("session-"), int(fields[3])),
     ) if modes else None  # fmt: skip
 
 
@@ -242,7 +236,7 @@ def machine(config: paths.HarnessPaths, address: str) -> str:
     return address
 
 
-def _keeps(one: Reader) -> str:
+def _keeps(one: Reader, store: Path) -> str:
     """Why nobody but a person may end this one. Empty if nobody waits for it and it can't have changed anything."""
     if one.parent != 1:
         parent = _PROC / str(one.parent) / "comm"
@@ -252,21 +246,31 @@ def _keeps(one: Reader) -> str:
         return f"process {one.parent} `{name}` waits for it"
     if one.writes:
         return "it may also write into the store"
-    if one.output:
-        return "it writes a file, so somebody may want that"
-    if not one.ssh or not one.session:
+    if not one.ssh or not one.login:
         return "it was not started over ssh, so it may be a service"
+    try:
+        # SQLite opens these two for writing even for somebody who only reads.
+        beside = [_beside(store, end).stat() for end in ("-wal", "-shm")]
+        # What it reads can go to another program first, and that one writes the file.
+        if leftovers.heard(leftovers.together(one.session), beside):
+            return "somebody can still receive what it writes"
+    except OSError as exc:
+        return f"nobody can say who receives what it writes ({type(exc).__name__})"
     return ""
 
 
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
     # First the end. To find out the name of a machine can take seconds, and what was seen is old by then.
-    why = _keeps(one) or _ends(one, store)
+    why = _keeps(one, store) or _ends(one, store)
     where = f", from {machine(config, one.ssh)}" if one.ssh else ""
     who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
     if not why:
         return f"{who} read without a break, and nobody waited for it: ENDED."
-    return f"{who} reads without a break. Not ended: {why}."
+    return f"{who} reads without a break. {_stays(why)}"
+
+
+def _stays(why: str) -> str:
+    return f"Not ended: {why}."
 
 
 def _ends(one: Reader, store: Path) -> str:
@@ -280,7 +284,7 @@ def _ends(one: Reader, store: Path) -> str:
     try:
         # A number can belong to somebody else a moment later, and this handle can't. So it is looked at once more behind it.
         reads = one.pid in _locked(_beside(store, "-shm").stat().st_ino)
-        if not reads or _reader(one.pid, store) != one:
+        if not reads or _reader(one.pid, store) != one or _keeps(one, store):
             return "it was no longer the same when it was looked at again"
         for how, seconds in ((signal.SIGTERM, POLITE_S), (signal.SIGKILL, POLITE_S)):
             signal.pidfd_send_signal(handle, how)

@@ -163,8 +163,11 @@ Whoever has read for two minutes without a break is named on the desk of whoever
 - It belongs to the same user, and its parent is gone. So nobody waits for it.
 - It was started over ssh, in a login session. A service, for example a backup, also has no parent.
 - It has the store open for reading only. With the log that says nothing: SQLite opens that for writing also for a mere reader.
-- It writes no file of its own. Whoever left an export running in the background wants to have it.
+- Nobody can receive or find what it writes: no file, no program that is still there, no connection. The same holds for all that came
+  with it, as in `export | gzip > FILE &`. Whoever left an export running in the background wants to have it.
 - It is the same process and still reads, looked at again right before the end. First it is asked to go, ten seconds later it has to.
+
+The reason is looked at again once a minute. So a reader whose caller goes away later is ended then.
 
 T3 itself and what it has started itself never count. Whoever only has the store open holds up nobody, and isn't named either. If the
 log is over 500 MB and nobody is seen reading, the line says that. It goes away by itself once the log is small again, after ten minutes
