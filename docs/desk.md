@@ -68,6 +68,14 @@ versions together hears it too, and a person at a shell.
 them. `harness work handoff --lead` prints the command. The old lead sees in `harness desk` who leads now, and takes it back in
 the same way.
 
+**What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each
+thing that somebody has to do is one line, once, until it says something else, and it goes away when it is over. Such as: no
+notes or commits have come through since a certain time, a timer has not done its work for two of its periods, another machine
+is silent, or a password that is typed into a card could be read there. That a project stays on a machine by a setting is
+asked once, if agents work on it there. What nobody has to do anything about, and what belongs to a provider that nobody uses
+there, is not said. It goes to whoever leads the harness. **Whoever leads its machines runs `harness desk take-over machines`
+once** and gets it instead, but for sign-ins and what only an installation puts right.
+
 What is ready can go to its reader by itself, and the verdict back to its writer: [who reads what is ready](readings.md).
 
 ## Seen from outside

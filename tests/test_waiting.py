@@ -27,6 +27,7 @@ from harness_core import (
     inbox,
     listener_cpu,
     listener_work,
+    migration_view,
     neighbours,
     neighbours_list,
     radar,
@@ -290,6 +291,7 @@ def test_a_thread_whose_steps_do_not_reach_us_is_noticed(
     one.sql(f"CREATE TABLE {items}(run_id TEXT, type TEXT, status TEXT, updated_at TEXT, ordinal INTEGER)")  # fmt: skip
     one.sql(f"CREATE INDEX {items}_run_ordinal_idx ON {items}(run_id, ordinal)")
     now, said = time.time(), list[str]()
+    monkeypatch.setattr(migration_view, "away", list[str]().append)
     monkeypatch.setattr(who_hears, "matter", lambda *a: said.append(a[-1]))  # pyright: ignore[reportUnknownArgumentType,reportUnknownLambdaType]
 
     def works(thread: str, provider: str, began: float, last: float) -> None:

@@ -120,6 +120,7 @@ def report(
         "agents",
         "skills",
         "t3",
+        *(["regular"] if command == "doctor" else []),
     }
     for row in data["checks"]:
         assert set(row) == {"section", "code", "state", "message", "next", "note"}

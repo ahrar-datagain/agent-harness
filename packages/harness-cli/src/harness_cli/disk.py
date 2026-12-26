@@ -251,7 +251,7 @@ def _cleaners(config: paths.HarnessPaths, now: float) -> None:
         ever = (
             f", removed something last on {datetime.fromtimestamp(row['removed_at']):%-d %b}"
             if row["removed_at"]
-            else ", has never removed anything"
+            else ", has found nothing to remove yet"
         )
         left = f", {disk.gb(row['could'])} GB could go" if row["could"] else ""
         why = f". It refuses: {row['refused']}" if row["refused"] else ""
@@ -335,11 +335,13 @@ def _clean(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
 
 def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
     if args.now:
+        from . import always, hourly
+
         if disk_night.hourly(config) is not None:
             # The one time of the night in which nobody needs the machine. It says itself what went wrong, at the next session.
-            from . import always
-
             always.nightly(config)
+        # The listener does it at the full hour. This is for when that is dead.
+        hourly.tell()
     elif args.apply:
         disk_night.apply()
         print("On: every hour one reading, and one look at the whole disk each night.")

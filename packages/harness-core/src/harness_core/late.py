@@ -1,0 +1,139 @@
+"""What of ours runs regularly and is late, and which commits stay on a machine although agents work on them there.
+
+A run that has stopped can't say so. So only its last success counts: two periods without one are late, and less than an hour
+never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoever has to act."""
+
+import json
+import sqlite3
+import time
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Final, NamedTuple, cast
+
+from harness_core import (
+    disk_cleaners,
+    files,
+    neighbours,
+    own_changes,
+    paths,
+    shared,
+    shared_send,
+    threads,
+    user_timer,
+)
+from harness_core.errors import HarnessError, render
+from harness_core.memory import stores
+from harness_core.neighbours_list import THREADS, parts
+
+HOUR_S: Final = 3600
+WEEK_S: Final = 7 * 86_400
+SILENT: Final = "late.silent."
+ASKS: Final = "asks."
+"""How the code of a question begins."""
+
+
+class Late(NamedTuple):
+    code: str
+    message: str
+    step: str
+    # A question about a project in which no agent works needn't be asked.
+    now: bool = True
+
+
+def day(at: float) -> str:
+    """Never how long ago: a line that says something else each hour would be news each hour."""
+    return f"{datetime.fromtimestamp(at).astimezone():%-d %b %H:%M %Z}"
+
+
+def found(config: paths.HarnessPaths) -> list[Late]:
+    out: list[Late] = []
+    for part in (_timers, _cleaners, _exchange, _silent):
+        try:
+            out += part(config, time.time())
+        except (HarnessError, OSError, ValueError, LookupError, sqlite3.Error) as exc:
+            out.append(Late(f"late.{part.__name__}", f"Nobody can say what is late here ({part.__name__}): {render(exc)}.", "See: harness doctor"))  # fmt: skip
+    return out
+
+
+def _timers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    """Every timer of ours, also one that comes later. systemd says when each ran and runs next, and how the last run ended, but
+    not when the last good one was. So that is kept here."""
+    if not (ours := {one.stem for one in user_timer.folder().glob("harness-*.timer")}):
+        return
+    ask = ("-pId", "-pResult", "-pExecMainExitTimestamp", "--timestamp=unix")
+    said = user_timer.systemctl("show", *ask, *(f"{one}.service" for one in ours))
+    ended = [dict(one.split("=", 1) for one in text.splitlines()) for text in said.strip().split("\n\n")]  # fmt: skip
+    file = config.ensure_state_dir(config.state) / "late.json"
+    good = cast(dict[str, float], files.read_state(file, default={}))
+    good |= {run["Id"].removesuffix(".service"): float(at[1:]) for run in ended if run["Result"] == "success" and (at := run["ExecMainExitTimestamp"])}  # fmt: skip
+    for row in json.loads(user_timer.systemctl("list-timers", "--all", "--output=json", *(f"{one}.timer" for one in ours))):  # fmt: skip
+        name, last, next_ = row["unit"].removesuffix(".timer"), (row["last"] or 0) / 1e6, (row["next"] or 0) / 1e6  # fmt: skip
+        at = good.setdefault(name, last or now)
+        period = next_ - last if 0 < last < next_ else 86_400
+        if now - at > max(2 * period, HOUR_S):
+            yield Late(f"late.{name}", f"{name} has not done its work since {day(at)}, and should every {neighbours.since(period)}.", f"See: systemctl --user status {name}")  # fmt: skip
+    files.atomic_write(file, json.dumps(good).encode())
+
+
+def _cleaners(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    for text in disk_cleaners.trouble(config, now):
+        yield Late(f"late.clean-up.{text.split()[0]}", f"A clean-up needs somebody: {text}.", "See: harness disk")  # fmt: skip
+
+
+def _exchange(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    """The notes that come from the place for all, and the commits that go there."""
+    if not (place := shared.place(config)) or place.here:
+        return
+    notes, rows = stores.copied(config), shared.kept(config, "sent.json")
+    rows[shared_send.LINE] = {**rows.get(shared_send.LINE, {}), "name": "any project"}
+    # Without the service it is only tried while an agent works, and then only a try that went wrong counts.
+    stays = (user_timer.folder() / "harness-commits.service").exists()
+    # By the reason, so that one cause is one line.
+    lacks: defaultdict[str, list[tuple[float, str]]] = defaultdict(list)
+    why, at = str(notes.get("why", "")), float(notes.get("at", 0))
+    if at and now - at > HOUR_S and (why or stays):
+        why = why or shared_send.trouble(config.state) or "nothing here asks any more"
+        lacks[why].append((at, "gives no notes"))
+    if bad := [row for row in rows.values() if now - row.get("since", now) > HOUR_S]:
+        names = sorted({row["name"] for row in bad})
+        more = f" and {len(names) - 2} more" * (len(names) > 2)
+        why = str(bad[0].get("why") or bad[0].get("away"))
+        lacks[why].append((min(row["since"] for row in bad), f"gets no commits of {', '.join(names[:2])}{more}"))  # fmt: skip
+    for why, what in lacks.items():
+        kinds = " and ".join(one[1] for one in what)
+        see = "memory status" if what[0][1] == "gives no notes" else "commits"
+        yield Late(f"late.{see.split()[0]}", f"{place.name} {kinds} since {day(min(what)[0])}: {why}. What the one has, the other lacks.", f"See: harness {see}")  # fmt: skip
+    # Of what stays here by a setting, one question for each project in which agents have worked lately.
+    lately: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    for thread in said(config).get(threads.machine(), {}).get("threads", {}).values():
+        for id_ in thread["repos"]:
+            lately[id_][thread["project"]] += now - thread["last"] < WEEK_S
+    asks: defaultdict[tuple[str, bool, str], set[str]] = defaultdict(set)
+    for row in rows.values():
+        if row.get("meant") == "ask":
+            of = lately[own_changes.identity(Path(row["folder"]))].most_common(1)
+            by = "It is no project of T3 there" if "project" in row["why"] else "`not_here` in host.toml keeps it here"  # fmt: skip
+            asks[of[0][0] if of else row["name"], bool(of and of[0][1]), by].add(row["name"])  # fmt: skip
+    for (project, works, by), names in sorted(asks.items()):
+        yield Late(f"{ASKS}{project}", f"Is it meant that {project} ({', '.join(sorted(names))}) doesn't go to {place.name}? {by}. Agents commit here, and whoever works on it elsewhere lacks that.", "This is asked once.", works)  # fmt: skip
+
+
+def said(config: paths.HarnessPaths) -> dict[str, shared.Row]:
+    """What each machine says of itself."""
+    with neighbours.opened(config.state) as db:
+        return {one.machine: one.said for one in (parts(db) if db else ()) if one.name == THREADS}  # fmt: skip
+
+
+def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    """The machines that are silent."""
+    here, all_ = threads.machine(), said(config)
+    with neighbours.opened(config.state) as db:
+        rows = db.execute("SELECT id, name, heard FROM machines ORDER BY name").fetchall() if db else []  # fmt: skip
+    for id_, name, heard in rows:
+        offer = all_.get(id_, {}).get("offer", {})
+        # A laptop and a PC sleep. The one is a Mac, whose memory nobody can read, and the other wants new work last.
+        sleeps = not offer or offer["memory"] < 0 or offer["last"]
+        if id_ != here and not sleeps and now - heard > HOUR_S:
+            yield Late(f"{SILENT}{id_}", f"{name} has not been heard since {day(heard)}. What its threads say reaches nobody, and nothing reaches them.", f"Look whether it is on: ssh {name}")  # fmt: skip

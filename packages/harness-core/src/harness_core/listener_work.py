@@ -317,6 +317,14 @@ def _unheard(ask: Ask) -> str:
     return ""
 
 
+def _known(ask: Ask) -> str:
+    """Once an hour: what our own programs know to be broken. The doctor takes seconds, so it has a process of its own."""
+    from harness_core import migration_view
+
+    migration_view.away("from harness_cli.hourly import tell; tell()")
+    return ""
+
+
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
@@ -373,7 +381,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "SessionStart": _BEGIN,
         "Stop": _END,
     },
-    "": {"Hour": (("dear", _dear), ("unheard", _unheard))},
+    "": {"Hour": (("dear", _dear), ("unheard", _unheard), ("known", _known))},
 }
 """What is said at each event, the most important first. A new part goes in here and nowhere else."""
 

@@ -34,6 +34,7 @@ As a lead:
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
+  harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
   harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
@@ -217,11 +218,15 @@ def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
-    old = desk.address(opts.at or mine[0], opts.thread)
+    part = opts.thread in desk.PARTS
+    old = desk.PART if part else opts.at or mine[0], opts.thread
+    old = desk.address(*old)
     known = desk.take_over(state, desk.world(state, mine[0]), mine, old, now)
     desk.spread(state, now)
     found, out = _shown(opts, state, mine, now)
     head = f"You lead in the place of {old[1]} now. What its agents say comes to you."
+    if part:
+        head = f"What the harness itself has to say of {desk.PARTS[old[1]]} comes to you now."
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
     return found, [head, *out]
@@ -309,7 +314,9 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     text = desk.clean(opts.text, "the answer", more=rest)
     desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
-    if held:
+    if ask.unit in desk.OURS:
+        out = "The harness has said that itself. It says it again only if something about it changes."
+    elif held:
         out = f"{ask.unit} {held}"
     elif desk.state_of(world, to) in desk.WORKS:
         out = f"{ask.unit} reads it at their next step."

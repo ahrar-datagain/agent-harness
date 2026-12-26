@@ -1,0 +1,126 @@
+"""Once an hour: what our own programs know to be broken goes to whoever has to act, and goes away when it is over.
+
+`harness doctor` knows it, but nobody calls it. So it is asked here, and each thing that somebody has to do is one line on one
+desk, once, until it says something else. The listener starts this at the full hour. If that is dead, the timer of the disk does."""
+
+import io
+import json
+import os
+import re
+import time
+from collections.abc import Iterator
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+
+from harness_core import (
+    desk,
+    files,
+    late,
+    neighbours,
+    paths,
+    t3_runs,
+    threads,
+    who_hears,
+)
+from harness_core.errors import HarnessError
+
+from . import onboarding
+
+SOON_S: Final = 50 * 60
+PAUSE_S: Final = 9_000
+"""After so long without a look this machine has slept or was off. Then everything looks late, and the next look says what is."""
+MACHINES: Final = "machines"
+_INSTALLS: Final = re.compile(r"onboard|rules add|doctor --fix|skills install")
+"""What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
+_OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
+
+
+class Line(NamedTuple):
+    code: str
+    # The part of the harness that it is about (`desk.PARTS`). Without one it is for whoever leads the harness.
+    about: str
+    text: str
+
+
+def tell() -> None:
+    """Of several only one does it."""
+    config = paths.resolve()
+    os.chdir(config.home)
+    file = config.ensure_state_dir(config.state) / "known.json"
+    try:
+        with files.exclusive_lock(file.with_suffix(".lock"), timeout_s=0):
+            _tells(config, file, time.time())
+    except HarnessError as exc:
+        if exc.code != "state_lock_busy":
+            raise
+
+
+def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
+    kept = cast(dict[str, Any], files.read_state(file, default={"at": 0, "told": {}}))
+    if 0 <= (gone := now - kept["at"]) < SOON_S:
+        return
+    told: dict[str, str] = kept["told"]
+    if gone < PAUSE_S or not kept["at"]:
+        found = {one.code: one for one in lines(config)}
+        for code in told.keys() - found.keys():
+            who_hears.matter(config.state, code, "", "")
+            del told[code]
+        for one in found.values():
+            kind = desk.WORD if one.code.startswith(late.ASKS) else desk.STUCK
+            unit = "OUR MACHINES" if one.about else "THE HARNESS"
+            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
+                told[one.code] = one.text
+    files.atomic_write(file, json.dumps({"at": now, "told": told}).encode())
+
+
+def lines(config: paths.HarnessPaths) -> Iterator[Line]:
+    """All that somebody has to do, as it goes onto a desk."""
+    said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
+    with redirect_stdout(said), redirect_stderr(io.StringIO()):
+        onboarding.run("doctor", ["--json"])
+    here, since = threads.machine(), time.time() - late.WEEK_S
+    open_ = late.said(config).get(here, {}).get("threads", {})
+    used = _used([id_ for id_, one in open_.items() if one["last"] > since])
+    for one in json.loads(said.getvalue())["checks"]:
+        code, step = str(one["code"]), str(one["next"])
+        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):  # fmt: skip
+            continue
+        # The vault says that itself, on its own machine and only after an hour.
+        if code == "t3.vault":
+            continue
+        # Nobody misses what belongs to a provider, or to T3, where no open thread has worked with it in the last week.
+        of = {_OF[part] for part in code.split(".") if part in _OF}
+        if not (of & used if of else used or one["section"] != "t3"):
+            continue
+        about = "" if code.endswith(".sign_in") else MACHINES
+        if _INSTALLS.search(step):
+            about, step = "", "An installation puts that right."
+        if code.startswith(late.SILENT):
+            # One machine is enough to say it: that where it is read, and not the silent one.
+            found = {who_hears.leads_part(config.state, about): about for about in ("", MACHINES)}  # fmt: skip
+            read = {whom[0]: about for whom, about in found.items() if whom and whom[0] != code.removeprefix(late.SILENT)}  # fmt: skip
+            if not read or (last := [*read][-1]) != here:
+                continue
+            about = read[last]
+        step = (
+            step
+            if len(step) < desk.LETTERS / 2
+            else f"On {at}, `harness doctor` says how."
+        )
+        room = desk.LETTERS - len(step) - 1
+        text = f"On {at}: {one['message']}"
+        yield Line(code, about, f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}")  # fmt: skip
+
+
+def _used(ids: list[str]) -> set[str]:
+    """The providers with which these threads have worked."""
+    if not ids:
+        return set()
+    runs = "orchestration_v2_projection_runs"
+    columns: dict[str, str] = {"thread_id": "TEXT", "provider_instance_id": "TEXT"}
+    index = {f"{runs}_thread_instance_idx": tuple(columns)}
+    ask = f"SELECT DISTINCT r.provider_instance_id FROM json_each(?) k CROSS JOIN {runs} r INDEXED BY {runs}_thread_instance_idx ON r.thread_id = k.value"  # fmt: skip
+    with t3_runs.table_reader({runs: columns}, index, functions=()) as db:
+        # A second account of a provider is called the same, with something behind it.
+        return {str(one).split("_")[0] for (one,) in db.execute(ask, (json.dumps(ids),))}  # fmt: skip

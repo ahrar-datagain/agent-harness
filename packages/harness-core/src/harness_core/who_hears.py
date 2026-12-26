@@ -512,23 +512,37 @@ def woken(state: Path, whom: Address) -> float:
 # ---- What the harness has to say itself ------------------------------------------------------------------------------
 
 
-def matter(state: Path, part: str, unit: str, why: str) -> None:
-    """One matter of a ``part`` of the harness, on the desk of whoever leads the harness, as something that can't wait. The same text
-    stays one, and an empty one says that it is over. Without T3, or if nobody leads it, nobody hears it here."""
+def _of_part(world: World, mine: Address, about: str) -> Address | None:
+    """Whoever leads this part of the harness (`desk.PARTS`), or else whoever leads the harness."""
+    # Nobody has given this matter its work, and it belongs to this project.
+    world.projects[mine] = "agent-harness"
+    if about and whose(world, part := (desk.PART, about)) != part:
+        _known(world).leads[mine] = part
+    return of(world, mine).whom
+
+
+def leads_part(state: Path, about: str) -> Address | None:
+    here = threads.machine()
+    return _of_part(desk.world(state, here), (here, "harness"), about) if here else None
+
+
+def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK) -> bool:  # fmt: skip
+    """One matter of a ``part`` of the harness, on the desk of whoever leads the harness or what it is ``about``, as something that
+    can't wait. The same text stays one, and an empty one says that it is over. Without T3, or if nobody leads it, nobody hears it
+    here, and it is False."""
     if not (here := threads.machine()):
-        return
+        return False
     now, mine = time.time(), (here, part)
     world = desk.world(state, here)
     old = [one for one in world.asks if one.sender == mine and not one.over]
     if [one.text for one in old] == [why] * bool(why):
-        return
-    # Nobody has given this part its work, and it belongs to this project.
-    world.projects[mine] = "agent-harness"
-    whom = of(world, mine).whom if why else None
+        return True
+    whom = _of_part(world, mine, about) if why else None
     if why and not whom:
-        return
+        return False
     with desk.writing(state) as db:
         db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
     if whom:
-        desk.say(state, mine, whom, unit, now, asks={desk.STUCK: (why, "")})
+        desk.say(state, mine, whom, unit, now, asks={kind: (why, "")})
     desk.spread(state, now)
+    return True

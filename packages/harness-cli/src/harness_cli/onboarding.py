@@ -371,6 +371,15 @@ def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
     return [Check("t3", "t3.vault", "ok" if good else "you", message, step)]
 
 
+def _late_checks(config: paths.HarnessPaths) -> list[Check]:
+    """What of ours runs regularly and is late. What isn't to be said now is a note."""
+    from harness_core import late
+
+    if found := late.found(config):
+        return [Check("regular", one.code, "you", one.message, one.step, not one.now) for one in found]  # fmt: skip
+    return [Check("regular", "late.none", "ok", "All that runs regularly has done its work.")]  # fmt: skip
+
+
 def _limits_checks() -> list[Check]:
     """Whether T3 lets a thread go on whose account was empty. Nothing without T3."""
     from harness_core import goes_on
@@ -1531,6 +1540,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.append(run_names_check())
         result.checks.extend(_vault_checks(cfg))
         result.checks.extend(_limits_checks())
+        result.checks.extend(_late_checks(cfg))
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

@@ -89,13 +89,20 @@ def _visit(
 ) -> Row:
     main = repos[store]
     if not machines.may_have(config, place.name, main):
-        raise No(f"{place.name} may not have it by the settings here")
+        raise shared.Chosen(f"{place.name} may not have it by the settings here")
     # One name that Git can't read holds up no other one. It is said, so that nobody takes it for deleted.
     found, damaged, doubt = shared.listed(main, *shared.GOES, decides=True)
     goes = {ref: oid for ref, oid in found.items() if shared.goes(ref)}
     clones = {digest(str(one)): folder for one, folder in repos.items()}
+    try:
+        about = shared.about(main)
+    except HarnessError:
+        if found or damaged or doubt:
+            raise
+        # Git can't name a commit where there is none.
+        raise shared.Meant(f"{main.name} has no commit yet") from None
     asked: Row = {
-        "repo": shared.about(main),
+        "repo": about,
         "names": goes,
         "damaged": dict.fromkeys(damaged, ""),
     }
@@ -128,7 +135,7 @@ def _visit(
         except (No, OSError) as exc:
             raise Away(shared.broke(line, exc)) from None
         if other := clones.get(str(said.get("goes"))):
-            raise No(f"{other} holds the same repository, and that one goes")
+            raise shared.Meant(f"{other} holds the same repository, and that one goes")
         if no := shared.refused(place.name, said):
             raise no
         odd = _shown(found.keys() - goes.keys())
@@ -206,21 +213,27 @@ def go(
         main = repos[store]
         row: Row = {"at": time.time(), "sign": marks[store], "name": main.name}
         row |= {"folder": str(main), "may": may}
-        tries = kept.get(str(store), {}).get("tries", 0) + 1
+        before = kept.get(str(store), {})
+        tries = before.get("tries", 0) + 1
+        # Since when it doesn't arrive. `late` reads it.
+        since = {"since": before.get("since", row["at"])}
         try:
             return row | {"said": visit(config, place, store, repos)}
         except Away as away:
             # Nothing is known of what is there now, so what was known before is no answer.
-            return row | {"away": str(away), "tries": tries}
+            return row | since | {"away": str(away), "tries": tries}
         except Later as later:
-            return row | {"why": str(later), "tries": tries}
+            return row | since | {"why": str(later), "tries": tries}
+        except shared.Meant as no:
+            asks = isinstance(no, shared.Chosen)
+            return row | {"why": str(no), "meant": "ask" if asks else "yes"}
         except No as no:
-            return row | {"why": str(no)}
+            return row | since | {"why": str(no)}
         except HarnessError as exc:
             why = f"Git can't read it here ({exc.code})"
         except OSError as exc:
             why = f"it can't be read here ({type(exc).__name__})"
-        return row | {"why": why, "tries": tries}
+        return row | since | {"why": why, "tries": tries}
 
     # Of two folders with the same repository the first one counts for good. So they go one after another, and which one is
     # first is no accident: the one with the shorter path.
@@ -237,10 +250,12 @@ def go(
             found |= rows
     away = next((row["away"] for row in found.values() if "away" in row), "")
     arrived = any("away" not in row for row in found.values())
-    tries = 0 if arrived else kept.get(LINE, {}).get("tries", 0) + 1
+    line = kept.get(LINE, {})
+    tries = 0 if arrived else line.get("tries", 0) + 1
     here = {str(store) for store in repos}
     kept = {at: row for at, row in kept.items() if at in here} | found
     kept[LINE] = {"at": time.time(), "tries": tries, "why": "" if arrived else away}
+    kept[LINE] |= {} if arrived else {"since": line.get("since", now)}
     shared.keep(config, "sent.json", kept)
     return found
 

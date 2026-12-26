@@ -43,6 +43,12 @@ if TYPE_CHECKING:
 WORD: Final = "word"
 STUCK: Final = "stuck"
 DONT: Final = "dont"
+PART: Final = "part"
+PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}  # fmt: skip
+"""What of the harness itself can have a lead of its own. `take_over` keeps who that is, as if the part were a thread before
+them. So it reaches every machine, and goes along with a move and a hand-over."""
+OURS: Final = frozenset(("OUR MACHINES", "THE HARNESS", "OUR CHECKS", "THE VAULT", "THE INSTALLATION"))  # fmt: skip
+"""What a matter of the harness itself is called (`who_hears.matter`). No thread stands behind it that could read an answer."""
 KINDS: Final = {
     WORD: "NEEDS YOUR WORD",
     STUCK: "IS STUCK",
@@ -1080,7 +1086,7 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
     already, and its writers still work."""
     if (old := world_.now(old)) == mine:
         raise No("desk_yours", "That is your own desk already.")
-    known = old in world_.states or any(world_.of(old))
+    known = old[0] == PART or old in world_.states or any(world_.of(old))
     if old[0] == mine[0] and not known and not (known := bool(about(old)[0])):
         raise No("desk_no_such_thread", f"No thread {old[1]} is known here. Check its ID, and name its machine with --at.")  # fmt: skip
     if not known and old[0] not in world_.machines:

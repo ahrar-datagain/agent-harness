@@ -41,7 +41,7 @@ def _went(row: dict[str, Any]) -> str:
     if away := row.get("away"):
         return f"has not arrived: {away}"
     if why := row.get("why"):
-        return f"does not go: {why}"
+        return f"{'stays here' if row.get('meant') else 'does not go'}: {why}"
     said = row.get("said", {})
     new = f"{said.get('done', 0)} new" if said.get("done") else "nothing new"
     text = f"{said.get('names', 0)} names are there, {new}"
@@ -60,7 +60,7 @@ def _bad(row: dict[str, Any]) -> bool:
     said = row.get("said", {})
     return any(
         (
-            *(row.get("why"), "away" in row),
+            *(row.get("why") and not row.get("meant"), "away" in row),
             *map(said.get, ("damaged", "there", "odd", "doubt")),
         )
     )

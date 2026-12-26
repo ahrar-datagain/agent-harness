@@ -6,6 +6,7 @@ well, however long that lasts."""
 
 import re
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, Final, cast
 
 from harness_core import disk, files, paths
@@ -98,16 +99,20 @@ def _ago(seconds: float) -> str:
     return f"{minutes} minute{'s'[: minutes > 1]}"
 
 
+def _day(at: float) -> str:
+    return f"{datetime.fromtimestamp(at):%-d %b}"
+
+
 def _wrong(name: str, row: Mapping[str, Any], now: float) -> str:
     patience = max(_PATIENCE * row["every"], disk.DAY)
     if now - row["at"] > patience:
-        return f"{name} has not reported for {_ago(now - row['at'])}, and it should every {_ago(row['every'])}"
+        return f"{name} has not reported since {_day(row['at'])}, and it should every {_ago(row['every'])}"
     if row["refused"] and now - row["refused_since"] >= patience:
-        return f"{name} has refused to work for {_ago(now - row['refused_since'])}: {row['refused']}"
+        return f"{name} has refused to work since {_day(row['refused_since'])}: {row['refused']}"
     if row["idle_since"] and now - row["idle_since"] >= patience:
         return (
-            f"{name} has left {disk.gb(row['could'])} GB for {_ago(now - row['idle_since'])}, "
-            "though its rules would let that go"
+            f"{name} has left what its rules would let go since {_day(row['idle_since'])}, "
+            f"about {disk.gb(row['could'])} GB"
         )
     return ""
 

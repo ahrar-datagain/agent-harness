@@ -91,7 +91,15 @@ class Again(Later):
     """The secret has just been left on the machine that has come. The same try goes well at once."""
 
 
-_KINDS: Final = {"later": Later, "away": Away, "again": Again}
+class Meant(No):
+    """It can't be otherwise, or needs not be. So nobody has to do anything."""
+
+
+class Chosen(Meant):
+    """Somebody has decided it by a setting. Whether that is still meant is asked once (`late`)."""
+
+
+_KINDS: Final = {"later": Later, "away": Away, "again": Again, "meant": Meant, "chosen": Chosen}  # fmt: skip
 
 
 def refusal(no: No) -> Row:
@@ -470,9 +478,9 @@ def about(repo: Path) -> Row:
     `find` compares the name with that of a main checkout, and T3 calls the folder of a thread as it likes."""
     name, first = (radar.repo_owner(repo) or repo).name, own_changes.identity(repo)
     if not first:
-        raise No(f"{name} has no commit yet")
+        raise Meant(f"{name} has no commit yet")
     if parity.history_cut(repo):
-        raise No(f"{name} has only a part of its history (a shallow clone)")
+        raise Meant(f"{name} has only a part of its history (a shallow clone)")
     asked = ("config", "--get-regexp", r"^remote\..*\.url$")
     rows = os.fsdecode(parity.read(repo, *asked, missing=True)).splitlines()
     remotes = sorted({_short(row.partition(" ")[2]) for row in rows})
@@ -569,7 +577,7 @@ def find(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Path:
         keep(config, "first.json", now)
     same = [main for store, main in here.items() if ids[str(store)] == first]
     if not same:
-        raise No(f"{plain(name)} is no project of T3 there")
+        raise Chosen(f"{plain(name)} is no project of T3 there")
     # What is said of an address there may name this very folder.
     paths_ = {f"/{one.partition('/')[2]}" for one in theirs}
 
