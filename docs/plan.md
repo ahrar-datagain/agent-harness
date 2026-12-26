@@ -430,14 +430,14 @@ map that it could ask, and once with the map's answer to the wish standing in th
 - The program alone, without any model, names 72 % of the files and half of the places.
 - Finding the places is about a third of a whole piece. So for the piece as a whole this will be less than a tenth, not a quarter.
 
-**The two most used ready-made maps, tried on 16 of the same changes** (27 December, 02:35, cut off from the network). Each program got the wish in plain words, without a model:
+**The two most used ready-made maps, tried on the same 24 changes** (27 December, 02:45, cut off from the network). Each program got the wish in plain words, without a model:
 
 | | Files named | Places named | Tokens of the answer | Ready after | Size |
 | --- | --- | --- | --- | --- | --- |
-| **Our own** (`reach.py` and a search over it) | 78 % | 50 % | 3,100 | 4 to 15 s | 15 to 32 MB |
-| [CodeGraph](https://github.com/colbymchenry/codegraph) `explore` | 43 % | 16 % | 5,700 | 25 s | 60 to 80 MB |
-| CodeGraph `context` | 24 % | 5 % | 1,300 | | |
-| [Graphify](https://github.com/Graphify-Labs/graphify) `query` | 41 % | 20 % | 2,400 | 25 to 50 s | 12 to 80 MB |
+| **Our own** (`reach.py` and a search over it) | 72 % | 50 % | 3,200 | 4 to 15 s | 15 to 32 MB |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) `explore` | 33 % | 14 % | 5,900 | 25 s, the largest project 2 min | 60 to 160 MB |
+| CodeGraph `context` | 16 % | 3 % | 1,300 | | |
+| [Graphify](https://github.com/Graphify-Labs/graphify) `query` | 38 % | 21 % | 2,400 | 25 to 50 s, the largest project 3 min | 12 to 110 MB |
 
 They answer "who calls this function", and well. A wish names no function. So our own stays, and takes over what others do better:
 
@@ -447,6 +447,10 @@ They answer "who calls this function", and well. A wish names no function. So ou
   Graphify keeps the map [as a file in Git](https://docs.graphify.com/guides/team-workflows) with a merge program of its own.
 - *It says that it can't rather than answering from an old map.*
 - *Expect little for a whole piece:* the same maker measured 38 % fewer tokens for finding out, and 5 % for a change with its tests.
+
+**The parts of a program, found without a person** (27 December, 02:46): a program grouped the files of three projects by the links between them, and a small model gave each part its name and one
+sentence, once. 14, 12 and 10 parts, six seconds and 7,500 tokens a project. Each fits what the project does. From the list of who changes what on which machine it is known in
+which part each thread is at work, without asking anybody.
 
 **What gets built:**
 
@@ -509,6 +513,9 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 02:46.** The parts of three programs of different kinds were found by a program and named by a small model in six seconds each. A person would have
+  taken an afternoon, and nobody would have kept it up to date. Follows for the picture: no part is ever drawn or named by hand. And because a person learns such a picture by heart, the parts of
+  tomorrow have to be recognised as those of today.
 - **27 Dec, 02:45.** A version was turned away after five minutes of preparation because of one comment that was written too long. The same look takes a second here. Follows for piece 7: whoever
   sends something looks at everything that takes seconds first, by the same command.
 - **27 Dec, 02:40.** A picture of everything is a picture of nothing: Graphify draws this project as 541 dots without names. The links between files alone, grouped by a program, gave eight parts that
