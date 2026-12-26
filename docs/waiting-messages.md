@@ -33,8 +33,9 @@ In this order, because one that was dropped first is lost if the turn is cut off
 attachment is not dropped. **If the thread has left a provider because its account was empty, [its messages go along](desk.md#an-empty-account)**
 soon after, those of the user too. Then the ordinary call is right again.
 
-If the sender takes back a message you saw here, you get one warning with its first words. Removing it yourself
-gives no warning. A dropped message vanishes for both sides. Messages typed by the user have no drop call.
+A drop hides the message for both sides. User messages have no drop call.
+You get one warning if a Claude or Codex sender withdraws a message you saw.
+You get none for Antigravity senders or messages you remove yourself.
 
 After that, one line every ten minutes for as long as they wait: how many, since when, and the calls. As soon as the old ones
 have left the queue, T3 lets automatic messages through again.

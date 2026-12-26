@@ -30,7 +30,7 @@ ACP_EVENTS: Final = ("PostToolUse",)
 STEP: Final = "AfterStep"
 """Codex: `PostToolUse` for every tool. It has a name of its own, because there is another one for a message that was sent."""
 CODEX_EVENTS: Final = ("PostToolUse",)
-SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments", "t3_queue")
+SENDS: Final = ("t3_thread_send", "t3_thread_send_attachments")
 CARD: Final = "request_secret"
 """What a person types into this one goes into the vault (`vault_take`)."""
 CALLS: Final = "tool_call"
@@ -568,7 +568,6 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
             if shown or "shown" in kept:
                 kept["shown"] = shown
             if shown or kept.get("read"):
-                # Only the sender can confirm who cancelled a queued run.
                 read: Row = kept.setdefault("read", {})
                 for one in queue:
                     if one.run in shown and (who := one.there or one.sender):
@@ -654,7 +653,7 @@ def at_event(
         try:
             mine = _look(state, me, room, time.time(), always, begins, told, later)
             mine = "\n\n".join(filter(None, (mine, _started(payload, state, me))))
-            _sets(payload, state, me, time.time())
+            _sets(payload, state, me, event)
         except Exception, migration_view.Late:
             # Both count as read by now. Whatever goes wrong after that must not take them along.
             if not mine and not told:
@@ -667,16 +666,38 @@ def at_event(
 _ELSEWHERE: Final = re.compile(r"\b(swctl run --name|nohup|setsid|systemd-run)\s")
 
 
-def _calls(payload: Mapping[str, Any]) -> list[tuple[str, Row]]:
-    """Which tools a step has called, and what each was given."""
-    calls: object = payload.get("tool_calls") or [payload]
-    rows = cast(list[object], calls) if isinstance(calls, list) else []
-    return [asked(cast(Row, call)) for call in rows if isinstance(call, dict)]
+def _calls(payload: Mapping[str, Any]) -> list[Row]:
+    rows = payload.get("tool_calls")
+    if not isinstance(rows, list):
+        return [cast(Row, payload)]
+    return [cast(Row, c) for c in cast(list[object], rows) if isinstance(c, dict)]
 
 
-def _sets(payload: Mapping[str, Any], state: Path, me: str, now: float) -> None:
-    """Note which threads this one has just given another provider. The lists of the machines still say then that they stand still."""
-    to = [str(args["threadId"]) for name, args in _calls(payload) if name.endswith("t3_thread_configure") and args.get("threadId") and args.get("modelSelection")]  # fmt: skip
+def _sets(payload: Mapping[str, Any], state: Path, me: str, event: str) -> None:
+    now, to, taken = time.time(), list[str](), dict[str, Row]()
+    for call in _calls(payload):
+        name, args = asked(call)
+        if not (who := args.get("threadId")):
+            continue
+        if name.endswith("t3_thread_configure") and args.get("modelSelection"):
+            to.append(who)
+        if event in (STEP, "PostToolBatch") and name.endswith("t3_queue") and who != me:
+            result = [call.get("tool_response"), call.get("result")]
+            if args.get("action") == "cancel" and _answer(
+                result, has=frozenset({"sequence"})
+            ):
+                taken[desk.key(args["queuedRunId"], me)] = args
+    if taken:
+        desk.note(state, taken, now, desk.HOOK_S)
+        here = threads.machine()
+        for who in {
+            a["threadId"] if a.get("environmentId") in (None, here) else ""
+            for a in taken.values()
+        }:
+            if not who:
+                desk.spread(state, now)
+            elif folder(state).is_dir():
+                _next(state, who, now, False)
     if not to:
         return
     with _kept(state, me) as kept:
@@ -687,7 +708,7 @@ def _sets(payload: Mapping[str, Any], state: Path, me: str, now: float) -> None:
 
 def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
     """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
-    for _, args in _calls(payload):
+    for _, args in map(asked, _calls(payload)):
         command = args.get("command")
         if isinstance(command, list):
             command = " ".join(map(str, cast(list[object], command)))
@@ -828,20 +849,7 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     name, args = asked(payload)
     if not name.endswith(SENDS):
         return ""
-    result = [payload.get("tool_response"), payload.get("result")]
-    if name.endswith("t3_queue"):
-        if (
-            args.get("action") == "cancel"
-            and args.get("threadId", me) != me
-            and _answer(result, has=frozenset({"sequence"}))
-        ):
-            desk.note(state, [desk.key(args["queuedRunId"], me)], now, desk.HOOK_S)
-            if args.get("environmentId") and args["environmentId"] != threads.machine():
-                desk.spread(state, now)
-            elif folder(state).is_dir():
-                _next(state, args["threadId"], now, False)
-        return ""
-    got = _answer(result)
+    got = _answer([payload.get("tool_response"), payload.get("result")])
     if got.get("delivery") not in ("queued", "started", "steered", "restarted"):
         return ""
     said = _queued(state, me, now, args, got)
