@@ -171,7 +171,8 @@ def after_step(session: str, agent: str, program: Sequence[str]) -> str:
 
 WAITS_S: Final = 60
 NAMED_S: Final = 600
-"""What isn't ended is named only after so long. Most of it is through by then, and each line costs somebody a turn."""
+"""What isn't ended is named only after so long. Most of it is through by then, and each line costs somebody a turn. As long as it
+is there and has no line, it is tried again after the same time."""
 POLITE_S: Final = 10
 KEPT: Final = 50
 _READERS: Final = frozenset(("grep", "egrep", "fgrep", "rg", "ugrep", "ug", "find", "bfs", "du"))  # fmt: skip
@@ -196,6 +197,8 @@ _OPEN: Final = "\0"
 _TIMEOUT: Final = re.compile(
     r"--(foreground|preserve-status|verbose|kill-after=.*|signal=.*)|-v"
 )
+_SORTS: Final = re.compile(r"/sort\w{6}$")
+"""What `sort` lays down while it sorts more than fits into its memory. It clears that away itself, also when it is asked to end."""
 _LANGUAGE: Final = re.compile(r"(LC_[A-Z]+|LANG)=[\w.-]*")
 _TEXT: Final = re.compile(
     r"""(?P<space>[ \t]+)
@@ -295,6 +298,8 @@ def heard(all_: Sequence[Program], beside: Sequence[os.stat_result] = ()) -> boo
                 what = os.stat(folder / "fd" / handle)
                 flags = (folder / "fdinfo" / handle).read_text().split("flags:", 1)[1]
                 mode = int(flags.split()[0], 8) & os.O_ACCMODE
+                if one.name == "sort" and _SORTS.search(os.readlink(folder / "fd" / handle)):  # fmt: skip
+                    continue
                 if stat.S_ISFIFO(what.st_mode) and mode != os.O_WRONLY:
                     inside.add((what.st_dev, what.st_ino))
                 if mode != os.O_RDONLY:
@@ -390,11 +395,26 @@ def _does_more(all_: Sequence[Program]) -> str:
 
 _first: dict[str, float] = {}
 """Since when each of them is known to be forgotten, by a clock that is never set."""
-_asked: set[tuple[str, int]] = set()
+_asked: dict[str, int] = {}
+"""After how long each of them was handed on last. The one without a name says that this listener has begun."""
 
 
 def _note(state: Path) -> Path:
     return state / "forgotten.json"
+
+
+def _named(state: Path) -> list[str]:
+    from harness_core import files
+
+    kept = files.read_state(_note(state), default={"named": []})
+    return cast(dict[str, list[str]], kept)["named"]
+
+
+def _writes(one: Program) -> bool:
+    """Whether somebody hears it after all, or it writes a file. That can be over in a minute, so it is looked at again then."""
+    with suppress(OSError):
+        return heard(together(one.session))
+    return False
 
 
 def look(state: Path) -> None:
@@ -403,18 +423,24 @@ def look(state: Path) -> None:
         return
     from harness_core import migration_view
 
-    now, here = time.monotonic(), {_key(one) for one in forgotten()}
-    for key in _first.keys() - here:
+    now, here = time.monotonic(), {_key(one): one for one in forgotten()}
+    for key in _first.keys() - here.keys():
         del _first[key]
-    due = {(key, after) for key in here for after in (WAITS_S, NAMED_S) if now - _first.setdefault(key, now) >= after}  # fmt: skip
-    # One that was named is gone. What the listener before this one has named only the note knows.
-    over = any(after == NAMED_S and key not in here for key, after in _asked)
-    if over or due - _asked or not _asked and _note(state).exists():
-        named = [key for key, after in due if after == NAMED_S]
-        ask = json.dumps({"due": sorted({key for key, _ in due}), "named": named})
+    if not _asked:
+        # What the listener before this one has named only the note knows.
+        _asked.update({"": 0, **dict.fromkeys(_named(state), NAMED_S)})
+    waited = {key: now - _first.setdefault(key, now) for key in here}
+    due = {key: int(s // NAMED_S) * NAMED_S or WAITS_S for key, s in waited.items() if s >= WAITS_S}  # fmt: skip
+    if new := [key for key, after in due.items() if _asked.get(key) != after]:
+        named = _named(state)
+        new = [key for key in new if key not in named and not _writes(here[key])]
+    over = [key for key, after in _asked.items() if after >= NAMED_S and key not in here]  # fmt: skip
+    if new or over:
+        ask = json.dumps({"due": new, "named": [key for key in new if due[key] >= NAMED_S]})  # fmt: skip
         migration_view.away("from harness_core.leftovers import ends; ends(*sys.argv[2:])", ask)  # fmt: skip
-    _asked.clear()
-    _asked.update(due, {("", 0)})
+    for key in _asked.keys() - {"", *here}:
+        del _asked[key]
+    _asked.update({key: due[key] for key in new})
 
 
 def ends(ask: str) -> None:

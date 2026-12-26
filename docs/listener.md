@@ -63,7 +63,7 @@ all three are true:
 | --- | --- |
 | only reads: `grep`, `rg`, `ugrep`, `find`, `bfs`, `du`, alone or with plain filters such as `sort` and `head` | After a minute it is ended, with all that it has started |
 | does or may do more: another program, `find -delete`, `rg --pre`, a loop or `$(…)` in its shell | It is never ended. After ten minutes whoever leads that project gets one line with its number. The line goes when it is gone |
-| writes into a file or to a program that is still there, or runs under `nohup` with its output in a file | Nothing |
+| writes into a file or to a program that is still there, or runs under `nohup` with its output in a file | Nothing. It is looked at again each minute. What `sort` lays down for itself doesn't count |
 
 What was ended last is in `forgotten.json` in the state folder. Only the names of the programs stand there and in the line, never what
 they were started with, because a password can stand anywhere in that. The line has the call that shows it. A caller with a shared connection (`ControlMaster`) is gone only
