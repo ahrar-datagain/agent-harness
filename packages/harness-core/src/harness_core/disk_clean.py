@@ -151,7 +151,7 @@ class _Used(NamedTuple):
     whole: tuple[str, ...]
     # Sockets that somebody listens on, of which only the last part of the name is known.
     sockets: frozenset[str]
-    # The numbers of all processes, in a sandbox also the one that it has there.
+    # The number that each Python of one's own has where it runs: in a sandbox that is another one than here.
     numbers: frozenset[str]
 
     def why(self, path: str, sockets: frozenset[str]) -> str:
@@ -211,12 +211,9 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str], set[str]]:
     ]
     from_disk = _source(temp, proc)
     for one in proc.glob("[0-9]*"):
-        numbers.add(one.name)
-        status = ""
+        status = program = ""
         with suppress(OSError):
             status = _text(one / "status")
-        if inner := re.search(r"^NSpid:(.*)$", status, re.MULTILINE):
-            numbers.update(inner[1].split())
         for name in ("cmdline", "environ"):
             with suppress(OSError):
                 text = _text(one / name)
@@ -224,11 +221,18 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str], set[str]]:
                     names.update(form.findall(text))
                 if name == "cmdline":
                     sessions.update(_SESSION.findall(text))
+                    program = text
         if not _mine(status):
             continue
         for name in ("cwd", "exe"):
             with suppress(OSError):
-                names.add(os.readlink(one / name))
+                at = os.readlink(one / name)
+                names.add(at)
+                program += at if name == "exe" else ""
+        # `python`, `pypy`, `pytest`, `x.py`. In a sandbox somebody else has the low numbers of a run that is over.
+        if "py" in program:
+            inner = re.search(r"^NSpid:.*\s(\d+)$", status, re.MULTILINE)
+            numbers.add(inner[1] if inner else one.name)
         with suppress(OSError):
             for fd in os.scandir(one / "fd"):
                 with suppress(OSError):
@@ -394,14 +398,23 @@ def _folders(at: str | Path) -> list[str]:
 
 def _run_of(path: str) -> str:
     """The number of the process that has this run of pytest. It stands in a lock that pytest takes away at its end, so
-    whoever finds one has a run that goes on, or one that was stopped hard. Our own look must not count as a reading."""
-    quietly = os.O_RDONLY | getattr(os, "O_NOATIME", 0)
+    whoever finds one has a run that goes on, or one that was stopped hard. Our own look must not count as a reading, and what
+    isn't a file of one's own is no lock."""
+    how = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_NOATIME", 0)
     try:
-        with open(f"{path}/.lock", opener=lambda at, _: os.open(at, quietly)) as lock:
-            number = lock.read(20).strip()
-    except OSError, ValueError:
+        fd = os.open(f"{path}/.lock", how)
+    except OSError:
         return ""
-    return number if number.isdecimal() else ""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return ""
+        number = os.read(fd, 20).strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    return number.decode() if number.isdigit() else ""
 
 
 def _look(
@@ -533,7 +546,7 @@ def hourly(
         if done:
             disk_cleaners.report(
                 *(config, NAME, now()),
-                every=disk.DAY,
+                every=disk.HOUR,
                 removed=done.gone,
                 could=done.left,
                 refused=done.refused,
