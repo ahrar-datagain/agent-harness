@@ -574,7 +574,7 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
     # Whoever has read a part of it goes on, unless the lead has named another reader since. T3 brings the answer only to the
     # thread that has begun the reader, so after a move, or for another writer, a new one takes over.
     had = [one for one in before if one.writer == mine and one.reader[1]]
-    had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why == NOTHING)]  # fmt: skip
+    had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why in (NOTHING, NAMELESS))]  # fmt: skip
     # Whoever goes on is of the provider that is chosen now. One that was only there in its place may be empty by now itself.
     had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
     goes_on = had[-1] if had and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
@@ -791,7 +791,9 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     repair = step.last if step.last and step.last.state == FIX and not wrong else None
     unsaid = before and before.state == VOID
     unended = before and before.tip == piece.tip
-    if before and unsaid:
+    if before and before.why == NAMELESS:
+        head.append(f"Your last answer about {before.tip} of {unit} says FIX and names nothing in its block. If something may stop the piece, name it there. Else it is GO. Repeat what stands under `## {SAME_DAY}` and `## {OLDER}`: only this answer counts.")  # fmt: skip
+    elif before and unsaid:
         head.append(f"Your last answer about {before.tip} of {unit} had no verdict in the form that counts.")  # fmt: skip
     if unended:
         head.append("If you have finished reading, give it now. Else finish first.")
@@ -864,6 +866,8 @@ def call(id_: str, unit: str, step: Step, text: str, here: str) -> Row:
 # ---- What T3 says of the readers ----------------------------------------------------------------------------------------
 
 NOTHING: Final = "it ended without a verdict"
+NAMELESS: Final = "its FIX names nothing that stops the piece"
+"""Nobody can repair what has no name, so that is no verdict."""
 FULL: Final = "its account is empty"
 _LIMIT: Final = re.compile(r"\b(?:quota|(?:rate|usage) limit)\b", re.IGNORECASE)
 type Model = tuple[str, str]
@@ -902,6 +906,8 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
     found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and row != _EXAMPLE]  # fmt: skip
     open_ = [f"{one[1]} {threads.one_line(one[2], 200)}" for one in found]
+    if hit[2] == "FIX" and not open_:
+        return Verdict(VOID, [], NAMELESS)
     # Whoever names an open one has not said GO, whatever the word before it is.
     return Verdict(
         GO if hit[2] == "GO" and not open_ else FIX, open_[:FOUND], _beside(answer)
