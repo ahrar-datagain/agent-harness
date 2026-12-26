@@ -543,6 +543,10 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 04:45.** Four helpers were told a dozen times to settle with each other that they change the same place: it was this list, to which each of them adds a line. Follows: a notice about a clash
+  knows the places where everybody only adds (`[neighbours] ignore`, now also one part of a file).
+- **27 Dec, 04:38.** A version was on its way although the check of the types had just said no: both stood in one line, and nobody read the answer in between. Follows: the step that sends
+  looks itself at everything that can be known within a minute.
 - **27 Dec, 04:20.** The reader that looks at finished work by itself had never begun in most projects. The check before it measured every project by the rules of this public
   repository, where an e-mail address in a commit is a leak: of 17 other projects it would have refused all 17. Nobody noticed, because "refused" went to the desk as one line among many.
   Found only when a finished piece had waited 14 hours. Follows: a part counts as done when it has worked once in a second project that isn't like ours.

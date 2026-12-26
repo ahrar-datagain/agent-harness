@@ -361,6 +361,23 @@ def test_another_function_of_the_same_file_is_no_reason(one: Machine) -> None:
     )
 
 
+def test_a_part_to_which_everybody_adds_says_nothing_and_the_rest_does(
+    one: Machine,
+) -> None:
+    (one.root / ".harness.toml").write_text('[neighbours]\nignore = ["app.py#total"]\n')
+    a, b = one.thread("alpha"), one.thread("beta")
+    one.look()
+    for at, n in ((a, 2), (b, 3)):
+        one.edits(at, "found += row", f"found += {n} * row")
+    one.look()
+    assert not one.told("alpha") and not one.told("beta")
+    for at, n in ((a, 2), (b, 3)):
+        one.edits(at, "found *= row", f"found *= {n} * row")
+    one.look()
+    said = one.told("alpha")
+    assert "in app.py" in said and "total in app.py" not in said
+
+
 def long_ago() -> float:
     return time.time() - 7200
 

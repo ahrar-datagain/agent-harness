@@ -225,6 +225,13 @@ def _counts(path: str, ignore: tuple[str, ...]) -> bool:
     return not any(fnmatchcase(path, one) or fnmatchcase(name, one) for one in ignore)
 
 
+@lru_cache(16_384)
+def _lists(path: str, ignore: tuple[str, ...]) -> frozenset[str]:
+    """The parts of a file to which everybody adds a line, such as `docs/plan.md#What we learned`. The rest of the file counts."""
+    named = [one.partition("#") for one in ignore]
+    return frozenset(part for at, _, part in named if part and fnmatchcase(path, at))
+
+
 @dataclass
 class Memory:
     """What the process that stays has read. All of it can be read again, and none of it changes without a sign."""
@@ -434,6 +441,11 @@ class _Work:
         default_factory=dict[str, dict[str, list[Address]]]
     )
 
+    def counts(self, at: str, checkout: str, path: str, places: Row) -> Row:
+        """What is left of the changed places of a file without the parts to which everybody adds."""
+        lists = _lists(path, tuple(self.settings[at]["of"][checkout]["ignore"]))
+        return {name: its for name, its in places.items() if name not in lists}
+
     def people(self, at: str, checkout: str, path: str) -> list[Address]:
         """Who has changed a file in a folder. In one's own it is the one who has the folder, unless somebody else that
         works there as well has edited it. In the folder of a project nobody can say it of the others."""
@@ -470,7 +482,9 @@ class _Work:
                 if its_git != git:
                     continue
                 for key, (when, _, changed) in repo["own"].get(checkout, {}).items():
-                    for path, places in changed.items():
+                    for path, all_ in changed.items():
+                        if not (places := self.counts(at, checkout, path, all_)):
+                            continue
                         people = self.people(at, checkout, path)
                         if not folder.own:
                             # A claim ends after a while, and the commit is still theirs.
@@ -484,7 +498,9 @@ class _Work:
                                 name: at_ for name, (at_, _) in places.items()
                             }
                 loose = self.folders[at]["loose"].get(checkout, {})
-                for path, places in loose.items():
+                for path, all_ in loose.items():
+                    if not (places := self.counts(at, checkout, path, all_)):
+                        continue
                     for person in self.people(at, checkout, path):
                         ranges(person, "", path, places)
                         times = {name: when for name, (when, _) in places.items()}

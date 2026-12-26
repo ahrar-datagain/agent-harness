@@ -424,8 +424,10 @@ or by path, also with `*`:
 
 ```toml
 [neighbours]
-ignore = ["registry.json", "app/generated/*"]
+ignore = ["registry.json", "app/generated/*", "docs/plan.md#What we learned"]
 ```
+
+If everybody adds a line to one part of a file, name only that part: its heading or function stands behind `#`. All else in the file goes on counting.
 
 While that file cannot be read, the last settings that could be read go on, and `harness radar` says so. It is read again
 when somebody works in the repository and ten minutes have passed, and then it holds in all its folders on this machine.

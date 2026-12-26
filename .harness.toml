@@ -236,5 +236,5 @@ cores = 3
 node = ["node", "--test"]
 
 [neighbours]
-# Each worktree has its own record there. It isn't in Git.
-ignore = [".lane/*"]
+# Each worktree has its own record there. It isn't in Git. And whoever builds a piece adds what it taught to one list of the plan.
+ignore = [".lane/*", "docs/plan.md#Learned while building"]

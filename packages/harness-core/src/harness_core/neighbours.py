@@ -69,7 +69,7 @@ _MOST: Final = 3
 
 
 def validate(raw: Mapping[str, Any]) -> Row:
-    """The ``[neighbours]`` table. `ignore` has files that everybody touches, by their name or path, also with ``*``."""
+    """The ``[neighbours]`` table. `ignore` has files that everybody touches, by their name or path, also with ``*``, and with ``#`` one part of a file."""
     if wrong := next((key for key in raw if key != "ignore"), ""):
         raise HarnessError(
             "workspace_policy_invalid", detail={"key": f"neighbours.{wrong}"}
