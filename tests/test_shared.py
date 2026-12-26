@@ -950,28 +950,28 @@ def test_what_the_owner_typed_is_found_on_every_machine(
         at, said = shared_words._utc(time.time() - ago), {"text": text, **more}  # pyright: ignore[reportPrivateUsage]
         row = (os.urandom(4).hex(), "t", None, role, 0, at, at, json.dumps(said))
         with closing(sqlite3.connect(who.db)) as db, db:
-            into = "INSERT INTO orchestration_v2_projection_messages"
-            db.execute(f"{into} VALUES(?,?,?,?,?,?,?,?)", row)
+            db.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?,?,?,?,?,?,?,?)", row)  # fmt: skip
+
+    def at(one: Machine) -> None:
+        world.patch.setenv("HOME", str(one.home))
 
     world.introduce()
     for one in (world.a, world.b, world.c):
         with closing(sqlite3.connect(one.db)) as db, db:
             db.executescript("DROP TABLE projection_projects;" + t3_tables)
-            into = "INSERT INTO orchestration_v2_projection_threads"
-            db.execute(f"{into} VALUES('t', NULL, 'Beds', '1', NULL, '{{}}')")
+            db.execute("INSERT INTO orchestration_v2_projection_threads VALUES('t', NULL, 'Beds', '1', NULL, '{}')")  # fmt: skip
         one.config.history_toml.write_text('time_zone = "UTC"\n')
         say(one, 90, "It is up. Shall I paint it? I would.", "assistant")
         say(one, 177 - ord(one.name), f"typed on {one.name}")
         say(one, 70, "said by a script", creationSource="mcp")
         say(one, 70, "came with a thread", creationSource="server")
-        world.patch.setenv("HOME", str(one.home))
+        at(one)
         history.write(Homes(one.home / "x", one.home / "y"))
         shared_words.settle()
-    say(world.b, 9, "use Xk7" + "vQ9zLm2" + "TtR4")
-    say(world.b, 8, "password: Xk7" + "vQ9zLm2" + "TtR4")
-    say(world.b, 7, "Pq8w" + "E3nBv6")
+    for n, x in enumerate(("Pq8w" + "E3nBv6", "password: Xk7", "use Xk7")):
+        say(world.b, 7 + n, x + ("vQ9zLm2" + "TtR4") * (n > 0))
     for one in (world.c, world.b, world.c):
-        world.patch.setenv("HOME", str(one.home))
+        at(one)
         shared_words.visit(one.config, shared.place(one.config) or pytest.fail())
     hits = history_find.find((), owner=True).hits
     assert [(hit.text.replace("possible ", ""), hit.machine) for hit in hits] == [
@@ -980,17 +980,18 @@ def test_what_the_owner_typed_is_found_on_every_machine(
     ]
     assert hits[-1].before == "Shall I paint it?"
     # A machine that can't be asked is named, and one that only takes runs gets nothing.
-    seen = world.c.config.state / "said/seen.json"
-    seen.write_text(seen.read_text().replace('"at": 1', '"at": -1'))
+    seen = (said := world.c.config.state / "said/seen.json").read_text()
+    said.write_text(seen.replace('"at": 1', '"at": -1'))
     world.cut("255")
     asked = history_find.find((), owner=True).asked
     assert asked[1].startswith("NOT in it: what was typed on a since")
     known = (toml := world.a.config.host_toml).read_text()
     toml.write_text(known.replace("s.c]\n", "s.c]\nno_vault = true\n"))
     with pytest.raises(shared.No, match="only takes runs"):
-        shared_words.visit(
-            world.c.config, shared.place(world.c.config) or pytest.fail()
-        )
+        shared_words.visit(one.config, shared.place(one.config) or pytest.fail())
+    # The place doesn't stand in its own settings.
+    at(world.a)
+    assert {x.machine for x in history_find.find((), owner=True).hits} == {"", "b"}
 
 
 def neighbours_keep(db: Any, name: str) -> None:

@@ -586,12 +586,14 @@ def everywhere(config: paths.HarnessPaths) -> Found:
     except (No, HarnessError) as exc:
         ages.append(Age(me, 0, _why(exc)))
     seen = _seen(config)
-    if not place:
-        return Found(rows, ages)
-    there = {x: seen.get(x, {}) for x in _others(config)} if place.here else seen.get("there", {})  # fmt: skip
-    # As long as the place doesn't answer, nothing new comes from any other machine either.
-    late = "" if place.here else seen.get("why", "")
-    if not there:
+    if place and not place.here:
+        # As long as the place doesn't answer, nothing new comes from any other machine either.
+        there, late = seen.get("there", {}), seen.get("why", "")
+    else:
+        # The place doesn't always stand in its own settings. It is the one to which others have come.
+        others, late = _others(config), ""
+        there = {x: seen.get(x, {}) for x in others if seen.keys() & {*others}}
+    if place and not there:
         ages.append(Age(place.name, 0, late or "it was not asked yet"))
     for name, row in there.items():
         at, why = row.get("at", 0), row.get("why", "") or late
