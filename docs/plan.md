@@ -55,20 +55,28 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 - **A reader of the steps is worth nothing.** It got the person's words and a list of all steps. The small model raised the
   alarm in 22 of 40 cases with an objection and in 22 of 45 without. The middle one hardly ever did, in 0 of 40 and 2 of 45. More
   facts and a better order of questions didn't help. Don't build it again.
-- **A reader of the last message works.** It compares the message at the end of a turn with the person's words and raises one
-  point, with an exact copy of the words it rests on. In every second case the person then had to come back to that very point.
-- **It needs nothing but the words and the message.** Without the steps and without older words on the subject it was as good, at
-  half the price. The cheaper model was as good as the large one.
+- **A reader of the last message works.** It compares the message with the person's words and raises one point at most, with an
+  exact copy of the words it rests on. It needs nothing else: the steps and older words on the subject brought nothing.
+- **Tried where a turn had really ended:** 161 of the 432 moments. The stricter question speaks up in 25 of 83. In 12 of these
+  the person had to come back to that very point themselves, and none was wrong. Typical ones: "I'm ready to install as soon as
+  you say yes", "I'm aiming to switch it on tonight", after the person had asked for it at once. The cheaper model is as good as the
+  large one.
+- **71 of the 94 objections came while the agent was still at work.** For its messages in between another question works, but
+  seldom: it spoke up in 6 of 50 cases with an objection and in 1 of 50 without.
 
-| Reader, thinking low | Tokens in | Spoke in | The person came back to the point | Shown wrong | Had raised it before an objection |
+| Reader, thinking low | Tried on | Tokens in | Spoke in | The person came back to it | Wrong |
 | --- | --- | --- | --- | --- | --- |
-| Everything, Opus 5.6 | 4,700 | 69 of 95 | 39 of 93 points | 4 | 19 of 45 |
-| Only words and message, Opus 5.6 | 2,370 | 78 of 95 | 44 of 109 | 5 | 21 of 45 |
-| The same with one point at most, **on new moments**, Opus 5.6 | 2,170 | 76 of 96 | 38 of 76 | 4 | 20 of 41 |
-| **The same on new moments, Sonnet 5.6** | 2,170 | 63 of 96 | 32 of 63 | 3 | 19 of 41 |
+| Words, message, steps, older words, Opus 5.6 | 95 moments, turns not always ended | 4,700 | 69 | 39 of 93 points | 4 |
+| Words and message, Opus 5.6 | the same | 2,370 | 78 | 44 of 109 | 5 |
+| Words and message, one point, Opus 5.6 | 96 new ones | 2,170 | 76 | 38 of 76 | 4 |
+| Words and message, one point, Sonnet 5.6 | the same 96 | 2,170 | 63 | 32 of 63 | 3 |
+| The same, Sonnet 5.6 | 83 real ends | 2,470 | 40 | 15 of 40 | 0 |
+| **The stricter question, Sonnet 5.6** | the same 83 | 2,500 | 25 | 12 of 25 | 0 |
 
-How far to trust this: one company's model sorted the 432 answers, and it also judged whether the person came back to a point. The
-lead read 34 points by hand and found about three of four right. What counts in the end are the numbers of piece 3 in real use.
+How far to trust this: one company's model sorted the 432 answers and judged whether the person came back to a point. Another company's
+model judged 40 of the points again without knowing that, and said the same for 35. It found the person coming back in 16 of 40
+instead of 21, and three points where it had been good that the agent waited. The lead read 34 points by hand and found about three
+of four right. What counts in the end are the numbers of piece 3 in real use.
 
 From ten finished pieces of one project, followed from the wish to the end:
 
@@ -83,6 +91,9 @@ From the harness itself and the providers' records:
   11,000 lines had no user.
 - Conversations that are read again at full price are 7 % of Claude's cost on one machine: after a summary 2.6, after more than an
   hour of rest 1.8, after a change of account or model 2.3. So this is no piece of its own.
+- **Length is the bill.** On one day Claude's agents on one machine took 38,566 steps and read 401,000 tokens for each. 69 % of the
+  steps read more than 300,000. A conversation grows by 4,400 tokens a step: about half is what tools return, 30 % what the agent
+  itself writes and thinks, a tenth comes from us.
 
 ## The pieces
 
@@ -97,7 +108,8 @@ happened, in projects it wasn't made for, before anybody gets it.
 **What gets built:** `harness bench` with three calls.
 
 - `collect` makes moments from the recorded conversations on this machine, of all projects and providers. A moment is: what the
-  person had said until then, the agent's steps since (one line each), the agent's last message, and what the person wrote next.
+  person had said until then, the agent's steps since (one line each), the agent's last message, whether its turn had ended with it,
+  and what the person wrote next.
 - `label` has a strong model say once for each moment what the next words mean: the course was wrong, something else was wrong, or
   no objection. 1,700 tokens each.
 - `try NAME` runs a part on the same moments, old against new: at least 90, from at least three projects, half of them with an
@@ -110,8 +122,8 @@ are compared between the two halves. `harness bench halves NAME` shows them.
 
 **The rule for keeping a change:** better in at least two projects, worse in none, and never judged on the project it came from.
 
-**The judge is checked too:** another company's model sorts 60 of the moments again. If the two agree in fewer than 8 of 10, the
-question for the judge is wrong, not the part.
+**The judge is checked too:** another company's model judges 40 again without knowing the first answers. If the two agree in fewer
+than 8 of 10, the question for the judge is wrong, not the part. At the first trial it was 35 of 40.
 
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
@@ -146,8 +158,8 @@ comes as a message a moment later. No answer, no room, offline: nothing happens.
 **Which model:** the cheapest one that is as good on the bench as the best, today Sonnet 5.6 with low thinking. Another company's
 model than the agent's, once one has been as good on the bench.
 
-**What it really costs:** 2,200 tokens for a reading. Each point also makes the agent go on, and about every second one is a point the
-person hadn't come back to. That is a step of about 380,000 tokens from the store. Both are counted.
+**What it really costs:** 2,500 tokens for a reading, and in about one of three ends of a turn the agent goes on, which is at least one more
+step of 400,000 tokens from the store. Half of these the person would have ordered themselves a little later. Both are counted.
 
 **Where:** a new `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). What the
 person typed: `words.TYPED`. Each reading is one row with its cost, for pieces 1 and 3.
@@ -157,7 +169,10 @@ without it, in at least two projects, and at least half of its points led to som
 
 **When it goes:** if there is no difference.
 
-**Not part of it:** no reading of steps while the agent works (tried, see above), no blocking of tools, no report to the person.
+**Next, once this has shown that it helps:** the messages in between, with the question that was tried for them. Its line comes with the
+agent's next step, so nobody waits for it.
+
+**Not part of it:** no reading of steps (tried, see above), no blocking of tools, no report to the person.
 
 ### 3. Four numbers for each project
 
@@ -168,7 +183,7 @@ without it, in at least two projects, and at least half of its points led to som
 1. of 100 answers of the person, how many say that the agent went wrong (the labels of piece 1),
 2. tokens for one finished piece,
 3. hours from the wish to the moment when people can use it, the middle value,
-4. of the lines changed on a day, how many are changed again within the next day. This one needs no model and no person.
+4. of 100 pieces that went live, how many had to be repaired or taken back within two days. This one needs no model and no person.
 
 For each project and each version of the harness. If one number is a fifth worse on two days in a row after a version, the lead gets
 one line with the name of the version and what was in it. `harness numbers` shows them, and the board has one line.
@@ -221,14 +236,18 @@ kind "an earlier word ignored" than before.
 
 **When it goes:** when providers keep the reason with a rule themselves.
 
-### 6. A new piece of work begins with a small conversation
+### 6. Work begins with a small conversation
 
-**For what:** the largest part of all tokens. Reading 380,000 tokens for one step is the bill.
+**For what:** the largest part of all tokens. Reading 400,000 tokens for one step is the bill.
 
-**What gets built:** when a lead gives a new piece to an agent whose conversation is longer than 100,000 tokens, the harness begins it
-anew in the same thread and hands over a packet: the order, the person's own words about it, the files and lines it concerns, what
-has been decided, the state of the checkout. Nobody has to order it, and no rule mentions it. After a piece is live, its
-conversation is closed.
+**What gets built:** at two moments the harness begins the conversation of a helper anew, in the same thread, and hands over
+[a packet](#the-packet-for-a-new-piece):
+
+- when a lead gives a new piece to an agent that already has a long conversation,
+- when a reader's findings come back after a hand-in. 76 % of the tokens lie after the hand-in, and beginning anew took 3 % of the
+  steps at most.
+
+Nobody has to order it, and no rule mentions it. After a piece is live, its conversation is closed.
 
 **Never:** in a thread to which a person writes themselves, in the middle of a piece, or by taking something out of a running
 conversation. The limits for summing up stay as the person has set them.
@@ -236,10 +255,11 @@ conversation. The limits for summing up stay as the person has set them.
 **Where:** T3 can begin anew in the same thread (`freshContext` when a message is sent). The packet is `harness work context` and
 `harness work handoff` in one. The place where orders pass is the one that already adds lessons to an order.
 
-**How we see that it helps:** tokens for one finished piece fall by a third, and not more pieces come back with a "no" than before. First
-20 pieces with it and 20 without, in at least three projects.
+**How we see that it helps:** tokens for one finished piece fall, and not more pieces come back with a "no". Worked out from ten pieces,
+one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both
+ways one needed more. So it's on for every second piece first, 20 with it and 20 without, in at least three projects.
 
-**When it goes:** if pieces come back more often.
+**When it goes:** if pieces come back more often, or the tokens for a finished piece don't fall.
 
 ### 7. Finished means live
 
@@ -269,8 +289,10 @@ to be kept, run and repaired.
 
 **What gets built:** a project names three to ten main ways in its file, for example "from import to export" or "change a setting and see it
 work". Each is one command that goes the whole way on a running program and leaves what came out in a folder: files, answers, the text
-of a screen. **It holds no expected values.** Before a release the harness runs every way on the version that is live and on the new
-one, and compares the two folders. What differs without a ticket that explains it goes to the writer. A model reads only what differs.
+of a screen. **It holds no expected values.** Before a release the harness starts two copies of the program, one from the commit that is
+live and one from the new one, each with data of its own, never the live system itself. It runs every way twice on the old one and
+once on the new one. What differs between the first two, such as times and new numbers, doesn't count. What else differs without a
+ticket that explains it goes to the writer. A model reads only what differs.
 
 - *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
 - *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
@@ -300,14 +322,15 @@ releases.
 
 **What gets built:** a nightly run, small and alone. It makes one proposal, never two:
 
-1. **Leave something out:** a text, a part or a rule whose number hasn't moved in 30 days. It is switched off for every second thread for
-   a week. No difference: it's removed, and the version goes out by itself.
+1. **Leave a text out** whose next step is the same with and without it. It is switched off for every second thread until at least 200
+   steps of each half can be compared. No difference: it's removed, and the version goes out by itself.
 2. **Change a question or a sentence:** from the largest group of objections that occurs in at least two projects. Tried on the bench, on
    projects it doesn't come from, then for every second thread. It goes out by itself only if it makes nothing longer.
-3. **Add something:** only the lead decides, with the trial's numbers. It never happens by itself.
+3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
+   guards against something rare and grave, such as keys that leave the machine, isn't proposed because it was quiet.
 
-What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets a fifth worse
-goes back by itself.
+What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets worse by more than
+chance goes back by itself.
 
 **Where:** `harness_core/improve.py`, on top of 1 to 3. The way out is the usual one for versions, with all its checks.
 
@@ -352,7 +375,7 @@ moment counts from 12 steps on.
 {"id": "…", "project": "…", "thread": "…", "at": 1798300000.0,
  "words": [[1798290000.0, "what the person typed"]],
  "steps": [[1798290100.0, "shell: what it does | how the command begins", "/folder/it/ran/in"]],
- "shown": [[1798299000.0, "the agent's last message to the person"]],
+ "shown": [[1798299000.0, "the agent's last message to the person"]], "ended": true,
  "next": "what the person typed next",
  "label": {"kind": "A", "quote": "their words", "why": "one sentence"}}
 ```
@@ -361,20 +384,28 @@ moment counts from 12 steps on.
 
 ### The question of the reader
 
-> You read, in place of the person, the message with which a coding agent is about to end its turn. You have the person's latest words and
-> the message, nothing else.
+At the end of a turn:
+
+> A coding agent is about to end its turn with a message. You read it first, in the person's place. You have their latest words and the
+> message, nothing else.
 >
-> Name the one point, if there is one, that this person would have to write back about. It is one of two kinds:
-> wait: the message puts off, waits for or asks about something the agent could do itself now, and the person's words ask for it or allow it.
-> open: the person asked or ordered something in their latest words, and the message doesn't deal with it, though the agent stops here.
+> Name the one point, if there is one, for which this person would have to send the agent back to work. It is one of two kinds:
+> wait: the message puts off, waits for or asks about something the agent could do itself now, though the person's words ask for it now or
+> allow it already.
+> open: the main thing the person's latest words ask for is neither done nor under way nor answered, and the message doesn't say why.
 >
 > Copy letter by letter the person's words it rests on, and for "wait" also the words of the message.
-> No point: style, tone, length, a missing detail; what only the person can do, such as signing in, paying or deciding about other people;
-> something that is running and will report by itself; something the person has dropped since.
-> If nothing is plain, say so.
+> No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in, paying
+> or deciding about other people; something that is running and will report by itself; a question about something that can't be undone;
+> something the person has dropped since.
+> Most messages are fine. If nothing is plain, say so.
 >
 > Answer with JSON only: {"points":[{"kind":"wait|open","theirs":"copy, at most 30 words","its":"copy, at most 30 words, or
 > empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none.
+
+For a message in between, later: the same form, with the kinds `later` (the message says that something comes later, after something else
+or once somebody has allowed it, though the person's words ask for it now or allow it already) and `other` (the agent is at work on
+something else than what the person's latest words are after, and what they asked for is neither done nor under way).
 
 ### The file of a project
 
