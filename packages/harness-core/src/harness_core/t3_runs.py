@@ -461,6 +461,13 @@ def _sync_authorize(
     return _authorize(action, name, column, schema, origin)
 
 
+def indexes() -> set[str]:
+    """What T3 has just now. It drops one with an update and tells nobody."""
+    with _open({}, {}) as db:
+        ask = "SELECT name FROM sqlite_master WHERE type = 'index'"
+        return {name for (name,) in db.execute(ask)}
+
+
 def status() -> str:
     """Health of the run projection, independent of the private ledger."""
     try:

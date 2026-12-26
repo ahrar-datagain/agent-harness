@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -55,12 +55,15 @@ GIVES_S: Final = 25
 """So long one visit hands over, and so long T3 may take for one. What is left comes with the next visit."""
 PAUSES: Final = ((600, 60), (HOUR_S, 300), (DAY_S, 600))
 """How long it rests after a try, by how old the message is. If T3 there runs and others only went first, it is the shortest."""
-RESTART_S: Final = 300
-"""A call that was broken off so shortly before this T3 began was broken off by the restart, and by no person."""
+RESTART_S: Final = (-60, 900)
+"""A call that was broken off so shortly before this T3 began was broken off by the restart, and by no person. After a crash T3
+writes that down only once it runs again."""
 LOOKS_BACK_S: Final = 600
 KEPT_S: Final = 2 * DAY_S
-LARGEST: Final = 100_000
-"""T3 takes no longer message than 120,000 letters."""
+LARGEST: Final = 118_000
+"""T3 takes no longer message than 120,000 letters, and may put something into it itself."""
+NAMED: Final = 5
+"""So many messages one sentence names. The others are counted."""
 
 OPEN, GIVEN, ARRIVED, BACK, CANNOT = "", "given", "arrived", "back", "cannot"
 WAIT, SOON, MOVED = "wait", "soon", "moved"
@@ -69,6 +72,8 @@ FIRST, LATE, END = 1, 2, 3
 
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
+_THREADS: Final = "orchestration_v2_projection_threads"
+_PROJECTS: Final = "projection_projects"
 _SEND: Final = "t3_thread_send"
 _NOT_RUN: Final = "did not run there"
 _MAYBE: Final = "may still have run there"
@@ -79,10 +84,15 @@ _COMMAND: Final = re.compile(r"/[\w:-]+(\s|$)")
 
 _FAILED: Final = f"""
     SELECT i.turn_item_id, i.thread_id, i.status, i.payload_json
-      FROM json_each(?1) k CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
-     WHERE i.thread_id = k.value AND i.type = 'dynamic_tool' AND i.status IN ('failed', 'cancelled')
+      FROM (SELECT value AS id FROM json_each(?1)
+            UNION SELECT t.thread_id FROM {_PROJECTS} p CROSS JOIN {_THREADS} t INDEXED BY {_THREADS}_project_updated_idx
+             WHERE t.project_id = p.project_id AND t.updated_at >= ?3) k
+      CROSS JOIN {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+     WHERE i.thread_id = k.id AND i.type = 'dynamic_tool' AND i.status IN ('failed', 'cancelled')
        AND i.updated_at >= ?2 AND instr(i.payload_json, '{_SEND}') ORDER BY i.updated_at
 """
+"""Of these threads, and of all in which something has happened since the third. One that is settled, moved or done right after such
+a call is on no list of open threads any more."""
 
 
 def _json(name: str) -> str:
@@ -93,9 +103,10 @@ _CAME: Final = f"""
     SELECT m.updated_at, {_json("text")}, {_json("linkedSender.environmentId")},
            coalesce({_json("linkedSender.threadId")}, {_json("senderThreadId")})
       FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ?1 AND m.role = 'user' AND m.updated_at >= ?2
+     WHERE m.thread_id = ?1 AND m.role = 'user' AND m.updated_at >= ?2 ORDER BY m.updated_at
 """
-"""What somebody wrote to one thread since then, and nothing else: the index has only that, by thread and time."""
+"""What somebody wrote to one thread since then, and nothing else: the index has only that, by thread and time. The newest comes last,
+so of the same words the last time counts."""
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS kept_out(
@@ -214,7 +225,7 @@ def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None
     if status == "failed" and _NOT_RUN in answer:
         due = ended + FIRST_S
     elif (status == "failed" and _MAYBE in answer) or (
-        status == "cancelled" and 0 <= runs - ended <= RESTART_S
+        status == "cancelled" and RESTART_S[0] <= runs - ended <= RESTART_S[1]
     ):
         due = max(began + LANDS_S, ended + FIRST_S)
     else:
@@ -250,10 +261,18 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
             db.execute("INSERT OR IGNORE INTO kept_since VALUES(1, ?, ?)", (now, now))
         return
     start = max(row[0], min(now, row[1]) - LOOKS_BACK_S if looks else now - back)
-    columns = {_ITEMS: ("turn_item_id", "thread_id", "type", "status", "updated_at", "payload_json")}  # fmt: skip
-    index = {_ITEMS + "_thread_type_idx": ("thread_id", "type", "status")}
+    columns = {
+        _ITEMS: ("turn_item_id", "thread_id", "type", "status", "updated_at", "payload_json"),
+        **{_THREADS: ("thread_id", "project_id", "updated_at"), _PROJECTS: ("project_id",)},
+    }  # fmt: skip
+    index = {
+        _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
+        _THREADS + "_project_updated_idx": ("project_id", "updated_at"),
+    }
+    # A single thread asks only for itself.
+    lately = _stamp(min(start, now - HOUR_S)) if looks else "~"
     with _t3(columns, index) as db:
-        found = db.execute(_FAILED, (json.dumps([*names]), _stamp(start))).fetchall()
+        found = db.execute(_FAILED, (json.dumps([*names]), _stamp(start), lately)).fetchall()  # fmt: skip
     runs = _runs_since()[1]
     new = [call for row in found if row[0] not in seen and (call := _call(row, here, runs))]  # fmt: skip
     if new:
@@ -285,10 +304,7 @@ def _keep(
         db.execute("UPDATE kept_out SET told = 0, due = max(due, ?) WHERE id = ?", (call.due, *same))  # fmt: skip
         return
     why = call.cannot or ("" if call.to[0] in places else "this machine has no way of its own to that one")  # fmt: skip
-    # Nothing overtakes what was written before it.
-    ask = "SELECT max(due) FROM kept_out WHERE thread = ? AND machine = ? AND dest = ? AND how = ''"
-    due = max(call.due, db.execute(ask, who[:3]).fetchone()[0] or 0)
-    row = Kept(token_hex(3), *who, call.text, call.began, due, now if why else 0, CANNOT if why else OPEN, why, 0)  # fmt: skip
+    row = Kept(token_hex(3), *who, call.text, call.began, call.due, now if why else 0, CANNOT if why else OPEN, why, 0)  # fmt: skip
     _insert(db, row)
 
 
@@ -327,7 +343,11 @@ def _lines(rows: Collection[Kept], world: desk.World, now: float) -> list[tuple[
         on, _ = world.told.get(row.machine, ("", 0))
         return f'your message to {name} on {on or row.machine} of {desk.clock(row.wrote)}, "{threads.one_line(row.text, 60)}",'  # fmt: skip
 
-    return [(f"- {' and '.join(map(named, its))} {how}".replace("- y", "- Y", 1), its) for how, its in of.items()]  # fmt: skip
+    found: list[tuple[str, list[Kept]]] = []
+    for how, its in of.items():
+        what = [*map(named, its[:NAMED]), *([f"{len(its) - NAMED} more"] if len(its) > NAMED else [])]  # fmt: skip
+        found.append((f"- {' and '.join(what)} {how}".replace("- y", "- Y", 1), its))
+    return found
 
 
 def _told(state: Path, rows: Collection[Kept], now: float, wait: float = 5) -> None:
@@ -336,20 +356,25 @@ def _told(state: Path, rows: Collection[Kept], now: float, wait: float = 5) -> N
         db.executemany("UPDATE kept_out SET told = ? WHERE id = ?", levels)
 
 
-def after_sent(payload: Mapping[str, Any], state: Path) -> str:
-    """For whoever hears of a call that failed: the same at once. T3 writes it down at about the same moment."""
-    name, args = waiting.asked(payload)
-    answer = json.dumps(payload.get("tool_response"))
-    if not name.endswith(_SEND) or not args.get("environmentId") or not (_NOT_RUN in answer or _MAYBE in answer):  # fmt: skip
+def after_sent(calls: Iterable[Mapping[str, Any]], state: Path) -> str:
+    """For whoever hears of calls that failed: the same at once, for all of one step together. T3 writes them down at about the same
+    moment, so it is waited for them, 0.3 seconds at most."""
+    lost = set[str]()
+    for call in calls:
+        name, args = waiting.asked(call)
+        answer = json.dumps(call.get("tool_response"))
+        if name.endswith(_SEND) and args.get("environmentId") and (_NOT_RUN in answer or _MAYBE in answer):  # fmt: skip
+            lost.add(_digest(str(args.get("message"))))
+    if not lost or not (me := os.environ.get("T3CODE_THREAD_ID", "")) or not neighbours.switched_on():  # fmt: skip
         return ""
-    if not (me := os.environ.get("T3CODE_THREAD_ID", "")) or not neighbours.switched_on():  # fmt: skip
-        return ""
-    for _ in range(4):
+    said = list[str]()
+    for wait in (0.1, 0.1, 0.1, 0):
         with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
-            if said := between(state, me, time.time(), False, waiting.ROOM["claude"]):
-                return said
-        time.sleep(0.1)
-    return ""
+            said.append(between(state, me, time.time(), False, waiting.ROOM["claude"]))
+            if lost <= {row.digest for row in _rows(state, "thread = ? AND told > 0", me)}:  # fmt: skip
+                break
+        time.sleep(wait)
+    return "\n\n".join(filter(None, said))
 
 
 HEAD: Final = "What T3 could not bring to another machine:"
@@ -396,8 +421,8 @@ def at_look(state: Path, now: float) -> None:
         return
     board = desk.glimpse(state, here)
     _find(state, here, [who[1] for who in board.states if who[0] == here], now, HOUR_S, looks=True)  # fmt: skip
-    rows = _rows(state, "told < 3 AND (how <> '' OR due <= ? OR told < 2)", now)
-    if any(row.how == OPEN and row.due <= now for row in rows):
+    rows = _rows(state, "told < 3")
+    if _ready(state, board, now):
         migration_view.away("from harness_core.kept_messages import goes; goes()")
     _tells(state, here, rows, now)
     if any(row.how == OPEN for row in rows):
@@ -434,6 +459,19 @@ def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
         _told(state, its, now)
 
 
+def _ready(state: Path, world: desk.World, now: float) -> list[Kept]:
+    """What can go now, and to where its thread is by now. Nothing goes before what the same sender wrote earlier to the same
+    thread and is still open."""
+    ready, held = list[Kept](), set[tuple[str, Address]]()
+    for row in _rows(state, "how = ''"):
+        to = threads.follow(world.moves, (row.machine, row.dest))
+        if row.due > now or (row.thread, to) in held:
+            held.add((row.thread, to))
+        else:
+            ready.append(row._replace(machine=to[0], dest=to[1]))
+    return ready
+
+
 def goes() -> None:
     """Bring what is due to the machines that it is for, in a process of its own. There is one at a time."""
     config = paths.resolve()
@@ -447,12 +485,13 @@ def goes() -> None:
 
 def _goes(config: paths.HarnessPaths, now: float) -> None:
     state, here = config.state, threads.machine()
-    of, places = defaultdict[str, list[Kept]](list), _places(state)
-    for row in _rows(state, "how = '' AND due <= ?", now):
-        of[row.machine].append(row)
-    if not of or not here:
+    if not here:
         return
-    world = desk.world(state, here)
+    of, places = defaultdict[str, list[Kept]](list), _places(state)
+    world, first = desk.world(state, here), dict[tuple[str, str], float]()
+    for row in _ready(state, world, now):
+        of[row.machine].append(row)
+        first.setdefault((row.thread, row.dest), row.wrote)
     mine = neighbours.name_here(state) or here
     # harness: allow-loop-io one visit to each machine that something waits for, a handful at most
     for machine, rows in of.items():
@@ -471,7 +510,13 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
             db.executemany(
                 "UPDATE kept_out SET machine = ?, dest = ?, text = ?, due = ?, over = ?, how = ?, why = ? WHERE id = ?",
                 [
-                    _after(row, said.get(row.id), why, time.time(), rows[0].wrote)
+                    _after(
+                        row,
+                        said.get(row.id),
+                        why,
+                        time.time(),
+                        first[row.thread, row.dest],
+                    )
                     for row in rows
                 ],  # fmt: skip
             )
@@ -489,7 +534,7 @@ def _packed(row: Kept, here: str, name: str, world: desk.World) -> Row:
 
 
 def _after(row: Kept, said: object, why: str, now: float, first: float) -> tuple[object, ...]:  # fmt: skip
-    """How a message stands after a try. All for one machine go by the `first` that was written, so they stay in their order."""
+    """How a message stands after a try. All of one sender to one thread rest as long as the `first` of them."""
     how, *more = [str(one) for one in cast(list[object], said)] if isinstance(said, list) and said else [WAIT, why]  # fmt: skip
     machine, dest, why = row.machine, row.dest, " ".join(more)
     if how == MOVED and len(more) == 2:
@@ -537,8 +582,12 @@ def _one(row: Mapping[str, Any], late: float) -> _One:
 def take(state: Path, ask: Row) -> Row:
     """Hand over what another machine brings, each message once. Of each it is said how it stands."""
     now = time.time()
-    rows = [_one(row, now - float(ask["now"])) for row in ask["messages"]]
-    said: dict[str, list[str]] = {}
+    rows, said = list[_One](), dict[str, list[str]]()
+    for row in ask["messages"]:
+        try:
+            rows.append(_one(row, now - float(ask["now"])))
+        except HarnessError, LookupError, TypeError, ValueError:
+            said[str(row["id"])] = [BACK, "its address can't be read there"]
     files.ensure_private_dir(_store(state).parent, base=state)
     try:
         with files.exclusive_lock(_store(state).parent / "gives.lock", timeout_s=0):
@@ -547,7 +596,7 @@ def take(state: Path, ask: Row) -> Row:
         if exc.code != "state_lock_busy":
             raise
         rest = _TURN
-    return {"ok": True, "messages": {row.id: said.get(row.id, rest) for row in rows}}
+    return {"ok": True, "messages": {row.id: rest for row in rows} | said}
 
 
 _TURN: Final = [SOON, "T3 there gets a few at a time, and others go first"]
@@ -591,8 +640,8 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
         elif full:
             answer = _TURN
         else:
-            text, its, came = _new(look.machine, thread, its)
-            said |= {id_: [ARRIVED, ""] for id_ in came}
+            text, its, known = _new(look.machine, thread, its)
+            said |= known
             if not its:
                 continue
             answer, recent = [GIVEN, ""], recent + 1
@@ -603,7 +652,7 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
                     [
                         (
                             row.id,
-                            "\t".join(row.sender or ()),
+                            "\n".join(map("\t".join, _both(row))),
                             thread,
                             _digest(row.text),
                             time.time(),
@@ -636,31 +685,48 @@ def _direct(here: str, thread: str, start: float) -> list[tuple[float, str, Addr
     return [(_seconds(at), str(text or ""), (str(machine or here), str(who))) for at, text, machine, who in rows]  # fmt: skip
 
 
-def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One], list[str]]:  # fmt: skip
-    """What this thread doesn't have yet, as one message, and which ones it has. Clocks may differ by some seconds."""
+def _both(row: _One) -> list[Address]:
+    """Under which addresses T3 knows the sender: that of then, and that of now if they have moved. None if it is a line of ours."""
+    return [*{row.sender, row.who}] if row.sender else []
+
+
+def _letters(text: str) -> int:
+    """As T3 counts them."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One], dict[str, list[str]]]:  # fmt: skip
+    """What this thread doesn't have yet, as one message, and how those stand that it has or can't get. Clocks may differ by some
+    seconds."""
     came = _direct(here, thread, min(row.wrote for row in rows) - 60)
     has = {(who, _digest(text)): at for at, text, who in came}
     ours = "\n".join(text for _, text, _ in came if text.startswith((AGENT, OURS)))
-    new, old, parts, left = list[_One](), list[str](), list[str](), LARGEST
+    new, known, parts, size = list[_One](), dict[str, list[str]](), list[str](), _letters(AGENT)  # fmt: skip
     for row in rows:
-        if has.get((row.sender or ("", ""), _digest(row.text)), 0) >= row.wrote - 60 or f"[{row.id}]" in ours:  # fmt: skip
-            old.append(row.id)
+        whose = _both(row)
+        last = max((has.get((one, _digest(row.text)), 0) for one in whose), default=0)
+        if last >= row.wrote - 60 or f"[{row.id}]" in ours:
+            known[row.id] = [ARRIVED, ""]
             continue
-        if new and (left := left - len(row.text)) < 0:
-            break
+        part = f"{OURS} [{row.id}]\n{row.text}"
+        if whose:
+            newer = max((at for at, _, who in came if who in whose), default=0)
+            after = f" It has written to you directly since, at {desk.clock(newer)}. Where the two differ, that one counts." if newer > row.wrote else ""  # fmt: skip
+            part = (
+                f'[{row.id}] Thread {row.who[1]} "{row.title}" on {row.on} wrote this at {desk.clock(row.wrote)}, {since(time.time() - row.wrote)} ago.{after}'
+                f' An answer goes there with `t3_thread_send(environmentId="{row.who[0]}", threadId="{row.who[1]}")`.\n\n{row.text}'
+            )
+        if size + _letters(part) + 2 > LARGEST:
+            if new:
+                break
+            known[row.id] = [BACK, f"with our lines around it T3 would not take it, because that is more than {LARGEST:,} letters. Send it in parts"]  # fmt: skip
+            continue
+        size += _letters(part) + 2
         new.append(row)
-        if row.sender is None:
-            parts.append(f"{OURS} [{row.id}]\n{row.text}")
-            continue
-        newer = max((at for at, _, who in came if who in (row.sender, row.who)), default=0)  # fmt: skip
-        after = f" It has written to you directly since, at {desk.clock(newer)}. Where the two differ, that one counts." if newer > row.wrote else ""  # fmt: skip
-        parts.append(
-            f'[{row.id}] Thread {row.who[1]} "{row.title}" on {row.on} wrote this at {desk.clock(row.wrote)}, {since(time.time() - row.wrote)} ago.{after}'
-            f' An answer goes there with `t3_thread_send(environmentId="{row.who[0]}", threadId="{row.who[1]}")`.\n\n{row.text}'
-        )
+        parts.append(part)
     if any(row.sender for row in new):
         parts.insert(0, AGENT)
-    return "\n\n".join(parts), new, old
+    return "\n\n".join(parts), new, known
 
 
 def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
@@ -672,7 +738,7 @@ def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
         return ""
     came = _direct(here, thread, min(row[3] for row in rows))
     has = {("\t".join(who), _digest(text)): at for at, text, who in came}
-    same = [(id_, given) for id_, sender, digest, given in rows if has.get((sender, digest), 0) > given]  # fmt: skip
+    same = [(id_, given) for id_, senders, digest, given in rows if any(has.get((one, digest), 0) > given for one in senders.split("\n"))]  # fmt: skip
     said = "\n".join(
         f"The harness brought you a message at {desk.clock(given)}, [{id_}], and its sender has sent you the same words since. It is one message: don't do it twice."
         for id_, given in same

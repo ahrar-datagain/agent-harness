@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -390,6 +391,25 @@ def _limits_checks() -> list[Check]:
     message = f"T3 {does} a thread go on by itself once its account has room again."
     step = "" if on else "In T3's settings, switch on: Resume after usage limits."
     return [Check("t3", "t3.limits", "ok" if on else "you", message, step)]
+
+
+def _index_checks() -> list[Check]:
+    """Whether T3 still has each index that our code names. Without one the question that names it fails, and mostly where nobody
+    hears of it. Nothing without T3."""
+    named = set[str]()
+    ours = Path(t3_runs.__file__).parent, Path(__file__).parent
+    for file in (file for one in ours for file in one.rglob("*.py")):
+        text = file.read_text()
+        tables = dict(re.findall(r'^ *(\w+)(?:: \w+)? = "(orchestration_\w+)"$', text, re.MULTILINE))  # fmt: skip
+        parts = re.findall(r"\{(\w+)\}(_\w+_idx)\b", text) + re.findall(r'(\w+) \+ "(_\w+_idx)"', text)  # fmt: skip
+        named |= {tables[one] + rest for one, rest in parts if one in tables}
+        named |= {*re.findall(r"INDEXED BY (idx_orch_\w+)", text)}
+    try:
+        lost = sorted(named - t3_runs.indexes())
+    except OSError, sqlite3.Error, HarnessError:
+        return []
+    message = f"T3 has dropped what our code reads by, so all that needs it fails: {', '.join(lost)}." if lost else f"T3 has all {len(named)} indexes that our code names."  # fmt: skip
+    return [Check("t3", "t3.indexes", "you" if lost else "ok", message, "In our code each one stands behind `INDEXED BY`. Name another that this T3 has." if lost else "")]  # fmt: skip
 
 
 def _disk_checks() -> list[Check]:
@@ -1536,6 +1556,7 @@ def run(command: str, argv: Sequence[str]) -> int:
                 note=True,
             )
         )
+        result.checks.extend(_index_checks())
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
         result.checks.extend(_vault_checks(cfg))

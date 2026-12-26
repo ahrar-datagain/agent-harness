@@ -117,7 +117,8 @@ def _sent(ask: Ask) -> str:
     """Why a message waits that this step has sent, or that one is kept that did not get through."""
     from harness_core import kept_messages, waiting
 
-    return _joined(tell(call, ask.state) for call in calls(ask) for tell in (waiting.after_sent, kept_messages.after_sent))  # fmt: skip
+    said = [waiting.after_sent(call, ask.state) for call in calls(ask)]
+    return _joined([*said, kept_messages.after_sent(calls(ask), ask.state)])
 
 
 def _same(ask: Ask) -> str:

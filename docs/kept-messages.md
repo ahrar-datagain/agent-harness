@@ -16,7 +16,7 @@ What T3 could not bring to another machine:
   kept what you wrote and brings it there as soon as T3 there answers. Don't send it again, and you need not look.
 ```
 
-After that nothing more, unless something is wrong. T3's own answer to the call says "tell the user the outcome is unknown". This line
+Of many messages it names five and counts the others. After that nothing more, unless something is wrong. T3's own answer to the call says "tell the user the outcome is unknown". This line
 takes its place.
 
 | When | What the sender reads |
@@ -24,6 +24,7 @@ takes its place.
 | It is still not there after an hour | Once that it is on its way, and why it isn't there yet. Whoever rests is woken for it |
 | A day is over | That it was NOT delivered, and why. It is up to them again |
 | The thread is settled, archived or gone, or is a child that has done its task | The same, at once. Nobody there is woken |
+| Its address can't be read there, or with the lines around it it has more than 118,000 letters. T3 takes 120,000 | The same, at once. All others go on |
 | It can't be kept: T3's record of it was cut (long calls of Antigravity), it is a command such as `/compact`, it asked for a fresh session, for data or for `restart`, or this machine has no way to that one | That, with the request to send it again |
 
 If they have moved, the line follows them. A message that is up to them again goes to whoever has taken over.
@@ -43,7 +44,8 @@ From another agent, not from your user. T3 on this machine did not answer when i
 The text.
 ```
 
-- Several for one thread come together, in the order in which they were written. A newer one waits for an older one of the same sender.
+- Several for one thread come together, in the order in which they were written, as many as fit into one message.
+- **Nothing goes before what the same sender wrote earlier to that thread** and is still kept, also if the thread has moved meanwhile.
 - If the sender has written to it directly since, it says when, and that the newer one counts where the two differ.
 - A thread that works gets it as [every message in T3's queue](waiting-messages.md), so between two steps.
 - While a thread waits for a person's answer or for the click that moves it, the message stays where it is. T3 would take it for the
@@ -53,7 +55,7 @@ The text.
 ## Why it never comes twice
 
 **The store of the T3 that it is for decides, right before it is handed over.** If it has the same text from the same sender, the message
-has arrived, and nothing is handed over. It is one search in T3's index of what others wrote to a thread, by thread and time.
+has arrived, and nothing is handed over. A sender who has moved is known under both addresses. It is one search in T3's index of what others wrote to a thread, by thread and time.
 
 - **The sender sends the same words again, and that gets through before the kept one:** the kept one is dropped. It waits for a minute
   after the failure, so that whoever repeats it at once is quicker.
@@ -67,8 +69,8 @@ T3's `clientRequestId` doesn't do it alone: T3 mixes the session of the sender i
 
 ## How often it is tried
 
-- The first time a minute after the failure. After that every minute, from ten minutes on every five, and after an hour every ten. One
-  visit over SSH takes along all that waits for that machine, and costs T3 nothing while it is away.
+- The first time a minute after the failure. After that every minute, from ten minutes on every five, and after an hour every ten, by the
+  age of the oldest from that sender to that thread. So one that waits for a person holds up no other. One visit over SSH takes along all that waits for that machine, and costs T3 nothing while it is away.
 - **T3 is left alone for the first two minutes after it has begun. Then at most five threads get something in a minute,** whoever
   has written to them. So forty messages to twenty threads are there within six minutes.
 
@@ -78,8 +80,12 @@ Only at the machine of whoever wrote it, in `~/.local/state/agent-harness/kept/`
 that it is for, in the way of [`harness handed`](handed-out.md), and never into the list of all machines. So the names in `host.toml` have to
 reach each other. The other machine notes only the ID and a checksum of what it has handed over, for two days.
 
-- What failed is found in T3's own record on that machine, so a restart there loses nothing. A call that the restart broke off counts as
-  one whose answer was lost. One that a person has stopped is left alone.
+- What failed is found in T3's own record on that machine, so a restart there loses nothing. Every thread is looked at in which something
+  happened in the last hour, also one that is settled or done by now.
+- A call that broke off in the 15 minutes before T3 began there, or in the first minute after it, counts as one whose answer was lost:
+  the restart has ended it. One that a person has stopped at another time is left alone.
+- T3 sometimes drops an index with an update. Without the ones that this goes by nothing would be kept, so `harness doctor` asks for each
+  index that our code names (`t3.indexes`), and [once an hour](listener.md) what it finds goes to a desk.
 - An older harness on the other side can't take a message. It stays kept and is tried until that one is updated.
 - What failed before this was installed is not sent any more.
 
