@@ -119,4 +119,5 @@ again after ten minutes, and it is read at the next turn in any case.
 ## What it doesn't do
 
 It starts nothing because something has ended, repeats nothing and judges nothing: "finished" only means exit code 0. Ends are
-kept for 14 days with what was printed, in `~/.local/state/agent-harness/handed/` of the machine where it ran.
+kept for 14 days and what was printed for two, in `~/.local/state/agent-harness/handed/` of the machine where it ran. Something that
+is needed for longer belongs in a file of yours.

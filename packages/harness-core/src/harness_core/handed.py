@@ -61,6 +61,9 @@ HOW: Final = {
     GONE: "is GONE, and nobody knows how it ended",
 }
 KEPT_S: Final = 14 * 86_400
+PRINTED_S: Final = 2 * 86_400
+"""So long it can be read what a command has printed. That is a folder with six files for each, and one thread can hand out 1,300
+in a day."""
 MOST: Final = 300
 SHOWN: Final = 6
 """So many ends at one step. The others come at the next one."""
@@ -693,15 +696,24 @@ def _tidied(state: Path) -> float:
 
 
 def _tidy(state: Path, now: float) -> None:
-    """What ended long ago goes, with what it printed. The files first, and while nobody waits for the store."""
-    old = [job["id"] for job in _jobs(state) if 0 < job["ended"] < now - KEPT_S]
-    if old:
-        import shutil
+    """Once a day: what ended long ago goes, and what it had printed long before that. The files first, and while nobody waits for
+    the store."""
+    if _tidied(state) > now - OLD_S:
+        return
+    import shutil
 
-        for id_ in old:
-            shutil.rmtree(_folder(state, id_), ignore_errors=True)
+    # Before the store is read: whoever begins one writes it down first, and makes its folder then.
+    folders = [*_folder(state, "").glob("*")]
+    with reading(state) as db:
+        jobs = dict(db.execute("SELECT id, ended FROM handed_jobs")) if db else {}
+    for folder in folders:
+        with suppress(OSError):
+            # One that never began has a folder and nothing in the store.
+            ended_ = jobs.get(folder.name, folder.stat().st_mtime)
+            if 0 < ended_ < now - PRINTED_S:
+                shutil.rmtree(folder, ignore_errors=True)
     with writing(state) as db:
-        db.executemany("DELETE FROM handed_jobs WHERE id = ?", [(id_,) for id_ in old])
+        db.execute("DELETE FROM handed_jobs WHERE ended > 0 AND ended < ?", (now - KEPT_S,))  # fmt: skip
         db.execute("DELETE FROM handed_out WHERE begun < ?", (now - 2 * KEPT_S,))
         db.execute("DELETE FROM handed_home WHERE at < ?", (now - 2 * KEPT_S,))
         db.execute("DELETE FROM handed_read WHERE at < ? AND id <> ?", (now - 3 * KEPT_S, BEGAN))  # fmt: skip
@@ -848,7 +860,7 @@ def show(state: Path, id_: str, lines: int) -> Row:
             log.seek(max(0, log.seek(0, os.SEEK_END) - 400 * lines))
             text = log.read().decode(errors="replace").splitlines()
     except FileNotFoundError:
-        raise No("handed_no_output", "It has printed nothing, or that was so long ago that it was cleared away.") from None  # fmt: skip
+        raise No("handed_no_output", "It has printed nothing, or it ended more than two days ago. Only how it ended is kept longer.") from None  # fmt: skip
     return {"ok": True, "id": id_, "lines": text[-lines:]}
 
 
@@ -1370,8 +1382,7 @@ def at_look(state: Path) -> None:
             soon = TOGETHER_S  # Another one is just telling. Whatever it has not seen yet is told then.
         watch(state, now, soon)
         # Last, so that nobody waits for it. A machine where no command ever runs has a store as well.
-        if _tidied(state) <= now - OLD_S:
-            _tidy(state, now)
+        _tidy(state, now)
     with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
         from harness_core import kept_messages
 
