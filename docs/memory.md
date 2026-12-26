@@ -144,17 +144,19 @@ matter who wrote it or on which provider, and nobody has to think of it before t
 
 - `order` is for a thread or a helper that gets its first order from another agent. It is said once in each thread. If a note is
   newer than the thread, it comes with the next piece ("your next piece", "a new job for you").
-- `reading` is for whoever is to read a finished piece: a helper with the role `review`, or a thread that its title calls a
-  reader, a review or "reads ...". It is said with each new piece: with the first order, and with a message that names a commit,
+- `reading` is for whoever is to read a finished piece: a helper that was begun with the role `review`, or a thread that its title
+  calls a reader, a review or "reads ...". It is said with each new piece: with the first order, and with a message that names a commit,
   a difference, a packet or a page. A reader gets no `order` lesson, and a writer no `reading` one.
 - It is left out if the title or the role has one of the words after `Not for`, or if the message has one of those after `Unless`
-  or says it already. At most two are said with one message, the newest first.
+  or says it already. At most two of all machines are said with one message, and two of the project, the newest first.
 - What a person types gets none, and neither does the brief that [`harness desk say --ready`](readings.md) prints, because it
   asks already.
-- With the first order also come the four lines of a [hand-in](desk.md#as-an-agent), if the order doesn't have them. An order
-  to read or to research gets none.
+- With the first order also come the four lines of a [hand-in](desk.md#as-an-agent), if the order doesn't have them. If a person
+  has begun the thread, that is the first message of an agent that says "your next piece". An order to read or to research gets
+  none.
 - `harness memory status` says how often a lesson had to be said, how often the message had it itself, and which provider the
-  senders are on. A sender on another machine is "elsewhere".
+  senders were on when they wrote. A sender on another machine is "elsewhere". Lessons of a project are only shown to whoever may
+  read its notes.
 - **If the messages nearly always have it already, the lesson has been learned:** retire the note. If the mistake comes again
   although the lesson is said, text is not enough: build it into the step itself.
 

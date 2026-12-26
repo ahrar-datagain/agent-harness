@@ -7,8 +7,8 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Collection, Mapping
-from contextlib import suppress
+from collections.abc import Collection, Generator, Mapping
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -359,8 +359,7 @@ class Came(NamedTuple):
     """A message to a thread of this machine, as T3 has it. What T3 here doesn't know is empty."""
 
     title: str
-    # The provider of whoever wrote it, its text, and the first message that this thread has ever got.
-    sender: str
+    # Its text, and the first message that this thread has ever got.
     text: str
     first: str
     first_text: str
@@ -368,7 +367,6 @@ class Came(NamedTuple):
 
 _CAME: Final = f"""
     SELECT t.title,
-           (SELECT {_json("s", "modelSelection.instanceId")} FROM {_THREADS} s WHERE s.thread_id = ?3),
            (SELECT {_json("m", "text")} FROM {_MESSAGES} m WHERE m.message_id = ?2 AND m.thread_id = t.thread_id),
            f.message_id, {_json("f", "text")}
       FROM {_THREADS} t LEFT JOIN {_MESSAGES} f ON f.message_id =
@@ -376,19 +374,38 @@ _CAME: Final = f"""
              WHERE m.thread_id = t.thread_id AND m.role = 'user' ORDER BY m.updated_at, m.message_id LIMIT 1)
      WHERE t.thread_id = ?1
 """
+LATELY: Final = 30
+_LATELY: Final = f"""
+    SELECT m.message_id, m.created_at, {_json("m", "text")} FROM
+           (SELECT message_id, created_at, payload_json FROM {_MESSAGES} INDEXED BY {_MESSAGES}_latest_user_idx
+             WHERE thread_id = ?1 AND role = 'user' ORDER BY updated_at DESC, message_id DESC LIMIT {LATELY}) m
+     WHERE {_json("m", "senderThreadId")} = ?2
+"""
 
 
-def came(thread: str, message: str, sender: str) -> Came | None:
-    """What a thread has just got, in one question. `message` can be empty. None if T3 here doesn't know the thread."""
+@contextmanager
+def _messages() -> Generator[sqlite3.Connection]:
     columns: dict[str, Mapping[str, str]] = {
-        _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
-        _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "updated_at", "payload_json"), "TEXT"),
+        _THREADS: dict.fromkeys(("thread_id", "title"), "TEXT"),
+        _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "updated_at", "payload_json"), "TEXT"),
     }  # fmt: skip
     indexes = {f"{_MESSAGES}_latest_user_idx": ("thread_id", "updated_at", "message_id")}  # fmt: skip
     functions = ("json_valid", "json_extract")
     with t3_runs.table_reader(columns, indexes, functions=functions) as db:
-        row = db.execute(_CAME, (thread, message, sender)).fetchone()
+        yield db
+
+
+def came(thread: str, message: str) -> Came | None:
+    """What a thread has just got, in one question. `message` can be empty. None if T3 here doesn't know the thread."""
+    with _messages() as db:
+        row = db.execute(_CAME, (thread, message)).fetchone()
     return Came(*(str(one or "") for one in row)) if row else None
+
+
+def lately(thread: str, sender: str) -> list[tuple[str, str, str]]:
+    """The ID, the time of sending and the text of what one thread has sent another of late, the newest first."""
+    with _messages() as db:
+        return [(id_, when, text or "") for id_, when, text in db.execute(_LATELY, (thread, sender))]  # fmt: skip
 
 
 def about(thread: str) -> tuple[str, dict[str, Any]]:
