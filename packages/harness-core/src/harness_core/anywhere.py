@@ -192,10 +192,11 @@ class Watch:
                 stop.set()
             if not thread.is_alive():
                 del self.active[path]
-        for path in wanted.keys() - self.active.keys():
+        new = {path: wanted[path] for path in wanted.keys() - self.active.keys()}
+        for path, machine in trip.together(new).items():
             stop = Stop()
             thread = threading.Thread(
-                target=_observe, args=(path, wanted[path], stop), daemon=True
+                target=_observe, args=(path, machine, stop), daemon=True
             )
             thread.start()
             self.active[path] = thread, stop

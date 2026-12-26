@@ -354,8 +354,10 @@ def _code() -> bytes:
     return gzip.compress(packed.getvalue(), compresslevel=1, mtime=0)
 
 
-def together(machines: Mapping[str, Machine]) -> dict[str, Machine]:
+def together[K](machines: Mapping[K, Machine]) -> dict[K, Machine]:
     """Share one verified copy of the caller's code across the probes and the trip of this invocation."""
+    if not machines:
+        return {}
     code = _code()
     return {name: replace(machine, bundle=code) for name, machine in machines.items()}
 
@@ -480,13 +482,14 @@ def bring(
     paths.safe_name(project, what="project")
     if content.commit_of(repo, commit) != commit:
         raise HarnessError("workplace_commit_required")
-    tree = content.tree_of(repo, commit)
     if isinstance(machine, Line):
-        return _supply(machine, repo, tree, stop)
+        # The trip already checked the tree before dispatch. Only a miss needs the tree again for packing.
+        return _supply(machine, repo, lambda: content.tree_of(repo, commit), stop)
+    tree = content.tree_of(repo, commit)
     with _connected(machine, stop, prints=2) as line:
         job = {"store": [project, commit, tree], "silence": SILENCE_S}
         line.send(b"j", json.dumps(job).encode())
-        sent = _supply(line, repo, tree, stop)
+        sent = _supply(line, repo, lambda: tree, stop)
         line.send(b"k")
         if line.receive(_REPLY_S)[0] != b"r":
             raise Gone("not_understood")
@@ -495,7 +498,7 @@ def bring(
         return sent
 
 
-def _supply(line: Line, repo: Path, tree: str, stop: Stop) -> int:
+def _supply(line: Line, repo: Path, source: Callable[[], str], stop: Stop) -> int:
     """A pack ends with an empty b. Only a later empty c, after permission is checked again, can start a run."""
     kind, answer = line.receive(_REPLY_S)
     with _understood():
@@ -504,6 +507,7 @@ def _supply(line: Line, repo: Path, tree: str, stop: Stop) -> int:
             raise ValueError
     if there["has"]:
         return 0
+    tree = source()
     sent = 0
     for bases in (there["known"], ()):
         if stop.is_set():

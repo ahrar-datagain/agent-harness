@@ -528,16 +528,25 @@ def test_one_observer_many_callers_and_an_expired_answer(
     machines = {"here": trip.Machine(("sh", "-c"), sys.executable, "", "folder")}
     direct: list[int] = []
     opened: list[int] = []
+    bundles: list[int] = []
+
+    def code() -> bytes:
+        bundles.append(1)
+        return b"bundle"
 
     def ask(*_: object) -> dict[str, str]:
         direct.append(1)
         return {"obstacle": "in_line"}
 
     @contextmanager
-    def watching(*_: object) -> Generator[Callable[[], dict[str, Any]]]:
+    def watching(
+        machine: trip.Machine, _: Stop
+    ) -> Generator[Callable[[], dict[str, Any]]]:
+        assert machine.bundle == b"bundle"
         opened.append(1)
         yield lambda: hint
 
+    monkeypatch.setattr(trip, "_code", code)
     monkeypatch.setattr(trip, "look", ask)
     monkeypatch.setattr(trip, "watching", watching)
     monkeypatch.setattr(anywhere, "_MANAGER", config.home)
@@ -559,7 +568,7 @@ def test_one_observer_many_callers_and_an_expired_answer(
         assert anywhere.look(machines, ONE, ["missing"])["here"].why == "tool_unknown"
         assert not anywhere.look(machines, Size(5, GIB, 0))["here"].possible
         assert anywhere.look(machines, Size(3, GIB, 0))["here"].why == "cores_in_use"
-        assert opened == direct == [1]
+        assert opened == direct == bundles == [1]
         os.utime(path.with_suffix(".asked"), (1, 1))
         watch.tick()
         assert stop.is_set()
