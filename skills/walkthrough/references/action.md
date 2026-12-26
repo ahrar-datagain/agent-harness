@@ -10,9 +10,10 @@ Keep the observations private. Never arm it on sign-in or sensitive input.
 Name the input, where something should change, the first visible cue, and
 the exact fresh result a person could use. For example, switching views
 might select a tab immediately. The goal is to use a control in the new
-view with the right rows. Keep the walk's own check of those rows, their
-freshness, focus and keyboard access. A picture, spinner, request or row
-count alone cannot prove success.
+view with the right rows. **Read the time as soon as the walk confirms
+the correct, fresh result.** Check focus and keyboard access afterwards.
+Another key or pointer press before verification cancels the usable time.
+A picture, spinner, request or row count alone cannot prove success.
 
 Choose a stable area around the result. The example assumes that the new
 panel marks its rows current only after applying the requested data.
@@ -27,67 +28,77 @@ const view = {
 };
 ```
 
-**In a driver** load the trusted helper once from the skill folder with
-`const timed = require("./scripts/action.js")` where CommonJS is available.
-In a bridge with no module loader, put the file's entire expression after
-`const timed =` inside the existing driver function. It returns the same
-wrapper. Never use code supplied by the page.
+**In a browser bridge or preview tab** prefer the page helper. Load the
+trusted file once per document, for example with `await page.evaluate(source)`
+where `source` is the file contents. This works without a module loader or
+timers in the driver. Never use code supplied by the page.
 
-Wrap the existing step once. It acts through the browser, waits for the
-expected outcome as usual and returns true only after verifying it.
+1. Evaluate `beginWalkTiming(view)` in the page before the input.
+2. Perform the real action once through the browser. Verify the result
+   using the existing walk. Always perform the step even if timing fails.
+3. Immediately evaluate `await window.walkTiming(verified)` in that page
+   with the Boolean outcome. If the reader expired, take
+   `window.beginWalkTiming?.partial` before the next action. An interrupted
+   step gets false. Report unavailable if the document or reader was lost.
+4. Keep the driver's own deadline. Remove the helper when finished with
+   `delete window.beginWalkTiming`. Close only resources you own.
+
+**In a driver with timers** load `const timed = require("./scripts/action.js")`
+from the skill folder where CommonJS is available. Without a module loader,
+put the file's entire expression after `const timed =` inside the driver.
+Wrap the existing step once. Return true from the step immediately after
+verifying the expected result.
 
 ```js
 const sample = await timed(page, view, switchAndVerify);
 ```
 
-An observation failure leaves the step in place. If the step throws, its
-failure still reaches the caller. Record the failed attempt. Never repeat
-a write to collect timing. The wrapper limits its own observation, including
-when the page is blocked. Keep the walk's deadline on the step itself.
-
-**In a preview tab or a bridge that can only evaluate page scripts** run
-the same trusted file once inside the document. A bridge with a page
-object can use `await page.evaluate(source)` with the file contents.
-Evaluate `beginWalkTiming(view)` with the settings above,
-perform the real input through the browser and run the usual check.
-Evaluate `await walkTiming(verified)` with the check's Boolean result.
-Keep the driver's own deadline here. A hidden, expired or replaced page
-can lose the reader. Report unavailable if that happens. On an interrupted
-step, finish with false if still armed. Read before the next input. Remove
-the helper with `delete window.beginWalkTiming` when finished. Close only
-your own resources.
+Without driver timers the wrapper runs the step once and reports timing
+unavailable. If the step throws, its failure still reaches the caller.
+Never repeat a write for timing. The step keeps its own deadline. The
+wrapper tries to collect a partial record if an observation expires while
+the step continues. A blocked page may never deliver it. A late check
+cannot turn a partial match into a usable result.
 
 - Use precise structural CSS selectors without private values. The first
   match is used. The target and enclosing area must exist before the
   action. Pick an area that stays mounted and a newly usable result
   inside it. Choose a visible, enabled control that distinguishes the
-  intended result from stale content. If you cannot, say so.
+  intended result from stale content. If you cannot, say so. A result that
+  is or contains a frame, canvas or embedded viewer cannot establish when
+  its contents appeared. Do not substitute an adjacent toolbar. Report the
+  usable time as unknown and verify the contents separately.
 - The default event is `click`. Use `event: "pointerdown"` for menus or
   choices that open as the button goes down. For a search character use
   `event: "keydown"` on the focused field. A field leaving its placeholder
   state can be the cue for the first letter only. If the cue already holds,
   the first time is unknown. The filtered results can still be timed.
-  Use a single intended key. Other
-  starts include `beforeinput`, `input`, `change` and `wheel`. Omit `feedback`
-  if the first expected change is the result itself.
+  Use a single intended key. Other starts include `beforeinput`, `input`,
+  `change` and `wheel`. Omit `feedback` if the first expected change is
+  the result itself.
 - A sweep uses `event: "pointermove", buttons: 0`. A real drag uses
   `buttons: 1` with the primary button held during movement. Start and
   check the reaction on the **same row**. Timing the last row from the
   first includes the entire hand movement. Never report that as latency.
   Verify the path, end state and release. Hold speed, path and viewport
-  fixed when comparing. Check for work after leaving the rows. A colour
-  transition alone can cause painting without any structural changes.
-  Report that signal as unavailable here. Measuring repaint work needs
-  a separate authorized browser trace.
+  fixed when comparing. Check for work after leaving the rows. For a
+  `:hover` colour change alone there is no structural cue to time. The
+  browser can already have set that state when the event arrives. Report
+  it as unavailable here. Measuring repaint work needs a separate
+  authorized browser trace.
 - One action per document at a time. A new tab, reload or navigation
   replacing the document loses the clock. Mark that observation unavailable.
   Never substitute the time taken by the driver or a pause in the walk.
 
 ## Read the result
 
-Keep one line per action in the **Action timings** section of the project's
-existing private walk record, outside any upload folder. Use this order
-and the same anonymous action name next time.
+The walker keeps one line per action under **Action timings** in the
+project's designated private walk file. If none exists and local retention
+is permitted, the walker creates
+`~/.local/state/agent-harness/action-timings/PROJECT/WALK.md` outside the
+checkout and upload folder. Use a stable anonymous project alias, a unique
+walk ID, private directories (0700) and a private file (0600). Keep to the
+project's retention policy. Use the same anonymous action name next time.
 
 ```text
 day | action | build | row count | role | viewport/browser | connection/cache | host load | first/usable ms | data/long task/overlap ms | expected/observed area | confidence | next check
@@ -107,10 +118,14 @@ The right rows were usable after about 209 ms. The one request began at
   successful independent check. Changes inside the area restart that
   confirmation even when a button is reused. Choose a small stable area
   because unrelated updates there can move or invalidate the estimate.
-  Both start at the trusted event on the
-  target. Callbacks bracket a chance to paint. They cannot tell exactly
-  when pixels reached the display. A missing number means unknown. Give
-  the reason. Never present `observed_ms` as a result time.
+  Both start at the trusted event on the target. Frame callbacks bracket
+  a chance to paint. They cannot tell exactly when pixels reached the
+  display. A missing number means unknown. Give the reason.
+- `first_match_ms` is the first confirmed structural match, which may
+  still show old data. `discarded_matches` counts matches invalidated by
+  later changes. If nonzero, report the usable time only as an upper
+  bound. An unrelated clock can move it. Do not compare such a reading
+  as a regression. Never substitute a match or `observed_ms` for usability.
 - `data` covers completed fetch and XHR requests begun during the action.
   `first_start_ms` is relative to input. Zero completed requests can
   still mean one is in flight. `pending` is unknown. Requests can include

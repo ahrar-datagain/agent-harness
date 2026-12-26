@@ -1,9 +1,10 @@
 # Put a finished walk on Colophon
 
 During the walk, [time the actions](../skills/walkthrough/references/action.md) where permitted. Keep one line per action
-under **Action timings** in the project's private walk record, outside the folder you publish. Follow the
-[record format](../skills/walkthrough/references/action.md#read-the-result) so later walks can use the same build,
-data size and conditions. Finished pictures cannot tell when someone pressed a key.
+under **Action timings** in the project's private walk file, outside the folder you publish. If no file is designated
+and retention is permitted, the walker creates `~/.local/state/agent-harness/action-timings/PROJECT/WALK.md`.
+Follow the [record format](../skills/walkthrough/references/action.md#read-the-result) so later walks can use the same
+build, data size and conditions. Finished pictures cannot tell when someone pressed a key.
 
 Use `harness ui walkthrough` when the checks and pictures must prove which build was walked, and `harness ui capture`
 when you need the same default views at several sizes or beside their designs. A hand walk alone cannot supply those receipts.
