@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -53,6 +53,8 @@ EACH_S: Final = 300
 RETRY_S: Final = 180
 """So long T3 may take until a message shows. If the thread still stands there then, it is sent once more."""
 MINUTE_S: Final = 60
+BEGINS_S: Final = 60
+"""So long a message that has just come may still begin a turn by itself."""
 MOST: Final = 5
 """So many begin on one machine in the same minute, so that forty at once empty neither the next account nor the machine."""
 AGAIN_S: Final = 3600
@@ -187,16 +189,16 @@ _BEHIND: Final = f"""
       json((SELECT json_group_array(json({_json("p", "pendingBackgroundTasks")})) FROM {_SESSIONS} p INDEXED BY {_SESSIONS}_thread_idx
         WHERE p.thread_id = t.thread_id)))
 """
-# The last turn that has begun, and what has come after it. A message that already waited when the turn ended is no sign that
-# somebody has done something since.
+# The last turn that has begun, and what has come after it. A message that waits in the queue is no sign that somebody has let the
+# thread go on: T3 begins only what comes to a thread that rests, and then at once.
 _STOPS: Final = f"""
     SELECT t.thread_id, t.title,
            {_json("t", "providerInstanceId", "modelSelection", "archivedAt", "deletedAt", "settledOverride", "snoozedUntil", "handoff.state", "limitRecovery.runId", "limitRecovery.autoResume", "limitRecovery.snooze")},
            r.run_id, r.status, r.completed_at, {_json("r", "providerInstanceId")},
            (SELECT {_json("i", "failure.class", "failure.resetAt")} FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
              WHERE i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1),
-           EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = t.thread_id
-                      AND x.ordinal > r.ordinal AND x.status <> 'cancelled' AND x.requested_at > r.completed_at),
+           (SELECT max(x.requested_at) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = t.thread_id
+               AND x.ordinal > r.ordinal AND x.status = 'queued' AND {_json("x", "queueHeld")} IS NOT 1 AND x.requested_at > r.completed_at),
            EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = t.thread_id
                       AND x.ordinal > r.ordinal AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1),
            EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
@@ -433,7 +435,8 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
     for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:  # fmt: skip
         on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
         class_, again = json.loads(failure or "[null, null]")
-        if status != "failed" and run not in ours or class_ != "usage_limit" or newer:
+        begins = _seconds(newer) > time.time() - BEGINS_S
+        if status != "failed" and run not in ours or class_ != "usage_limit" or begins:
             continue
         now = _way(model, str(on))
         # T3 lets each of them go on by itself. If that is off for this very turn, somebody has pressed Stop.
@@ -574,20 +577,30 @@ def secret(text: str) -> str:
 
 
 def conversation(thread: str) -> tuple[bool, str]:
-    """Whether a thread is short, and what secret would go to another provider with it, and where that stands."""
+    """Whether a thread is short, and what secret would go to another provider with it, and where that stands. Without what waits
+    for it, because that changes while it stands still (`waits_with`)."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         talk = [Part(*one) for one in db.execute(_TALK, (thread,))]
         done = [Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,))]  # fmt: skip
-        # What waits goes along with it.
-        lies = [Part("queued", text or "", at) for _, at, _, text in db.execute(_LIES, (json.dumps([thread]),))]  # fmt: skip
     said = [one.text for one in talk if one.kind in ("user_message", "assistant_message")]  # fmt: skip
     short = len(said) < FEW and sum(map(len, said)) < LETTERS
-    for one in (*handed_on(talk, done), *lies):
+    return short, _found(handed_on(talk, done))
+
+
+def waits_with(thread: str) -> str:
+    """What secret stands in what nobody has read of a thread that stands still. It would go along to another provider."""
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = db.execute(_LIES, (json.dumps([thread]),)).fetchall()
+    return _found(Part("queued", text or "", at) for _, at, _, text in rows)
+
+
+def _found(parts: Iterable[Part]) -> str:
+    for one in parts:
         if kind := secret(one.text):
             at, where = _seconds(one.at), _WHERE.get(one.kind, "in an error of")
             when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"  # fmt: skip
-            return short, f"{kind}, {where} {when}"
-    return short, ""
+            return f"{kind}, {where} {when}"
+    return ""
 
 
 def typed(names: Collection[str]) -> dict[str, float]:
@@ -879,7 +892,7 @@ def _starts(
 
 
 class _Later(Exception):
-    """T3 refuses another provider now, and it is worth waiting."""
+    """It can't have another provider now, and it is worth waiting."""
 
 
 def _changes(state: Path, stop: Stop, way: Way) -> bool:
@@ -893,6 +906,9 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
     options = [part for one in way.options for part in ("--option", one)]
 
     def change() -> None:
+        # Also in the seconds until T3 has ended the rest somebody can write to it.
+        if way.instance != stop.now.instance and waits_with(stop.thread):
+            raise _Later
         move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
 
     try:
@@ -1067,16 +1083,16 @@ def look(state: Path, world: World, now: float) -> float:
 
 
 def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]:
-    """What its conversation holds. That takes a moment, and doesn't change as long as it stands still."""
+    """What its conversation holds. That takes a moment, and doesn't change as long as it stands still. What waits for it does."""
     rule = credential_text.VERSION[:12]
     # Another rule can find something else. A stop can last for days.
     if row and (row["secret"] or "").startswith(f"{rule} "):
         _, short, holds = row["secret"].split(" ", 2)
-        return short == "short", holds
+        return short == "short", holds or waits_with(stop.thread)
     is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
         db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
-    return is_short, holds
+    return is_short, holds or waits_with(stop.thread)
 
 
 def _readers(state: Path, world: World, now: float) -> set[str]:

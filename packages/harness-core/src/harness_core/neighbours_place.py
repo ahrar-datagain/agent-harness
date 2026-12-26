@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 from harness_core import (
     actor,
@@ -28,9 +28,6 @@ from harness_core.neighbours import Row
 from harness_core.neighbours_list import GOES_ON, SETTINGS, World
 from harness_core.paths import HarnessPaths
 from harness_core.threads import Address
-
-if TYPE_CHECKING:
-    pass
 
 FRESH_S: Final = 900
 """A machine that was not heard for so long may have changed more than the list says, and its room as well."""

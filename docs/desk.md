@@ -266,7 +266,8 @@ also tells the reader to give back what its new provider has written, because a 
 with an older harness doesn't know that call, and the line says so. If Codex is among the ways, the line says for what it is
 no good: its own filter stops a thread that reads who may see what, or a sign-in. If nobody has room, if its conversation holds something
 like a secret, or if something of it still runs in the background, the line only says until when it waits. For the secret it also
-says of what kind it is and in which message or command it stands, never the text. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
+says of what kind it is and in which message or command it stands, never the text. What waits in its queue is searched again at
+every look and once more right before the start, because somebody can write to it until then. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
 comes and goes. For readings that
 the harness has started itself, [the writer gets the call for another reader](readings.md#the-days-it-has-to-hold).
 
