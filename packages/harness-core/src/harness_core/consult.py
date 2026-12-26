@@ -65,6 +65,7 @@ _PROVIDER_ALIASES: Final[dict[str, str]] = {
     "antigravity": "antigravity",
     "agy": "antigravity",
     "gemini": "antigravity",
+    "google": "antigravity",
     "codex": "codex",
     "openai": "codex",
     "claude": "claudeAgent",

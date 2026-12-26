@@ -16,7 +16,7 @@ import re
 import shlex
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -473,6 +473,21 @@ def anew(last: Reading | None) -> bool:
     return bool(last and last.state == FIX and any(WRONG in one.lower() for one in last.found))  # fmt: skip
 
 
+def hands(ran: Iterable[tuple[str, ...] | None]) -> set[str]:
+    """The providers that count as having written what these have written, each a provider with its model: the provider itself, and
+    the one whose family the model is of, because Antigravity runs models of others too. Empty if nobody can say it of one."""
+    from harness_core import consult, receipts
+
+    found = set[str]()
+    for one in ran:
+        by, model = one[:2] if one else ("", "")
+        families = receipts.resolve_model_families(by, model=model) if model else None
+        if not families:
+            return set()
+        found |= {by, *map(consult.normalize_provider, families)}
+    return found
+
+
 def since_when(piece: Piece, step: Step) -> Reading | None:
     """The last verdict of this same reader, after which it reads only what is new. None if it has to read all of the piece: the
     reader is new, has said nothing that counts yet, or the piece was not what it should be."""
@@ -906,26 +921,25 @@ def children(mine: Address) -> list[Child]:
 def helped(mine: Address) -> set[str] | None:
     """The providers with which the helpers of this thread have really worked, but for those that only read. A helper can have
     gone on with another one than it was begun with. None if nobody can say it of one of them."""
-    from harness_core import goes_on, receipts
+    from harness_core import goes_on
 
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
         rows = [json.loads(about or "[]") or [None] * 5 for (about,) in db.execute(_HELPED, (mine[1],))]  # fmt: skip
-    found, here = set[str](), set[str]()
+    # What has worked in each. Of one on another machine T3 only says which model that was in the end.
+    helpers: list[Sequence[tuple[str, ...] | None]] = []
+    here = set[str]()
     for title, by, ran, thread, there in rows:
         name = str(title or "")
         if goes_on.reads(name) and not _MENDS.search(name.partition("·")[0]):
             continue
-        if not there:
-            here.add(str(thread or ""))
-        # Of one on another machine T3 only says which model has worked in the end.
-        elif ran and receipts.resolve_model_families(str(by), model=str(ran)):
-            found.add(str(by))
+        if there:
+            helpers.append([(str(by), str(ran or ""))])
         else:
-            return None
+            here.add(str(thread or ""))
     models = t3_runs.models_of(here)
-    if any(not models.get(name) or None in models[name] for name in here):
-        return None
-    return found | {one.instance for its in models.values() for one in its if one}
+    helpers += [models.get(name, []) for name in here]
+    found = [hands(its) for its in helpers]
+    return set[str]().union(*found) if all(found) else None
 
 
 def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip

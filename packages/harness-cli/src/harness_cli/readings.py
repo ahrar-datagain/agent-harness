@@ -222,11 +222,11 @@ _UNSIGNED: Final = frozenset(("codex", "antigravity"))
 def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[str]:
     """The providers that have written this piece. Empty if that can't be said for sure: all that have ever worked in this thread
     count, all its helpers, and each name under a commit."""
-    ran, names = t3_runs.models_since(mine[1], 0), readings.helped(mine)
+    own, names = readings.hands(t3_runs.models_since(mine[1], 0)), readings.helped(mine)
     # What it did on another machine nobody can read here.
-    if not ran or None in ran or names is None or mine in {world.now(old) for old in world.moved}:  # fmt: skip
+    if not own or names is None or mine in {world.now(old) for old in world.moved}:
         return set()
-    names |= {one.instance for one in ran if one}
+    names |= own
     said = parity.read(repo, "log", "--format=%x00%at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
     unsigned: list[tuple[str, float]] = []
     for one in said.decode(errors="replace").split("\0")[1:]:
