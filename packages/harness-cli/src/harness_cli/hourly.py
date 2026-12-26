@@ -126,7 +126,16 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         )
         room = desk.LETTERS - len(step) - 1
         text = f"On {at}: {one['message']}"
-        yield Line(code, about, f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}")  # fmt: skip
+        yield Line(_id(code), about, f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}")  # fmt: skip
+
+
+def _id(code: str) -> str:
+    """As the other machines take an ID. A project can be called anything, and a line with any other ID is refused there."""
+
+    def quoted(found: re.Match[str]) -> str:
+        return "".join(f"%{one:02X}" for one in found[0].encode(errors="replace"))
+
+    return re.sub(r"[^\w.:@=+/-]", quoted, code, flags=re.ASCII)[:300]
 
 
 def _used(ids: list[str]) -> set[str]:

@@ -233,10 +233,10 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[st
     return names | {one.instance for one in ran if one} | readings.helped(mine)
 
 
-def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target: Row) -> Row:  # fmt: skip
+def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target: Row, barred: Collection[str]) -> Row:  # fmt: skip
     """Who reads it if the account of the reader that the lead has named is empty. Nobody if anything of it can't be read."""
     with suppress(*readings.broken()), workspace_policy.command_scope():
-        new = goes_on.reads_instead(target, _wrote(repo, piece, mine, world), mine[0])
+        new = goes_on.reads_instead(target, _wrote(repo, piece, mine, world), barred, mine[0])  # fmt: skip
         names = _changed(repo, piece.base, piece.tip)
         if new and not _refused(repo, consult.load_policy(repo), new, names):
             return new
@@ -326,7 +326,11 @@ def ready(
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
-    step = readings.next_step(its, mine, lead, unit, piece, by, now, lambda target: _instead(repo, piece, mine, its.world, target))  # fmt: skip
+
+    def instead(target: Row, barred: set[str]) -> Row:
+        return _instead(repo, piece, mine, its.world, target, barred)
+
+    step = readings.next_step(its, mine, lead, unit, piece, by, now, instead)
     readings.waits(state, mine, unit, line["tip"] if step.unnamed else "", now)
     if step.stuck and not any(x.text == step.why and its.world.open(x) for x in its.world.said_by(mine)[1]):  # fmt: skip
         desk.say(state, mine, lead, unit, now, asks={desk.STUCK: (step.why, "")})

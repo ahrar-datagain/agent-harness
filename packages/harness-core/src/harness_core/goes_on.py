@@ -203,6 +203,12 @@ _STOPS: Final = f"""
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE x.thread_id = t.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
+# The providers whose own filter has stopped one of these threads.
+_FILTERED: Final = f"""
+    SELECT DISTINCT {_json("f", "providerInstanceId")}
+      FROM json_each(?) k CROSS JOIN {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
+     WHERE e.thread_id = k.value AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})
+"""
 # When an account of each provider was empty last, whichever thread has found that. The index has only these errors.
 _EMPTY: Final = f"""
     SELECT {_json("r", "providerInstanceId")} by, max(r.completed_at)
@@ -507,15 +513,21 @@ def room() -> Room:
     return Room(catalog, lines, empty)
 
 
-def reads_instead(target: Mapping[str, Any], wrote: Collection[str], here: str) -> dict[str, Any]:  # fmt: skip
+def filtered(names: Collection[str]) -> set[str]:
+    """The providers whose own filter has stopped one of these threads of this machine."""
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
+
+
+def reads_instead(target: Mapping[str, Any], wrote: Collection[str], barred: Collection[str], here: str) -> dict[str, Any]:  # fmt: skip
     """Who reads a commit if the account of this reader is empty: the same one if it has room again, or else one on this machine
-    whose provider is neither its own nor has written any of it. Nothing if there is none."""
+    whose provider is neither its own nor has written any of it, nor is one of the `barred`. Nothing if there is none."""
     options = tuple(f"{name}={value}" for name, value in target.get("options", {}).items())  # fmt: skip
     its, has = Way(target["providerInstanceId"], target["model"], options), room()
     if target.get("environmentId", here) == here and has.has(its):
         return {**target}
     ways = has.beside(its.instance, _effort(its)) if wrote else []
-    way = next((way for way in ways if way.instance not in wrote and has.has(way)), None)  # fmt: skip
+    way = next((way for way in ways if way.instance not in {*wrote, *barred} and has.has(way)), None)  # fmt: skip
     if not way:
         return {}
     chosen = dict(one.split("=", 1) for one in way.options)

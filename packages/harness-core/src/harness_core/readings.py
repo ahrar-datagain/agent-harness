@@ -477,9 +477,9 @@ def another(author: str, model: str, target_: Row) -> str:
     return f"{who} can't be shown to be of another provider than the writer, {author}/{model or 'model not known'}"
 
 
-def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], at: float, instead: Callable[[Row], Row] = lambda _: {}) -> Step:  # fmt: skip
+def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], at: float, instead: Callable[[Row, set[str]], Row] | None = None) -> Step:  # fmt: skip
     """Whether a reader may have this commit now, and which one. It only reads. `instead` says who reads if the account of the
-    one that the lead has named is empty, and nothing if it isn't sure that they have written none of it."""
+    one that the lead has named is empty, without these providers, and nothing if it isn't sure that they have written none of it."""
     now = its.world.now
     if stop := its.stopped(now(lead), unit):
         whose = "Your lead has" if stop.who[1] else "Somebody at a shell has"
@@ -514,14 +514,17 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
         return Step(f"It has come back {ROUNDS} times with FIX, so your lead decides first. `harness desk go-on` gives it new rounds.")  # fmt: skip
     unknown = ended and ended.why == FULL and not ended.until and ended.when > plan.when
     empty = _unknown(plan.target) if unknown else _empty(its, plan.target, at)
-    target_ = instead(plan.target) if empty else plan.target
-    if not target_:
+    # Whom its lead has named may try again, and nobody else whose filter has stopped a reader of this piece.
+    barred = _barred(before, its.world.here) - {plan.target["providerInstanceId"]}
+    target_ = plan.target
+    if empty and not (target_ := instead(plan.target, barred) if instead else {}):
         return Step(empty, stuck=bool(unknown))
     verdicts = [one for one in before if one.state in (GO, FIX)]
     # Whoever has read a part of it goes on, unless the lead has named another reader since. T3 brings the answer only to the
     # thread that has begun the reader, so after a move, or for another writer, a new one takes over.
     had = [one for one in before if one.writer == mine and one.reader[1]]
     had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why == NOTHING)]  # fmt: skip
+    had = [one for one in had if one.model.partition("/")[0] not in barred]
     if target_ != plan.target:
         # The one that has read before is the one whose account is empty, or it has read in its place already.
         had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
@@ -540,6 +543,19 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
     )
 
 
+def _barred(before: Collection[Reading], here: str) -> set[str]:
+    """The providers whose own filter has stopped a reader of this piece on this machine. All of them if that can't be read."""
+    from harness_core import goes_on
+
+    names = {one.reader[1] for one in before if one.state == VOID and one.reader[0] == here}  # fmt: skip
+    if not names - {""}:
+        return set()
+    try:
+        return goes_on.filtered(names - {""})
+    except broken():
+        return {*goes_on.NAMES}
+
+
 def _empty(its: Known, target_: Row, at: float) -> str:
     """Until when this reader's account is empty, if that is known."""
     by, place = target_["providerInstanceId"], target_.get("environmentId", its.world.here)  # fmt: skip
@@ -548,12 +564,12 @@ def _empty(its: Known, target_: Row, at: float) -> str:
     if not full:
         return ""
     until = max(one.until for one in full)
-    return f"The account of the reader {by} is empty. There is room again in {since(until - at)}, on {_clock(until)}. No reader begins before, because no other provider has room that has surely written none of it. Say it once more then, or your lead names another reader."
+    return f"The account of the reader {by} is empty. There is room again in {since(until - at)}, on {_clock(until)}. No reader begins before, because no other provider has room, has surely written none of it and lets it through its filter. Say it once more then, or your lead names another reader."
 
 
 def _unknown(target_: Row) -> str:
     who = f"{target_['providerInstanceId']}/{target_['model']}"
-    return f"{STOOD[2]} is empty, {who}. Nobody knows when there is room again, and no other provider has room that has surely written none of it. `harness desk plan` names another reader, `harness desk go-on` tries this one again."[: desk.LETTERS]  # fmt: skip
+    return f"{STOOD[2]} is empty, {who}. Nobody knows when there is room again, and no other provider that may read it has room. `harness desk plan` names another reader, `harness desk go-on` tries this one again."[: desk.LETTERS]  # fmt: skip
 
 
 def _clock(at: float) -> str:

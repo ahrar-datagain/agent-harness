@@ -66,7 +66,7 @@ one that is open has not said GO, whatever the word before it is.
 | A call was printed and never sent | The writer hears it after 5 minutes, the lead sees it on the line |
 | A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
 | The reader ends in an error, is stopped, or gives no verdict | It counts as not read, and the writer hears why. After two in a row the lead decides |
-| The reader's account is empty | The writer hears it and says "ready" once more. If a provider has room that has surely written none of it, they get the call for that one, on their own machine. Otherwise they read when there is room again, and nothing begins before. If nobody knows the time, it lies on the lead's desk as stuck |
+| The reader's account is empty | The writer hears it and says "ready" once more. If a provider has room that has surely written none of it, they get the call for that one, on their own machine. A provider whose own filter has stopped a reader of this piece is left out, unless the lead has named it. Otherwise they read when there is room again, and nothing begins before. If nobody knows the time, it lies on the lead's desk as stuck |
 | Who has written a piece | Every provider that has ever worked in the writer's thread, its helpers that don't only read, and each name under a commit. A commit without a name counts as one of Codex, which mostly signs none. If something of that can't be read, or the writer came from another machine, nobody else reads it |
 | The lead names another reader after a FIX | The new one reads all of it, and gets the open findings of the first |
 | Three times FIX | The lead gets "stuck", with what is open and the proposal to split |
