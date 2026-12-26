@@ -109,10 +109,9 @@ REST_S: Final = 1800
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 WORKS: Final = frozenset(("preparing", "starting", "running", "waiting"))
 """How T3 calls a turn that runs."""
-ENDED: Final = frozenset(("completed", "interrupted"))
-"""How it calls one after which a thread rests. Of a thread that somebody has settled it says nothing here."""
-BY_HAND: Final = "cancelled"
-"""How it calls one that a person has stopped. They know of it, so nobody tells its lead, and nobody starts it again."""
+ENDED: Final = frozenset(("completed",))
+"""How it calls one that has ended by itself, after which a thread rests. Not one that was stopped (`threads.BY_HAND`), and of a thread
+that somebody has settled it says nothing here."""
 NO_STOPS: Final = "could not read which threads have stopped"
 """What a look says of itself then."""
 

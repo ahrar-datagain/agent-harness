@@ -71,6 +71,7 @@ T3's `clientRequestId` doesn't do it alone: T3 mixes the session of the sender i
 
 - The first time a minute after the failure. After that every minute, from ten minutes on every five, and after an hour every ten, by the
   age of the oldest from that sender to that thread. So one that waits for a person holds up no other. One visit over SSH takes along all that waits for that machine, and costs T3 nothing while it is away.
+- **If somebody has stopped that thread since you wrote,** it gets the message once it goes on. What you write after the Stop is brought.
 - **T3 is left alone for the first two minutes after it has begun. Then at most five threads get something in a minute,** whoever
   has written to them. So forty messages to twenty threads are there within six minutes.
 

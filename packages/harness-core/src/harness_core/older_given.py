@@ -408,7 +408,7 @@ class _Round:
             if item.unheard:
                 self.change(item, unheard=0)
             return True
-        failed = self.world.states.get(who) in ("failed", "cancelled")
+        failed = self.world.states.get(who) in ("failed", *threads.BY_HAND)
         last = self.world.last.get(who) if failed else None
         since = item.unheard or self.limited.get(who) or last or self.now
         since = max(item.since, since)

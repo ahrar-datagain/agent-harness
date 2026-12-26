@@ -1165,7 +1165,7 @@ def _back(
         if handed_turns.heard(found, turn):
             before.append((turn.ended, turn.id, turn.unit))
         else:
-            lines.append(News([turn.id], handed_turns.line(turn, found, now)))
+            lines.append(News([turn.id], handed_turns.line(turn, found, now), handed_turns.by_hand(turn, found)))  # fmt: skip
     more, wait = _open(found, mine, now)
     lines += [News([key], text) for key, text in more if not found.has_read(key, mine)]
     if before:

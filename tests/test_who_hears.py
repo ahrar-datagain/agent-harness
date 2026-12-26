@@ -214,9 +214,8 @@ def test_c2_whoever_waits_for_a_person_gets_no_message_that_would_be_the_answer(
 
 
 @pytest.mark.parametrize("lead", [L, FAR])
-@pytest.mark.parametrize("state", ["completed", "interrupted"])
-def test_c3_whoever_rests_is_woken(lead: Address, state: str) -> None:
-    found = world(led={X: lead}, states={lead: state})
+def test_c3_whoever_rests_is_woken(lead: Address) -> None:
+    found = world(led={X: lead}, states={lead: "completed"})
     assert heard(who_hears.of(found, X)) == (lead, WAKE)
 
 
@@ -271,14 +270,16 @@ def test_c7_a_child_that_has_done_its_task_is_passed() -> None:
     assert heard(found) == (B, WAKE) and [*found.passed] == [(L, "done")]
 
 
-def test_c8_whoever_was_stopped_by_hand_is_passed() -> None:
-    states = {L: "cancelled", B: "running"}
+@pytest.mark.parametrize("stopped", ["interrupted", "cancelled"])
+def test_c8_whoever_was_stopped_by_hand_is_passed(stopped: str) -> None:
+    """T3 calls a turn `interrupted` that somebody has stopped. A message would start it again."""
+    states = {L: stopped, B: "running"}
     found = who_hears.of(world(led={X: L, L: B}, states=states), X)
     assert heard(found) == (B, STEP) and [*found.passed] == [(L, "cancelled")]
 
 
 def test_c9_the_owner_has_an_hour_for_what_they_have_stopped_themselves() -> None:
-    found = who_hears.of(world(led={X: L, L: NOBODY}, states={L: "cancelled"}), X)
+    found = who_hears.of(world(led={X: L, L: NOBODY}, states={L: "interrupted"}), X)  # fmt: skip
     assert heard(found) == (None, OWNER) and found.after == HOUR
     assert [*found.passed] == [(L, "cancelled")]
 
@@ -303,14 +304,14 @@ def test_c10_the_time_says_nothing_about_who_is_above_the_one_before() -> None:
 
 def test_c11_all_who_can_not_hear_it_are_passed_in_order() -> None:
     led = {X: L, L: K, K: P, P: B}
-    states = {K: "cancelled", P: "completed", B: "interrupted"}
+    states = {K: "interrupted", P: "completed", B: "completed"}
     found = who_hears.of(world(led=led, states=states, done={P}), X)
     assert heard(found) == (B, WAKE)
     assert [*found.passed] == [(L, "settled"), (K, "cancelled"), (P, "done")]
 
 
 @pytest.mark.parametrize(
-    ("states", "after"), [({}, 0), ({L: "cancelled"}, HOUR), ({K: "cancelled"}, HOUR)]
+    ("states", "after"), [({}, 0), ({L: "interrupted"}, HOUR), ({K: "cancelled"}, HOUR)]
 )
 def test_c11_the_owner_has_the_hour_whichever_of_them_they_have_stopped(
     states: dict[Address, str], after: float
@@ -471,7 +472,7 @@ def test_d2_otherwise_whoever_has_the_most_open_units_there() -> None:
 def test_d3_whoever_can_not_hear_it_does_not_count_there(why: str) -> None:
     states = {X: "failed", FAR: "running"}
     if why == "stopped by hand":
-        states[N] = "cancelled"
+        states[N] = "interrupted"
     last = X if why == "itself" else N
     heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, last)]
     assert heard(who_hears.of(where(heirs=heirs, states=states), X)) == (FAR, STEP)
@@ -503,7 +504,7 @@ def test_d_if_it_works_in_no_repository_its_project_counts() -> None:
     ("state", "how"),
     [
         *(("running", STEP), ("waiting", STEP), ("completed", WAKE)),
-        *(("interrupted", WAKE), ("new", WAKE), ("failed", LATER)),
+        *(("new", WAKE), ("failed", LATER)),
         ("dreaming", UNKNOWN),
     ],
 )
@@ -519,8 +520,9 @@ def test_e1_whoever_is_not_open_may_only_have_done_its_task() -> None:
     assert heard(who_hears.reach(world(), X)) == (X, UNKNOWN)
 
 
-def test_e2_stopped_by_hand_and_done_are_named() -> None:
-    by_hand = who_hears.reach(world(states={X: "cancelled"}), X)
+@pytest.mark.parametrize("stopped", ["interrupted", "cancelled"])
+def test_e2_stopped_by_hand_and_done_are_named(stopped: str) -> None:
+    by_hand = who_hears.reach(world(states={X: stopped}), X)
     done = who_hears.reach(world(states={X: "completed"}, done={X}), X)
     assert heard(by_hand) == heard(done) == (X, UNKNOWN)
     assert by_hand.why and done.why and by_hand.why != done.why

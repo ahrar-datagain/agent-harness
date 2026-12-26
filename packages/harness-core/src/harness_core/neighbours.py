@@ -190,8 +190,12 @@ def called(row: Mapping[str, Any]) -> str:
 
 
 def state_of(peer: Mapping[str, Any], now: float) -> str:
+    from harness_core import threads
+
     if peer["finished"]:
         said = "finished"
+    elif peer["state"] in threads.BY_HAND:
+        said = f"stopped by hand {since(now - peer['last'])} ago"
     elif peer["state"] in ("running", "waiting", "starting", "preparing", "queued"):
         said = peer["state"]
     else:

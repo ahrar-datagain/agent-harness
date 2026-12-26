@@ -637,6 +637,9 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
             answer = [BACK, "that thread is a child that has done its task, and a message would start a new one"]  # fmt: skip
         elif one.state == threads.WAITS:
             answer = _PERSON
+        elif one.state in threads.BY_HAND and not any(row.sender and row.wrote > one.last for row in its):  # fmt: skip
+            # T3 holds back what came before a Stop. Whoever has written to it since then wants it to go on.
+            answer = [WAIT, "somebody has stopped that thread, and it gets this once it goes on"]  # fmt: skip
         elif full:
             answer = _TURN
         else:

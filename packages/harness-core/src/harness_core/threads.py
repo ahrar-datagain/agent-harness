@@ -141,7 +141,12 @@ class Thread(NamedTuple):
 
 
 RESTS: Final = frozenset(("completed", "interrupted", "new"))
-"""How T3 calls the last turn of a thread that rests. One that has just moved has had no turn at its new place."""
+"""How T3 calls the last turn of a thread that rests, also of one that was stopped (`BY_HAND`). One that has just moved has had no
+turn at its new place."""
+BY_HAND: Final = frozenset(("interrupted", "cancelled"))
+"""How it calls the last turn if a person or an agent has stopped it. They had a reason, so nothing of ours starts it again, and who
+leads it is told nothing. T3 notes who asked for each Stop: of 196 interrupted turns in ten days somebody had asked for every one.
+`cancelled` is what a restart of T3 leaves, for the minute until T3 itself goes on with it."""
 WAITS: Final = "waiting"
 """Who waits for a person: for the answer to a question, or for the click that moves them. After the click, a message to them
 keeps them here, and what they do before it stays behind."""

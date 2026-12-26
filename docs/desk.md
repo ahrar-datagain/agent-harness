@@ -390,7 +390,7 @@ The first that is known counts.
 | --- | --- | --- | --- |
 | C1 | works, or its first turn waits in the queue | L | `step` |
 | C2 | waits for a person: for the answer to a question, also if its turn is over since. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here. So whoever has news for them is told to send nothing, by every command that otherwise prints a message for them | `step` |
-| C3, C4 | rests, or has had no turn yet after a move | L | `wake` |
+| C3, C4 | rests because its last turn has ended by itself, or has had no turn yet after a move | L | `wake` |
 | C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
 | C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |
 | C9 | was stopped by hand, and nobody but the owner is above | the owner, after an hour: they did it themselves | `owner` |
@@ -401,6 +401,10 @@ The first that is known counts.
 | C15–C17 | its machine is silent for 30 minutes, its T3 can't be read, or its state is unknown here | L. Never taken for settled | `unknown` |
 | C18 | the way up goes in a circle | the owner | `owner` |
 | C19 | isn't in the list of its machine, and the list is older than its move, its take-over, its first thread or the first line to it | L | `unknown` |
+
+**Stopped means stopped.** T3 calls a turn `interrupted` that a person or an agent has stopped, and notes who asked for it: of 196 in ten
+days there was one for each. So no notice, no end of a command and no older fault starts such a thread again. What is for it waits
+until somebody writes to it. `cancelled` is what a restart of T3 leaves, for the minute until T3 goes on with that turn itself.
 
 **Where X works** goes by repository, on all machines, and by project if X works in none. D1: the last one who took over a desk, if
 something of this place is on it. D2: whoever has the most open units there, then who got a line last. Then the last one who took

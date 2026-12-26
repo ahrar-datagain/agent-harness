@@ -216,7 +216,7 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
         if came and world.listed.get(machine, world.at) < came + room:
             return UNKNOWN, "It is new there, and its machine hasn't said yet how it is"
         return "", SETTLED
-    if state == "cancelled":
+    if state in threads.BY_HAND:
         return "", CANCELLED
     # A completed child can continue what it began. Its other final states
     # include failures and cancellations. A person settling it removes it from the list.
@@ -382,7 +382,7 @@ def reach(world: World, x: Address, *, returning: bool = False) -> Hears:
         return Hears(who, how, why, [])
     why = {
         SETTLED: "It isn't among the open threads of its machine",
-        CANCELLED: "It was stopped by hand",
+        CANCELLED: "It was stopped by hand, and reads this once somebody lets it go on",
         DONE: "It has done its task, and a message would start a new one",
     }[why]
     return Hears(who, UNKNOWN, why, [])

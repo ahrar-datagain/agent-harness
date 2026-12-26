@@ -30,7 +30,7 @@ HOW: Final = {
     LIMIT: "has STOPPED, because its account has no room left",
     SIGNED_OUT: "has STOPPED, because its account is signed out",
     ERROR: "has STOPPED with an error",
-    BROKEN_OFF: "was interrupted",
+    BROKEN_OFF: "was stopped by hand",
     # Only T3 has noted it.
     "": "rests",
 }
@@ -283,6 +283,16 @@ def silent(found: World, mine: Address, now: float) -> tuple[list[Turn], float]:
     return sorted(new, key=lambda turn: turn.ended), soon
 
 
+def by_hand(turn: Turn, found: World) -> bool:
+    """Whether somebody has stopped it. Only one provider has a hook for that, and of the others T3 says it. Its lead reads that at a
+    step of their own, and nobody wakes them for it."""
+    return turn.how == BROKEN_OFF or found.board.states.get(found.now(turn.who)) in threads.BY_HAND  # fmt: skip
+
+
+def _how(turn: Turn, found: World) -> str:
+    return HOW[BROKEN_OFF if by_hand(turn, found) else turn.how]
+
+
 def _where(turn: Turn, found: World) -> tuple[Address, str]:
     who = found.now(turn.who)
     name = found.names.get(who[0], "another machine")
@@ -295,7 +305,7 @@ def stands(turn: Turn, found: World, now: float) -> str:
     wrote = f", you wrote {since(now - turn.wrote)} ago" if turn.wrote else ""
     quiet = now - found.heard.get(who[0], 0)
     if turn.ended > turn.wrote:
-        return f"{name}: {HOW[turn.how]}, {since(now - turn.ended)} ago"
+        return f"{name}: {_how(turn, found)}, {since(now - turn.ended)} ago"
     if quiet > handed.SILENT_S:
         return f"{name}: nobody knows, that machine was last heard {since(quiet)} ago{wrote}"  # fmt: skip
     return f"{name}: works{wrote}"
@@ -308,4 +318,4 @@ def line(turn: Turn, found: World, now: float) -> str:
     # Whoever leads it can't hear it, so it has gone to whoever is above.
     passed = to.passed if (to := found.hears(turn)) else []
     why = f" You read this because its lead {_PASSED[passed[0][1]]}." if passed else ""
-    return f"{name} {HOW[turn.how]}, {since(now - turn.ended)} ago, without a word to you.{why}{words}{way}"
+    return f"{name} {_how(turn, found)}, {since(now - turn.ended)} ago, without a word to you.{why}{words}{way}"

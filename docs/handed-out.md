@@ -74,6 +74,7 @@ read once:
   line says why. [Who hears of a thread](desk.md#who-hears-of-a-thread) has all of it. Of a thread that a person has begun nobody
   is told: T3 shows it.
 - **Without any hook it works too:** what T3 has written down counts, ten minutes later and without the last words.
+- **If somebody has stopped it,** you read that at your next step. Nobody wakes you for it, and nothing starts the thread again.
 
 ### The hook at the end of a turn
 
