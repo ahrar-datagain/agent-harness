@@ -43,6 +43,10 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | A harness improved on one set of tasks gets worse on others. Keep a change only if it helps on tasks it wasn't made from | [TransHarness](https://arxiv.org/abs/2611.33757) |
 | A loop that collects failures, proposes small changes and keeps only what passes a comparison improved the harness in all nine trials, on unseen tasks too | [Self-Harness](https://arxiv.org/abs/2606.09498) |
 | 56 % of first messages leave something out, and half of that could be found in the project | [Instructions Are Evidence](https://arxiv.org/abs/2610.17757) |
+| 732 runs with a rule that was no longer true: agents followed it, worked around it, and never repaired the file. To correct such a line helps more than to delete it | [When Instruction Files Go Stale](https://arxiv.org/abs/2611.09802) |
+| A note that is linked to what it came from is checked before it's followed. Without that link more notes do harm | [Evidence-Linked Memory](https://arxiv.org/abs/2611.14320) |
+| 500,000 developers: agents bring 240 % more commits, but only 30 % more releases. The rest waits behind people | [Writing Code vs. Shipping Code](https://www.nber.org/papers/w35275) |
+| Old and new version run side by side, and a model that knows the wish says which difference was meant: 24 real faults in 400 changes, 62 % of its warnings right, 9 minutes each | [PatchGuru](https://arxiv.org/abs/2602.05270), after [Testora](https://arxiv.org/abs/2503.18597) |
 
 ### Measured here, on 27 December 2026
 
@@ -222,9 +226,10 @@ who do what a text is about.
   what one sees that it's kept, and until when. A program writes each provider's file from it, without these notes, for all
   machines.
 - *Each night* the program looks through the rules: one that names a program or file that is gone, one whose reason is gone, one that names
-  a single project, two that say opposite things, one whose case hasn't come up in 30 days. It takes the rule out, keeps it in
-  an archive, and tells the lead in one line. One command brings it back. A rule that the person gave themselves it only names to
-  the lead: their word ends with their word.
+  a single project, two that say opposite things, one whose case hasn't come up in 30 days. If only a name has changed, it
+  corrects the line. Otherwise it takes the rule out, keeps it in an archive, and tells the lead in one line. One command brings it
+  back. A rule that the person gave themselves it only names to the lead: their word ends with their word. No agent does this on the
+  way, because none ever has.
 - *The same question for the parts of the harness:* would it change with the project? Then it reads that from the project, and does
   nothing where there is nothing. Migration numbers, for instance, only where a project has migrations.
 
@@ -265,7 +270,7 @@ ways one needed more. So it's on for every second piece first, 20 with it and 20
 
 **For what:** a wish of the person is in use hours earlier. Finished work waited longer than it took to make.
 
-**What gets built:** each project says in [one small file](#the-file-of-a-project) how it goes live, how one sees what is live, how to go
+**What gets built:** each project says in [its settings file](#the-file-of-a-project) how it goes live, how one sees what is live, how to go
 back, and who has to say yes: nobody, the lead or the person. As soon as a piece has the reader's yes and its checks, the harness
 calls that command with whatever is ready. If one release is running, the next one follows it. There are no fixed hours and no
 collecting. Where a person has to decide, they get one question, once. The harness builds no release tool of its own: it calls the
@@ -291,8 +296,9 @@ to be kept, run and repaired.
 work". Each is one command that goes the whole way on a running program and leaves what came out in a folder: files, answers, the text
 of a screen. **It holds no expected values.** Before a release the harness starts two copies of the program, one from the commit that is
 live and one from the new one, each with data of its own, never the live system itself. It runs every way twice on the old one and
-once on the new one. What differs between the first two, such as times and new numbers, doesn't count. What else differs without a
-ticket that explains it goes to the writer. A model reads only what differs.
+once on the new one. What differs between the first two, such as times and new numbers, doesn't count. For what else differs a model
+gets the difference and the words of the wish, and says whether it was meant. What wasn't goes to the writer. If nothing differs, no
+model is asked.
 
 - *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
 - *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
@@ -409,7 +415,8 @@ something else than what the person's latest words are after, and what they aske
 
 ### The file of a project
 
-`.harness/project.toml` in the project's own repository. Every line may be missing: then the harness does nothing there.
+`.harness.toml` in the project's own repository. It is there already and gets two more tables, so there is no second file. Every line may
+be missing: then the harness does nothing there.
 
 ```toml
 [live]
