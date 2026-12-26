@@ -752,7 +752,8 @@ def _patch_ids(repo: Path, commits: Sequence[str]) -> bytes:
         assert diff.stdout is not None
         try:
             digest = subprocess.Popen(
-                ["git", "patch-id", "--stable"],
+                # With every space as it is: within quotes one more is another change.
+                ["git", "patch-id", "--verbatim"],
                 cwd=repo,
                 env=env,
                 stdin=diff.stdout,

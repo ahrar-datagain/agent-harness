@@ -131,8 +131,9 @@ pending` where configured in this session. A new session needs the
 handoff even if its own local reminder list is empty.
 
 For an authorized transfer, obtain the receiver's explicit acceptance
-against the same scope and revision. Verify that `harness desk` shows the new
-lead for the old one's agents, and that the previous lead has stopped. A sent message or a closed thread alone proves
+against the same scope and revision. Verify that `harness desk take-over` has
+said to the new lead what came over from the old one's desk, and that the
+previous lead has stopped. A sent message or a closed thread alone proves
 neither. While acceptance is missing, report **pending** and hold conflicting
 actions. An outgoing lead whose authority ended must remain stopped.
 

@@ -9,12 +9,13 @@ nobody passes it on.
 - Answer a question from the relevant facts. Do not turn it into a new job.
 - A clarification, correction or pause changes the existing work. Send it to
   the thread that has the work. Do not open another one for it.
-- For a distinct outcome, run `harness work place` first. If somebody already
-  has it, write to them. A real collision is settled with whoever holds the
-  file, with a copy to the lead only if something was decided.
-- Work belongs to one ticket. `harness work add FILE` puts what was found into
-  the ticket where it belongs, as lines. `colophon work list TICKET` shows
-  them. If one piece has to wait for another, say so in both tickets.
+- For a distinct outcome, run `harness work place "OUTCOME" --files PATH` first.
+  If somebody already has it, write to them. A real collision is settled with
+  whoever holds the file, with a copy to the lead only if something was decided.
+- Work belongs to one ticket. `harness work add FILE` says for each thing that was
+  found into which ticket it belongs, and files nothing yet. The same with
+  `--to TICKET` puts it there as lines. `colophon work list TICKET` shows them.
+  If one piece has to wait for another, say so in both tickets.
 - A local prototype, a merged change, a live deployment and a verified user
   outcome are different milestones. Name each with its revision and evidence.
 
@@ -53,9 +54,10 @@ the [host rules](hosts/t3-code.md).
 - When a fact changes that others build on, write to each of them once, with
   the source and what it changes for them. Do not infer from a sent message
   that somebody has applied it. Look at their next line or commit.
-- What everybody should still know next week is a note:
-  `harness memory add --type project`, for all machines with `--scope machine`.
-  `harness memory find QUESTION` finds it again.
+- What everybody should still know next week is a note: `harness memory add
+  --type project --name SHORT-NAME --description "ONE LINE" --body-file FILE`,
+  for all machines with `--scope machine`. `harness memory find QUESTION` finds it
+  again.
 - Whoever reads finished work comes from another provider, and gives a first
   view before reading the author's conclusion. The verdict comes back to the
   writer by itself.

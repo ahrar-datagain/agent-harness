@@ -278,7 +278,7 @@ ASKED = {
     "merge-base": ("HEAD", "HEAD~1"),
     "merge-tree": ("--write-tree", "HEAD", "HEAD~1"),
     "mktree": (),
-    "patch-id": ("--stable",),
+    "patch-id": ("--verbatim",),
     "reflog": ("show",),
     "refs": ("list",),
     "remote": ("-v",),
