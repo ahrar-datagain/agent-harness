@@ -462,6 +462,7 @@ provider settings, before anybody works on the new build:
 | [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
 | [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |
 | [TypeScript 7](reach.md#who-uses-what-was-changed), which finds who uses something in the screens | everywhere, 30 MB in the harness's own folder |
+| A note with [its version](#which-version-is-where) for the other accounts of the machine | everywhere |
 
 What is there already is not touched. An entry that is to the letter ours counts as ours, also in settings that somebody has
 copied from another machine. An entry that somebody has changed stays, and is named. If a person has switched off all hooks of an
@@ -510,3 +511,31 @@ When doctor reports skill links into a checkout, saved changes to those skills
 can reach running agents immediately. Hook repair leaves those placements
 alone. `harness doctor --fix` also creates and repairs release placements, as
 [the section above](#skills-on-a-machine-with-an-installed-release) describes.
+
+## Which version is where
+
+`harness machines` ends with each machine and each account that is known to have the harness: its version, since when, and why
+the next one was refused. For one that sleeps it is what was known last, and when it was heard. On 26 December 2026 a laptop had
+refused each version for five hours, a second account on a server had got none since the day before, and both were found by chance.
+
+**Whoever stays behind is one line on the desk of whoever leads the harness,** once, until it has caught up:
+
+- **Behind is who could have had a newer version for 30 minutes.** That counts from when the version came onto `main` where the
+  [commits of all](commits.md) are kept. With several versions an hour nobody is behind only because the next one is out already.
+- **A version counts once that machine itself has it, or half of all that are awake.** So one that was taken back makes nobody late.
+- **Who sleeps isn't behind.** After waking there are 30 minutes as well. A line that is there already stays.
+- **A second account on a machine needs no list.** Every installation leaves a note in `/var/tmp` that says its version, and the
+  account whose threads the others know passes it on. A server that only does runs is asked for its version in the question that
+  it [gets once an hour](room.md#allow-a-machine) anyway. One that gets no runs needs a row in `[helpers]` with `any = false` and
+  `checkouts = []`. A machine in no settings, and a second account on one that only does runs, can't be found.
+- **A version from before 26 December 2026 can't say which it is.** That is said after two looks, an hour apart.
+
+**An installer that refuses a version or breaks off says why,** in a file `NAME.last.json` in the folder `pair-updater` of the
+harness's state on that machine. The line has those words:
+
+```json
+{"hold": true, "old": "the whole commit that is installed", "rev": "the one that was refused", "reason": "Codex hooks changed"}
+```
+
+It counts as long as `old` is what is installed, so nobody has to delete it. Without one the line names the machine from which the
+versions go out. The look is once an hour, so a line can take up to 90 minutes.

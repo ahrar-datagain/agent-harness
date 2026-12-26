@@ -34,6 +34,7 @@ from harness_core import (
     spread,
     tools,
     trip,
+    versions,
 )
 from harness_core import machines as machines_
 from harness_core.errors import HarnessError, Root, render
@@ -828,9 +829,10 @@ def machines(argv: Sequence[str]) -> int:
         views = {machines_.HERE: room.look(config)}
         views |= {name: answer.result() for name, answer in asked.items()}
     ends, unknown = machines_.ends(config), machines_.unknown(config)
+    has = versions.view(config, time.time())
     if args.json:
         rows = [{"name": name, **view} for name, view in views.items()]
-        said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown}
+        said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown, "versions": has}  # fmt: skip
         print(json.dumps(said))
         return 0
     for name, view in views.items():
@@ -852,6 +854,8 @@ def machines(argv: Sequence[str]) -> int:
         print(f"Trips of the last 30 days: {told}")
     for one in unknown:
         print(one)
+    if has:
+        print("\nVersion of the harness:", *map(versions.line, has), sep="\n  ")
     return 0
 
 

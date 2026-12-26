@@ -26,6 +26,7 @@ from harness_core import (
     t3_runs,
     threads,
     used_up,
+    versions,
     who_hears,
 )
 from harness_core.errors import HarnessError
@@ -127,8 +128,8 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         about = "" if code.endswith(".sign_in") else MACHINES
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
-        if code.startswith(used_up.ACCOUNT):
-            # Every machine knows it, and it isn't about one of them. Whoever leads the harness plans with it, so theirs says it.
+        if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
+            # Every machine knows it, and it isn't about that one. Whoever leads the harness acts on it, so theirs says it.
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
                 yield Line(code, "", f"{one['message']} {step}")

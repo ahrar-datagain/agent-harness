@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 7
+DOOR: Final = 9
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -99,6 +99,15 @@ def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
         "INSERT INTO kept VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
         [(name, now, text(one)) for name, one in said.items()],
     )
+
+
+def woke(db: Any, heard: Mapping[str, float], now: float) -> None:
+    """Since when each machine is heard without a gap. Whoever has slept gets time to catch up (`versions`)."""
+    known = dict(db.execute("SELECT id, heard FROM machines"))
+    new = {id_: at for id_, at in heard.items() if at - known.get(id_, 0.0) > neighbours.SILENT_S}  # fmt: skip
+    if new:
+        last = migration_view.kept(db, "awake").get("awake", {})
+        keep(db, now, awake={id_: at for id_, at in last.items() if id_ in known} | new)
 
 
 def files_beside(state: Path) -> Path:
@@ -539,6 +548,23 @@ def _linked(said: Any) -> Row:
     return {}
 
 
+def which_versions(said: Any) -> Row:
+    """Which version each account of a machine has, and which are out (`versions`). In another form it says nothing."""
+
+    def one(row: Row) -> Row:
+        times = {key: _time(row[key]) for key in ("since", "seen", "back")}
+        return {"has": _id(row["has"]), "why": _texts(120)(row["why"]), "id": _id_or_none(row.get("id", "")), **times}  # fmt: skip
+
+    def out(row: Any) -> list[Any]:
+        version, at, gone = row
+        return [_id(version), _time(at), bool(gone)]
+
+    # One that says nothing at all is from before this. That is another thing than one that has nothing to say.
+    with suppress(*ODD):
+        return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}  # fmt: skip
+    return {}
+
+
 def _whose(said: Any) -> list[str]:
     """Of which repository each line of `unread` is. What does not say it can be of any."""
     with suppress(*ODD):
@@ -586,6 +612,7 @@ def plain(name: str, said: Row) -> Row:
                 "full": _texts(200)(said.get("full", "")),
                 "board": _board(said.get("board", {})),
                 "called": _table(said.get("called", {}), _texts(40), _time),
+                "versions": which_versions(said.get("versions", {})),
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None

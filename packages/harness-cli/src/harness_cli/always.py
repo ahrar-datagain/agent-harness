@@ -36,6 +36,7 @@ from harness_core import (
     typescript,
     user_timer,
     vault_over,
+    versions,
     who_hears,
 )
 from harness_core.errors import HarnessError, render
@@ -217,6 +218,9 @@ def _put(config: paths.HarnessPaths) -> Ended:
         "Git keeps what is fetched": git_packs.keep,
         "what was given before there was one vault": partial(_given, config),
         "who uses what was changed in the screens": partial(typescript.fetch, config),
+        "its version, for the other accounts of this machine": partial(
+            versions.leave_note, config
+        ),  # fmt: skip
     }
     # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]

@@ -44,6 +44,7 @@ from harness_core.neighbours_list import (
     take_in,
     text,
     unpacked,
+    woke,
 )
 from harness_core.stays import LOOKS_S, exchanged, touched
 
@@ -227,14 +228,16 @@ def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
     ask = "SELECT id, name FROM lines WHERE id <> '' AND instr(problem, ?) = 0"
     names = dict(db.execute(ask, (_TWICE,)))
     met = {theirs["id"]: {"name": theirs["name"], "heard": 0.0}}
+    heard = [
+        (id_, names.get(id_) or about["name"], now, when)
+        for id_, about in {**theirs["machines"], **met}.items()
+        for when in [now - about["heard"]]
+        if id_ != here and when > max(known.get(id_, 0.0), now - FORGET_S)
+    ]
+    woke(db, {id_: when for id_, _, _, when in heard}, now)
     db.executemany(
         "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
-        [
-            (id_, names.get(id_) or about["name"], now, when)
-            for id_, about in {**theirs["machines"], **met}.items()
-            for when in [now - about["heard"]]
-            if id_ != here and when > max(known.get(id_, 0.0), now - FORGET_S)
-        ],
+        heard,
     )
     new = take_in(db, rows, theirs["id"], here, now)
     old = "SELECT id FROM machines WHERE heard < ?1 AND id <> ?2"

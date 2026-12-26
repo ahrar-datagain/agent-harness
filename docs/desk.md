@@ -115,6 +115,10 @@ once** and gets it instead, but for accounts, sign-ins and what only an installa
 - **An AGENTS.md of which Codex or Gemini reads only a part.** They leave out the rest and tell nobody. One machine says it: the
   first by name of those on which an agent worked on the project in the last week.
 
+**A machine or account that doesn't get the versions of the harness says so too,** once, until it has caught up: its name, its
+version, since when, and why the next one was refused, in the words of whoever did that. It goes to whoever leads the harness. More
+in [which version is where](release-check.md#which-version-is-where).
+
 What is ready can go to its reader by itself, and the verdict back to its writer: [who reads what is ready](readings.md).
 
 ### What agents say is wrong with our tools

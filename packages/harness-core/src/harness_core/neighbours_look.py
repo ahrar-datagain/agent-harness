@@ -64,6 +64,7 @@ from harness_core.neighbours_list import (
     own,
     parts,
     say,
+    woke,
 )
 from harness_core.neighbours_meet import (
     AGAIN_S,
@@ -631,8 +632,11 @@ class _Look:
         open_: dict[str, set[str]] = defaultdict(set)
         forgotten = kept.get("pulls", (0.0, {}))[1]
         pulls_ = {row["url"] for row in forgotten.get("of", ())}
+        versions_: Row = {}
         with neighbours.writing(state) as db:
             for machine, *_, said in parts(db):
+                if machine == seen.machine:
+                    versions_ = said.get("versions", versions_)
                 pulls_ |= {row["url"] for row in said.get("pulls", {}).get("of", ())}
                 for id_, tips in said.get("lines", {}).items():
                     told[id_].update(tips if machine != seen.machine else ())
@@ -680,6 +684,15 @@ class _Look:
         more = {"offer": offer["said"], "linked": linked}
         more["full"] = disk_said.alarm(self.config, self.now)
         more["pulls"] = pulls_ask.said(forgotten)
+        more["versions"] = versions_
+        # Once in a minute as well.
+        if offer is not kept.get("offer", (0.0, {}))[1]:
+            from harness_core import versions
+
+            try:
+                more["versions"] = versions.look(self.config, versions_, now)
+            except ValueError, OSError, sqlite3.Error, HarnessError:
+                broken.add("could not read which version of the harness is here")
         try:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
@@ -821,6 +834,14 @@ class _Look:
         out: list[Row] | None = None
         with suppress(OSError, sqlite3.Error, HarnessError):
             out = handed.everywhere(self.config.state, self.now)
+        # A new version can come meanwhile. Whoever still said the old one would count as one that stays behind.
+        more: Row = {}
+        with suppress(*ERRORS):
+            from harness_core import versions
+
+            with neighbours.opened(self.config.state) as db:
+                known = own(db, seen.machine).get(THREADS, (0, empty))[1] if db else {}
+            more["versions"] = versions.look(self.config, known.get("versions", {}), self.now)  # fmt: skip
         with neighbours.writing(self.config.state) as db:
             _this_machine(db, seen.machine, self.now)
             number, last = own(db, seen.machine).get(THREADS, (0, empty))
@@ -829,7 +850,7 @@ class _Look:
                 return False
             # A full disk is one reason why T3 cannot be read. Then no session begins there that would hear of it.
             full = disk_said.alarm(self.config, self.now, alone=True)
-            said = {THREADS: {**last, "trouble": seen.trouble, "full": full}}
+            said = {THREADS: {**last, **more, "trouble": seen.trouble, "full": full}}
             if out is not None:
                 # A command says its end without T3.
                 said[HANDED] = own(db, seen.machine).get(HANDED, (0, {}))[1] | {"jobs": out}  # fmt: skip
@@ -1029,6 +1050,7 @@ def _loose(
 
 def _this_machine(db: Any, here: str, now: float) -> None:
     """The first look can take long. What was changed until its end was there before the list."""
+    woke(db, {here: now}, now)
     db.execute(
         "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
         (here, my_name(db), max(now, time.time()), now),

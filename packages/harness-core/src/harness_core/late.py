@@ -4,12 +4,14 @@ A run that has stopped can't say so. So only its last success counts: two period
 never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoever has to act."""
 
 import json
+import shlex
 import sqlite3
 import subprocess
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -51,10 +53,10 @@ def day(at: float) -> str:
 
 
 def found(config: paths.HarnessPaths) -> list[Late]:
-    from harness_core import used_up
+    from harness_core import used_up, versions
 
     out: list[Late] = []
-    for part in (_timers, _cleaners, _exchange, _silent, _helpers, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
+    for part in (_timers, _cleaners, _exchange, _silent, _helpers, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         # A file of ours can have anything in it. That costs only its own line.
@@ -147,31 +149,52 @@ def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     """The servers that only do runs. They tell nobody anything, and a run passes by one that is gone. So each is asked, and
-    said if it gives no answer in two looks one after the other."""
+    said if it gives no answer in two looks one after the other. One that gets no runs by itself is asked only for its version."""
+    from harness_core import versions
 
     def host(row: Mapping[str, Any]) -> str:
         return str(row["ssh"]).rpartition("@")[2]
 
     heard = {host(row) for row in machines.load(config).values()}
-    rows = {name: row for name, row in machines.load(config, "helpers").items() if row.get(machines.ANY) and host(row) not in heard}  # fmt: skip
-    file = config.state / "helpers.json"
-    kept = cast(dict[str, float], files.read_state(file, default={}))
+    rows = {name: row for name, row in machines.load(config, "helpers").items() if host(row) not in heard}  # fmt: skip
+    kept, new = versions.helpers(config), dict[str, dict[str, Any]]()
     with ThreadPoolExecutor(max(1, len(rows))) as pool:
         there = dict(zip(rows, pool.map(_answers, rows.values()), strict=True))
-    if (new := {name: kept.get(name, now) for name in rows if not there[name]}) != kept:
+    for name, said_ in there.items():
+        last = kept.get(name, {})
+        if said_ is None:
+            new[name] = {**last, "silent": last.get("silent", now)}
+            continue
+        awake = now if "silent" in last else last.get("awake", now)
+        has = versions.seen(last.get("version", {}), said_, now) if said_ else {}
+        new[name] = {"heard": now, "awake": awake, "version": has}
+    if new != kept:
         text = json.dumps(new).encode()
-        files.atomic_write(config.ensure_state_dir(config.state) / file.name, text)
-    for name, since in new.items():
+        files.atomic_write(config.ensure_state_dir(config.state) / "helpers.json", text)
+    for name, one in new.items():
         # Somebody can have looked by hand a minute ago.
-        if now - since > HOUR_S * 0.8:
+        if (
+            rows[name].get(machines.ANY)
+            and now - (since := one.get("silent", now)) > HOUR_S * 0.8
+        ):
             yield Late(f"{SILENT}helper.{name}", f"{name}, which only does runs, has given no answer since {day(since)}. Runs go elsewhere meanwhile.", f"Look whether it is on: ssh {rows[name]['ssh']}")  # fmt: skip
 
 
-def _answers(row: Mapping[str, Any]) -> bool:
-    """Any answer will do, also that there is no such command."""
+def _answers(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Which version of the harness is there, and nothing if there is none. Any answer will do, also that there is no such
+    command. None if there was no answer."""
+    from harness_core import versions
+
+    there = machines.reach(row)
+    ask = shlex.join([there.python, "-I", "-S", "-c", versions.ASK])
+    argv = [*there.reach, there.shell or ask]
     try:
-        argv = [*machines.reach(row).reach, "true"]
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)  # fmt: skip
+        done = subprocess.run(argv, input=ask.encode() if there.shell else b"", capture_output=True, timeout=10)  # fmt: skip
     except OSError, subprocess.TimeoutExpired:
-        return False
-    return done.returncode != 255
+        return None
+    if done.returncode == 255:
+        return None
+    with suppress(ValueError):
+        found = [json.loads(line) for line in done.stdout.splitlines()]
+        return versions.row(*max(found, key=lambda one: one[1])) if found else {}
+    return {}
