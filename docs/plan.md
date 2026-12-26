@@ -546,6 +546,11 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 03:45.** All general rules stand in one file now, and seven machines had theirs eight seconds after it was put there. While comparing, one computer turned out to
+  work by rules of August and October that had long been replaced: its file had once been marked "their own, hands off", and so nobody looked again. Follows:
+  an exception for one machine says why and until when, like a rule.
+- **27 Dec, 03:35.** One question to a small model over all 97 rules (11,000 tokens in, 3,000 out) named four pairs that said opposite things. All four were real, and agents had read them
+  every day without a word. But which one holds only the person's words can say. Follows: a model may name a contradiction, a program or a person settles it.
 - **27 Dec, 03:20.** Of 23 finished repairs two were worth taking in, 8 were in already, 13 went. Eight of these 13 repaired the same idea: each machine keeps its own copy of
   every known fault, and the copies have to agree. How often each fault had really happened was counted only now, mostly never. Follows: before a repair is ordered, the records
   say how often it happened. And if a third repair comes for one idea, the idea is changed, not its code.
