@@ -5,6 +5,7 @@ import re
 import signal
 import subprocess
 import tarfile
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
@@ -50,6 +51,8 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
 GIT_S: Final = 120
 # So long a push waits for the remote to say what it has.
 ASK_S: Final = 20
+# A thread has a limit of its own. One that has none keeps to that of the program that started it.
+_own = threading.local()
 _ends: float | None = None
 
 
@@ -60,15 +63,23 @@ def within(seconds: float) -> Generator[None]:
     For a hook that is ended at a fixed moment. It can still say what it knows, and what it could not ask.
     """
     global _ends
-    before, _ends = _ends, time.monotonic() + seconds
+    leads = threading.current_thread() is threading.main_thread()
+    mine: float | None = getattr(_own, "ends", None)
+    before, _own.ends = _ends, time.monotonic() + seconds
+    if leads:
+        _ends = _own.ends
     try:
         yield
     finally:
-        _ends = before
+        _own.ends = mine
+        if leads:
+            _ends = before
 
 
 def _time_left() -> float:
-    return GIT_S if _ends is None else max(0.0, min(GIT_S, _ends - time.monotonic()))
+    mine: float | None = getattr(_own, "ends", None)
+    ends = _ends if mine is None else mine
+    return GIT_S if ends is None else max(0.0, min(GIT_S, ends - time.monotonic()))
 
 
 def git(
