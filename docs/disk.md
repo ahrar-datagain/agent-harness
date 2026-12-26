@@ -121,8 +121,9 @@ one a day, so what was read counts a day longer.
 
 pytest itself keeps three runs. One that was stopped hard leaves its lock behind, and then pytest waits three days: on 26 December
 2026 a hundred of them had 9 GB on one machine by noon. The number of its process stands in the lock. If no Python of the same user
-has it any more, also in no sandbox, that run is over, and an hour counts, without the day for what was read. That holds for the tests of
-every project.
+has it any more, also in no sandbox, that run is over, and an hour counts, without the day for what was read. If one has it, the run
+may go on, and it stays for two days after its last change: in another sandbox somebody else can have the same number. That holds for
+the tests of every project.
 
 **It stays all the same if**
 

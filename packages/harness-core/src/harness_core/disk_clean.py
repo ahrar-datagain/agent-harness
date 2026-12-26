@@ -439,7 +439,9 @@ def _look(
     if now() - last < age:
         return Folder(path, kind, size, last, LATELY), ()
     used = ask()
-    if run in used.numbers:
+    # In another sandbox somebody else can have the same number, for months. So that counts for the day of every other run,
+    # and for the day in which a reading isn't written down.
+    if run in used.numbers and now() - last < 2 * disk.DAY:
         return Folder(path, kind, size, last, "its run goes on"), ()
     if kind == "agent":
         # Without a conversation it may be over, or go on on another machine. Then something may lie there for somebody.

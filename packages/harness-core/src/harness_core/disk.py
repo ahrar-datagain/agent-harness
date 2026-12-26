@@ -136,7 +136,8 @@ def judge(
     rows: Sequence[Reading], size: int, free: int, floor: int, now: float
 ) -> Date:
     """Whether somebody has to do something, and by when."""
-    rows = [*(row for row in rows if row[0] < now), (now, free)]
+    # Whoever has just kept this very reading, rounded to a second, has not read twice.
+    rows = [*(row for row in rows if now - row[0] >= 60), (now, free)]
     left = free - floor
     days = _days(rows, size, now)
     # One day alone says nothing yet. Of two, the smaller one is sure.

@@ -225,6 +225,9 @@ def test_a_run_that_was_stopped_goes_after_an_hour_and_one_that_goes_on_stays(
     assert {why[f"pytest-{n}"] for n in (6, 7)} == {disk_clean.LATELY}
     left = {one.name[-1] for one in temp.runs.iterdir()}
     assert left == {"2", "3", "6", "7"}
+    # Somebody else can have the same number in another sandbox, for as long as they like.
+    temp.days = 3
+    assert {*temp.found().values()} == {""}
 
 
 def test_a_link_leads_nowhere(temp: Temp) -> None:
