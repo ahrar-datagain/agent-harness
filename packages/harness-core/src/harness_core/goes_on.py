@@ -65,6 +65,8 @@ SAID_S: Final = 86_400
 LONG_S: Final = 20
 """If T3 is slow, no more are started in one go after so long. The others come at the next look."""
 ANSWER_S: Final = 30
+ENDS_S: Final = 600
+"""So long after it has stopped a thread may finish what it has begun last in the background, before another provider ends it."""
 STOPS_S: Final = 10
 """So long T3 may take after a Stop until it lets a thread change its provider. It took a second."""
 
@@ -94,6 +96,7 @@ _RUNS: Final = "orchestration_v2_projection_runs"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
+_SESSIONS: Final = "orchestration_v2_projection_provider_threads"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
     _RUNS: {
@@ -106,6 +109,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     },
     _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
     _MESSAGES: dict.fromkeys(("message_id", "payload_json"), "TEXT"),
+    _SESSIONS: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
 }
 _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
@@ -114,10 +118,11 @@ _INDEXES: Final = {
     _ITEMS + "_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id"),
     _ITEMS + "_usage_limit_idx": ("thread_id",),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
+    _SESSIONS + "_thread_idx": ("thread_id",),
 }
 _FUNCTIONS: Final = (
     *("coalesce", "count", "json_array", "json_extract", "json_group_array"),
-    *("json_valid", "max", "min", "substr"),
+    *("json", "json_valid", "max", "min", "substr"),
 )
 
 
@@ -153,6 +158,25 @@ _UNREAD: Final = f"""
                     WHERE e.run_id = x.run_id AND e.type = 'error' AND {_json("e", "failure.class")} = 'usage_limit')
        AND NOT {_works("x")}
 """
+# The last turn in which a model has done something, and when the first one after it, or it itself, has ended at the limit. What
+# still runs in the background as far as T3 knows, each with its turn: Claude names it, and of the others the item is open.
+_LAST: Final = f"""
+    SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
+     WHERE y.thread_id = t.thread_id AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1
+"""
+_BEHIND: Final = f"""
+    json_array(
+      (SELECT y.run_id FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = t.thread_id AND y.ordinal = ({_LAST})),
+      (SELECT min(x.completed_at) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+        WHERE x.thread_id = t.thread_id AND x.status = 'failed' AND x.ordinal <= r.ordinal AND x.ordinal >= coalesce(({_LAST}), 0)
+          AND EXISTS (SELECT 1 FROM {_ITEMS} e INDEXED BY {_ITEMS}_run_ordinal_idx
+                       WHERE e.run_id = x.run_id AND e.type = 'error' AND {_json("e", "failure.class")} = 'usage_limit')),
+      json((SELECT json_group_array(DISTINCT i.run_id) FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+        WHERE i.thread_id = t.thread_id AND i.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          AND i.status IN ('pending', 'running', 'waiting') AND coalesce({_json("i", "origin")}, '') <> 'app_owned')),
+      json((SELECT json_group_array(json({_json("p", "pendingBackgroundTasks")})) FROM {_SESSIONS} p INDEXED BY {_SESSIONS}_thread_idx
+        WHERE p.thread_id = t.thread_id)))
+"""
 # The last turn that has begun, and what has come after it. A message that already waited when the turn ended is no sign that
 # somebody has done something since.
 _STOPS: Final = f"""
@@ -172,7 +196,7 @@ _STOPS: Final = f"""
              WHERE e.thread_id = t.thread_id AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})),
            (SELECT x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
              WHERE x.thread_id = t.thread_id AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1),
-           ({_UNREAD})
+           ({_UNREAD}), {_BEHIND}
       FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
       CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = t.thread_id AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -237,6 +261,10 @@ class Stop(NamedTuple):
     since: float = 0
     # T3 doesn't let it change its provider without a Stop.
     busy: bool = False
+    # What T3 names in the background. It is fresh if it was begun in the last turn that has done something. What is older is
+    # most often long gone, and only T3 still has a note of it. And since when the thread stands still.
+    behind: Literal["", "old", "fresh"] = ""
+    stood: float = 0
 
 
 class Step(NamedTuple):
@@ -284,7 +312,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_STOPS, (json.dumps([*names]),)).fetchall()
     found: dict[str, Stop] = {}
-    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread in rows:  # fmt: skip
+    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:  # fmt: skip
         on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
         class_, again = json.loads(failure or "[null, null]")
         if status != "failed" and run not in ours or class_ != "usage_limit" or newer:
@@ -313,8 +341,22 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
             *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
             *(count := json.loads(unread))[:1],
             since=_seconds(count[1]),
+            **_behind(behind),
         )
     return found
+
+
+def _behind(said_: str) -> dict[str, Any]:
+    """What T3 knows of the background of a thread, as `Stop` has it."""
+    last, stood, items, sessions = json.loads(said_)
+    begun = {*items}
+    for tasks in sessions:
+        # What it has only planned for later has no turn, and T3 refuses nothing for that.
+        begun |= {task["runId"] for task in tasks or () if task.get("runId")}
+    return {
+        "behind": "fresh" if last in begun else "old" if begun else "",
+        "stood": _seconds(stood),
+    }
 
 
 def _way(said_: object, instance: str) -> Way:
@@ -476,8 +518,11 @@ def step(
     if stop.stays:
         return waits._replace(why=stop.stays)
     free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
-    if free and stop.busy and 0 < stop.resets - now <= SOON_S:
-        return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
+    if free and stop.busy:
+        if 0 < stop.resets - now <= SOON_S:
+            return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
+        if _finishes(stop, now):
+            return Step(SOON, stop.at + LATE_S)
     if not free:
         out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
@@ -488,6 +533,11 @@ def step(
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.at + LATE_S, way=way)
     return waits._replace(why="only Gemini has room, and its conversation is too long for that")  # fmt: skip
+
+
+def _finishes(stop: Stop, now: float) -> bool:
+    """Whether it may still finish what it has begun last in the background."""
+    return stop.behind == "fresh" and now < stop.stood + ENDS_S
 
 
 def _rows(state: Path) -> list[sqlite3.Row]:
@@ -570,14 +620,16 @@ def words(stop: Stop, way: Way, ended: bool = False) -> str:
     return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
-def _starts(state: Path, stop: Stop, way: Way, now: float) -> bool:
-    """Let it go on, if T3 still says the same of it. If T3 doesn't answer, a later look finds it standing there and tries again."""
+def _starts(
+    state: Path, stop: Stop, way: Way, now: float, ours: Collection[str] = ()
+) -> bool:
+    """Let it go on, if T3 still says the same of it. If T3 doesn't answer, a later look finds it standing there and tries again.
+    `ours` are the runs after which Stop was pressed here, and by nobody else."""
     from harness_core import move_t3
 
     if not _claims(state, stop, way, now):
         return False
     # To claim it can take seconds, and a lead may have written to it in this moment.
-    ours = [stop.run] if stop.busy else []
     last = stops([stop.thread], ours).get(stop.thread)
     if last is None or (last.run, last.alone, last.now) != (stop.run, "", stop.now):
         _undone(state, stop, 0.0)
@@ -589,6 +641,9 @@ def _starts(state: Path, stop: Stop, way: Way, now: float) -> bool:
             _undone(state, stop, 0.0)
             return False
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended), seconds=ANSWER_S)  # fmt: skip
+    except _Later:
+        _undone(state, stop, 0.0)
+        return False
     except move_t3.Changed, move_t3.Refused, move_t3.Lost:
         # It may have arrived all the same. If it hasn't, it is tried again.
         _undone(state, stop, now)
@@ -596,11 +651,16 @@ def _starts(state: Path, stop: Stop, way: Way, now: float) -> bool:
     return True
 
 
+class _Later(Exception):
+    """T3 refuses another provider now, and it is worth waiting."""
+
+
 def _changes(state: Path, stop: Stop, way: Way) -> bool:
     """Give it the other provider. True if something was ended for that.
 
     T3 refuses as long as it knows of a command in the background, also of one that is long gone. Then Stop is pressed, or the
-    thread would stand still for as long as T3 thinks so. If its own account has room again soon, it rather waits."""
+    thread would stand still for as long as T3 thinks so. If its own account has room again soon, it rather waits, and some
+    minutes also for what it has begun last."""
     from harness_core import move_t3
 
     options = [part for one in way.options for part in ("--option", one)]
@@ -614,8 +674,8 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
     except move_t3.Busy:
         now = time.time()
         _marks(state, stop, "busy", now)
-        if 0 < stop.resets - now <= SOON_S:
-            raise
+        if 0 < stop.resets - now <= SOON_S or _finishes(stop, now):
+            raise _Later from None
     # Before it is pressed, or the next look would take it for the Stop of a person if this one ends here.
     _marks(state, stop, "pressed", now)
     move_t3.order(stop.thread, "thread.stop")
@@ -713,14 +773,14 @@ def look(state: Path, world: World, now: float) -> float:
             stop = stop._replace(alone="the harness has started it as a reader")
         has = has or room()
         old = of.get(stop.run)
-        stop = stop._replace(busy=bool(old and old["busy"]))
+        stop = stop._replace(busy=bool(old and old["busy"] and stop.behind))
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
         todo.append((stop, step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))))  # fmt: skip
     news |= _note(state, of, todo, now)
     # harness: allow-loop-io three in a minute at most, and none after LONG_S
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
-            news |= _starts(state, stop, what.way, now)
+            news |= _starts(state, stop, what.way, now, ours)
     if news:
         _lets_go(state)
     if news:
@@ -731,7 +791,7 @@ def look(state: Path, world: World, now: float) -> float:
         return 0.0
     due = [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
     # Of those that can go on now some may be left for the next minute.
-    due += [now + MINUTE_S] if any(what.way for _, what in todo) else []
+    due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
     return min((*due, now + EACH_S))
 
 

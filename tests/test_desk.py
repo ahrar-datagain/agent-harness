@@ -737,6 +737,8 @@ ITEMS: Final = "orchestration_v2_projection_turn_items"
 LIMITS: Final = f"""
 CREATE TABLE {ITEMS}(turn_item_id TEXT PRIMARY KEY, run_id TEXT, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
  payload_json TEXT);
+CREATE TABLE orchestration_v2_projection_provider_threads(provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);
+CREATE INDEX orchestration_v2_projection_provider_threads_thread_idx ON orchestration_v2_projection_provider_threads(thread_id);
 CREATE INDEX {ITEMS}_run_ordinal_idx ON {ITEMS}(run_id, ordinal);
 CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
 CREATE INDEX {ITEMS}_thread_ordinal_idx ON {ITEMS}(thread_id, ordinal, turn_item_id);
@@ -772,6 +774,23 @@ class Limits:
     def others(self, stop: goes_on.Stop) -> list[goes_on.Way]:
         names = ("codex", "claudeAgent", "antigravity")
         return [goes_on.Way(x, f"model-{x}", ("effort=xhigh",)) for x in names if x != stop.now.instance]  # fmt: skip
+
+    def begins(self, name: str, run: str) -> None:
+        """A command in the background, begun in this turn."""
+        self.behind = True
+        self.on.sql(
+            "INSERT INTO orchestration_v2_projection_provider_threads VALUES('claude', ?, ?)",
+            *(
+                f"mcp:{name}",
+                json.dumps(
+                    {"pendingBackgroundTasks": [{"taskId": "b1", "runId": run}]}
+                ),
+            ),
+        )
+
+    def ends(self) -> None:
+        self.behind = False
+        self.on.sql("DELETE FROM orchestration_v2_projection_provider_threads")
 
     def says(self, name: str, kind: str, about: dict[str, Any], run: str = "") -> None:
         self.n += 1
@@ -821,7 +840,8 @@ class Limits:
             self.on.sql("UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.queueHeld', json('false')) WHERE status = 'queued'")  # fmt: skip
             return
         # As T3 does it: the note is gone, what waits is held back, and T3 itself won't let the thread go on any more.
-        self.behind, name = False, thread.removeprefix("mcp:")
+        self.ends()
+        name = thread.removeprefix("mcp:")
         self.on.sql("UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.queueHeld', json('true')) WHERE status = 'queued'")  # fmt: skip
         with closing(sqlite3.connect(self.on.db)) as db:
             ask = "SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ? AND status = 'failed' ORDER BY ordinal DESC"

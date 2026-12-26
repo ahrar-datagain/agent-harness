@@ -147,7 +147,7 @@ themselves. If it has to wait for more than an hour, both hear that at once and 
 | Day | What happens |
 | --- | --- |
 | Two look at the same moment, or T3 is restarting | One of them starts it. If T3 shows nothing after three minutes, it is tried again, and only if the stop is still the last thing that has happened |
-| T3 refuses another provider, because something of the thread still runs in the background, also a command that is long gone | Stop is pressed as T3 does it, and then it goes on. What really still ran is ended with that, and its message says so. What it has delegated goes on, and messages that waited in its queue follow. If its own account has room again within the hour, it waits instead |
+| T3 refuses another provider, because something of the thread still runs in the background, also a command that is long gone | What the thread has begun in the last turn that did something may end by itself, for ten minutes at most after the stop. After that, and at once if the command is older, Stop is pressed as T3 does it, and it goes on. What still ran is ended with that, and its message says so. What it has delegated goes on, and messages that waited in its queue follow. If its own account has room again within the hour, it waits instead |
 | Somebody has written to it meanwhile, or T3 has started it | Nothing. That is asked right before |
 | The next provider is empty after five minutes too | The next one that has room, never the same one twice within an hour |
 | It stops again after each of three starts, and no turn has ended well | Its lead decides, and reads that |
