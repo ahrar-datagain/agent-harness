@@ -5,21 +5,29 @@ description: "Use to coordinate linked tasks, route a changed decision to affect
 
 # Lead handoff
 
-In an enrolled project start with `harness team brief` and
-`harness team inbox`. On versions with `team catch-up`, check it and
-`harness team deadlines` for obligations outside the last conversation.
+See what is there before you assign or repeat anything. Nobody has to enrol,
+and nothing has to be set up.
+
+| Question | Command |
+| --- | --- |
+| Who works here right now, and what do I have to know? | `harness brief` |
+| What have my agents handed in, asked or got stuck on? | `harness desk` |
+| How far is each piece of the project? | `harness desk units` |
+| Who changes these files right now? | `harness radar who PATH` |
+| Does somebody already have this? Which machine has room? | `harness work place "WHAT IT IS ABOUT"` |
+| What has the owner said, and what became of it? | `harness desk open` |
+
 Protect the whole user outcome before assigning work. Keep an investigator's
 first assessment independent of recommendations from the lead.
-In an unassigned thread the user opened, take independent work directly
-with `harness team take` when available. Do not route ordinary user requests
-through the lead for permission. Respect active claims and existing controls.
-When the user authorizes project threads for separate outcomes, check the
-live owners on each request. Route independent work to them or start the
-new linked threads yourself through the [T3 host procedure](references/hosts/t3-code.md).
-Verify joins and handoffs. Do not have the user carry messages between agents.
-Follow the [coordination workflow](references/coordination.md)
-when the team command is available. If project state is unavailable, state
-the gap and recover it before issuing another assignment or repeating work.
+In an unassigned thread the user opened, take independent work directly. Do
+not route ordinary user requests through the lead for permission. Respect
+active claims and existing controls. When the user authorizes project threads
+for separate outcomes, start them yourself through the
+[T3 host procedure](references/hosts/t3-code.md). Do not have the user carry
+messages between agents. While several agents work, follow the
+[coordination workflow](references/coordination.md). If a command says that
+something can't be read right now, state the gap and look again before you
+assign or repeat work.
 
 Leave the next authorized lead able to act without guessing or duplicating
 work. Start with the requested action. Preparing a handoff produces a draft.
@@ -71,11 +79,11 @@ the runtime gap.
    stderr. Exit 3 means resolve the listed reasons and recheck. Close units,
    merge your outstanding checkouts and have each holder release finished
    locks and migration reservations. No selection overrides those checks.
-   Repeat `--in-flight THREAD_ID` for every peer holding claims, open work
-   or tasks, including clean checkouts. A screened alias also works. Match
+   Repeat `--in-flight THREAD_ID` for every peer holding claims or open
+   work, including clean checkouts. A screened alias also works. Match
    `actor_ref` in `harness radar --json` and confirm any contact hint with
    the host. Repeat `--carry ID` for all your open work and unassigned
-   items, using the reported IDs including `task:ID` and `team:ID`.
+   items, using the reported IDs.
    Carrying an item leaves its proof and ownership unchanged.
    A file nobody claimed in a linked checkout is accounted for when you name
    a thread with a live claim there, or one T3 records in that folder. Name
@@ -101,8 +109,8 @@ the runtime gap.
    path. `harness brief` also locates the latest prepared packet, or a draft
    when none is prepared. Private state retains eight packets per workspace.
    The receiver checks the packet, assignment, current refs, claims and carried
-   work before accepting. Follow the transfer checks below and the enrolled
-   team's inspect/accept procedure. Use the host guide to settle the old
+   work before accepting, and answers the old lead which packet they accept.
+   Follow the transfer checks below. Use the host guide to settle the old
    thread only after confirmed transfer and with settlement authority.
    The new lead runs `harness desk take-over THREAD` once, with the old
    lead's ID, and `--at MACHINE` if that was elsewhere. Without it the
@@ -122,10 +130,9 @@ budget source, unresolved findings and next check. Use `harness scale
 pending` where configured in this session. A new session needs the
 handoff even if its own local reminder list is empty.
 
-For an authorized transfer, use the project's existing transfer mechanism
-and its current version check. Obtain the receiver's explicit acceptance
-against the same scope and revision. Verify the current assignment and the
-previous lead's retirement. A sent message or a closed thread alone proves
+For an authorized transfer, obtain the receiver's explicit acceptance
+against the same scope and revision. Verify that `harness desk` shows the new
+lead for the old one's agents, and that the previous lead has stopped. A sent message or a closed thread alone proves
 neither. While acceptance is missing, report **pending** and hold conflicting
 actions. An outgoing lead whose authority ended must remain stopped.
 

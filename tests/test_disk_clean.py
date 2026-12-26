@@ -12,6 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -198,27 +199,32 @@ def test_a_run_that_was_stopped_goes_after_an_hour_and_one_that_goes_on_stays(
     temp: Temp,
 ) -> None:
     """pytest writes its number into the lock. In a sandbox that is the number that it has in there."""
-    for run, number in ("pytest-1", "71"), ("pytest-2", "72"), ("pytest-3", "7"):
-        temp.file(temp.runs / run / ".lock", number)
-    temp.file(temp.runs / "pytest-4/file")
+    for run, number in enumerate(("71", "72", "7", "1", "74"), 1):
+        temp.file(temp.runs / f"pytest-{run}/.lock", number)
+    temp.file(temp.runs / "pytest-6/file")
+    (temp.runs / "pytest-7").mkdir()
+    os.mkfifo(temp.runs / "pytest-7/.lock")
     temp.days = 0.5 / 24
     lock = temp.runs / "pytest-1/.lock"
     read = lock.stat().st_atime_ns
     assert {*temp.found().values()} == {disk_clean.LATELY}
     assert lock.stat().st_atime_ns == read
     temp.days = 2 / 24
-    for name in "72", "73":
-        process(temp.proc, name, [], os.getuid() + 1)
+    me = os.getuid()
+    process(temp.proc, "72", [], me, "python", "-m", "pytest")
+    process(temp.proc, "73", [], me, "/x/bin/pytest")
+    # Somebody else's, and one's own that runs no Python.
+    process(temp.proc, "1", [], me + 1, "/x/python")
+    process(temp.proc, "74", [], me, "sleep", "9")
     with (temp.proc / "73/status").open("a") as status:
         status.write("NSpid:\t73\t7\n")
-    goes_on = "its run goes on"
-    assert temp.found(apply=True) == {
-        "pytest-1": "",
-        "pytest-2": goes_on,
-        "pytest-3": goes_on,
-        "pytest-4": disk_clean.LATELY,
-    }
-    assert not (temp.runs / "pytest-1").exists()
+    why = temp.found(apply=True)
+    assert {why[f"pytest-{n}"] for n in (1, 4, 5)} == {""}
+    assert {why[f"pytest-{n}"] for n in (2, 3)} == {"its run goes on"}
+    # Without a lock that can be read it has the day of every other one.
+    assert {why[f"pytest-{n}"] for n in (6, 7)} == {disk_clean.LATELY}
+    left = {one.name[-1] for one in temp.runs.iterdir()}
+    assert left == {"2", "3", "6", "7"}
 
 
 def test_a_link_leads_nowhere(temp: Temp) -> None:
@@ -520,7 +526,9 @@ def test_the_keep_file_counts_until_its_day(temp: Temp) -> None:
     assert all(why.startswith("it lies in") for why in temp.found().values())
 
 
-def test_the_keep_file_may_be_written_by_people(temp: Temp) -> None:
+def test_the_keep_file_may_be_written_by_people(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
     today = date.fromtimestamp(temp.now()).isoformat()
     keep = temp.config.home / disk_clean.KEEP[2:]
     keep.parent.mkdir(parents=True)
@@ -538,6 +546,9 @@ def test_the_keep_file_may_be_written_by_people(temp: Temp) -> None:
         temp.file(keep, f"# words\n{wrong}\n")
         with pytest.raises(HarnessError, match="disk_keep_unreadable.* line=2"):
             temp.found(apply=True)
+    # Never the temporary folder of the machine, also if this rule should break one day.
+    here = partial(disk_clean.found, temp=temp.root, proc=temp.proc)
+    monkeypatch.setattr(disk_clean, "found", here)
     done = disk_clean.clean(temp.config, temp.now)
     assert done.refused.endswith("nobody can read, number 2") and not done.gone
 
@@ -639,6 +650,11 @@ def test_what_it_must_not_or_cannot_do_is_heard(
     disk_clean.hourly(temp.config, True, now)
     row = disk_cleaners.read(temp.config)[disk_clean.NAME]
     assert "Docker doesn't answer" in row["refused"]
+    # It comes every hour, so after a day somebody hears of it.
+    assert disk_cleaners.trouble(temp.config, now() + 23 * disk.HOUR) == []
+    disk_clean.hourly(temp.config, True, lambda: now() + 25 * disk.HOUR)
+    (said,) = disk_cleaners.trouble(temp.config, now() + 25 * disk.HOUR)
+    assert "has refused to work" in said
 
 
 def test_the_command_shows_before_it_removes(
