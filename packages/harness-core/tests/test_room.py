@@ -591,6 +591,11 @@ def test_one_observer_many_callers_and_an_expired_answer(
         path.write_text(bad)
         assert anywhere.look(machines, ONE)["here"].why == "in_line"
     assert len(direct) == 3
+    watch.tick()
+    _, (replacement, ending) = next(iter(watch.active.items()))
+    watch.close()
+    watch.tick()  # A late tick must not reopen connections during shutdown.
+    assert ending.is_set() and not replacement.is_alive() and not watch.active
 
 
 def _as_written(_folder: Path, _files: object) -> bool:

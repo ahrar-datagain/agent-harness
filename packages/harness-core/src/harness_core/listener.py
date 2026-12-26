@@ -181,7 +181,9 @@ class Worker(NamedTuple):
 
 
 class Front:
-    def __init__(self, config: paths.HarnessPaths, nurse: socket.socket) -> None:
+    def __init__(
+        self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]
+    ) -> None:
         self.config, self.nurse = config, nurse
         # The one that was busy last comes first again: what it has just read is still good, and the others sleep.
         self.idle = asyncio.LifoQueue[Worker]()
@@ -191,6 +193,12 @@ class Front:
         self.last = dict[tuple[str, str], float]()
         self.costs = Costs(folder(config.state) / "costs.json")
         self.checks = listener_checks.Checks(self.costs)
+        self.inherited = inherited
+        self.watcher = None
+        if sys.platform == "linux" and Path("/run/systemd/system").is_dir():
+            from harness_core.anywhere import Watch
+
+            self.watcher = Watch(config)
         self.began = time.time()
         self.runs = release(config)
 
@@ -408,20 +416,18 @@ class Front:
         """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""
         saved = tried = time.monotonic()
         hour = time.strftime("%H")
-        watcher = None
-        if sys.platform == "linux" and Path("/run/systemd/system").is_dir():
-            from harness_core.anywhere import Watch
-
-            watcher = Watch(self.config)
         while True:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
             await asyncio.sleep(LOOKS_S)
             now = time.monotonic()
             self.checks.overdue(now)
-            if watcher is not None:
+            # An SSH child already given to a run can outlive the observer and this
+            # process image. Never take an exit status from a newly started check.
+            _reap(self.inherited)
+            if self.watcher is not None:
                 # An unavailable observer must not interrupt hooks or the next release.
                 with suppress(OSError, HarnessError, RuntimeError):
-                    await asyncio.to_thread(watcher.tick)
+                    await asyncio.to_thread(self.watcher.tick)
             if now - saved > SAVES_S:
                 saved = now
                 self.tidy()
@@ -449,10 +455,6 @@ class Front:
     async def change_over(self) -> bool:
         """Go on as the release that is installed now. It is tried first, so a broken one never takes the place of this."""
         python, library = _installed(self.config)
-        for _ in range(100):
-            # What the one before has left behind.
-            if self.checks.active or os.waitpid(-1, os.WNOHANG)[0] == 0:
-                break
         tries = await asyncio.create_subprocess_exec(
             *(python, "-I", "-S", "-c", TRIES, library),
             stdin=asyncio.subprocess.DEVNULL,
@@ -466,6 +468,9 @@ class Front:
         if not good:
             print("The new release can't listen, so this one stays.", file=sys.stderr, flush=True)  # fmt: skip
             return False
+        if self.watcher is not None:
+            # Keep answering until idle connections have had a chance to close.
+            await asyncio.to_thread(self.watcher.close)
         # From here on nobody is let in. Whoever comes waits in the open port for the new one.
         self.server.get_loop().remove_reader(self.port.fileno())
         # Whoever is in already is still answered, also if their question is only on its way.
@@ -495,6 +500,8 @@ class Front:
             )
 
     async def ends(self) -> None:
+        if self.watcher is not None:
+            await asyncio.to_thread(self.watcher.close)
         await self.end_checks()
         self.write_down()
         os._exit(0)
@@ -630,10 +637,27 @@ def _settings_follow(config: paths.HarnessPaths) -> None:
     )
 
 
+def _reap(inherited: set[int]) -> None:
+    """Forget the previous listener's children only when they have exited."""
+    for pid in tuple(inherited):
+        with suppress(ChildProcessError):
+            if not os.waitpid(pid, os.WNOHANG)[0]:
+                continue
+        inherited.remove(pid)
+
+
 def stay() -> None:
     """What the service runs. It ends only if something is wrong, and is begun anew then."""
-    from harness_core import listener_work
+    from harness_core import leftovers, listener_work
 
+    # Immediately after exec there are no new workers, no new checks and no
+    # subprocess waiters. Reap dead children here, before starting the nurse.
+    inherited: set[int] = set()
+    if _SOCKET in os.environ:
+        with suppress(ChildProcessError):
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        inherited.update(leftovers.children(os.getpid()))
     config = paths.resolve()
     config.ensure_state_dir(folder(config.state))
     os.chdir("/")
@@ -643,4 +667,4 @@ def stay() -> None:
         listener_work.nurse(theirs)
         os._exit(0)
     theirs.close()
-    asyncio.run(Front(config, ours).stay())
+    asyncio.run(Front(config, ours, inherited).stay())

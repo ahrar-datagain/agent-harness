@@ -45,7 +45,7 @@ def _managers() -> list[int]:
         return [1]
 
 
-def _children(pid: int) -> Iterator[int]:
+def children(pid: int) -> Iterator[int]:
     try:
         for task in (_PROC / str(pid) / "task").iterdir():
             yield from map(int, (task / "children").read_text().split())
@@ -95,7 +95,7 @@ def _goes_on(pid: int, agent: int) -> bool:
         return True
     if leader != pid:
         return bool(_started(leader))
-    return any(_session(one) == one and _is_shell(one) for one in _children(agent))
+    return any(_session(one) == one and _is_shell(one) for one in children(agent))
 
 
 def _session(pid: int) -> int:
@@ -115,7 +115,7 @@ def _is_shell(pid: int) -> bool:
 def found(session: str, managers: Sequence[int] = ()) -> dict[int, int]:
     """What the ended commands of this session have left running: its number, and when it began."""
     now, out = time.monotonic(), dict[int, int]()
-    seen = [pid for one in managers or _managers() for pid in _children(one)]
+    seen = [pid for one in managers or _managers() for pid in children(one)]
     for pid in _others.keys() - set(seen):
         del _others[pid]
     for pid in seen:

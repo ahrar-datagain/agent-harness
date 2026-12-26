@@ -162,6 +162,7 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
     try:
         with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
             spare, finish = None, Stop()
+            stop.then(finish.set)
             try:
                 with trip.watching(replace(machine, silence=ANSWER_S), stop) as ask:
                     while not stop.is_set() and _wanted(path):
@@ -201,8 +202,27 @@ class Watch:
     def __init__(self, config: paths.HarnessPaths):
         self.config = config
         self.active: dict[Path, tuple[threading.Thread, Stop]] = {}
+        self._turn = threading.Lock()
+        self._closed = False
+
+    def close(self) -> None:
+        """Stop every observer and unused connection together. A handed-off run owns its pipes."""
+        until = time.monotonic() + 3
+        with self._turn:
+            self._closed = True
+            active = list(self.active.values())
+            self.active.clear()
+        for _, stop in active:
+            stop.set()
+        for thread, _ in active:
+            thread.join(max(0, until - time.monotonic()))
 
     def tick(self) -> None:
+        with self._turn:
+            if not self._closed:
+                self._tick()
+
+    def _tick(self) -> None:
         from harness_core import machines
 
         folder = _folder(self.config)

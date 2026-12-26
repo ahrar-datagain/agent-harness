@@ -501,6 +501,7 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
     state = paths.resolve().state
     at = listener.address(state)
     assert at and (before := listener.answers(at))
+    earlier = set(leftovers.children(before["pid"]))
     small = listener.client(state).stat().st_ino
     ask("kept", who="late", after=0.8)
     record = tmp_path / "home/runtime/release.json"
@@ -514,6 +515,11 @@ def test_a_new_release_takes_over_and_nobody_is_turned_away(
         asked += 1
         time.sleep(0.02)
     assert now and now["pid"] == before["pid"] and asked
+    # Exec keeps the listener PID. Children of its previous image must be reaped
+    # even when the new listener has checks running and no further version arrives.
+    while earlier.intersection(leftovers.children(now["pid"])):
+        assert time.monotonic() < until
+        time.sleep(0.05)
     # What was still to be said has come along, and the settings still name the right place.
     assert ask("", who="late")[1] == "kept late"
     assert listener.address(state) == at
@@ -638,7 +644,7 @@ def test_only_what_an_ended_command_has_left_is_stopped() -> None:
             time.sleep(0.02)
         assert left() == {"6001", "6002", "6004"} and not left("theirs")
     finally:
-        mine = [pid for pid in leftovers._children(os.getpid()) if pid != agent.pid]  # pyright: ignore[reportPrivateUsage]
+        mine = [pid for pid in leftovers.children(os.getpid()) if pid != agent.pid]
         for pid in mine:
             os.kill(pid, signal.SIGKILL)
             os.waitpid(pid, 0)
