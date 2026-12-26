@@ -78,7 +78,7 @@ def _parser() -> argparse.ArgumentParser:
     clean.add_argument("--apply", action="store_true", help="remove them")
     hourly = of.add_parser(
         "hourly",
-        help="show the timer that keeps the free space every hour and looks once a night",
+        help="show the timer that keeps the free space and clears leftovers every hour, and looks once a night",
         allow_abbrev=False,
     )
     one = hourly.add_mutually_exclusive_group()
@@ -344,7 +344,9 @@ def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         hourly.tell()
     elif args.apply:
         disk_night.apply()
-        print("On: every hour one reading, and one look at the whole disk each night.")
+        print(
+            "On: every hour a reading and the leftovers, and each night a look at the whole disk."
+        )
     elif args.remove:
         print(
             "The timer is off and removed."
