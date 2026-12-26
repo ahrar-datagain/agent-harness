@@ -35,6 +35,7 @@ REOPEN_S: Final = 30 * 86400
 """A closed group can still reopen for this long. Its ticket and all its lines travel together."""
 READER_S: Final = 10 * 60
 AWAY_S: Final = 3600
+GIVEN: Final = "Given with the group"
 ID: Final = re.compile("[0-9a-f]{8}")
 COMMIT: Final = re.compile("[0-9a-f]{7,64}")
 MENDS: Final = re.compile(
@@ -505,6 +506,25 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
     result: dict[str, Row] = {}
     for key, (_, _, at, home) in homes.items():
         row = latest[key]
+        # Only a manual assignment or its release writes the manual flag
+        # after intake. An automatic choice made in isolation cannot undo it.
+        choice = dates[key].get("manual")
+        if choice and choice < dates[key].get("who", choice):
+            hand = all_[choice[1]][kind][key]
+            named = row["manual"] or hand.get("why", (0, ""))[1] == GIVEN
+            if (
+                named
+                and hand.get("who", (0, None))[1]
+                and row.get("since") != hand.get("since", (0, None))[1]
+            ):
+                # The other mender's receipt can arrive later still. Their
+                # having read the work says nothing about the new recipient.
+                for name in ("who", "since", "due", "asked", "told", "why", "unheard"):
+                    if name in hand and (
+                        name in ("asked", "told")
+                        or dates[key].get(name, choice) <= dates[key]["who"]
+                    ):
+                        row[name] = hand[name][1]
         row.update(id=key, home=home, at=at)
         for name in ("reader", "who", "read", "lead"):
             if value := row.get(name):
@@ -533,7 +553,7 @@ def left_out(state: Path, world: desk.World) -> list[str]:
 
 
 def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
-    return _homes(_snapshot(state, world, now).units, world, now)
+    return dict(_snapshot(state, world, now).units)
 
 
 def arrived(world: desk.World, one: Fault) -> float:
@@ -567,34 +587,10 @@ def away(world: desk.World, machine: str, now: float) -> bool:
     return machine != world.here and now - world.listed.get(machine, now) >= AWAY_S
 
 
-def _homes[T: (Fault, Group)](
-    rows: Mapping[str, T], world: desk.World, now: float
-) -> dict[str, T]:
-    """One live substitute per repository, chosen from the same lists on every machine.
-    Keep the original home on disk so it can resume after the next exchange."""
-    result = dict(rows)
-    if not any(away(world, machine, now) for machine in world.older):
-        return result
-    chosen: dict[str, str] = {}
-    for machine, repos in locations(world).items():
-        if machine != world.here and (
-            machine not in world.older
-            or world.machines.get(machine, "unknown")
-            or away(world, machine, now)
-        ):
-            continue
-        for repo in repos:
-            chosen[repo] = min(machine, chosen.get(repo, machine))
-    for key, one in rows.items():
-        if away(world, one.home, now) and one.repo in chosen:
-            result[key] = one._replace(home=chosen[one.repo])
-    return result
-
-
 def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
     """A forwarded report can get here before the reader's machine takes it in.
     Give that machine the first decision, also if it first sees our copy through the exchange."""
-    facts = _homes(_snapshot(state, world, now).faults, world, now)
+    facts = dict(_snapshot(state, world, now).faults)
     places = None
     for key, one in facts.items():
         reader = one.reader[0]

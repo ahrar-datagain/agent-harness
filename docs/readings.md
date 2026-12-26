@@ -162,8 +162,13 @@ three open faults. A thread that has stopped or a child that has finished gets n
 
 When the same report reaches two machines, the reader's machine assigns it first. The machine that received
 a forwarded copy takes over if the reader lacks the repository. The longest it waits for an assignment is
-two minutes for a critical fault and ten for a high one, from the time the copy arrived. If the original
-machine falls silent for an hour, one machine with the repository takes over assignment and publication checks.
+two minutes for a critical fault and ten for a high one, from the time the copy arrived.
+
+Once recorded, work stays with its original machine even if the connection fails. After an hour the lead
+sees one line per silent machine, with its last contact and the number of open groups and separate faults.
+It includes work assigned to someone there. The lead can wait or use `harness older give ID --to THREAD`.
+The line clears on reconnection. A mender who already started a group that the lead has since given to
+somebody else hears of the change at the next step.
 
 The rest go to the project's menders, one group at a time. A mender's worktree must have all the repositories in
 the group. A critical fault goes first, even in the middle of another repair. Then come groups with the most high
