@@ -706,36 +706,53 @@ def step(
     It changes nothing and asks nobody but those three, so what has happened can be put through it as well."""
     if stop.alone:
         return Step(ALONE)
-    if stop.stays == _NAMED and not has(stop.now):
+    # It may be set to another provider already, by hand or because only its start has failed. Then that one is a way like every
+    # other, the first of them, and has to keep to the same rules.
+    moved = stop.now.instance != stop.by
+    ways = [*([stop.now] if moved else []), *others(stop)]
+    own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now  # fmt: skip
+    if stop.stays == _NAMED and not (own and has(own)):
         # Whoever leads it hears that at once, because nobody else does anything about it.
-        said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, but " if stop.word else ""
-        return Step(WAITS, 0, f"{said_}{_NAMED}")
+        return Step(WAITS, 0, _as_said(stop, _NAMED))
     if now < stop.at + WAIT_S:
         return Step(SOON, stop.at + LATE_S)
     if stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
     waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.at > SOON_S else stop.resets + T3_S + EACH_S)  # fmt: skip
-    cannot = ""
-
-    def stays(why: str, ways: Sequence[Way] = ()) -> Step:
-        """Its lead hears as well why it doesn't go on as they have said."""
-        if stop.word:
-            said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, "
-            why = f"{said_}{cannot}, and {why}" if cannot else f"{said_}but {why}"
-        return waits._replace(why=why, ways=tuple(ways))
-
     # What was tried before its lead has said something counts no more.
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
-        return stays("it has stopped again after each of three starts, so you decide how it goes on")._replace(until=0)  # fmt: skip
+        return waits._replace(until=0, why=_as_said(stop, "it has stopped again after each of three starts, so you decide how it goes on"))  # fmt: skip
     lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
-    never_ = stop.stays in (_NAMED, _UNREAD_RULE)
-    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
-    if stop.now.instance not in lately and has(stop.now):
-        # It may have got another provider already, and only the start has failed. Then it is still a move.
-        if stop.now.instance == stop.by or not (holds := looks(stop)[1]):
-            return Step(SENT, stop.at + LATE_S, way=stop.now)
-        back = next((way for way in free if way.instance == stop.by), None)
-        return Step(SENT, stop.at + LATE_S, way=back) if back else stays(_HOLDS.format(holds))  # fmt: skip
+    free = [way for way in ways if way.instance not in {stop.by, *lately, *stop.filtered} and has(way)]  # fmt: skip
+    back = Step(SENT, stop.at + LATE_S, way=own) if own and own.instance not in lately and has(own) else None  # fmt: skip
+    if back and not moved:
+        return back
+    what = _elsewhere(stop, now, free, lately, waits, looks)
+    return back if back and not what.way else what
+
+
+def _as_said(stop: Stop, why: str, cannot: str = "") -> str:
+    """Its lead hears as well why it doesn't go on as they have said."""
+    if not stop.word:
+        return why
+    said_ = f"{SAID}{NAMES.get(stop.word, stop.word)}, "
+    return f"{said_}{cannot}, and {why}" if cannot else f"{said_}but {why}"
+
+
+def _elsewhere(
+    stop: Stop,
+    now: float,
+    free: list[Way],
+    lately: Collection[str],
+    waits: Step,
+    looks: Callable[[Stop], tuple[bool, str]],
+) -> Step:
+    """With which of these other providers it goes on, or why with none."""
+    never_, cannot = stop.stays in (_NAMED, _UNREAD_RULE), ""
+
+    def stays(why: str, ways: Sequence[Way] = ()) -> Step:
+        return waits._replace(why=_as_said(stop, why, cannot), ways=tuple(ways))
+
     wanted = [way for way in free if way.instance == stop.word and not never_]
     if stop.word and not wanted and not never_:
         cannot = "whose filter has stopped it before" if stop.word in stop.filtered else "with which it has stopped again" if stop.word in lately else "which has no room now"  # fmt: skip
@@ -767,7 +784,7 @@ def step(
         if _finishes(stop, now):
             return Step(SOON, stop.at + LATE_S)
     if not free and not kept:
-        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
+        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.by)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
         return stays(f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
