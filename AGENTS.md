@@ -35,6 +35,7 @@ invariants mechanically in `sensors.py` and `verify-changed`.
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
+- **Before you read a repair:** `harness reach --users BASE..TIP` names [everything that uses what it changed](docs/reach.md#who-uses-what-was-changed).
 - **Before you hand in:** `harness reach` shows [the places where your rule may be missing](docs/reach.md).
 - **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
 - **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).

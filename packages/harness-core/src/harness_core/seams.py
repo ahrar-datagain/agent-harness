@@ -312,7 +312,7 @@ def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
 # What the pieces have changed
 
 
-def _counts(path: str) -> bool:
+def counts(path: str) -> bool:
     """Tests too: two of the first six serious findings lay there."""
     return reach.is_program(path) and not _PROGRAMS_MADE.search(path)
 
@@ -372,7 +372,7 @@ def _work(
         base = parents[0] if parents else _nothing(repo)
         if (base, run[-1]) not in asked:
             # harness: allow-loop-io a few questions for each stretch of a piece, and a version has few
-            work = reach.changed(repo, base, run[-1], _counts)
+            work = reach.changed(repo, base, run[-1], counts)
             asked[base, run[-1]] = list(work.places)
         for path, name in asked[base, run[-1]]:
             found.places[path].add(name)
@@ -397,12 +397,12 @@ class _Text(NamedTuple):
     says: list[_Says]
 
 
-def _module(path: str) -> tuple[str, ...]:
+def module_of(path: str) -> tuple[str, ...]:
     parts = path.rpartition(".")[0].split("/")
     return tuple(parts[:-1] if parts[-1] in ("__init__", "index") else parts)
 
 
-def _takes(path: str, text: str, plain: str) -> list[tuple[tuple[str, ...], str, str]]:
+def takes(path: str, text: str, plain: str) -> list[tuple[tuple[str, ...], str, str]]:
     """What a file imports."""
     folder = path.split("/")[:-1]
     found: list[tuple[tuple[str, ...], str, str]] = []
@@ -440,12 +440,12 @@ def _read(path: str, text: str, file: reach.File) -> _Text:
         said = "\n".join(line for a, b in at for line in file.lines[a - 1 : b])
         words, dotted = {*_WORD.findall(said)}, {*_OF.findall(said)}
         says.append(_Says(place.name, words, dotted, {*_AFTER.findall(said)}))
-    return _Text(file, _takes(path, text, "\n".join(file.lines)), says)
+    return _Text(file, takes(path, text, "\n".join(file.lines)), says)
 
 
 def _named(path: str, text: _Text, of: str) -> tuple[set[str], dict[str, str]]:
     """How this file calls the other one, and how what stands in it."""
-    module = _module(of)
+    module = module_of(of)
     whole: set[str] = set()
     names: dict[str, str] = {}
     for at, name, called in text.takes:
@@ -488,7 +488,7 @@ def _uses(
                 of != path
                 and not tests
                 and (whole or names)
-                and len(_module(of)) == of.count("/") + 1
+                and len(module_of(of)) == of.count("/") + 1
             ):
                 yield Use(by.name, path, of, [], [], True)
             here = [
@@ -580,7 +580,7 @@ def _listed(
     count = Counter[str]()
     wanted = [
         row
-        for row in reach.programs(repo, end, _counts)
+        for row in reach.programs(repo, end, counts)
         if reach.is_code(row[0]) or row[0] in changed
     ]
     for path, text in reach.texts(repo, wanted):

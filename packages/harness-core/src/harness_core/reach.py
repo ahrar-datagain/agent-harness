@@ -392,6 +392,14 @@ def _changes(
     return list(found.values())
 
 
+class Sides(NamedTuple):
+    """A file before and after the change, and the lines that belong to each other (`_Change`)."""
+
+    old: File
+    new: File
+    hunks: list[tuple[Lines, Lines]]
+
+
 class Changed(NamedTuple):
     """What the lines between two commits belong to."""
 
@@ -402,6 +410,8 @@ class Changed(NamedTuple):
     """All that stands in the changed lines, before and after."""
     calls: set[str]
     """What is called in the new lines."""
+    files: dict[str, Sides] = {}
+    """Each changed file."""
 
 
 def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
@@ -422,9 +432,10 @@ def changed(
             [(one.path, one.new) for one in changes],
         )
     ]
-    found = Changed({}, {}, set(), set())
+    found = Changed({}, {}, set(), set(), {})
     for one in changes:
         old, new = (read(one.path, side.get(one.path, "")) for side in sides)
+        found.files[one.path] = Sides(old, new, one.hunks)
         found.before.update({(one.path, place.name): place for place, _ in old.places})
         lines = [after for _, after in one.hunks if after[1] >= after[0]]
         gone = [was for was, after in one.hunks if after[1] < after[0]]
@@ -579,8 +590,8 @@ def why(one: Found) -> str:
     return said + "."
 
 
-def look(repo: Path, base: str, tip: str) -> Reach:
-    """The places that are most like those changed between two commits. Only what lies above their common one counts."""
+def between(repo: Path, base: str, tip: str) -> tuple[str, str, int]:
+    """The two commits and how many lie between them. Only what lies above their common one counts."""
     tip = _commit(repo, tip)
     asked = calm_git.look(repo, "merge-base", _commit(repo, base), tip, missing=True)
     if not asked:
@@ -588,7 +599,12 @@ def look(repo: Path, base: str, tip: str) -> Reach:
     base = asked.decode().strip()
     if base == tip:
         raise HarnessError("reach_nothing_above")
-    count = int(calm_git.look(repo, "rev-list", "--count", tip, "^" + base))
+    return base, tip, int(calm_git.look(repo, "rev-list", "--count", tip, "^" + base))
+
+
+def look(repo: Path, base: str, tip: str) -> Reach:
+    """The places that are most like those changed between two commits."""
+    base, tip, count = between(repo, base, tip)
     work = changed(repo, base, tip)
     if not work.places:
         return Reach(base, tip, count, [], 0, 0, [], [])

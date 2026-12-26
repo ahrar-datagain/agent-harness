@@ -8,6 +8,7 @@ harness reach                        # everything on this branch since it left t
 harness reach BASE..TIP              # the commits of one piece. Best where a branch stands on somebody else's work
 harness reach BASE..TIP --top 40     # more than the first 20
 harness reach BASE..TIP --json
+harness reach --users BASE..TIP      # who uses what was changed, for whoever reads it. See below
 ```
 
 It reads commits and changes nothing. Files that are in no commit yet don't count, and the answer says how many there are. In a
@@ -81,6 +82,60 @@ to 100, and in 4 of 14 with more. These numbers are small.
 - **What two answers tell together,** and what is wrong inside a place that you have changed yourself.
 - Tests are left out on purpose, and tables that mostly name tests.
 - A name that stands only in texts of the program is compared but not shown, because it can be a password.
+
+## Who uses what was changed
+
+```sh
+harness reach --users COMMIT^..COMMIT       # a repair of one commit
+harness reach --users BASE..TIP             # several, and without them everything on this branch
+harness reach --users BASE..TIP --top 100   # more than the first 20 of each. With --json for a program
+```
+
+**Before you read a repair, call this.** The list above looks for relatives, places that are *like* a changed one. This one names who
+calls or names the function, the method, the class or the value that was changed. A repair that is right at its own place can be wrong
+for somebody who uses it.
+
+```text
+1 commit since 975b167c77: 3 things changed in 1 file. Looked for in 2,121 files.
+
+app/desk.py:12  Desk.close  (no longer there)
+  1 place still names it:
+    app/office.py:11  leave
+
+app/desk.py:15  Desk.open
+  2 places use it:
+    app/routes/office.py:40  open_office  (POST /api/v1/office/open)
+    app/office.py:8  arrive  (changed as well)
+  Not certain, 1 place has the name behind something of which nobody knows what it is:
+    app/night.py:15  lock
+```
+
+- **"Still names it"** stands first: something is gone, and somebody asks for it. That is broken now.
+- **"Use it"** is certain. **"Not certain"** has the name behind an object whose type nobody can tell. Look at those yourself.
+  If more than 200 lines have the name behind a dot, they are only counted.
+- **Changed as well** means that you read it anyway. The others come first.
+- In a class each value counts by itself: if one column was changed, you get who names that column.
+- An address of the server is named with what it is asked by, also beside each user that is one. The screens lie in another repository,
+  so there is one `git grep` that finds who asks the changed addresses. Call it there.
+- What nobody looked for is said in a sentence. "Nobody uses these" means that somebody has looked.
+
+**For the screens it needs TypeScript 7,** which is a language server itself. It takes the project's own, or the one on the machine. An
+older one can't do it: `npm install -g typescript@7` gets it (35 MB).
+
+**The finding isn't ours.** Two language servers do it, [ty](https://docs.astral.sh/ty/features/language-server/) for Python and
+[TypeScript 7](https://github.com/microsoft/typescript-go). They need the files and no environment. Ours is only what they don't have:
+which names the difference has changed, and the answer by places. Tried on 12/26/2026 on five repairs in a server with 2,100 files, where
+a program with Python's own parser found 550 uses of changed functions, classes and values:
+
+| | Missed of 550 | Wrong | Of 60 uses of methods and values in classes |
+| --- | --- | --- | --- |
+| **ty 1.5.0, as it is built in here** | 0 | 0 | 57, 2 more as not certain, and 1 only counted |
+| ty 1.5.0 alone | 3, all renamed by `import … as` | 0 | 54 |
+| A search of our own that followed the imports | 0 | 11 | 21 |
+
+It takes 6 to 24 seconds on a busy machine, and took 38 for the largest of 15 commits. [Pyrefly](https://pyrefly.org/en/docs/IDE-features/) 1.5.3 gave nearly the same on one repair and
+took three times as long. Pyright needed more memory than a run gets by default. [SCIP](https://github.com/scip-code/scip) and
+[cymbal](https://github.com/1broseidon/cymbal) were only looked up, not tried. On two changes of screens TypeScript 7 found 145 uses in 5 to 7 seconds.
 
 ## For whoever changes the order
 
