@@ -101,7 +101,7 @@ def safe_point(
     own_ids = set(state.get("actor_ids", [me]))
     peers = {row["thread_id"] for row in state["threads"]}
     waiting: dict[str, str] = {}
-    for row in (*state["work"], *state.get("tasks", ())):
+    for row in state["work"]:
         if not row["thread_id"] or row["thread_id"] in own_ids:
             waiting[row["id"]] = (
                 "work_between_verify_and_done" if row.get("between") else "work_open"
@@ -259,38 +259,6 @@ def _remote(repo: Row, ts: int) -> Row:
         "verified": False,
         "last_fetch_age_s": age if age is not None and age >= 0 else None,
     }
-
-
-def _team_tasks(cfg: paths.HarnessPaths, ws: Path, actor: radar.Actor) -> list[Row]:
-    from harness_core.coordination import focus
-    from harness_core.coordination.store import Store, session
-    from harness_core.coordination.view import View
-
-    store = Store(cfg, ws)
-    if not store.file.is_file():
-        return []
-    principal = session()
-    with store.open() as db:
-        view = View(store, db, principal)
-        if not view.wide:
-            raise HarnessError("handoff_team_scope_unavailable")
-        keys, params = focus.open_tasks(view)
-        # Use the team principal for authorization. Do not copy private notes or job payloads.
-        return [
-            {
-                "id": "team:" + r["id"],
-                "status": "active",
-                "thread_id": actor.thread_id
-                if r["owner"] == principal
-                else "actor-" + r["owner"]
-                if r["owner"]
-                else "",
-            }
-            for r in db.execute(
-                f"SELECT a.id,t.owner FROM ({keys}) a CROSS JOIN tasks t ON t.id=a.id ORDER BY a.created",
-                params,
-            )
-        ]
 
 
 def _work(cfg: paths.HarnessPaths, ws: Path, now: int, full: bool) -> list[Row]:
@@ -512,7 +480,6 @@ def collect_state(
         {"repos": [], "issues": [], "complete": False, "ready": False},
     )
     items = read("work", lambda: _work(config, ws, ts, full), [])
-    open_tasks = read("team", lambda: _team_tasks(config, ws, actor), [])
     remote = read(
         "fetch_metadata",
         lambda: [
@@ -536,7 +503,6 @@ def collect_state(
         "parity": facts,
         "no_repositories": not facts["repos"] and "repositories" not in problems,
         "work": items,
-        "tasks": open_tasks,
         "remote": remote,
         "threads": _claims(claims, ts - lease * 60),
         "locks": read(
@@ -558,7 +524,7 @@ def collect_state(
     state["migrations_far"] = [s for s in taken if not s["asked_here"]]
     # Only typed identifiers use aliases. Free text and every rendered field
     # still pass through the normal handoff screen.
-    for item in (*items, *open_tasks):
+    for item in items:
         item["thread_id"] = radar.actor_ref(item["thread_id"])
     for resource in (*state["locks"], *taken):
         resource["owner_thread"] = radar.actor_ref(resource["owner_thread"])
@@ -669,7 +635,7 @@ def render(state: Row, verdict: Row, notes: Mapping[str, str] | None) -> str:
         "Parity compares local tracking refs. Confirm remote freshness before transfer."
     )
     section("Installed harness and source HEAD", state["runtime"])
-    section("Open work", [*state["work"], *state["tasks"]])
+    section("Open work", state["work"])
     rows.append(
         "Recorded proof and evaluation are historical. Recheck current coverage before completion."
     )

@@ -79,8 +79,8 @@ the runtime gap.
    stderr. Exit 3 means resolve the listed reasons and recheck. Close units,
    merge your outstanding checkouts and have each holder release finished
    locks and migration reservations. No selection overrides those checks.
-   Repeat `--in-flight THREAD_ID` for every peer holding claims, open work
-   or tasks, including clean checkouts. A screened alias also works. Match
+   Repeat `--in-flight THREAD_ID` for every peer holding claims or open
+   work, including clean checkouts. A screened alias also works. Match
    `actor_ref` in `harness radar --json` and confirm any contact hint with
    the host. Repeat `--carry ID` for all your open work and unassigned
    items, using the reported IDs.

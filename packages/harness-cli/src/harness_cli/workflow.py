@@ -1881,7 +1881,7 @@ def _run_work(
         action="append",
         default=[],
         metavar="THREAD_ID",
-        help="Account for a peer holding claims, work or tasks (repeatable).",
+        help="Account for a peer holding claims or open work (repeatable).",
     )
     ho_p.add_argument(
         "--draft",
@@ -1893,7 +1893,7 @@ def _run_work(
         action="append",
         default=[],
         metavar="WORK_ID",
-        help="Carry an open work ID, task:ID or team:ID (repeatable).",
+        help="Carry an open work ID (repeatable).",
     )
     ho_p.add_argument(
         "--notes",
