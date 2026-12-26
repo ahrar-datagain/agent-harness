@@ -635,6 +635,8 @@ def _older(said: Row) -> Row:
                 if value is not None:
                     machine, thread = value
                     value = [_id(machine), _id(thread)]
+            elif name == "passed":
+                value = [[_id(m), _id(t)] for m, t in value]
             elif name == "seen":
                 value = [[_time(at), _id(m), _id(t)] for at, m, t in value]
             elif name == "names":

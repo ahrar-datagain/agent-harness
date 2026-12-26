@@ -87,6 +87,7 @@ class Group(NamedTuple):
     over: float
     reopened: float = 0
     why: str = ""
+    passed: tuple[Address, ...] = ()
 
 
 class Mender(NamedTuple):
@@ -254,6 +255,8 @@ def _combine(all_: Row, kind: str) -> dict[str, Row]:
         for name in ("reader", "who", "read", "lead"):
             if value := row.get(name):
                 row[name] = (value[0], value[1])
+        if "passed" in row:
+            row["passed"] = tuple((m, t) for m, t in row["passed"])
         result[key] = row
     return result
 
@@ -345,7 +348,13 @@ class Daily(NamedTuple):
 
 
 def days(
-    state: Path, world: desk.World, now: float, count: int, *, by_lead: bool = False
+    state: Path,
+    world: desk.World,
+    now: float,
+    count: int,
+    *,
+    by_lead: bool = False,
+    given: Mapping[str, Address] | None = None,
 ) -> dict[Address, list[Daily]]:
     """Replay state changes at local 21:00 boundaries. Late arrivals belong to the day they happened."""
     zone = words.zone() or UTC
@@ -370,7 +379,13 @@ def days(
         if one.state == LIES:
             continue
         group = units.get(one.group)
-        lead = (group and group.lead) or subject(state, world, one) if by_lead else None
+        lead = (
+            (given.get(key) if given else None)
+            or (group and group.lead)
+            or subject(state, world, one)
+            if by_lead
+            else None
+        )
         if not by_lead or lead:
             leads[key] = world.now(lead) if lead else desk.NOBODY
     for (at, key), kind in sorted(events.items()):
@@ -404,8 +419,14 @@ def days(
     return result
 
 
-def daily(state: Path, world: desk.World, now: float) -> dict[Address, Daily]:
+def daily(
+    state: Path,
+    world: desk.World,
+    now: float,
+    *,
+    leads: Mapping[str, Address] | None = None,
+) -> dict[Address, Daily]:
     return {
         lead: rows[-1]
-        for lead, rows in days(state, world, now, 1, by_lead=True).items()
+        for lead, rows in days(state, world, now, 1, by_lead=True, given=leads).items()
     }
