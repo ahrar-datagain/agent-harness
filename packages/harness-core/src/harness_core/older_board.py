@@ -8,7 +8,6 @@ be written is noted before it goes out."""
 
 import json
 import os
-import sqlite3
 import time
 import uuid
 from collections import defaultdict
@@ -27,13 +26,11 @@ from harness_core import (
     neighbours_list,
     neighbours_meet,
     older,
-    parity,
     paths,
     pieces,
     readings,
     threads,
     ticket_marks,
-    who_has,
     who_hears,
     words,
 )
@@ -59,6 +56,8 @@ SUBJECT: Final = "Older faults, not looked through yet"
 _WEIGHTS: Final = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 _BAND: Final = 5 * 10**8
 """So far apart in the list are two weights. Within one the faults stand in the order in which they came."""
+_OUTCOME: Final = "Every line is ticked, each because its repair is live or because it was no fault."  # fmt: skip
+"""Colophon calls a ticket without an outcome unfinished, and closes none as done."""
 _TICKED: Final = (
     "The program has ticked this because every line of the ticket is through."
 )
@@ -69,7 +68,7 @@ _LINE: Final = ("title", "note", "state", "position", "conversation", "due")
 _PART: Final = "older_board"
 # What a ticket says depends on these alone. A change of anything else is no reason to write.
 _OF_GROUP: Final = ("name", "cause", "rest", "lead", "who", "due", "under")
-_OF_FAULT: Final = ("id", "weight", "path", "line", "place", "also", "what", "day", "came", "gone", "state", "who", "due", "why", "commit", "source", "reader")  # fmt: skip
+_OF_FAULT: Final = ("id", "weight", "path", "line", "place", "also", "repair", "what", "day", "came", "gone", "state", "who", "due", "why", "commit", "source", "reader")  # fmt: skip
 
 
 class Want(NamedTuple):
@@ -144,7 +143,7 @@ def _mine(state: Path, world: desk.World, now: float) -> dict[str, tuple[Group, 
     for id_, group in older.groups(state, world, now).items():
         lines = sorted(by[id_], key=lambda one: (_WEIGHTS.index(one.weight), one.at, one.id))  # fmt: skip
         whole = [[getattr(group, name) for name in _OF_GROUP]]
-        whole += [[getattr(one, name, "") for name in _OF_FAULT] for one in lines]
+        whole += [[getattr(one, name) for name in _OF_FAULT] for one in lines]
         found[id_] = group, lines, neighbours_list.digest(whole)
     return found
 
@@ -349,8 +348,7 @@ class _Run:
         short = _cut(what, _LETTERS - len(head))
         note = [what] if short != what else []
         where = f"Where: {one.path}:{one.line}" + f" ({one.place})" * bool(one.place)
-        also: str = getattr(one, "also", "")
-        note.append(where + f", also {also}" * bool(also))
+        note.append(where + f", also {one.also}" * bool(one.also))
         if one.day:
             note.append(f"When: {one.day}")
         if one.who and one.who != group.who and one.state not in _THROUGH:
@@ -360,6 +358,8 @@ class _Run:
             note.append(f"It came with {one.came}.")
         if one.gone and one.state not in _THROUGH:
             note.append("Its place is no longer in the live version. Is the fault gone too?")  # fmt: skip
+        if one.repair:
+            note.append(f"Repair: {one.repair}")
         if one.state == MENDED:
             note.append(f"Its repair is ready in {one.commit[:12]} and isn't live yet.")
         elif one.state == CLOSED:
@@ -394,7 +394,8 @@ class _Run:
                 first,
                 f"Who has it: {who}.",
                 "Each line below is one fault. It is ticked when its repair is live, or when there was no fault.",
-                f"The harness writes this part and those lines by itself, for the group {group.id}. What you write beside it stays.",
+                "---",
+                f"The harness writes this text and those lines by itself, for the group {group.id}. What you write beside it stays.",
             )
         )
 
@@ -420,6 +421,7 @@ class _Run:
             "description": self.text(group, cause),
             "due": _moment(group.due) if group.due and group.who else None,
             "worker": _talk(group.who),
+            "outcome": _OUTCOME,
         }
         if group.under:
             fields["parent"] = group.under
@@ -576,7 +578,9 @@ class _Run:
         # An earlier try may have arrived with a line that belongs to another group by now.
         kept["sending"] = kept.get("sending", {}) | sent
         self.save(group.id)
-        row = self.opens(project, _id(group.id), sent, lines=self.items(kept, sent))
+        row = self.opens(
+            project, _id(group.id), sent, lines=self.items(group.id, kept, sent)
+        )
         kept |= {"key": row["key"], "mine": True}
         # One that was there already comes with its text: an earlier try has arrived after all, or another machine was first.
         found = "description" in row
@@ -586,7 +590,7 @@ class _Run:
         self.save(group.id)
         return None if found else row
 
-    def items(self, kept: Row, fields: Row) -> list[Row]:
+    def items(self, group: str, kept: Row, fields: Row) -> list[Row]:
         """These fields as the lines that Colophon takes."""
         found: dict[str, Row] = {}
         for key, value in fields.items():
@@ -594,6 +598,8 @@ class _Run:
             if name or value == _OFF:
                 one = found.setdefault(fault, {"id": _id(fault, kept["off"].get(fault, 0))})  # fmt: skip
                 one |= {name: value, "kind": "todo"} if name else {"remove": True}
+            elif key == "outcome":
+                found[key] = {"id": _id(f"{group} outcome"), "kind": "criterion", "title": value, "proof_required": False, "human_required": False}  # fmt: skip
         # A line that is new has nothing to be taken away from it.
         new = {fault for fault in found if f"{fault}.title" not in kept["wrote"]}
         return [{name: value for name, value in one.items() if value is not None or fault not in new} for fault, one in found.items()]  # fmt: skip
@@ -678,6 +684,10 @@ class _Run:
             "parent": row.get("parent"),
             "due": row.get("due_at") or row.get("due"),
             "worker": ticket_marks.holder(row) or None,
+            # One that the project or a person has given it is as good.
+            "outcome": _OUTCOME
+            if any(one["kind"] == "criterion" for one in items)
+            else None,
         }
         own = [part for part in (sent.get("description"), wrote.get("description")) if part]  # fmt: skip
         if part := next(
@@ -733,7 +743,7 @@ class _Run:
         if args:
             row = colophon_tickets.call(["issue", "edit", kept["key"], *args, "--if-version", str(kept["version"]), "--json"])  # fmt: skip
             kept |= {"version": row["version"], "text": text}
-        if items := self.items(kept, differs):
+        if items := self.items(group.id, kept, differs):
             self.work(kept, items)
         for key, value in differs.items():
             if value == _OFF and "." not in key:
@@ -769,13 +779,13 @@ class _Run:
         if open_ := sum(one["kind"] == "todo" and one["state"] != "done" for one in items):  # fmt: skip
             raise _Stays(f"{open_} other line{'s' * (open_ > 1)} in it {'are' if open_ > 1 else 'is'} open.")  # fmt: skip
         asks = [one for one in items if one["kind"] == "criterion"]
+        if not asks:
+            raise _Stays("somebody has taken off its outcome, and Colophon closes none without one.")  # fmt: skip
         if any(one.get("human_required") or (one.get("proof_required") and not one.get("evidence")) for one in asks if one["state"] != "met"):  # fmt: skip
             raise _Stays("it asks for a proof, or for a person's yes.")
         why = f"{_TICKED} {self.read(group, lines)}"
         own = {one["id"] for one in asks if str(one.get("note") or _TICKED).startswith(_TICKED)}  # fmt: skip
         ticks: list[Row] = [{"id": one["id"], "state": "met"} | ({"note": why} if one["id"] in own else {}) for one in asks if one["state"] != "met"]  # fmt: skip
-        if not asks:
-            ticks = [{"id": _id(f"{group.id} outcome"), "kind": "criterion", "title": "Every fault in the list is repaired and live, or was no fault", "state": "met", "note": why, "proof_required": False, "human_required": False}]  # fmt: skip
         if ticks:
             self.work(kept, ticks)
         none = len(lines) - live
@@ -784,18 +794,18 @@ class _Run:
 
     def read(self, group: Group, lines: Sequence[Fault]) -> str:
         """Who has said GO to the repairs, and of how many nobody knows it."""
-        ends = {one.commit for one in lines if one.state == CLOSED}
-        if not ends:
+        live = [one.commit for one in lines if one.state == CLOSED]
+        if not live:
             return "None of them needed a repair, so there was nothing to read."
         try:
-            by = _readers(self.state, self.world, self.now, group.repo, ends - {""})
-        except HarnessError, OSError, sqlite3.Error:
+            known = readings.known(self.state, self.world, self.now, {*live})
+        except readings.broken():
             # That holds up no ticket whose faults are gone.
             return "Who has read the repairs could not be looked up."
+        by = {commit: one.reader for commit in live if (one := known.of(commit)) and one.state == readings.GO}  # fmt: skip
         names = sorted({self.name(group.repo, one) for one in by.values()})
         parts = [f"Readers who said GO: {', '.join(names)}."] if names else []
-        live = [one for one in lines if one.state == CLOSED]
-        if none := sum(one.commit not in by for one in live):
+        if none := sum(commit not in by for commit in live):
             parts.append(f"No reading was found for {none} of {len(live)} repaired lines.")  # fmt: skip
         return " ".join(parts)
 
@@ -836,50 +846,6 @@ def _touched(past: Sequence[Row]) -> set[str]:
             before: Row = item.get("from") or {}
             after: Row = item.get("to") or {}
             found |= {f"{item['id']}.{name}" for name in _LINE if before.get(name) != after.get(name)}  # fmt: skip
-    return found
-
-
-def _readers(state: Path, world: desk.World, now: float, repo: str, ends: Collection[str]) -> dict[str, Address]:  # fmt: skip
-    """Who has said GO to each of these commits, as far as it is known.
-
-    Who reads a piece reads all its commits, not only the last. And the live line often has a commit under another number: then it
-    says of which one it was picked, or both change the same."""
-    from harness_core.land import _PICKED  # pyright: ignore[reportPrivateUsage]
-
-    at, names = older.folder(state, repo), sorted(ends)
-    full = dict(zip(names, who_has.commits_of(at, names), strict=True)) if at else dict.fromkeys(names, "")  # fmt: skip
-    numbers = {name: {name, commit} - {""} for name, commit in full.items()}
-    if at and (there := sorted({*full.values()} - {""})):
-        text = parity.read(at, "log", "--no-walk=unsorted", "-z", "--format=%H %B", *there)  # fmt: skip
-        for one in text.decode(errors="replace").split("\0"):
-            for name, commit in full.items():
-                if commit and one.startswith(commit):
-                    numbers[name] |= {*_PICKED.findall(one)}
-    asked = {number for some in numbers.values() for number in some}
-    all_ = readings.known(state, world, now, asked).tips.values()
-    go = sorted((one for one in all_ if one.repo == repo and one.state == readings.GO), key=lambda one: one.when)  # fmt: skip
-    of = {one.tip: one.reader for one in go}
-    if at and go:
-        ends_ = iter(who_has.commits_of(at, [name for one in go for name in (one.tip, one.base)]))  # fmt: skip
-        both = [(tip, base, one.reader) for one, tip, base in zip(go, ends_, ends_, strict=True) if tip and base]  # fmt: skip
-        # Each reading is one bit for what its commit has, and one for what was there before the piece.
-        has: dict[str, int] = {}
-        for n, (tip, base, _) in enumerate(both):
-            has[tip] = has.get(tip, 0) | 1 << 2 * n
-            has[base] = has.get(base, 0) | 2 << 2 * n
-        for commit, parents in parity.outside(at, [*has], ()).items() if has else ():
-            bits = has.get(commit, 0)
-            for parent in parents:
-                has[parent] = has.get(parent, 0) | bits
-            inside = [reader for n, (_, _, reader) in enumerate(both) if bits >> 2 * n & 3 == 1]  # fmt: skip
-            if inside and len(parents) == 1:
-                of.setdefault(commit, inside[-1])
-    found = {name: of[one] for name, some in numbers.items() for one in of if any(one.startswith(number) for number in some)}  # fmt: skip
-    if at and (rest := {commit: name for name, commit in full.items() if commit and name not in found}):  # fmt: skip
-        ids = parity._patch_ids(at, sorted({*rest, *(set(of) & {*who_has.commits_of(at, [*of])})}))  # pyright: ignore[reportPrivateUsage]  # fmt: skip
-        rows = [row.split() for row in ids.decode().splitlines()]
-        same = {patch: of[commit] for patch, commit in rows if commit in of}
-        found |= {rest[commit]: same[patch] for patch, commit in rows if commit in rest and patch in same}  # fmt: skip
     return found
 
 
