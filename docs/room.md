@@ -395,6 +395,10 @@ harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
    The listener retries a broken connection after ten seconds. With no fresh replies the run asks everyone at once
    and waits at most half a second after the first free reply. Each machine checks its queue and limits before accepting.
    A refusal gives the next machine its turn immediately. The run, its files and its answer have one private connection.
+   For each remote machine recently asked, the listener also opens one unused connection and loads the helper.
+   It reserves no place. One check can take that connection if its destination and helper code match.
+   The listener starts a replacement as soon as the check takes it. Other checks open their own connections
+   when none is ready. A connection waits unused for at most ten minutes. Releases always open a fresh one.
 2. **If none has room, the run stands in line at all of them at the same time**, and the first one that really
    has room gets it. The others are let go before anything has reached them. So it runs once, and it never waits
    at a full machine while another one becomes free.
