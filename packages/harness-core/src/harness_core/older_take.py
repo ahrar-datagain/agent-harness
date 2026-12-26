@@ -504,9 +504,10 @@ def take(
     messages = [manual] if manual else []
     previous_cursor = held.get("cursor", {})
     if manual is None:
-        messages, held["cursor"] = older_read.messages(
+        new, held["cursor"] = older_read.messages(
             world.here, held.get("cursor", {}), now
         )
+        messages = [one for one in new if not one.first]
     wrong: Row = {}
     book = Book(state, world, now)
     repos = {

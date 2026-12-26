@@ -1,11 +1,12 @@
 """Read older findings out of a file or a new T3 answer. Only the author of a message is its reader."""
 
 import json
+import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any, Final, NamedTuple
 
 from harness_core import credential_text, noticed, pieces, t3_runs, threads
@@ -20,6 +21,11 @@ class Said(NamedTuple):
     text: str
     root: str = ""
     file: str = ""
+    id: str = ""
+    # The thread in which it stands. That is another one than the reader's if it was sent to somebody.
+    thread: str = ""
+    first: bool = False
+    provider: str = ""
 
 
 class Finding(NamedTuple):
@@ -316,19 +322,19 @@ _ACTIVE: Final = f"""
  SELECT t.thread_id FROM {_P} p CROSS JOIN {_T} t INDEXED BY {_T}_project_updated_idx
  WHERE p.deleted_at IS NULL AND t.project_id=p.project_id AND t.updated_at>=? AND t.deleted_at IS NULL
 """
-# The first message is the order. A role called user can also be an agent sending its verdict.
+# The first message is the order, so its marks are only examples. A role called user can also be an agent sending its verdict.
 _ANSWERS: Final = f"""
  SELECT m.message_id, m.thread_id, m.role, m.streaming, m.created_at, p.workspace_root,
         CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.modelSelection.model') END,
         CASE WHEN NOT m.streaming AND json_valid(m.payload_json) THEN
-          json_extract(m.payload_json,'$.text','$.createdBy','$.senderThreadId','$.linkedSender.environmentId','$.linkedSender.threadId','$.delegatedCompletion.taskIds') END
- FROM json_each(?) k CROSS JOIN {_M} m ON m.message_id=k.value
+          json_extract(m.payload_json,'$.text','$.createdBy','$.senderThreadId','$.linkedSender.environmentId','$.linkedSender.threadId','$.delegatedCompletion.taskIds') END,
+        m.message_id = (SELECT x.message_id FROM {_M} x INDEXED BY {_M}_thread_created_idx
+                         WHERE x.thread_id=m.thread_id ORDER BY x.created_at,x.message_id LIMIT 1)
+ FROM json_each(?1) k CROSS JOIN {_M} m ON m.message_id=k.value
  CROSS JOIN {_T} t ON t.thread_id=m.thread_id CROSS JOIN {_P} p ON p.project_id=t.project_id
  WHERE m.role IN ('assistant','user') AND t.deleted_at IS NULL AND p.deleted_at IS NULL
-   AND (m.streaming OR instr(m.payload_json,'## OLDER')
+   AND (m.streaming OR EXISTS(SELECT 1 FROM json_each(?2) w WHERE instr(m.payload_json,w.value))
         OR (m.role='user' AND instr(m.payload_json,'"delegatedCompletion"')))
-   AND m.message_id != (SELECT x.message_id FROM {_M} x INDEXED BY {_M}_thread_created_idx
-                          WHERE x.thread_id=m.thread_id ORDER BY x.created_at,x.message_id LIMIT 1)
 """
 _CHILDREN: Final = f"""
  SELECT c.subagent_id,c.child_thread_id,CASE WHEN json_valid(c.payload_json) THEN
@@ -337,7 +343,7 @@ _CHILDREN: Final = f"""
 """
 
 
-def _ask(until: float, sql: str, arg: str) -> list[tuple[Any, ...]]:
+def _ask(until: float, sql: str, *args: str) -> list[tuple[Any, ...]]:
     if time.monotonic() >= until:
         raise TimeoutError
     with (
@@ -346,7 +352,7 @@ def _ask(until: float, sql: str, arg: str) -> list[tuple[Any, ...]]:
         ) as db,
         t3_runs.deadline(db, until),
     ):
-        return db.execute(sql, (arg,)).fetchall()
+        return db.execute(sql, args).fetchall()
 
 
 _BUDGET: Final = 5.0
@@ -354,8 +360,12 @@ _STRETCH: Final = 4 * 3600
 """A day took 13 seconds on the busiest store. Begin with a sixth of it and adapt to the actual cost."""
 
 
-def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
-    """One half open interval per look. Save its end only with the findings it brought."""
+def messages(
+    here: str, before: Row, now: float, marks: Sequence[str] = ("## OLDER",)
+) -> tuple[list[Said], Row]:
+    """What agents have said with one of these marks in it, from whoever it is. Several ask for it, each with a cursor of their own.
+
+    One half open interval per look. Save its end only with the findings it brought."""
     start = before.get("at", now - 86400)
     if start > now:
         return [], before
@@ -365,7 +375,9 @@ def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
     began = time.monotonic()
     until = began + _BUDGET
     try:
-        said, pending = _stretch(here, before.get("pending", []), start, stop, until)
+        said, pending = _stretch(
+            here, before.get("pending", []), start, stop, until, marks
+        )
     except TimeoutError:
         # Pin the first start even when no day has fitted yet. Keep unfinished messages as they were.
         return [], {**before, **cursor, "span": max(0.001, (stop - start) / 2)}
@@ -383,7 +395,12 @@ def messages(here: str, before: Row, now: float) -> tuple[list[Said], Row]:
 
 
 def _stretch(
-    here: str, unfinished: list[str], start: float, stop: float, until: float
+    here: str,
+    unfinished: list[str],
+    start: float,
+    stop: float,
+    until: float,
+    marks: Sequence[str],
 ) -> tuple[list[Said], list[str]]:
     since = noticed.utc(start)
     active = [tid for (tid,) in _ask(until, _ACTIVE, since)]
@@ -391,8 +408,8 @@ def _stretch(
     said: list[Said] = []
     completions: dict[str, tuple[float, str]] = {}
     for batch in noticed.message_batches(active, unfinished, since, stop, until):
-        for mid, thread, role, streaming, stamp, root, model, raw in _ask(
-            until, _ANSWERS, batch
+        for mid, thread, role, streaming, stamp, root, model, raw, first in _ask(
+            until, _ANSWERS, batch, json.dumps(marks)
         ):
             if streaming:
                 pending.append(mid)
@@ -414,7 +431,7 @@ def _stretch(
                 model = ""
             else:
                 reader = (here, thread)
-            if isinstance(text, str) and "## OLDER" in text:
+            if isinstance(text, str) and any(x in text for x in marks):
                 said.append(
                     Said(
                         reader,
@@ -422,6 +439,9 @@ def _stretch(
                         threads.one_line(model, 100),
                         text,
                         root,
+                        id=mid,
+                        thread=thread,
+                        first=bool(first),
                     )
                 )
     if completions:
@@ -429,14 +449,17 @@ def _stretch(
             if raw:
                 text, remote, linked, ran, model = json.loads(raw)
                 at, root = completions[task]
-                if (linked or child) and isinstance(text, str) and "## OLDER" in text:
+                who = linked or child
+                if who and isinstance(text, str) and any(x in text for x in marks):
                     said.append(
                         Said(
-                            (remote or here, linked or child),
+                            (remote or here, who),
                             at,
                             threads.one_line(ran or model, 100),
                             text,
                             root,
+                            id=task,
+                            thread=who,
                         )
                     )
     if time.monotonic() >= until:
@@ -445,8 +468,73 @@ def _stretch(
         [(one.reader[1], one.at) for one in said if one.reader[0] == here], until=until
     )
     return [
-        one._replace(model=ran.model)
+        one._replace(model=ran.model, provider=ran.instance)
         if one.reader[0] == here and (ran := models.get((one.reader[1], one.at)))
         else one
         for one in said
     ], pending
+
+
+class Page(NamedTuple):
+    """A page as it stands now, and whose it is. `since` is when it was named first, if that was only now: how old its lines are
+    then, nobody has seen."""
+
+    path: str
+    at: float
+    text: str
+    who: Address
+    since: float | None
+
+
+_PAGE: Final = re.compile(r"(?<![\w./~-])(?:file://)?((?:~|/[\w@.+-]+)(?:/[\w@.+-]+)+\.md)\b")  # fmt: skip
+_PAGE_SIZE: Final = 2 << 20
+WATCHED_S: Final = 3 * 86_400
+"""So long a page is looked at again after somebody has named it."""
+
+
+def pages(
+    kept: dict[str, list[Any]], said: Iterable[Said], here: str, now: float
+) -> tuple[list[Page], str]:
+    """The pages that these messages name with their folder, each one again when it has changed, and why some can't be read. Every
+    fifth report has its last word only there.
+
+    Whoever asks keeps `kept` with their cursor: by path whose it is, when it was named last, how it looked, and whether that is
+    sure. Messages come with it only if ".md" is among their marks."""
+    first: dict[str, float] = {}
+    for one in sorted(said, key=lambda one: one.at):
+        for path in dict.fromkeys(_PAGE.findall(one.text)):
+            # A folder can have two names.
+            path = os.path.realpath(Path(path).expanduser())
+            own = one.reader[1] == one.thread
+            try:
+                there = os.stat(path).st_mtime <= one.at
+            except OSError:
+                there = False
+            # An order names a page before it is there. Then it is of whoever got the order, and else of whoever sends it in.
+            who = one.reader if there else (here, one.thread)
+            if path not in kept:
+                first[path] = one.at
+                kept[path] = [*who, 0.0, "", False]
+            row = kept[path]
+            # Sure is only an order for it, and an answer with it. Whoever passes it on or announces it has it only until then.
+            if own == there and not row[4]:
+                row[0], row[1], row[4] = *who, True
+            row[2] = max(row[2], one.at)
+    for path in [path for path, row in kept.items() if row[2] < now - WATCHED_S]:
+        del kept[path]
+    found, failed = list[Page](), 0
+    for path, row in kept.items():
+        try:
+            stat = os.stat(path)
+            mark = f"{stat.st_mtime_ns} {stat.st_size}"
+            if stat.st_size > _PAGE_SIZE:
+                failed += 1
+            elif mark != row[3]:
+                text = Path(path).read_text(errors="replace")
+                found.append(Page(path, stat.st_mtime, text, (row[0], row[1]), first.get(path)))  # fmt: skip
+                row[3] = mark
+        except FileNotFoundError, NotADirectoryError:
+            continue
+        except OSError:
+            failed += 1
+    return found, f"{failed} pages can't be read" if failed else ""
