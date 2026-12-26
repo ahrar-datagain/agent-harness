@@ -605,7 +605,7 @@ def build_work_handoff(
         peers, carried = set(in_flight), set(carry)
         for owner in ctx["threads"]:
             owner["in_flight"] = owner["thread_id"] in peers
-        for item in (*ctx["work"], *ctx["tasks"]):
+        for item in ctx["work"]:
             item["carried"] = item["id"] in carried
         ctx.update(
             notes=notes,
