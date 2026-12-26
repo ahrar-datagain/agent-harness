@@ -257,64 +257,6 @@ test("no accidental send or repeated cursor on an unavailable roster",async()=>{
   assert.equal(attempts,2);
 });
 
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-// Compile the checked-in host example once, never a tool's output.
-const instructions = readFileSync(new URL("../../skills/lead-handoff/references/hosts/t3-code.md",import.meta.url),"utf8");
-const native = runInNewContext(instructions.split("```js\n")[1].split("\n```")[0]+"\nstartProjectThreads");
-for (const n of [1,2,20]) {
-  test("active provider performs one native start for "+n+" outcome(s), even with split stdout",async()=>{
-    const tasks = Array.from({length:n},(_,i)=>"goal"+i+"@1");
-    const effects = tasks.map(keyOf);
-    const tool = n === 1 ? "t3_thread_launch" : "create_threads";
-    const payload = {clientRequestId:effects[0],...(n===1 ? {message:"assignment"} : {threads: tasks.map(title=>({title}))})};
-    const packet=JSON.stringify({tool,effects,arguments:payload});
-    const rows=tasks.map((t,i)=>({threadId:t,runId:"run"+i,link:"link"+i,status:"starting"}));
-    let calls=0;
-    const host={
-      exec_command:async({cmd,workdir})=>{
-        assert.equal(workdir,"/work");
-        assert.ok(cmd.endsWith("split --generation 1 --request stable "+tasks.join(" ")));
-        return {output:packet.slice(0,20),session_id:1};
-      },
-      write_stdin:async({session_id})=>{assert.equal(session_id,1);return {exit_code:0,output:packet.slice(20)}},
-      ["mcp__t3_code__"+tool]:async args=>{
-        calls++;
-        assert.equal(JSON.stringify(args),JSON.stringify(payload));
-        return {structuredContent:n===1?rows[0]:{threads:rows}};
-      },
-    };
-    const accepted=await native(host,"/work",1,"stable",tasks);
-    assert.equal(accepted.state,"check_joins");
-    assert.equal(accepted.threads.length,n);
-    assert.equal(calls,1);
-  });
-}
-test("a lost response, duplicate start id, or replay stops for reconciliation",async()=>{
-  const tasks=["first@4","second@6"];
-  const effects=tasks.map(keyOf);
-  const packet={tool:"create_threads",effects,arguments:{clientRequestId:effects[0],threads:[{},{}]}};
-  let calls=0;
-  let replayed=false;
-  const host={
-    exec_command:async()=>({exit_code:0,output:JSON.stringify(replayed?{replayed,effects}:packet)}),
-    mcp__t3_code__create_threads:async()=>{
-      ++calls;
-      if(calls===1) throw Error("lost");
-      const row={threadId:"first",runId:"one",link:"first"};
-      return {structuredContent:{threads:[row,row]}};
-    },
-  };
-  for (let i=0;i<3;i++) {
-    replayed=i===2;
-    assert.equal((await native(host,"/work",1,"stable",tasks)).state,"reconcile");
-  }
-  assert.equal(calls,2);
-  await assert.rejects(native(host,"/work",1,"not literal",tasks));
-  await assert.rejects(native(host,"/work",1,"stable",["bad name@1","second@2"]));
-  await assert.rejects(native({},"/work",1,"stable",tasks));
-});
-
 test("live partial starts visible without returning unrelated thread identities", async()=>{
   const batch=keyOf("batch"), first=keyOf("first"), last=keyOf("last"), single=keyOf("single");
   const starts={

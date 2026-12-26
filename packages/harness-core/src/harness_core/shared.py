@@ -386,7 +386,7 @@ def _boot() -> str:
     with suppress(OSError):
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     with suppress(OSError, subprocess.SubprocessError):
-        asked = ("sysctl", "-n", "kern.bootsessionuuid")
+        asked = ("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
         return subprocess.run(
             asked, capture_output=True, text=True, timeout=ANSWER_S
         ).stdout.strip()
