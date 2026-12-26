@@ -441,6 +441,27 @@ The machine reserves disk while removal is running. `harness machines` lists a f
 removal with its path. Leftovers use disk but hold no reservation. The next trip in the same
 location clears folders that have no lock holder or live service.
 
+**A receiver that manages pnpm itself** can use `--on auto --packages pnpm` for a single check
+without `--prepare`. Each slot has its own stable path and lock. The caller still runs its checks
+and selects the pinned Node and pnpm before asking for packages. No installation runs on its behalf.
+
+1. If the project requires install scripts or has an unrecognized build policy, use its normal
+   installer. Do the same when `HARNESS_PNPM` is absent, including on a fresh fallback.
+2. Otherwise, with `CI=true`, `HUSKY=0` and the store selected, run
+   `"$HARNESS_PNPM" restore "$pin"`, where `pin` names the pinned `pnpm.cjs`.
+   Only a successful `ready` skips installation. A successful `fallback` means use the normal
+   installer. A nonzero status stops setup because a clean folder could not be confirmed.
+3. On `install`, run `pnpm install --frozen-lockfile --prefer-offline --package-import-method=copy --ignore-scripts --ignore-pnpmfile`
+   using that pin. Stop on failure. Immediately after success, before any command can change
+   a package, call `"$HARNESS_PNPM" installed "$pin"` to record the installation.
+
+The helper compares the project manifests, lock, patches, configuration, tool identities and
+installed files. Changed or interrupted installations are discarded. Packages are moved out of
+the source between checks, so another check cannot see them before verification. Retained pnpm
+slots share a 40 GB machine budget. The oldest unused slots go first. The report gives
+`workplace.pnpm` and `workplace.packages_ms` for the guarded step. A fallback's own installation
+time belongs to the caller. The helper also writes `$TMPDIR/harness-pnpm.json`.
+
 **Only one part of a set waits in line at a time.** The next one joins when that
 one has started. So whoever comes later with a small check waits for one part and
 not for the whole set.

@@ -14,7 +14,9 @@ so no name, no address and no history. A store is for one day. After two more it
 import fcntl
 import hashlib
 import json
+import math
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -49,6 +51,7 @@ _BASES: Final = 9  # A changed file is written against these. Git looks at no mo
 _BUILD_S: Final = 1500
 _CACHE: Final = "__pycache__"
 _MODULES: Final = "node_modules"
+_PNPM_BYTES: Final = 40_000_000_000
 # What tools put into the packages while they run. It is worth less than knowing that the packages are untouched.
 _IN_MODULES: Final = (".cache", ".vite", ".vite-temp")
 _PYTHON: Final = ("uv.lock", "pyproject.toml", ".python-version")
@@ -77,6 +80,7 @@ class Place:
     files: Files
     files_ms: int = 0
     packages_ms: int = 0
+    guarded: bool = False
     wrong: str = field(default="", init=False)
 
     def spoiled(self, why: str) -> None:
@@ -375,6 +379,7 @@ def _all_away(root: Path, place: Path) -> None:
         ".json",
         ".json.new",
         ".tmp",
+        ".packages",
     ):
         _away(root, place.with_name(place.name + end))
 
@@ -579,10 +584,15 @@ def _modules(top: Path, files: Files) -> list[Path]:
     return [folder for folder in folders if not folder.is_symlink() and folder.is_dir()]
 
 
-def _seen(folders: Iterable[Path], *, python: bool = False) -> str:
+def _seen(
+    folders: Iterable[Path], *, python: bool = False, guarded: bool = False
+) -> str:
     """Check each installation before reuse. ctime changes even when a command puts the old mtime back."""
     told = hashlib.sha256()
     for folder in folders:
+        if guarded:
+            told.update(os.fsencode(folder))
+            told.update(str(folder.lstat().st_mode).encode())
         if not python:
             for name in _IN_MODULES:
                 cache = folder / name
@@ -602,8 +612,26 @@ def _seen(folders: Iterable[Path], *, python: bool = False) -> str:
                         rows.append(f"{entry.path} {entry.stat().st_mode}")
                     else:
                         info = entry.stat(follow_symlinks=False)
+                        stamp = str(info.st_ctime_ns)
+                        if guarded:
+                            if info.st_nlink != 1 or not (
+                                stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                            ):
+                                raise HarnessError("workplace_not_clean")
+                            # A guard can rename a launcher and put it back with a new ctime.
+                            if (
+                                stat.S_ISREG(info.st_mode)
+                                and os.path.basename(os.path.dirname(entry.path))
+                                == ".bin"
+                            ):
+                                with open(entry.path, "rb") as stream:
+                                    stamp = hashlib.file_digest(
+                                        stream, "sha256"
+                                    ).hexdigest()
+                            else:
+                                stamp += f" {info.st_ino}"
                         rows.append(
-                            f"{entry.path} {info.st_mode} {info.st_size} {info.st_ctime_ns}"
+                            f"{entry.path} {info.st_mode} {info.st_size} {stamp}"
                         )
         told.update("\n".join(sorted(rows)).encode(errors="surrogateescape"))
     return told.hexdigest()
@@ -652,6 +680,204 @@ def _node(
         said["modules"] = _seen(_modules(top, files))
         said["node"] = key
     return more
+
+
+# --- packages requested by a receiver after its own checks ---------------------------------------------------------
+
+
+def _package_state(path: Path) -> dict[str, Any]:
+    data = read_state(path)
+    if not isinstance(data, dict):
+        raise HarnessError("workplace_invalid_snapshot")
+    return data
+
+
+def _pinned(top: Path, files: Files, pin: Path) -> str:
+    """Only a frozen pnpm tree with no required lifecycle scripts can be kept."""
+    node = shutil.which("node")
+    if not node or os.environ.get("CI") != "true" or os.environ.get("HUSKY") != "0":
+        return ""
+    if b"pnpm-lock.yaml" not in files or b"package.json" not in files:
+        return ""
+    hooks = {
+        "pnpm:devPreinstall",
+        "preinstall",
+        "install",
+        "postinstall",
+        "prepublish",
+        "preprepare",
+        "prepare",
+        "postprepare",
+    }
+    for name, (mode, _) in files.items():
+        base = os.path.basename(name)
+        if base in (
+            b".pnpmfile.cjs",
+            b".pnpmfile.mjs",
+        ) or b"node_modules" in name.split(b"/"):
+            return ""
+        if mode == b"120000" and (
+            os.fsdecode(base) in _NODE or name.startswith(b"patches/")
+        ):
+            return ""
+        if base != b"package.json":
+            continue
+        manifest = json.loads((top / os.fsdecode(name)).read_bytes())
+        scripts = manifest.get("scripts", {})
+        if any(
+            k != "prepare" or scripts[k] != "husky" for k in hooks.intersection(scripts)
+        ):
+            return ""
+        if name == b"package.json":
+            manager = manifest["packageManager"]
+            version = manager.split("+")[0]
+            if not re.fullmatch(r"pnpm@\d+\.\d+\.\d+", version) or pin.parts[-4:] != (
+                "pnpm",
+                version[5:],
+                "bin",
+                "pnpm.cjs",
+            ):
+                return ""
+    if re.search(rb"(?:^|[\s'\"])file:", (top / "pnpm-lock.yaml").read_bytes()):
+        return ""
+    identity = ["pnpm-copy-no-scripts-v1", os.environ.get("npm_config_store_dir", "")]
+    for tool in (Path(node), pin, pin.parent.parent / "dist/pnpm.cjs"):
+        info = tool.stat()
+        identity.extend((str(tool.resolve()), str(info.st_ino), str(info.st_ctime_ns)))
+    return _key(files, _NODE, *identity)
+
+
+def _report_packages(
+    top: Path, status: str, start: float, key: str = "", seen: str = ""
+) -> None:
+    seconds = round(time.monotonic() - start, 3)
+    row = {"status": status, "seconds": seconds}
+    (top.with_suffix(".tmp") / "state").write_text(
+        json.dumps(dict(row, start=start, key=key, seen=seen))
+    )
+    (Path(os.environ["TMPDIR"]) / "harness-pnpm.json").write_text(json.dumps(row))
+    print(status)
+
+
+def pnpm() -> None:
+    """Receiver hook. Restore, or permit an install in a clean tree. Seal only after success."""
+    top = Path.cwd()
+    step, pin = sys.argv[2:]
+    start = time.monotonic()
+    held = top.with_suffix(".packages")
+    files = content.listing(top, "HEAD")
+    if step not in ("restore", "installed"):
+        raise SystemExit(2)
+    moved: list[Path] = []
+    try:
+        key = _pinned(top, files, Path(pin))
+        if step == "installed":
+            first = _package_state(top.with_suffix(".tmp") / "state")
+            if not key or first["status"] != "install" or first["key"] != key:
+                raise HarnessError("workplace_packages_changed")
+            seen = _seen(_modules(top, files), guarded=True)
+            _report_packages(top, "installed", first["start"], key, seen)
+            return
+        old = _package_state(top.with_suffix(".json"))
+        if key and key == old.get("key") and held.is_dir() and not held.is_symlink():
+            for folder in _modules(held, files):
+                destination = top / folder.relative_to(held)
+                folder.rename(destination)
+                moved.append(destination)
+            seen = _seen(_modules(top, files), guarded=True)
+            if old.get("seen") == seen:
+                _report_packages(top, "ready", start, key, seen)
+                return
+    except (
+        OSError,
+        HarnessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as error:
+        print(f"harness run: cannot keep packages ({error})", file=sys.stderr)
+        if step != "restore":
+            raise SystemExit(2) from error
+        key = ""
+    # No partial restore may reach the caller's installer. A failure here stops setup.
+    for folder in moved:
+        _remove(folder)
+    _report_packages(top, "install" if key else "fallback", start, key)
+
+
+def package_result(place: Place) -> tuple[str, int]:
+    try:
+        row = _package_state(place.path.with_suffix(".tmp") / "state")
+        if row["status"] in ("ready", "installed", "fallback") and math.isfinite(
+            row["seconds"]
+        ):
+            return row["status"], round(row["seconds"] * 1000)
+    except (
+        OSError,
+        HarnessError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+    ) as error:
+        if place.guarded and not isinstance(error, KeyError):
+            print(f"harness run: package report unavailable ({error})", file=sys.stderr)
+    return "fallback", 0
+
+
+def _keep_packages(root: Path, top: Path, files: Files, said: dict[str, Any]) -> bool:
+    """Validate the pre-command snapshot and park packages outside the next clean source folder."""
+    state = _package_state(top.with_suffix(".tmp") / "state")
+    if state.get("status") not in ("ready", "installed"):
+        return False
+    modules = _modules(top, files)
+    if not modules or state["seen"] != _seen(modules, guarded=True):
+        return False
+    held = top.with_suffix(".packages")
+    _away(root, held)
+    for folder in modules:
+        target = held / folder.relative_to(top)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        folder.rename(target)
+    sizes = subprocess.check_output(
+        ["du", "-s", "-B1", "--", top, held, top.with_suffix(".index")], timeout=60
+    )
+    size = sum(int(line.split(b"\t", 1)[0]) for line in sizes.splitlines())
+    if size > _PNPM_BYTES:
+        return False
+    with _lock(root / "pnpm.lock", fcntl.LOCK_EX):
+        total = size
+        oldest: list[tuple[float, Path, int]] = []
+        for note in (root / "places").glob("*/pnpm/*.json"):
+            if note == top.with_suffix(".json"):
+                continue
+            try:
+                stamp = note.stat().st_mtime
+                used = int(_package_state(note).get("bytes", 0))
+            except FileNotFoundError:
+                continue
+            total += used
+            oldest.append((stamp, note, used))
+        for _, note, used in sorted(oldest):
+            if total <= _PNPM_BYTES:
+                break
+            with _lock(
+                note.with_suffix(".lock"), fcntl.LOCK_EX | fcntl.LOCK_NB
+            ) as free:
+                if free:
+                    _all_away(root, note.with_suffix(""))
+                    total -= used
+        if total > _PNPM_BYTES:
+            return False
+        if total >= _PNPM_BYTES * 0.8:
+            print(
+                f"harness run: retained packages use {total} of {_PNPM_BYTES} bytes",
+                file=sys.stderr,
+            )
+        said.update(key=state["key"], seen=state["seen"], bytes=size)
+        _note(top, said | {"busy": True})
+    return True
 
 
 # --- a place --------------------------------------------------------------------------------------------------------
@@ -726,6 +952,7 @@ def take(
     root = (root or ROOT).expanduser().absolute()
     since = time.monotonic()
     store, tree = _find(root, project, commit)
+    receiver = kind == "pnpm"
     had = None if cold else _free(root / "places" / project / kind)
     if had is None:
         (root / "cold").mkdir(parents=True, exist_ok=True)
@@ -768,17 +995,24 @@ def take(
             since = time.monotonic()
             env = {"TZ": "UTC", "CI": "true"}
             paths = list[str]()
-            if {
-                b"uv.lock",
-                b"requirements.txt",
-                b"requirements-test.txt",
-            } & files.keys():
+            if (
+                not receiver
+                and {
+                    b"uv.lock",
+                    b"requirements.txt",
+                    b"requirements-test.txt",
+                }
+                & files.keys()
+            ):
                 more = _python(
                     root, own, files, python, said, own.with_name(f"{own.name}.env")
                 )
                 paths.append(more.pop("PATH"))
                 env |= more
-            if {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys():
+            if (
+                not receiver
+                and {b"pnpm-lock.yaml", b"package-lock.json"} & files.keys()
+            ):
                 more = _node(root, own, files, said, own.with_name(f"{own.name}.bin"))
                 if path := more.pop("PATH", ""):
                     paths.append(path)
@@ -799,6 +1033,7 @@ def take(
                 MappingProxyType(files),
                 files_ms,
                 round((time.monotonic() - since) * 1000),
+                guarded=receiver and had is not None,
             )
             yield place
         # If the command moved its root, its replacement is never ours to walk.
@@ -806,11 +1041,29 @@ def take(
             good = not place.wrong and os.path.samestat(original, own.lstat())
     finally:
         try:
+            if receiver and good and had is not None:
+                try:
+                    _swept(own, files)
+                    good = _keep_packages(root, own, files, said)
+                except (
+                    OSError,
+                    HarnessError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    AttributeError,
+                    subprocess.SubprocessError,
+                ) as error:
+                    good = False
+                    print(
+                        f"harness run: discarding packages ({error})", file=sys.stderr
+                    )
             _away(root, temp)
             if had is None:
                 _away(root, own.parent)
             elif good:
-                _swept(own, files)
+                if not receiver:
+                    _swept(own, files)
                 _note(own, said | {"busy": False})
             else:
                 _all_away(root, own)

@@ -98,7 +98,11 @@ _ANSWER: Final = {
     "tools": [["", ""]],
     "prepare": [results.PREPARED],
     "back": "",
-    "place": (None, {"warm": True, "files_ms": 0, "packages_ms": 0}),
+    "place": (
+        None,
+        {"warm": True, "files_ms": 0, "packages_ms": 0},
+        {"warm": True, "files_ms": 0, "packages_ms": 0, "pnpm": ""},
+    ),
 }
 _CHANGED: Final = "machine_settings_changed"
 TAKEN: Final = "taken_elsewhere"  # Another machine had room first, and has the run.
@@ -748,6 +752,7 @@ def travel(
     seconds: Mapping[str, float] = MappingProxyType({}),
     needs: Sequence[str] = (),
     prepare: Sequence[Sequence[str]] = (),
+    packages: str = "",
     in_memory: bool = False,
     can: Sequence[str] = (),
     back: Path | None = None,
@@ -787,6 +792,8 @@ def travel(
     outside()
     if reuse and (purpose != "check" or count or shared):
         raise HarnessError("workplace_needs_single_check")
+    if packages and (packages != "pnpm" or not reuse or prepare):
+        raise HarnessError("workplace_needs_single_check")
     job = {
         "argv": list(argv),
         "tree": tree,
@@ -800,6 +807,7 @@ def travel(
         "seconds": {**seconds} if count else {},
         "tools": [*needs],
         "prepare": [[*one] for one in prepare],
+        "packages": packages,
         "in_memory": in_memory,
         "can": [*can],
         "back": back is not None,
@@ -1373,7 +1381,10 @@ def _run(
     kept = {key: job[key] for key in ("tree", "prepare", "limit")}
     if job["reuse"]:
         kept.update(
-            reuse=job["reuse"], root=str(workplace.ROOT.expanduser()), argv=job["argv"]
+            reuse=job["reuse"],
+            root=str(workplace.ROOT.expanduser()),
+            argv=job["argv"],
+            packages=job["packages"],
         )
     room = Room(paths.resolve(), needs=job["can"])
     cleanup.defer = bool(job["reuse"] and job["prepare"])
@@ -1614,7 +1625,9 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
             _wait_for_content(own, Path(job["room"]))
         except TimeoutError:
             return record(Outcome("not_started", reason="content_timed_out"))
-        with workplace.take(project, commit, "check", root=Path(job["root"])) as p:
+        with workplace.take(
+            project, commit, job["packages"] or "check", root=Path(job["root"])
+        ) as p:
             if p.tree != job["tree"]:
                 raise HarnessError("workplace_wrong_tree")
             changed = content.differences(p.path, p.files)
@@ -1630,6 +1643,24 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
                 )
             )
             env = {**os.environ, **p.env, "TMPDIR": os.environ["TMPDIR"]}
+            if p.guarded:
+                hook = own / "pnpm"
+                hook.write_text(
+                    "#!/bin/sh\nexec "
+                    + shlex.join(
+                        [
+                            sys.executable,
+                            "-I",
+                            "-S",
+                            "-c",
+                            "import sys; sys.path.insert(0,sys.argv[1]); from harness_core import workplace; workplace.pnpm()",
+                            str(own / "code"),
+                        ]
+                    )
+                    + ' "$@"\n'
+                )
+                hook.chmod(0o700)
+                env["HARNESS_PNPM"] = str(hook)
             # Keep setup out of the command's CPU time. Detached children must also be gone
             # before comparing the files or handing the place to the next run.
             steps = Steps()
@@ -1673,6 +1704,18 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
                 p.spoiled("signal")
             done = Outcome("finished", code, ran_s=ran, cpu_us=cpu)
             record(done)
+            if job["packages"]:
+                status, ms = workplace.package_result(p)
+                (own / "place").write_text(
+                    json.dumps(
+                        {
+                            "warm": p.warm,
+                            "files_ms": p.files_ms,
+                            "packages_ms": ms,
+                            "pnpm": status,
+                        }
+                    )
+                )
             changed = content.differences(p.path, p.files)
             if any(side != "only in the folder" for side, _ in changed):
                 p.spoiled("content_changed")

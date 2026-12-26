@@ -266,6 +266,12 @@ def _parser() -> argparse.ArgumentParser:
         help="what the command writes into $HARNESS_OUT comes back into this folder",
     )
     there.add_argument(
+        "--packages",
+        choices=("pnpm",),
+        default="",
+        help="let a single automatic check request verified packages after its own setup checks",
+    )
+    there.add_argument(
         "--prepare",
         type=_one_command,
         action="append",
@@ -310,6 +316,13 @@ def run(argv: Sequence[str]) -> int:
         command = command[1:]
     if not command:
         parser.error("name a command after --")
+    if args.packages and (
+        args.on != machines_.AUTO
+        or args.purpose != "check"
+        or args.parts
+        or args.prepare
+    ):
+        parser.error("--packages requires one automatic check without --prepare")
     if args.on is None and (
         args.commit is not None
         or args.tests
@@ -400,6 +413,7 @@ def run(argv: Sequence[str]) -> int:
                     str(repo),
                     command,
                     args.prepare,
+                    args.packages,
                     args.tool,
                     args.need,
                     args.tests,
@@ -508,7 +522,7 @@ def _travel(
             **more,
         )
         since = time.monotonic()
-        ran = call(reuse=reuse)
+        ran = call(reuse=reuse, packages=args.packages)
         if (
             reuse
             and ran.outcome.never_began
