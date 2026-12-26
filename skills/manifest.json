@@ -323,9 +323,14 @@
     ],
     "walkthrough": [
       {
-        "bytes": 4137,
+        "bytes": 4640,
         "path": "SKILL.md",
-        "sha256": "9b82a8e462f237f8d235b115b1bf4105b39e91590f4c6f21913269083b5fb8e7"
+        "sha256": "041a403f8a3aeda00600f9fc9fc521851659c16a4a71f6d8e2e22a8623dfcf0b"
+      },
+      {
+        "bytes": 5560,
+        "path": "references/action.md",
+        "sha256": "21d8e034cbe86f1d2e358fc2a2f57b7be6d0885035db98f3d88a829398a2b30c"
       },
       {
         "bytes": 3059,
@@ -381,6 +386,11 @@
         "bytes": 2392,
         "path": "references/review-person.md",
         "sha256": "c0e3c4b27b97871c39edc69e7569c05e739fba15ed8528d4d3603a9d07fab8e3"
+      },
+      {
+        "bytes": 10466,
+        "path": "scripts/action.js",
+        "sha256": "79faac82ecf88c122034a051a0c806f5442b6c24ee85522e34f425f9217bbe83"
       },
       {
         "bytes": 7170,

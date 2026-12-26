@@ -1,5 +1,11 @@
 # Put a finished walk on Colophon
 
+During the walk, [time the actions](../skills/walkthrough/references/action.md) where permitted. Keep the numbers in the
+private walk notes, outside the folder you publish. Finished pictures cannot tell when someone pressed a key.
+
+Use `harness ui walkthrough` when the checks and pictures must prove which build was walked, and `harness ui capture`
+when you need the same default views at several sizes or beside their designs. A hand walk alone cannot supply those receipts.
+
 One command takes the folder of a finished walk, publishes it as one page, reads every file back and says which files
 may be deleted here.
 
