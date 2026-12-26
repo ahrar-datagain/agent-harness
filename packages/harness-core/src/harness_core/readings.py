@@ -128,6 +128,13 @@ _MENDS: Final = re.compile(
 """In the first part of a title it says that this one writes, also if it is called a review."""
 UNNAMED: Final = "unnamed "
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
+
+
+def mark(id_: str) -> str:
+    """How an order says which reading it is about."""
+    return f"[reading {id_}]"
+
+
 _VERDICT: Final = re.compile(r"VERDICT ([0-9a-f]{8}) (GO|FIX) ([0-9a-f]{40,64})")
 _FINDING: Final = re.compile(rf"({'|'.join(WEIGHTS)})\b[\s:·-]*(.+)")
 _WEIGHED: Final = re.compile(rf"\b({'|'.join(ALL_WEIGHTS)})\b", re.IGNORECASE)
@@ -262,13 +269,14 @@ class Known:
         ]
         return sorted(its, key=lambda one: one.when)
 
-    def taken_over(self) -> set[Address]:
-        """Readers whose account was empty, and after whom another one has begun on the same piece."""
+    def taken_over(self) -> dict[Address, str]:
+        """Readers whose account was empty, and after whom another one has begun on the same piece. Each with the mark of the order
+        that it has not finished."""
         now, last = self.world.now, dict[Address, Reading]()
         for one in sorted((one for one in self.readings if one.began and one.reader[1]), key=lambda one: one.began):  # fmt: skip
             last[now(one.reader)] = one
         return {
-            who
+            who: mark(one.id)
             for who, one in last.items()
             if one.state == VOID and one.why == FULL
             for after in [self.piece(one.writer, now(one.lead), one.unit, one.repo, ())]
@@ -801,7 +809,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     """What the reader gets. It has no text from a commit in it, only what the writer has said, as a claim."""
     there = bool(called)
     range_ = f"git diff {piece.base} {piece.tip}"
-    head = [f"[reading {id_}]"]
+    head = [mark(id_)]
     last, before = since_when(piece, step), step.before
     wrong = step.last if anew(step.last) else None
     repair = step.last if step.last and step.last.state == FIX and not wrong else None

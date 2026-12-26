@@ -228,6 +228,14 @@ _LIES: Final = f"""
             WHERE y.thread_id = k.value AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1), -1)
      ORDER BY r.requested_at, r.ordinal
 """
+# The message of a turn, if nothing came after it: neither another turn, whoever began it and whether it has begun, nor a message
+# into this one. It does not matter when, and one that was taken back counts as well.
+_ORDER: Final = f"""
+    SELECT {_json("m", "text")} FROM {_RUNS} r CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+     WHERE r.run_id = ?
+       AND NOT EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal)
+       AND (SELECT count(*) FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'user_message') < 2
+"""
 _AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))  # fmt: skip
 _STILL: Final = f"""
     SELECT {_AS_IT_IS} FROM {_RUNS} r CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
@@ -1190,16 +1198,16 @@ def _readers(state: Path, world: World, now: float) -> set[str]:
 
 def closes(state: Path, world: World, now: float) -> None:
     """Close each reader here whose piece has gone to another one because its account was empty. T3 would wake it once there is
-    room, and it would read what somebody else has read long ago. Only as long as it stands still and nobody has written to it
-    since. It stays there to be read, and a message brings it back."""
+    room, and it would read what somebody else has read long ago. Only if nothing else has ever come to it after that order and it
+    hasn't been at work again (`_ORDER`). It stays there to be read, and a message brings it back."""
     from harness_core import move_t3, readings
 
-    names = {id_ for machine, id_ in readings.known(state, world, now).taken_over() if machine == world.here}  # fmt: skip
-    if not names:
+    orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}  # fmt: skip
+    if not orders:
         return
     # harness: allow-loop-io a few readers at most, and each of them once
-    for stop in stops(names).values():
-        if stop.alone or stop.begins or not stop.stood or _written(stop):
+    for stop in stops(orders).values():
+        if stop.alone or stop.begins or orders[stop.thread] not in _order(stop):
             continue
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             # First this, or T3 may let it go on all the same.
@@ -1207,11 +1215,11 @@ def closes(state: Path, world: World, now: float) -> None:
             move_t3.t3("thread", "settle", stop.thread, seconds=ANSWER_S)
 
 
-def _written(stop: Stop) -> bool:
-    """Whether a message has come since it stands still."""
+def _order(stop: Stop) -> str:
+    """What has begun the turn that has stopped, if that is the last thing that came to this thread. Empty if it isn't."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        rows = db.execute(_LIES, (json.dumps([stop.thread]),)).fetchall()
-    return any(_seconds(at) > stop.stood for _, at, _, _ in rows)
+        row = db.execute(_ORDER, (stop.run,)).fetchone()
+    return str(row[0] or "") if row else ""
 
 
 # ---- What whoever waits for it reads ------------------------------------------------------------------------------------

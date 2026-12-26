@@ -329,7 +329,8 @@ published either, it begins there, and the brief says how many lie below.
 ## What it doesn't do
 
 It starts no agent and touches no account. It ends none that works. If another reader has begun because the account of the first
-was empty, the first one is closed in T3 as long as it stands still and nobody has written to it since. Otherwise T3 would wake it
+was empty, the first one is closed in T3, but only if that order was the last thing that ever came to it: no other message, no matter
+when, and no turn since. In doubt it stays open. Otherwise T3 would wake it
 once there is room, and it would read what has been read long ago. It stays there to be read, and a message brings it back. It takes another provider only for a reader whose account is empty. It asks nobody whether a verdict is right: if you disagree with one, ask
 your lead with `--word`. Text in a commit starts nothing, but a reader reads it, so a GO is a reading and no proof. A plan of
 the lead says who reads, and `harness desk` can't tell a thread that only claims to be one.
