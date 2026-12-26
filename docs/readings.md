@@ -49,6 +49,8 @@ along, because nobody can tell for sure that somebody has read it.
 - **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
   points come as plain questions, without how grave somebody called them. The reader hunts for nothing new. What it sees besides
   counts only if it is about payments, one client's data in another's hands, or data lost for good.
+- **After a "no" the next commit is no repair.** Nobody has looked for faults in the wrong thing, so it is read whole, like a
+  finished piece. If a part was missing, it is a repair, and in the part that is new the reader looks for faults as well.
 
 A lead who orders a reading by hand gets the same questions put in by a [note](memory.md#a-lesson-at-its-moment).
 

@@ -459,11 +459,23 @@ def unnamed(its: Known, lead: Address) -> str:
     return f"When {machine} last said something new, at {_clock(at)}, your lead had named no reader. {comes}"  # fmt: skip
 
 
+WRONG: Final = "not what the owner asked for"
+MISSING: Final = "PIECE.md:1"
+"""So `_NOT_IT` has a reader say that it is the wrong thing, and where it says that a part is missing."""
+
+
+def anew(last: Reading | None) -> bool:
+    """Whether the piece was the wrong thing. Nobody has looked for faults in it then, and what comes after it is no repair."""
+    return bool(last and last.state == FIX and any(WRONG in one.lower() for one in last.found))  # fmt: skip
+
+
 def since_when(piece: Piece, step: Step) -> Reading | None:
-    """The last verdict of this same reader, after which it reads only what is new. None if the reader is new, or has said nothing
-    that counts yet."""
+    """The last verdict of this same reader, after which it reads only what is new. None if it has to read all of the piece: the
+    reader is new, has said nothing that counts yet, or the piece was not what it should be."""
     same = step.before and step.last and step.last.reader == step.before.reader
-    return step.last if same and step.last and step.last.tip != piece.tip else None
+    if not same or not step.last or step.last.tip == piece.tip or anew(step.last):
+        return None
+    return step.last
 
 
 def another(author: str, model: str, target_: Row) -> str:
@@ -653,17 +665,21 @@ the writer's `Asked:` line, at the top of their `PIECE.md`, or in the ticket. If
 "yes": `part of it, missing is ...`, or `no, it is ...`, or `nobody asked for it, a user gets from it ...`."""
 """Whoever reads a finished piece answers this first, however the order reaches them. `memory.moments` puts the same question
 into orders written by hand."""
-_NOT_IT: Final = """\
-If it is "no", look for no faults in the wrong thing: end with FIX and the one line `HIGH PIECE.md:1 · not what the owner \
-asked for: it is ... · from the first day on`. If a part is missing and the writer doesn't say so, that is such a line too."""
+_NOT_IT: Final = f"""\
+If it is "no", look for no faults in the wrong thing: end with FIX and the one line `HIGH {MISSING} · {WRONG}: it is ... · \
+from the first day on`. If a part is missing and the writer doesn't say so, that is a line too: `HIGH {MISSING} · missing is \
+... · from the first day on`."""
 _FAULTS: Final = "If it isn't \"no\", look for faults now, and assume that there are some until you have looked."  # fmt: skip
 _REPAIR: Final = """\
 THIS IS A REPAIR, so answer two things.
 1. Each earlier point, yes or no, with the place. What is still so goes into the verdict with the weight that you give it today.
 {points}
 2. Everything that uses the repaired part: search for it by its name, list each place, and say whether it still works.
-No new hunt. What you see besides counts only if it is about payments, one client's data in another's hands, or data lost for \
+{made}No new hunt. What you see besides counts only if it is about payments, one client's data in another's hands, or data lost for \
 good, on a day that can really happen here."""
+_MADE: Final = """\
+What was missing is newly made and no repair: look for faults in it, and assume that there are some until you have looked. In \
+all the rest: """
 
 FORM: Final = """\
 Two forms count, and no others:
@@ -732,7 +748,8 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     range_ = f"git diff {piece.base} {piece.tip}"
     head = [f"[reading {id_}]"]
     last, before = since_when(piece, step), step.before
-    repair = step.last if step.last and step.last.state == FIX else None
+    wrong = step.last if anew(step.last) else None
+    repair = step.last if step.last and step.last.state == FIX and not wrong else None
     unsaid = before and before.state == VOID
     unended = before and before.tip == piece.tip
     if before and unsaid:
@@ -747,7 +764,10 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     else:
         what = "repair" if repair else "finished piece"
         head.append(f"You are the independent reader of a {what}, {unit}. You belong to another provider than its writer.")  # fmt: skip
-        if step.last:
+        if wrong:
+            who = "You" if before and before.reader == wrong.reader else "Another reader"  # fmt: skip
+            head.append(f"{who} found that {wrong.tip} is not what was asked for. So nobody has looked for faults in it: read all of this one.")  # fmt: skip
+        elif step.last:
             head.append(f"Another reader has read {step.last.tip} of it.")
     if known_ := last or repair:
         if known_.tip in piece.older:
@@ -766,7 +786,8 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
         out.append(_NOT_IT if repair else f"{_NOT_IT}\n{_FAULTS}")
     if repair and not unended:
         points = _points(repair.found, bool(last))
-        out += ["", _REPAIR.format(points=points)]
+        made = _MADE if any(MISSING in one for one in repair.found) else ""
+        out += ["", _REPAIR.format(points=points, made=made)]
     out += ["", f"The commit: {piece.tip}. What is new: {range_}"]
     out.append(_where(piece, there, called))
     out += [f"{what}: {', '.join(names)}" for what, names in piece.around if names]

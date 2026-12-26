@@ -294,7 +294,8 @@ def _seconds(said: object) -> float:
 # ---- Who stays with its own provider ------------------------------------------------------------------------------------
 
 _READS: Final = re.compile(
-    r"""^\W*(?:(?:outside|second|final|last|fresh)\s+)*(?:review(?:er|s)?|readers?|reading)\b
+    r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
+        (?:review(?:er|s)?|readers?|reading|evaluation)\b(?!['’]s)
       | ^[^·]*\b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
       | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
