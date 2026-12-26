@@ -65,10 +65,14 @@ cannot turn a partial match into a usable result.
   action. Pick an area that stays mounted and a newly usable result
   inside it. Choose a visible, enabled control that distinguishes the
   intended result from stale content. If you cannot, say so.
-- For a picture, target the exact `img` required. The helper waits for the
-  image and any images inside a result to finish loading with a positive
-  intrinsic width. Verify it is the right picture. Avoid targeting a whole
-  gallery where an unrelated thumbnail could hold the observation open.
+- For a button that changes state, use the button as the feedback cue.
+  Its icon can load later. If the picture itself is the cue or the goal,
+  select its exact `img`. It must finish loading with positive intrinsic
+  width. Verify it is the right picture.
+- For an action on a row, select the enabled button or link as `ready`.
+  Selecting the entire row or gallery makes its visible pictures part
+  of the result. Even a broken thumbnail can then withhold the usable
+  time. Hidden and offscreen thumbnails do not count.
   A frame, canvas or embedded viewer cannot establish when its contents
   appeared. Name a separate visible cue such as the selected button.
   Report its first response, leave the usable time unknown and verify the

@@ -15,13 +15,19 @@
       return total;
     }
 
-    function visible(el, usable) {
+    function onScreenBox(el) {
       if (!(el instanceof Element) || !el.checkVisibility({
         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
-      })) return false;
+      })) return null;
+      const r = el.getBoundingClientRect();
+      return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight ? r : null;
+    }
+
+    function visible(el, usable) {
+      const r = onScreenBox(el);
+      if (!r) return false;
       if (usable && el.closest(':disabled,[inert],[aria-hidden="true"],[aria-disabled="true"],[aria-busy="true"],[role="progressbar"]'))
         return false;
-      const r = el.getBoundingClientRect();
       const left = Math.max(0, r.left), right = Math.min(innerWidth, r.right);
       const top = Math.max(0, r.top), bottom = Math.min(innerHeight, r.bottom);
       return left < right && top < bottom &&
@@ -56,11 +62,15 @@
     }
     // A fixed-size box passes hit testing before its image arrives. Even a
     // broken image can be complete, but it has no intrinsic width.
+    const loaded = image => image.complete && image.naturalWidth > 0;
     function picturesReady(el) {
-      const loaded = image => image.complete && image.naturalWidth > 0;
       if (el instanceof HTMLImageElement) return loaded(el);
       for (const image of el.getElementsByTagName("img")) {
-        if (!loaded(image)) return false;
+        if (loaded(image)) continue;
+        const box = onScreenBox(image);
+        // A pending inline image may have no size yet. A hidden or offscreen
+        // thumbnail does not affect the visible result.
+        if (box && (!image.complete || (box.width && box.height))) return false;
       }
       return true;
     }
@@ -173,7 +183,8 @@
           return stop(unobservable);
         const el = unavailable ? null : found;
         const cue = feedback && !priorFeedback && first == null && match(feedback, false);
-        sawFeedback = el || (cue && picturesReady(cue));
+        // A button can show its selected state before its icon arrives.
+        sawFeedback = el || (cue && (!(cue instanceof HTMLImageElement) || loaded(cue)));
         // A callback precedes paint. Confirm the same usable result on the next frame.
         if (el && candidate === el) {
           result = performance.now();
