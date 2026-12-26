@@ -300,7 +300,7 @@ def test_a_thread_whose_steps_do_not_reach_us_is_noticed(
         one.sql(f"INSERT INTO {items} VALUES(?, 'command_execution', 'running', ?, 2)", thread, stamp(now))  # fmt: skip
 
     def hour() -> str:
-        head = {"event": "Hour", "provider": "", "env": {}}
+        head: dict[str, Any] = {"event": "Hour", "provider": "", "env": {}}
         listener_work._does(head, b"{}", lambda _: None)  # pyright: ignore[reportPrivateUsage]
         return said[-1]
 
