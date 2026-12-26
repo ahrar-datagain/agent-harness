@@ -82,6 +82,7 @@ from harness_core.neighbours_meet import (
     cpu,
     my_name,
     quietly,
+    second,
 )
 from harness_core.stays import exchanged
 from harness_core.threads import Address
@@ -1114,6 +1115,11 @@ def reader() -> None:
     quietly(LIMIT_S)
     config = paths.resolve()
     state, lock = config.state, files_beside(config.state) / "look.lock"
+    if second(state):
+        with suppress(*neighbours.broken()), neighbours.writing(state) as db:
+            cannot(db, "this machine", "its own state folder speaks for it. This one is another, and tells nobody anything")  # fmt: skip
+        neighbours.leaves(state)
+        return
     # A move whose thread has gone can wait for a machine that was away, and nobody runs a command for that.
     moves, more = move_rest.Rest(config), False
     try:

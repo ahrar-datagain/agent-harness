@@ -357,6 +357,23 @@ def cannot(db: Any, name: str, why: str) -> None:
     db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
 
 
+def second(state: Path) -> bool:
+    """Whether this is only another state folder on a machine that has its own, as somebody makes one to try something. The T3 is
+    the same, and so all others would take its word for that of this machine: it says that threads rest which only wait, and it
+    wakes them with what they have read long ago. So only the usual one speaks, as long as it is in use."""
+    # Of whoever this process runs as, also if somebody has given it another home.
+    usual = paths.resolve({}).state
+    if usual == state or not (me := threads.machine()):
+        return False
+    with suppress(*neighbours.broken()):
+        file = neighbours.store(usual)
+        logs = [one for one in (file, file.with_name(f"{file.name}-wal")) if one.exists()]  # fmt: skip
+        if logs and time.time() - max(one.stat().st_mtime for one in logs) < neighbours.HEARS_S:  # fmt: skip
+            with neighbours.opened(usual) as db:
+                return bool(db) and _here(db) == me
+    return False
+
+
 def _others(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]] | None:
     """The machines that this one may ask. With wrong settings nobody knows them, and that is said.
 
