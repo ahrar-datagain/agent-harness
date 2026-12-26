@@ -88,6 +88,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "history": [("status", 1, "history_zone_unset")],
     "commits": [("status", 1, "No machine is the place")],
     "listener": [("status", 1, "The listener does not answer")],
+    "reader": [("", 0, "no turn has ended here")],
     "memory": [("find price", 0, "No note matched."), ("status", 0, "project notes")],
     "verify-changed": [("src/shop.py", 0, "verify: OK")],
     "land-check": [("src/shop.py", 0, "land-check: OK")],

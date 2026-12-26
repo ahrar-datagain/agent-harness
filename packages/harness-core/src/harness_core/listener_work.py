@@ -53,6 +53,9 @@ class Ask(NamedTuple):
     later: list[Callable[[], str]]
     # Whether this conversation still has what it was told before. Only the front knows that.
     goes_on: bool = False
+    # Whoever asks waits for longer, or needn't wait any more. Only at events that have time for that.
+    holds: Callable[[], bool] = lambda: False
+    ready: Callable[[], None] = lambda: None
 
 
 # ---- The parts of a step ------------------------------------------------------------------------------------------------
@@ -299,6 +302,21 @@ def _ended(ask: Ask) -> str:
     return ""
 
 
+def _read(ask: Ask) -> str | Row:
+    """Whether the message waits for something that the agent could do itself, or leaves open what the person wrote last."""
+    from harness_core import neighbours, reader, waiting
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
+    said = ""
+    if me and not inside and neighbours.switched_on():
+        said = reader.at_end(ask.provider, ask.payload, ask.state, me, ask.deadline, ask.holds, ask.ready)  # fmt: skip
+    if said:
+        return {"go_on": True, "hookSpecificOutput": {"additionalContext": said}}
+    ask.ready()
+    return ""
+
+
 def _released(ask: Ask) -> str:
     """What a session has claimed is free again after its end."""
     from harness_core import radar
@@ -379,6 +397,8 @@ _BEGIN: Final = (
     ("others", _others),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
+# Claude may go on because of the reader, and then its turn has not ended. For the others the reader writes a message afterwards.
+_STOP: Final = (_END[0], ("reader", _read), _END[1])
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places),),
@@ -395,7 +415,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "UserPromptSubmit": (*_PROMPT, ("commands", _commands), *_TURN),
         "SessionStart": (("commands", _commands), ("compact", _summary), *_BEGIN),
-        "Stop": _END,
+        "Stop": _STOP,
         "StopFailure": _END,
         "SessionEnd": (("released", _released),),
         "PreCompact": (("compact", _summary),),
@@ -405,7 +425,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostToolUse": (*_NEXT, ("sent", _sent), *_CHANGES, ("notices", _notices)),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
-        "Stop": _END,
+        "Stop": (*_END, ("reader", _read)),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
@@ -418,7 +438,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "PostToolUse": (("checks", _checks), *_CHANGES),
         "SessionStart": _BEGIN,
-        "Stop": _END,
+        "Stop": (*_END, ("reader", _read)),
     },
     "": {"Hour": (("dear", _dear), ("unheard", _unheard), ("known", _known))},
 }
@@ -507,6 +527,12 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     provider, event = head["provider"], head["event"]
     if provider == "codex":
         _names(event, payload)
+
+    def holds() -> bool:
+        if may := head.get("reads", False):
+            says({"holds": True})
+        return may
+
     ask = Ask(
         provider,
         event,
@@ -516,6 +542,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         head.get("deadline", float("inf")),
         [],
         head.get("goes_on", False),
+        holds,
+        lambda: says({"ready": True}),
     )
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _notices and not ask.later:
@@ -537,6 +565,9 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         if text:
             row["of"] = {k: payload[k] for k in _WHERE if k in payload}
         says({**row, "ms": round(_spent() - began, 3)})
+        if more.get("go_on"):
+            # The turn has not ended.
+            break
     if counts := cast(list[Row], head.get("counts") or []):
         # The front knows what it has said of all that. Whoever asks here doesn't wait for this.
         says({"ready": True})

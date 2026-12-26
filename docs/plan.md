@@ -81,6 +81,10 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 | Words and message, one point, Sonnet 5.6 | the same 96 | 2,170 | 63 | 32 of 63 | 3 |
 | The same, Sonnet 5.6 | 83 real ends | 2,470 | 40 | 15 of 40 | 0 |
 | **The stricter question, Sonnet 5.6** | the same 83 | 2,500 | 25 | 12 of 25 | 0 |
+| **The finished one: the same, and what is less than 60 % sure is dropped** | the same 83 | 2,230 | 14 | 10 of 14 | 0 |
+| The finished one | 144 real ends, these 83 among them | 2,170 | 25 | 15 of 25 | 0 |
+| The finished one, only where an agent waits | the same 144 | 2,170 | 15 | 10 of 15 | 0 |
+| **The same on the bench, with its stricter judge** | 192 real ends, both samples | 2,650 | 16 | 6 of 16 | 2 |
 
 How far to trust this: the bench has judged the last form again and more strictly, and found a third of its points worth it
 instead of half ([piece 1](#1-the-bench-every-change-is-tried-on-real-work-first)). One company's model sorted the 432 answers and
@@ -202,30 +206,35 @@ a page.
 
 **For what:** the person no longer has to say "do it", "you didn't answer me" or "I told you before". Somebody notices it first.
 
-**What gets built:** when an agent ends its turn in a thread to which a person has written in the last 24 hours, a fresh model
-reads the message.
+**What is there:** when an agent ends its turn in a thread to which a person has written in the last 24 hours, a fresh model
+reads the message. How it works and what it costs so far: [reader.md](reader.md).
 
 - *It gets* the person's last ten messages, at most 9,000 characters, and the agent's message. Nothing else.
 - *It names one point at most,* the one the person would have to write back about: the agent **waits** for or asks about something it
   could do itself now, or something is **open** that was asked for and isn't dealt with. The question stands under
   [exact forms](#the-question-of-the-reader).
-- *The program checks it:* the copied words must stand in the texts letter by letter. It drops what is less than 60 % sure, what was
-  raised in this thread before, and a turn that goes on because of an earlier point.
-- *The agent gets one line and goes on:* "They wrote: '…'. Your message says: '…'. Do it now, or say in one sentence why not."
-  The person is told nothing of the reader.
+- *The program checks it:* the copied words must stand in the texts, spaces and signs aside. It drops what is less than 60 % sure, what
+  was raised in this thread before, what came after somebody had written again, and a turn that goes on because of an earlier point.
+- *Only where the agent waits does it hear of it.* What was left open is noted in the row and nobody is told: see what it really costs.
+- *The agent gets one line and goes on:* it quotes the person's words with day and time and those of the message. "If that is yours to do
+  now, do it. If not, say in one sentence why." It says that it is no new permission.
 
-**How it reaches the agent:** in Claude as the answer to `Stop`, which may wait up to 20 seconds. In Codex a person has approved five
-seconds for that entry, and that must not change, or the approval is gone. So there, and in Antigravity, the turn ends, and the line
-comes as a message a moment later. No answer, no room, offline: nothing happens.
+**How it reaches the agent:** in Claude as the answer to `Stop`, which may wait up to 20 seconds. The person sees nothing of it. In Codex
+a person has approved five seconds for that entry, and that must not change, or the approval is gone. So there, and in Antigravity, the
+turn ends, and the line comes as a message a few seconds later, which the person does see. No answer, no room, offline: nothing happens.
 
 **Which model:** the cheapest one that is as good on the bench as the best, today Sonnet 5.6 with low thinking. Another company's
 model than the agent's, once one has been as good on the bench.
 
-**What it really costs:** 2,500 tokens for a reading, and in about one of three ends of a turn the agent goes on, which is at least one more
-step of 400,000 tokens from the store. Half of these the person would have ordered themselves a little later. Both are counted.
+**What it really costs:** 2,650 tokens for a reading, answer included, and in about one of twelve ends of a turn the agent goes on, which is
+at least one more step of 400,000 tokens from the store. By the judge of the bench the person came back to 13 of 26 points where an agent
+waited, and only to 5 of 28 where something was left open. That is why the agent hears only of the first kind. The finished part has 1 of 7
+on the first sample and 5 of 9 on the second. That is **not proven**, neither for nor against, so what agents do with its points in real use
+decides.
 
-**Where:** a new `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). What the
-person typed: `words.TYPED`. Each reading is one row with its cost, for pieces 1 and 3.
+**Where:** `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). It asks the model
+through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
+cost, for pieces 1 and 3. `harness reader` shows them.
 
 **How we see that it helps:** it is on for every second thread at first. After 200 answers of the person, objections are lower with it than
 without it, in at least two projects, and at least half of its points led to something being done. Then it's on for all.

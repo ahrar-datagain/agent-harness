@@ -83,6 +83,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - A message to another machine that didn't get through, and why it comes once: [docs/kept-messages.md](docs/kept-messages.md)
 - The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
 - Who reads what is ready, how the verdict comes back, and older faults: [docs/readings.md](docs/readings.md)
+- Who reads the end of a turn in the person's place, and what an agent hears then: [docs/reader.md](docs/reader.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
 - The board for people, its page and what may stand there: [docs/board.md](docs/board.md)

@@ -4,7 +4,7 @@ import importlib.util
 import json
 import sqlite3
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +19,10 @@ from tests.test_neighbours import one as one
 
 import harness_cli
 from harness_core import (
+    ask,
+    halves,
     paths,
+    reader,
     vault,
     vault_take,
     words,
@@ -396,9 +399,9 @@ def test_a_note_that_cannot_be_taken_says_why_and_changes_nothing(
 def test_a_t3_of_another_form_is_an_error_and_never_nothing_open(desk: Desk) -> None:
     desk.note(desk.says("Blue"), matter="Blue")
     desk.sql(f"ALTER TABLE {MESSAGES} RENAME COLUMN created_at TO made_at")
-    for ask in (desk.open, desk.step):
+    for asks in (desk.open, desk.step):
         with pytest.raises(HarnessError, match="t3_run"):
-            ask()
+            asks()
 
 
 def test_a_step_without_anything_new_writes_nothing(
@@ -461,6 +464,99 @@ def test_the_two_commands_say_what_somebody_needs_next(desk: Desk) -> None:
     assert last[0] == two
     found = json.loads(desk.run("note", "--matter", "1", "--state", "done", "--seen", "the page at 12:04", "--json"))  # fmt: skip
     assert found["ok"] and found["matter"]["state"] == "done" and found["left"] == []
+
+
+# ---- The end of a turn is read in the person's place --------------------------------------------------------------------
+
+
+class Read:
+    """An end of a turn, a model that says what the test wants, and what the reader has done with it."""
+
+    message = "All is ready. Shall I install it now?"
+
+    def __init__(self, desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.desk, self.did = desk, list[str]()
+        self.meanwhile: Callable[[], object] = lambda: None
+        self.half = True
+
+        def with_it(part: str, key: str) -> bool:
+            return self.half
+
+        monkeypatch.setattr(halves, "with_it", with_it)
+        monkeypatch.setattr(ask, "ask", self.model)
+        monkeypatch.setattr(reader, "_sends", self.sends)
+        monkeypatch.setattr(reader, "RESTS_S", 0)
+
+    def model(self, *_: Any, **__: Any) -> ask.Reply:
+        self.did.append("asked")
+        self.meanwhile()
+        point = {"kind": "wait", "theirs": "install it today", "its": "Shall I install it now", "sure": 90}  # fmt: skip
+        return ask.Reply({"points": [point]}, "", 2_000, 100, 2.0)
+
+    def sends(self, _: str, line: str) -> str:
+        self.did.append(line)
+        return ""
+
+    def ends(self, provider: str, **more: Any) -> str:
+        """What the agent gets, at once or as a message."""
+        self.did.clear()
+        name = "last_assistant_message" if provider != "antigravity" else "finalModelOutput"  # fmt: skip
+        said = {name: self.message, "terminationReason": "model_stop", **more}
+
+        def holds() -> bool:
+            self.did.append("holds")
+            return True
+
+        ready = lambda: self.did.append("ready")  # noqa: E731
+        line = reader.at_end(provider, said, self.desk.state, "lead", time.monotonic() + 9, holds, ready)  # fmt: skip
+        return line or next((one for one in self.did if one.startswith("Before")), "")
+
+    @property
+    def why(self) -> str:
+        return reader.rows(self.desk.state)[-1]["why"]
+
+
+@pytest.fixture
+def read(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Read:
+    return Read(desk, monkeypatch)
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "antigravity"])
+def test_nobody_is_pushed_on_once_the_person_has_written_again(
+    desk: Desk, read: Read, provider: str
+) -> None:
+    status = "running" if provider == "claude" else "completed"
+    desk.says("Please install it today.")
+    desk.run_(status, desk.now, desk.now)
+    read.meanwhile = lambda: desk.says("Stop. Leave it as it is.")
+    assert read.ends(provider) == "" and read.why == "somebody has written meanwhile"
+    # The same end without that word. So it is the word that has kept it back.
+    read.meanwhile = lambda: None
+    desk.run_(status, desk.now, desk.now, "r2")
+    assert "install it today" in read.ends(provider) and read.why == ""
+    # The person has heard why not, or the work is done. Nobody is asked twice for the same words.
+    desk.says("Thanks.")
+    desk.run_(status, desk.now, desk.now, "r3")
+    assert read.ends(provider) == "" and "before" in read.why
+
+
+def test_without_words_of_a_person_nobody_waits_for_a_model(
+    desk: Desk, read: Read
+) -> None:
+    desk.run_("running", desk.now, desk.now)
+    # Only agents have written.
+    assert read.ends("claude") == "" and {*read.did} == {"ready"}
+    desk.says("Please install it today.")
+    read.half = False
+    assert read.ends("claude") == "" and {*read.did} == {"ready"}
+    read.half = True
+    # It goes on because of a hook already.
+    assert read.ends("claude", stop_hook_active=True) == "" and {*read.did} == {"ready"}
+    desk.now += reader.DAY_S + MIN
+    assert read.ends("claude") == "" and {*read.did} == {"ready"}
+    # And with their words it is read, so the ways above were not closed for another reason.
+    desk.says("Please install it today.")
+    assert "install it today" in read.ends("claude") and "holds" in read.did
 
 
 # ---- On the other machines ----------------------------------------------------------------------------------------------

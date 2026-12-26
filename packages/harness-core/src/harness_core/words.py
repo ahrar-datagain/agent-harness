@@ -138,6 +138,14 @@ _EARLIER: Final = f"""
     SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND {TYPED} ORDER BY m.updated_at DESC LIMIT ?
 """
+# Among the last 2,000 that came in, from whomever: a lead can have many thousands from its helpers.
+_LAST: Final = f"""
+    SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = ?1 AND m.role = 'user' AND {TYPED} AND m.updated_at >= coalesce((
+           SELECT n.updated_at FROM {_MESSAGES} n INDEXED BY {_MESSAGES}_latest_user_idx
+            WHERE n.thread_id = ?1 AND n.role = 'user' ORDER BY n.updated_at DESC LIMIT 1 OFFSET 2000), '')
+     ORDER BY m.updated_at DESC LIMIT ?2
+"""
 # Only once for each thread, and only the last ones: a long conversation can have thousands.
 _WROTE: Final = f"""
     SELECT max(m.agent) FROM (
@@ -558,6 +566,15 @@ def _texts(
         ).fetchall():
             raw[thread, at] = said, []
     return _Texts(raw, on, most).of
+
+
+def typed_last(thread: str, most: int) -> list[tuple[float, str]]:
+    """What a person has typed last in this thread, the newest first, without passwords and without T3's own addresses in it. A
+    command to the provider is none, and neither is a picture without a word."""
+    with _t3() as t3:
+        rows = t3.execute(_LAST, (thread, 2 * most)).fetchall()
+    said = [(_seconds(str(at)), _shown(str(text or ""), ()).plain) for at, text in rows if not _COMMAND.match(str(text or ""))]  # fmt: skip
+    return [one for one in said if one[1]][:most]
 
 
 def zone() -> tzinfo | None:
