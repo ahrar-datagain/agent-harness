@@ -108,7 +108,9 @@ With `line = ["~/bin/check", "server"]` in place of `command` the whole look run
 the files there, waits for room and gives back the same answer. End 2 with `{"error": …}` means that there was none, or
 that the files changed meanwhile. Nothing runs here instead and nobody is told: the listener asks again after a pause,
 three times at most, and then with the next edit. `jobs` counts all such looks of the machine together, and `seconds`
-is 240 by default.
+is 240 by default. A machine with a `line` counts as one that people work on, whatever `light` says: its quick looks run
+at idle CPU weight, no more than `jobs` at once, and wait while the starts are held. So don't give one to a busy machine
+for agents without changing that first.
 
 In every list what breaks when the program runs stands before what is only untidy, such as an unused import.
 
