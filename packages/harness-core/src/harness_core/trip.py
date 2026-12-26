@@ -476,7 +476,7 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                 now = time.monotonic()
                 if now >= until:
                     break
-                if now - heard > SILENCE_S:
+                if now - heard > 2 * BEAT_S:
                     raise Gone("silent")
                 ready = select.select(
                     [server.fileno(), line.source], [], [], min(1.0, until - now)
@@ -490,6 +490,9 @@ def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> Non
                     if not _ours(caller):
                         continue
                     if stop.is_set() or time.monotonic() >= until or not wanted():
+                        break
+                    # A job must still have time to arrive before the helper's idle deadline.
+                    if until - time.monotonic() < min(_LEAVE_S, IDLE_S / 10):
                         break
                     # Stop the writer before handing off. Even a heartbeat could split a job frame.
                     with line.lock:
@@ -533,6 +536,13 @@ def _claim(machine: Machine) -> tuple[int, int, int] | None:
                 for fd in fds:
                     received.callback(os.close, fd)
                 if tag == b"i" and len(fds) == 3 and not flags & socket.MSG_CTRUNC:
+                    # The helper acknowledged startup and keeps sending heartbeats. Detect a
+                    # closed pipe here without another network round trip before every job.
+                    closed = select.poll()
+                    closed.register(fds[0], 0)
+                    closed.register(fds[1], 0)
+                    if closed.poll(0):
+                        return None
                     # Python's recv_fds does not forward its flags argument to recvmsg.
                     for fd in fds:
                         os.set_inheritable(fd, False)
@@ -569,14 +579,8 @@ def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
             line = Line(source, sink, stop)
             line.silence = machine.silence or line.silence
             try:
-                try:
-                    line.send(b"i")
-                    ready = line.receive(_LEAVE_S) == (b"i", b"")
-                except Gone:
-                    ready = False
-                if ready:
-                    yield line
-                    return
+                yield line
+                return
             finally:
                 line.close()
                 os.close(source)
@@ -1160,10 +1164,6 @@ def _answer(
         if kind == b"k":
             kept.set()
             return {}
-        if kind != b"i":
-            raise Gone("not_understood")
-        line.send(b"i")
-        kind, data = line.receive(_REPLY_S)
     if kind != b"j":
         raise Gone("not_understood")
     job = json.loads(data)
