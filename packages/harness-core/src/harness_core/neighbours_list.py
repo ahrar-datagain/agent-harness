@@ -625,8 +625,46 @@ def plain(name: str, said: Row) -> Row:
     raise ValueError("no such part")
 
 
+UNKNOWN: Final = "Not in a form that is known here: "
+
+
 def _older(said: Row) -> Row:
     from harness_core import older
+
+    odd: dict[str, None] = {}
+
+    def good[T](rows: Any, one: Callable[..., T], name: str = "") -> list[T]:
+        """Each by itself: one in another form takes none of the others with it, and it is named."""
+        found: list[T] = []
+        for row in rows:
+            try:
+                found.append(one(*row))
+            except ODD:
+                odd[UNKNOWN + threads.one_line(name or row[0], 40)] = None
+        return found
+
+    def reading(key: str, row: Row) -> tuple[str, Row]:
+        return _id(key), {
+            "reader": [_id(x) for x in row["reader"]],
+            "at": _time(row["at"]),
+            "why": _texts(500)(row["why"]),
+            "source": _texts(200)(row["source"]),
+        }
+
+    def mender(who: str, lead: str, repo: str, at: float) -> list[Any]:
+        return [_addresses(who), _addresses(lead), _id(repo), _time(at)]
+
+    def ended(who: str, at: float) -> list[Any]:
+        return [_addresses(who), _time(at)]
+
+    def event(key: str, at: float, kind: str) -> list[Any]:
+        return [_id(key), _time(at), _texts(20)(kind)]
+
+    def kept(kind: str, fields: tuple[str, ...]) -> dict[str, Row]:
+        def one(key: str, row: Row) -> tuple[str, Row]:
+            return _id(key), change(row, keys=fields)
+
+        return dict(good(said.get(kind, {}).items(), one))
 
     def change(row: Row, *, keys: tuple[str, ...]) -> Row:
         names: Row = {}
@@ -668,12 +706,8 @@ def _older(said: Row) -> Row:
         return names
 
     with suppress(*ODD):
-        people = [
-            [_addresses(who), _addresses(lead), _id(repo), _time(at)]
-            for who, lead, repo, at in said.get("menders", ())
-        ]
         board = said.get("board", {})
-        return {
+        found: Row = {
             "board": {
                 "list": board.get("list") is True,
                 "said": _table(board.get("said", {}), _id_or_none, _texts(1200)),
@@ -683,30 +717,15 @@ def _older(said: Row) -> Row:
             else {},
             "edition": _id_or_none(said.get("edition", "")),
             "trouble": _list(said.get("trouble", []), _texts(200)),
-            "bad": {
-                _id(k): {
-                    "reader": [_id(x) for x in r["reader"]],
-                    "at": _time(r["at"]),
-                    "why": _texts(500)(r["why"]),
-                    "source": _texts(200)(r["source"]),
-                }
-                for k, r in said.get("bad", {}).items()
-            },
-            "faults": _table(
-                said.get("faults", {}), _id, partial(change, keys=older.Fault._fields)
-            ),
-            "groups": _table(
-                said.get("groups", {}), _id, partial(change, keys=older.Group._fields)
-            ),
-            "events": [
-                [_id(key), _time(at), _texts(20)(kind)]
-                for key, at, kind in said.get("events", ())
-            ],
-            "stopped": [
-                [_addresses(who), _time(at)] for who, at in said.get("stopped", ())
-            ],
-            "menders": people,
+            "bad": dict(good(said.get("bad", {}).items(), reading)),
+            "faults": kept("faults", older.Fault._fields),
+            "groups": kept("groups", older.Group._fields),
+            "events": good(said.get("events", ()), event, "a day"),
+            "stopped": good(said.get("stopped", ()), ended, "the end of a mender"),
+            "menders": good(said.get("menders", ()), mender, "a mender"),
         }
+        found["trouble"] = [*dict.fromkeys([*found["trouble"], *odd])]
+        return found
     return {}
 
 

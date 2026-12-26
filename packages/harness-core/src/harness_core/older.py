@@ -542,13 +542,22 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
 
 def left_out(state: Path, world: desk.World) -> list[str]:
     """What nobody can read must stop none of the others, and somebody has to hear of it."""
-    if not (half := _view(world).half):
+    half = [
+        (key, at, "only a part of it is there") for key, at in _view(world).half.items()
+    ]
+    half += [
+        (one.removeprefix(neighbours_list.UNKNOWN), at, "its form isn't known here")
+        for at, part in world.older.items()
+        for one in part.get("trouble", ())
+        if one.startswith(neighbours_list.UNKNOWN)
+    ]
+    if not half:
         return []
     with neighbours.opened(state) as db:
         names = dict(db.execute("SELECT id, name FROM machines")) if db else {}
     return [
-        f"the record of {key} from {names.get(at, 'another machine')} (only a part of it is there)"
-        for key, at in sorted(half.items())
+        f"the record of {key} from {names.get(at, 'another machine')} ({why})"
+        for key, at, why in sorted(half)
     ]
 
 

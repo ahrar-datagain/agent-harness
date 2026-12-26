@@ -14,6 +14,7 @@ from pathlib import Path
 from harness_core import (
     desk,
     neighbours,
+    neighbours_list,
     older,
     older_read,
     older_take,
@@ -164,6 +165,7 @@ def _list(book: Book, full: bool) -> Answer:
             problem
             for part in world.older.values()
             for problem in part.get("trouble", ())
+            if not problem.startswith(neighbours_list.UNKNOWN)
         )
     )
     out.extend(problems)
