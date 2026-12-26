@@ -381,6 +381,15 @@ def _late_checks(config: paths.HarnessPaths) -> list[Check]:
     return [Check("regular", "late.none", "ok", "All that runs regularly has done its work.")]  # fmt: skip
 
 
+def _everywhere_checks(config: paths.HarnessPaths) -> list[Check]:
+    """What holds on every machine and not on this one, only where there is a list of it. What comes by itself is a note."""
+    from harness_core import everywhere
+
+    found, rest = everywhere.found(config)
+    checks = [Check("everywhere", one.code, "you", one.message, one.step, not one.now) for one in found]  # fmt: skip
+    return [*checks, *([Check("everywhere", "everywhere.rest", "ok", rest)] if rest else [])]  # fmt: skip
+
+
 def _limits_checks() -> list[Check]:
     """Whether T3 lets a thread go on whose account was empty. Nothing without T3."""
     from harness_core import goes_on
@@ -1562,6 +1571,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.extend(_vault_checks(cfg))
         result.checks.extend(_limits_checks())
         result.checks.extend(_late_checks(cfg))
+        result.checks.extend(_everywhere_checks(cfg))
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

@@ -90,6 +90,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - The copy of unfinished work, what never goes in and what the list says: [docs/copies.md](docs/copies.md)
 - What is left of a clash: marks in a file, and answers that Git fills in unasked: [docs/clashes.md](docs/clashes.md)
 - Whose the disk is, when it is full and who hears of it: [docs/disk.md](docs/disk.md)
+- What holds on every machine, and what each puts right by itself: [docs/everywhere.md](docs/everywhere.md)
 
 ## Release Gate (Before Refreshing Installed Runtime)
 

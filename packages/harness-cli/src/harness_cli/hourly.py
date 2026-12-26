@@ -16,6 +16,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
+    everywhere,
     files,
     late,
     neighbours,
@@ -101,7 +102,8 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
-    """All that somebody has to do, as it goes onto a desk."""
+    """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first."""
+    everywhere.put_right(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
         onboarding.run("doctor", ["--json"])

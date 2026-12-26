@@ -47,7 +47,7 @@ def find(config: paths.HarnessPaths, name: str) -> Tool:
     path = host.place(config, place)
     if not path.is_absolute() or path.name != program or not shutil.which(path):
         raise _missing("tool_missing", name)
-    version = _version(path)
+    version = version_of(path)
     if not fits(name, version):
         raise _missing("tool_wrong_version", name, version=version or "none")
     return Tool(path, version)
@@ -82,7 +82,7 @@ def _missing(code: str, tool: str, **more: str) -> HarnessError:
     return HarnessError(code, detail={"tool": tool, **more})
 
 
-def _version(path: Path) -> str:
+def version_of(path: Path) -> str:
     """Read like the versions in `runtimes` of a report (`_verify_plugins/harness_results.py`), so both can be compared."""
     with suppress(OSError, subprocess.SubprocessError):
         done = subprocess.run(

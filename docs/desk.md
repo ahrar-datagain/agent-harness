@@ -95,7 +95,8 @@ the same way.
 thing that somebody has to do is one line, once, until it says something else, and it goes away when it is over. Such as: no
 notes or commits have come through since a certain time, a timer has not done its work for two of its periods, another machine
 is silent, or a password that is typed into a card could be read there. That a project stays on a machine by a setting is
-asked once, if agents work on it there. What nobody has to do anything about, and what belongs to a provider that nobody uses
+asked once, if agents work on it there. What this machine lacks of [what holds on every machine](everywhere.md) is there as
+well. What nobody has to do anything about, and what belongs to a provider that nobody uses
 there, is not said. It goes to whoever leads the harness. **Whoever leads its machines runs `harness desk take-over machines`
 once** and gets it instead, but for accounts, sign-ins and what only an installation puts right.
 
