@@ -42,8 +42,7 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
   address, or a sentence with place and hour. For something that is gone it is the number on the live version, with the
   time. "No tests any more" was noted as done one evening, and the next morning 90 of them were still in the live version.
   Without `--seen` the note is taken all the same, and the matter stays open as "finished, not seen yet", here and in the
-  numbers for other machines. A later note with `--seen` alone ends it. The same goes for a sentence that says something is
-  still to come, such as "on its way", "soon" or "tomorrow": nobody can have seen that yet.
+  numbers for other machines. A later note with `--seen` alone ends it.
 - **`dropped`: we don't do it.** `--said` says why. For a day it stands at the top beside what waits for the owner and counts
   with that, because they have to hear it. Something that another matter has overtaken is dropped, not done.
 - **`off`: it is built, and stands switched off.** `--said` says who turns it on and when. It stays open until another note.

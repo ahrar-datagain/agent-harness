@@ -221,12 +221,14 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
     about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}  # fmt: skip
+    after = list[str]()
     for tell in READY if opts.ready else ():
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
         if any("call" in one for one in more.values()) and not asks:
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
-        out += lines
+        after += lines
+    out += after
     if text and (hint := board.wanted(world, lead, unit, mine, state)):
         out.append(hint)
     return answer, out

@@ -1,5 +1,4 @@
-"""The times in what somebody says on the desk: the one a lead has given the owner, and when to ask whether it holds, and the
-one at which something was seen."""
+"""The time a lead has given the owner in a desk note, and when to ask whether it holds. And when something was seen."""
 
 from __future__ import annotations
 
@@ -10,7 +9,7 @@ import time
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
@@ -48,27 +47,24 @@ _NOT_DUE: Final = re.compile(
 )
 
 
-def _hour(said: str, half: str | None) -> int | None:
-    hour = int(said)
-    if half:
-        return hour % 12 + 12 * (half == "pm") if 1 <= hour <= 12 else None
-    return hour if hour < 24 else None
-
-
-# One of another zone says so, and is left out.
-_SEEN: Final = re.compile(
-    r"(?<![\w:.])(\d{1,2}):([0-5]\d)(?::[0-5]\d)?(?: ?([ap]m))?(?![\w:]| ?(?:utc|gmt)\b)"
+_CLOCK: Final = re.compile(
+    r"[\w:./]*\d:\d[\w:./]*(?: ?[ap]\.?m\b| [A-Z]{2,5}\b)?", re.ASCII
 )
+_PLAIN: Final = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)[.:]?", re.ASCII)
 
 
 def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
-    """The latest time of day in this sentence, each as it last came by. So no day in it can make it look older than it is."""
-    today, times = datetime.fromtimestamp(now, zone), list[float]()
-    for match in _SEEN.finditer(said.lower()):
-        if (hour := _hour(match[1], match[3])) is not None:
-            then = today.replace(hour=hour, minute=int(match[2]), second=0, microsecond=0)  # fmt: skip
-            ahead = then.timestamp() - now > _SKEW
-            times.append((then - timedelta(days=ahead)).timestamp())
+    """The latest time of day in this sentence, each as it last came by. None if one of them isn't plain, such as one with am,
+    another zone or a date beside it: a hint that is missing does no harm, and a wrong one does."""
+    here, times = datetime.fromtimestamp(now, UTC).astimezone(zone), list[float]()
+    text = " ".join(said.split()).replace(f" {here:%Z}", "")
+    for match in _CLOCK.finditer(text):
+        before, after = text[: match.start()].lower(), text[match.end() :].lower()
+        dated = _LEFT.search(before) or _RIGHT.match(after) or before[-2:-1].isdigit()
+        if dated or not (plain := _PLAIN.fullmatch(match[0])):
+            return None
+        then = here.replace(hour=int(plain[1]), minute=int(plain[2]), second=0).timestamp()  # fmt: skip
+        times.append(then - 86_400 * (then - now > _SKEW))
     return max(times, default=None)
 
 
@@ -84,8 +80,12 @@ def when(said: str, at: float, zone: tzinfo | None) -> float | None:
             before = before[: left.start()]
         if (not before and after.startswith(":")) or _NOT_DUE.search(before):
             continue
-        hour, minute = _hour(match[1], match[3]), int(match[2])
-        if hour is None:
+        hour, minute, half = int(match[1]), int(match[2]), match[3]
+        if half:
+            if not 1 <= hour <= 12:
+                continue
+            hour = hour % 12 + (12 if half == "pm" else 0)
+        if hour >= 24:
             continue
         day = wrote.date()
         if date := left or _RIGHT.match(after):
