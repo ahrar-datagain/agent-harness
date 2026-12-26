@@ -118,7 +118,9 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         **{"completed_at": "TEXT", "payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _ITEMS: {
-        **dict.fromkeys(("run_id", "thread_id", "type", "status"), "TEXT"),
+        **dict.fromkeys(
+            ("turn_item_id", "run_id", "thread_id", "type", "status"), "TEXT"
+        ),
         **{"payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
@@ -526,7 +528,7 @@ def _talk(kinds: Collection[str], order: Literal["", "DESC"]) -> str:
     """The conversation in its order, the oldest or the newest first. In the words of T3's index for it, or that would not be used.
     So whoever stops after a few rows has read no more than those."""
     return f"""
-    SELECT i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, ''),
+    SELECT i.turn_item_id, i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, ''),
            coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_conversation_idx
      WHERE i.thread_id = ? AND i.type NOT IN ('command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool')
@@ -535,7 +537,7 @@ def _talk(kinds: Collection[str], order: Literal["", "DESC"]) -> str:
 
 
 _DONE: Final = f"""
-    SELECT {_json("i", "input")}, substr({_json("i", "output")}, -{_OUTPUT}),
+    SELECT i.turn_item_id, {_json("i", "input")}, substr({_json("i", "output")}, -{_OUTPUT}),
            coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT {_COMMANDS}
@@ -566,23 +568,18 @@ _WHERE: Final = {
 }
 
 
-def handed_on(firm: Iterable[Part], talk: Iterable[Part], done: Iterator[Part]) -> list[Part]:  # fmt: skip
-    """What T3 hands to another provider: first what is `firm`, the last word of each side and the first one, then the last command,
-    and then as much of the conversation as fits, the newest first. Commands take what is left. Both have the newest first and are
-    read only until nothing fits any more: all of a long one takes ten seconds on a slow disk."""
-    left, got = _BUDGET, dict[Part, None]()
-
-    def add(one: Part) -> None:
-        nonlocal left
-        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
-        if one not in got and size <= left:
-            got[one], left = None, left - size
-
-    for one in chain(firm, islice(done, 1), talk, done):
+def handed_on(*all_: Iterable[tuple[str, Part]]) -> list[Part]:
+    """What T3 hands to another provider, each with the ID of its item: first the last word of each side and the first one, then the
+    last command, and then as much of the conversation as fits, the newest first. Commands take what is left. It is read only until
+    nothing fits any more: all of a long one takes ten seconds on a slow disk. Two that say the same count twice, as they do in T3."""
+    left, got = _BUDGET, dict[str, Part]()
+    for id_, one in chain(*all_):
         if left <= _HEAD:
             break
-        add(one)
-    return [*got]
+        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
+        if id_ not in got and size <= left:
+            got[id_], left = one, left - size
+    return [*got.values()]
 
 
 def _machine(value: str) -> bool:
@@ -621,16 +618,17 @@ def conversation(thread: str) -> tuple[bool, str]:
     for it, because that changes while it stands still (`waits_with`)."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
 
-        def talk(order: Literal["", "DESC"], *kinds: str) -> Iterator[Part]:
-            return (Part(*one) for one in db.execute(_talk(kinds, order), (thread,)))
+        def talk(order: Literal["", "DESC"], *kinds: str) -> Iterator[tuple[str, Part]]:
+            rows = db.execute(_talk(kinds, order), (thread,))
+            return ((id_, Part(*one)) for id_, *one in rows)
 
         sides = "user_message", "assistant_message"
-        said = [one.text for one in islice(talk("", *sides), FEW)]
+        said = [one.text for _, one in islice(talk("", *sides), FEW)]
         short = len(said) < FEW and sum(map(len, said)) < LETTERS
         ends = (*(talk("DESC", one) for one in sides), talk("", sides[0]))
         firm = [one for each in ends for one in islice(each, 1)]
-        done = (Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,)))  # fmt: skip
-        return short, _found(handed_on(firm, talk("DESC", *_TALKS), done))
+        done = ((id_, Part("command_execution", f"{a or ''}\n{b or ''}", at)) for id_, a, b, at in db.execute(_DONE, (thread,)))  # fmt: skip
+        return short, _found(handed_on(firm, islice(done, 1), talk("DESC", *_TALKS), done))  # fmt: skip
 
 
 def waits_with(thread: str) -> str:
