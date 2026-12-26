@@ -4,6 +4,7 @@ With `--users`: everything that uses what was changed."""
 import argparse
 import json
 import os
+import signal
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any, cast
 
 from harness_core import (
     calm_git,
+    language_server,
     own_changes,
     parity,
     radar,
@@ -172,8 +174,8 @@ def _user(one: users.User) -> str:
 
 def _part(one: users.Part, top: int, unsure: int) -> list[str]:
     where = screen.name(one.path) + (f":{one.line}" if one.line else "")
-    gone = one.state == users.GONE
-    state = {users.CHANGED: "", users.GONE: "  (no longer there)"}.get(one.state, f"  ({one.state})")  # fmt: skip
+    gone = one.state in (users.GONE, users.MOVED)
+    state = "" if one.state == users.CHANGED else f"  ({one.state})"
     said = [f"\n{where}  {screen.name(one.name)}{state}"]
     said += [f"  Address: {screen.line(some)}" for some in one.addresses]
     sure = [some for some in one.users if some.sure]
@@ -191,8 +193,13 @@ def _part(one: users.Part, top: int, unsure: int) -> list[str]:
         if len(others) > unsure:
             said.append(f"    and {len(others) - unsure:,} more. --top N shows more.")
     if one.unasked:
-        said.append(f"  The name stands at {one.unasked:,} other lines behind a dot. That is too many to ask what it means there, so one of them can be a use.")  # fmt: skip
+        said.append(f"  The name stands at {one.unasked:,} other places behind a dot. That is too many to ask what it means there, so one of them can be a use.")  # fmt: skip
     return said
+
+
+def _grep(found: users.Users) -> str:
+    asked = "git grep -nE {} -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.vue' '*.svelte'"
+    return screen.command(asked, found.pattern) if found.pattern else ""
 
 
 def _users_text(found: users.Users, top: int | None, loose: int) -> str:
@@ -215,12 +222,13 @@ def _users_text(found: users.Users, top: int | None, loose: int) -> str:
         names = ", ".join(f"{screen.name(one.name)} ({screen.name(one.path)})" for one in unseen)  # fmt: skip
         said.append(f"\nNobody looked for the users of these: {names}.")
     if alone := [one for one in rest if one.looked]:
-        names = [f"{screen.name(one.name)} ({screen.name(one.path)}{', no longer there' if one.state == users.GONE else ', new' if one.state == users.NEW else ''})" for one in alone]  # fmt: skip
+        names = [f"{screen.name(one.name)} ({screen.name(one.path)}{'' if one.state == users.CHANGED else ', ' + one.state.partition(',')[0]})" for one in alone]  # fmt: skip
         said.append("\nNobody uses these by their name: " + ", ".join(names) + ".")
     if found.no_longer:
         said.append("\nAddresses that are no longer there: " + ", ".join(map(screen.line, found.no_longer)))  # fmt: skip
-    if found.grep:
-        said.append(f"\nThe screens ask an address from another repository. This finds them there:\n  {found.grep}")  # fmt: skip
+    if found.pattern:
+        command = _grep(found) or "(an address has a sign in it that no command takes safely, so look by hand)"  # fmt: skip
+        said.append(f"\nThe screens ask an address from another repository. This finds them there:\n  {command}")  # fmt: skip
     said.append("\nIt runs nothing. It doesn't see:")
     said += [f"- {what}" for what in users.UNSEEN]
     return "\n".join(said)
@@ -254,7 +262,7 @@ def _users_data(found: users.Users, top: int, unsure: int, loose: int) -> dict[s
         **{"open_files": loose, "files": found.files},
         "changed": [part(one) for one in found.parts],
         "no_longer_there": [_exact(one) for one in found.no_longer],
-        "grep": found.grep,
+        "grep": _grep(found),
         "not_looked": found.not_looked,
         "unseen": list(users.UNSEEN),
     }
@@ -381,14 +389,19 @@ def run(argv: Sequence[str]) -> int:
                 )
             return _seams(repo, base, tip, args.pieces, args.json)
         tip = tip or "HEAD"
-        look = users.look if args.users else reach.look
-        found = look(repo, base or _start(repo), tip)
+        base = base or _start(repo)
+        for number in (signal.SIGTERM, signal.SIGHUP) if args.users else ():
+            # A time limit ends it as Ctrl-C does, so that its folder and its server go with it.
+            signal.signal(number, lambda n, _: sys.exit(128 + n))
+        # More of them than that are hardly one repair, and nobody waits for a list that isn't shown.
+        most = 0 if args.top else reach.MANY
+        found = users.look(repo, base, tip, most) if args.users else reach.look(repo, base, tip)  # fmt: skip
         # A branch without a commit has none.
         asked_head = ("rev-parse", "--verify", "--quiet", "HEAD")
         head = calm_git.look(repo, *asked_head, missing=True).decode().strip()
         loose = _open_files(repo) if found.tip == head else 0
     except HarnessError as exc:
-        hints = {**reach.HINTS, **users.HINTS}
+        hints = {**reach.HINTS, **language_server.HINTS}
         if exc.code not in hints:
             raise
         print(hints[exc.code].format_map(exc.detail), file=sys.stderr)

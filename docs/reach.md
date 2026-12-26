@@ -98,7 +98,7 @@ for somebody who uses it.
 ```text
 1 commit since 975b167c77: 3 things changed in 1 file. Looked for in 2,121 files.
 
-app/desk.py:12  Desk.close  (no longer there)
+app/desk.py  Desk.close  (no longer there)
   1 place still names it:
     app/office.py:11  leave
 
@@ -110,32 +110,43 @@ app/desk.py:15  Desk.open
     app/night.py:15  lock
 ```
 
-- **"Still names it"** stands first: something is gone, and somebody asks for it. That is broken now.
+- **"Still names it"** stands first: something is gone, and somebody asks for it. That is broken now. The same goes for a file that has
+  another name now, if somebody still imports from the old one.
 - **"Use it"** is certain. **"Not certain"** has the name behind an object whose type nobody can tell. Look at those yourself.
   If more than 200 lines have the name behind a dot, they are only counted.
 - **Changed as well** means that you read it anyway. The others come first.
-- In a class each value counts by itself: if one column was changed, you get who names that column.
+- In a class each method and each value counts by itself: if one column was changed, you get who names that column. Of a changed
+  `__init__` or `constructor` you get who makes an object of the class.
 - An address of the server is named with what it is asked by, also beside each user that is one. The screens lie in another repository,
   so there is one `git grep` that finds who asks the changed addresses. Call it there.
 - What nobody looked for is said in a sentence. "Nobody uses these" means that somebody has looked.
 
-**For the screens it needs TypeScript 7,** which is a language server itself. It takes the project's own, or the one on the machine. An
-older one can't do it: `npm install -g typescript@7` gets it (35 MB).
+**For the screens the harness brings TypeScript 7 along,** which is a language server itself. Each installation fetches that one version
+(11 MB, 30 on the disk) into the harness's own folder and refuses it if one bit is another. It is in nobody's path, and a project keeps
+its own. If it isn't there, the answer says that nobody looked, and the installation says why it isn't on.
 
 **The finding isn't ours.** Two language servers do it, [ty](https://docs.astral.sh/ty/features/language-server/) for Python and
-[TypeScript 7](https://github.com/microsoft/typescript-go). They need the files and no environment. Ours is only what they don't have:
-which names the difference has changed, and the answer by places. Tried on 12/26/2026 on five repairs in a server with 2,100 files, where
-a program with Python's own parser found 550 uses of changed functions, classes and values:
+[TypeScript 7](https://github.com/microsoft/typescript-go). They also say what a file defines and from which line to which. They need the
+files and no environment. Ours is only what they don't have: which names the difference has changed, and the answer by places. Tried on
+12/26/2026 on five repairs in a server with 2,100 files, where a program with Python's own parser found 545 uses of changed functions,
+classes and values:
 
-| | Missed of 550 | Wrong | Of 60 uses of methods and values in classes |
-| --- | --- | --- | --- |
-| **ty 1.5.0, as it is built in here** | 0 | 0 | 57, 2 more as not certain, and 1 only counted |
-| ty 1.5.0 alone | 3, all renamed by `import … as` | 0 | 54 |
-| A search of our own that followed the imports | 0 | 11 | 21 |
+| | Missed | Wrong |
+| --- | --- | --- |
+| **ty 1.5.0, as it is built in here** | 0 | 0 |
+| ty 1.5.0 alone | 3, all renamed by `import … as` | 0 |
+| A search of our own that followed the imports | 0 | 11 |
 
-It takes 6 to 24 seconds on a busy machine, and took 38 for the largest of 15 commits. [Pyrefly](https://pyrefly.org/en/docs/IDE-features/) 1.5.3 gave nearly the same on one repair and
+Of methods and values in classes 55 uses were certain, where our own search had 21. Another 74 lines stood as not certain. By reading them,
+about 11 are uses, and the others have the same word for something else. So do look at those.
+
+It takes 6 to 32 seconds on a busy machine. [Pyrefly](https://pyrefly.org/en/docs/IDE-features/) 1.5.3 gave nearly the same on one repair and
 took three times as long. Pyright needed more memory than a run gets by default. [SCIP](https://github.com/scip-code/scip) and
-[cymbal](https://github.com/1broseidon/cymbal) were only looked up, not tried. On two changes of screens TypeScript 7 found 145 uses in 5 to 7 seconds.
+[cymbal](https://github.com/1broseidon/cymbal) were only looked up, not tried.
+
+For the screens it was held against a plain search on four changes. Of the lines that the search had more, in files that import the changed
+ones, all were words in a sentence. An import from one package of the repository into another is followed too. A test that loads a screen
+by its path as a text isn't found.
 
 ## For whoever changes the order
 
