@@ -11,7 +11,6 @@ from typing import Final, Literal, NamedTuple
 from harness_core import paths
 from harness_core.errors import HarnessError
 from harness_core.files import atomic_write
-from harness_core.installation import runs_from_installed
 
 __all__ = [
     "Stays",
@@ -140,6 +139,9 @@ class Stays(NamedTuple):
 
     def apply(self) -> None:
         """Write the service and switch it on. Again changes nothing but to bring it up to date."""
+        # This file goes along with a command that runs on another machine, and that end has only the few files it needs (`trip.CODE`).
+        from harness_core.installation import runs_from_installed
+
         if not runs_from_installed(paths.resolve(), Path(__file__)):
             raise HarnessError(self.not_installed)
         before = self.there()
