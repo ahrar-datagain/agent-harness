@@ -5,6 +5,7 @@ never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoev
 
 import json
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -30,11 +31,13 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError, render
 from harness_core.memory import stores
+from harness_core.move_there import running_t3
 from harness_core.neighbours_list import THREADS, parts
 
 HOUR_S: Final = 3600
 WEEK_S: Final = 7 * 86_400
 SILENT: Final = "late.silent."
+T3_COMMAND: Final = "late.t3_command"
 ASKS: Final = "asks."
 """How the code of a question begins."""
 
@@ -56,13 +59,29 @@ def found(config: paths.HarnessPaths) -> list[Late]:
     from harness_core import used_up, versions
 
     out: list[Late] = []
-    for part in (_timers, _cleaners, _exchange, _silent, _helpers, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
+    for part in (_timers, _cleaners, _exchange, _silent, _helpers, _t3_command, versions.late, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         # A file of ours can have anything in it. That costs only its own line.
-        except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error) as exc:  # fmt: skip
+        except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error, subprocess.SubprocessError) as exc:  # fmt: skip
             out.append(Late(f"late.{part.__name__}", f"Nobody can say what is late here ({part.__name__}): {render(exc)}.", "See: harness doctor"))  # fmt: skip
     return out
+
+
+def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
+    """Whether the `t3` in the path is another one than the T3 that runs. The harness asks the right one all the same
+    (`move_there.t3_program`). But a person or an agent who types `t3` gets an error."""
+    from harness_core.everywhere import search_path
+
+    typed = shutil.which("t3", path=search_path(config))
+    if not typed or not (runs := running_t3()):
+        return
+    file = paths.t3_home() / "userdata/server-runtime.json"
+    is_ = str(json.loads(file.read_bytes()).get("serverVersion") or "")
+    done = subprocess.run([typed, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)  # fmt: skip
+    has = threads.one_line(done.stdout.strip().removeprefix("t3 v"), 60)
+    if done.returncode == 0 and is_ and has not in ("", is_):
+        yield Late(T3_COMMAND, f"Whoever types `t3` here gets version {has}, but the T3 that runs is {threads.one_line(is_, 60)}. The harness asks the one that runs.", f"Let {typed} start the same one: {runs}")  # fmt: skip
 
 
 def _timers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:

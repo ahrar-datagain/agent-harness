@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal, NamedTuple
 
 from harness_core import git_packs, git_version
+from harness_core.move_there import t3_program
 from harness_core.processes import finish_group
 from harness_core.skills import Home
 
@@ -320,8 +321,8 @@ def agent_checks(homes: Sequence[Home], home: Path) -> Iterator[Check]:
 
 
 def t3_check() -> Check:
-    if shutil.which("t3"):
-        return version_check("t3", "T3 Code", "t3")
+    if shutil.which(program := t3_program()):
+        return version_check("t3", "T3 Code", program)
     return Check(
         "t3",
         "t3.missing",

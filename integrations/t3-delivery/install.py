@@ -20,6 +20,7 @@ from harness_core.coordination.store import Doc, Store, actor_for_thread
 from harness_core.coordination.threads import operator_allows
 from harness_core.coordination.view import View
 from harness_core.errors import HarnessError
+from harness_core.move_there import t3_program
 
 
 def probe(command: list[str] | Path, payload: bytes = b"") -> bytes:
@@ -153,7 +154,7 @@ def main() -> None:
     if reviewed != digest or not bundle:
         parser.error("Client bytes differ from the approved digest.")
     version = args.version
-    if not compatible_version(probe(["t3", "--version"]), version):
+    if not compatible_version(probe([t3_program(), "--version"]), version):
         parser.error("Build for a compatible T3 release.")
     with TemporaryDirectory() as work:
         candidate = Path(work) / "deliver.mjs"

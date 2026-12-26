@@ -332,8 +332,32 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
     }
 
 
-def _t3_tool() -> str:
-    return shutil.which("t3") or str(Path.home() / ".local/bin/t3")
+def running_t3() -> str:
+    """The program file of the T3 that runs for this home. Empty if none runs or nobody can say which it is.
+
+    Only a file called `t3` counts. As an app T3 runs in a program that would open another window. The number can belong to
+    something else by now. And if an update has just taken the file away, Linux writes that behind its name."""
+    try:
+        said = json.loads((_t3() / "userdata/server-runtime.json").read_bytes())
+        pid = int(said["pid"])
+        if sys.platform == "linux":
+            name = os.readlink(f"/proc/{pid}/exe")
+        else:
+            ask = ["ps", "-o", "comm=", "-p", str(pid)]
+            done = subprocess.run(ask, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)  # fmt: skip
+            name = done.stdout.decode(errors="replace").strip()
+    except OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError:
+        return ""
+    file = Path(name)
+    return name if file.name == "t3" and file.is_absolute() and os.access(file, os.X_OK) else ""  # fmt: skip
+
+
+def t3_program() -> str:
+    """Which `t3` is asked. This is the one place for the whole harness, because this file has to do without the rest of it.
+
+    The one in the path can be older than the T3 that runs, for example if that came with an app. It refuses the newer store then,
+    and nothing reaches a thread. So it only counts where no T3 runs."""
+    return running_t3() or shutil.which("t3") or str(Path.home() / ".local/bin/t3")
 
 
 def _reaches(environment: str) -> bool:
@@ -342,7 +366,7 @@ def _reaches(environment: str) -> bool:
         return bool(environment)
     try:
         done = subprocess.run(
-            [_t3_tool(), "environment", "list", "--json"],
+            [t3_program(), "environment", "list", "--json"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=20,
@@ -378,7 +402,7 @@ def tell(job: Mapping[str, Any], _: IO[bytes] | None = None) -> dict[str, Any]:
         raise No("it waits for an answer from a person")
     try:
         done = subprocess.run(
-            [_t3_tool(), "thread", "send", thread, "-"],
+            [t3_program(), "thread", "send", thread, "-"],
             input=text.encode(errors="backslashreplace"),
             capture_output=True,
             timeout=40,
@@ -630,8 +654,7 @@ def _title(project: Path) -> str:
 
 def _enter(folder: Path, title: str) -> None:
     """Make a folder a project of T3 here, with T3's own command."""
-    tool = shutil.which("t3") or str(Path.home() / ".local/bin/t3")
-    argv = [tool, "project", "add", str(folder), f"--title={title}"]
+    argv = [t3_program(), "project", "add", str(folder), f"--title={title}"]
     try:
         done = subprocess.run(
             argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60

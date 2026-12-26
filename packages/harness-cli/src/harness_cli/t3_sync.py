@@ -17,6 +17,7 @@ from typing import Any, Final, cast
 from harness_core import files, inbox, paths
 from harness_core.coordination.delivery import ask_t3, compatible_version, t3_runs
 from harness_core.errors import HarnessError
+from harness_core.move_there import t3_program
 
 from . import skills as authoring
 from .probes import Check
@@ -32,10 +33,10 @@ _BANNER: Final = (
 
 
 def installed_t3_version() -> tuple[str | None, str]:
-    """Return (semver, raw_banner) from `t3 --version`, or (None, '')."""
+    """Return (semver, raw_banner) from the `--version` of the T3 that runs here, or (None, '')."""
     try:
         proc = subprocess.run(
-            ["t3", "--version"],
+            [t3_program(), "--version"],
             capture_output=True,
             text=True,
             timeout=5,

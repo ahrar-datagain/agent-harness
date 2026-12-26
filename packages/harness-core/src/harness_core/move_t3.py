@@ -12,8 +12,8 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
-import shutil
 import socket
 import struct
 import subprocess
@@ -26,6 +26,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 from urllib.parse import quote, urlsplit
 
 from harness_core import paths
+from harness_core.move_there import t3_program
 
 START_S: Final = 900.0
 _ANSWER_S: Final = 60.0
@@ -42,7 +43,11 @@ type Order = Literal["thread.stop", "queue.resume", "queued-run.edit"]
 
 
 class Changed(Exception):
-    """T3 does not understand us as it did, or cannot be asked. Nothing has been moved."""
+    """T3 does not understand us as it did, or cannot be asked. Nothing has been moved. `why` is T3's own reason, if it gave one."""
+
+    def __init__(self, said: str, why: str = "") -> None:
+        super().__init__(said)
+        self.why = why
 
 
 class Busy(Changed):
@@ -57,15 +62,36 @@ class Lost(Exception):
     """The line ended without an answer. Whether the thread goes, only T3's own state says."""
 
 
-def tool() -> str:
-    return shutil.which("t3") or str(paths.resolve().home / ".local/bin/t3")
+_COLOURS: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_HEAD: Final = re.compile(r"(?:\[[\d:.]+\]\s*)?(?:ERROR|FATAL)\b\s*(?:\(#\d+\))?:?\s*")
+_NO_REASON: Final = re.compile(r"ERRORS$|at (?:.*:\d+:\d+\)?$|file://)")
+"""A title of T3, and a line that says where in its code something went wrong."""
+_LONG: Final = re.compile(r"(?=[^\s/]*\d)(?=[^\s/]*[A-Za-z])[^\s/]{32,}")
+"""A word that could be a sign-in, or the number of one. A version of T3 is shorter."""
+
+
+def reason(said: str) -> str:
+    """Why T3 said no, from its error output, for a line of ours. That goes to other machines and into threads, so whatever could be a
+    sign-in stays here."""
+    from harness_core import credential_text, threads
+
+    text = _COLOURS.sub("", said)
+    lines = [one for line in text.splitlines() if (one := line.strip()) and not _NO_REASON.match(one)]  # fmt: skip
+    if not lines:
+        return "it gave no reason"
+    # As a whole, before it is cut: half a key would not look like one.
+    if credential_text.find(text):
+        return "what it said looks like a password, so it stays there"
+    # A warning can stand in front of it.
+    one = next(filter(_HEAD.match, lines), lines[0])
+    return threads.one_line(_LONG.sub("…", _HEAD.sub("", one, count=1)), 200).rstrip(".")  # fmt: skip
 
 
 def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
-    """One of T3's own commands. Its output can hold a sign-in, so a failure never shows it."""
+    """One of T3's own commands. Its output can hold a sign-in, so a failure shows only T3's reason, and none for a sign-in."""
     try:
         done = subprocess.run(
-            [tool(), *args],
+            [t3_program(), *args],
             input=text,
             stdin=subprocess.DEVNULL if text is None else None,
             capture_output=True,
@@ -77,7 +103,8 @@ def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
     if done.returncode:
         if _BUSY in done.stdout + done.stderr:
             raise Busy(f"`t3 {' '.join(args[:2])}` would end something")
-        raise Changed(f"`t3 {' '.join(args[:3])}` failed")
+        why = "" if args[0] == "auth" else reason(done.stderr)
+        raise Changed(f"`t3 {' '.join(args[:3])}` failed", why)
     return done.stdout
 
 

@@ -27,7 +27,8 @@ switches all others, names it and ends with 3.
 By hand:
 
 The CLI's TypeScript client is an internal interface. Use the source and
-installed dependencies for the release reported by `t3 --version`. This
+installed dependencies for the release of the T3 that runs here. The `t3` in
+the path can be another one. This
 integration was exercised with the exact T3 v0.1.16 release tag, Node 24 and esbuild 0.28.2.
 Verify the release commit. The same package version can appear on development
 commits with an incompatible client. If the server reports that it owns its

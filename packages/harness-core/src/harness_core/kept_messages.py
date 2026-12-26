@@ -669,9 +669,10 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
                     with _writing(state) as db:
                         # harness: allow-loop-io once for each of those threads
                         db.executemany("UPDATE kept_given SET given = ? WHERE id = ?", [(time.time(), row.id) for row in its])  # fmt: skip
-            except move_t3.Changed, move_there.No:
+            except (move_t3.Changed, move_there.No) as no:
                 # Whether it took it, its store says at the next try.
-                answer = [WAIT, "T3 there did not take it"]
+                why = getattr(no, "why", "") or str(no).rstrip(".")
+                answer = [WAIT, f"T3 there did not take it: {why}"]
         said |= {row.id: answer for row in its}
     return _TURN
 
