@@ -33,6 +33,7 @@ _MOST: Final = 3
 _HEAVY: Final = readings.WEIGHTS
 _HEAD: Final = "From the harness, not from your user. Older faults do not hold up the piece that found them."
 _WITH: Final = "This came with a piece that is not out yet"
+GIVEN: Final = "Given with the group"
 
 
 class Given(NamedTuple):
@@ -375,7 +376,7 @@ class _Round:
 
 
 def _writers(r: _Round) -> None:
-    """Only a fault's first machine decides its writer. A reply or a missed time sends it on, never back to the writer."""
+    """One machine decides the writer. A reply or a missed time sends it on, never back to the writer."""
     world, now = r.world, r.now
     load = Counter(
         world.now(f.who) for f in r.faults.values() if f.who and f.state == older.OPEN
@@ -449,7 +450,7 @@ def _writers(r: _Round) -> None:
 
 
 def _busy(r: _Round) -> set[Address]:
-    """GO, publication or an hour frees the worktree. Never clear the context underneath a reader."""
+    """Only a repair without a reader can time out. A returned repair still needs its conversation."""
     waiting = [
         f
         for f in r.faults.values()
@@ -467,7 +468,7 @@ def _busy(r: _Round) -> set[Address]:
         reading = known.of(one.commit)
         if one.who and (
             reading
-            and reading.state == readings.OPEN
+            and reading.state in (readings.OPEN, readings.FIX)
             or r.now - one.over < _HOUR
             and not (reading and reading.state == readings.GO)
         ):
@@ -761,7 +762,11 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
         sent = world.mark(key).seen
         if not sent:
             fresh = who in r.crew and not (group.manual or group.rest)
-            if fresh and (at_step or who_hears.reach(world, who).how != who_hears.WAKE):
+            if fresh and (
+                at_step
+                or who in r.busy
+                or who_hears.reach(world, who).how != who_hears.WAKE
+            ):
                 continue
             if (
                 not at_step
@@ -896,10 +901,15 @@ def _recover(r: _Round) -> None:
 
 def _still_fresh(state: Path, world: World, who: Address, key: str, now: float) -> bool:
     """A hand assignment or a reply may have landed since this look began. Never clear its conversation."""
-    current = older.known(state, world, now)
-    units = older.groups(state, world, now)
-    mine = {f.group for f in current.values() if f.who == who and f.state == older.OPEN}
-    if any(units[id_].manual for id_ in mine if id_ in units):
+    current = _snapshot(state, world, now)
+    mine = {
+        f.group
+        for f in current.faults.values()
+        if f.who == who and f.state == older.OPEN
+    }
+    if who not in current.crew or who in _busy(current):
+        return False
+    if any(g.manual for g in current.groups.values() if g.id in mine):
         return False
     return any(
         g.id in mine
@@ -907,7 +917,7 @@ def _still_fresh(state: Path, world: World, who: Address, key: str, now: float) 
         and not g.over
         and not g.rest
         and key == _key(g, "start")
-        for g in units.values()
+        for g in current.groups.values()
     )
 
 
@@ -982,7 +992,7 @@ def _reports(r: _Round, mail: Mail) -> None:
         leads[one.id] = lead
         group = r.groups.get(one.group)
         # The lead already read what was in the group when they assigned it.
-        given = group and group.manual and one.at <= group.since
+        given = group and group.manual and one.why == GIVEN
         urgent = one.weight == "CRITICAL" and not given
         if (
             one.state == older.OPEN
@@ -1012,7 +1022,7 @@ def _reports(r: _Round, mail: Mail) -> None:
         unit = "Critical older faults"
         lines[lead][unit] = (
             threads.one_line(text, desk.LETTERS),
-            max(f.at for f in critical),
+            max(older.arrived(world, f) for f in critical),
         )
         _ring(world, mail, lead, unit, *lines[lead][unit])
     for lead, batch in returned.items():
@@ -1154,6 +1164,8 @@ def _alarm(r: _Round, mail: Mail) -> None:
     for one in live:
         if one.state == older.MENDED:
             waits.append(one.over + _HOUR)
+        elif not one.since:
+            waits.append(older.reader_until(r.world, one))
         elif not one.who:
             waits.extend((one.since + _HOUR / 2, one.since + _HOUR + 1))
         elif one.due:

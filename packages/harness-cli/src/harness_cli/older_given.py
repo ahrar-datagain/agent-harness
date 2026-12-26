@@ -176,7 +176,7 @@ def _manual(
             due=due,
             asked=0,
             told=f.told if same and f.who == who else 0,
-            why="Given with the group",
+            why=older_given.GIVEN,
         )
         for f in rows
         if f.state == older.OPEN and (not f.who or f.who in (group.who, who))

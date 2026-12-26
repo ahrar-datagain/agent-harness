@@ -1,7 +1,7 @@
 """Older faults from readings, where they lie now and what each machine knows about them.
 
 Each machine keeps its own words. A change is dated per field so that a ticket on one machine and an
-assignment on another both stand. Only the first machine to see a fault gives it out.
+assignment on another both stand. The reader's machine has the first chance to assign a report.
 """
 
 import json
@@ -31,6 +31,7 @@ from harness_core.threads import Address
 
 OPEN, LIES, MENDED, CLOSED, NOT = "open", "lies", "mended", "closed", "not"
 WEEK: Final = 7 * 86400
+READER_S: Final = 10 * 60
 ID: Final = re.compile("[0-9a-f]{8}")
 COMMIT: Final = re.compile("[0-9a-f]{7,64}")
 
@@ -286,21 +287,26 @@ def folder(state: Path, repo: str) -> Path | None:
 
 
 def _combine(all_: Row, kind: str) -> dict[str, Row]:
-    """The newest word per field. The earliest home wins even if two machines began the same group."""
+    """Keep the reader's copy ahead of a forwarded copy, even when their clocks differ."""
     dates: dict[str, dict[str, tuple[float, str]]] = defaultdict(dict)
     latest: dict[str, Row] = defaultdict(dict)
-    homes: dict[str, tuple[float, str]] = {}
+    homes: dict[str, tuple[bool, bool, float, str]] = {}
     for part in all_.values():
         for key, fields in part.get(kind, {}).items():
             if "home" in fields and "at" in fields:
-                first = fields["at"][1], fields["home"][1]
+                home = fields["home"][1]
+                forwarded = "reader" in fields and fields["reader"][1][0] != home
+                # Intake and assignment share a timestamp. An empty copy of
+                # the group must not discard the assignment made at intake.
+                empty = kind == "groups" and not fields.get("who", (0, None))[1]
+                first = forwarded, empty, fields["at"][1], home
                 homes[key] = min(first, homes.get(key, first))
     for machine, part in sorted(all_.items()):
         for key, fields in part.get(kind, {}).items():
             # Another machine can have taken in the same report before the two met. Ignore its
             # initial values but keep later answers and ticket changes.
             duplicate = (
-                "home" in fields and key in homes and fields["home"][1] != homes[key][1]
+                "home" in fields and key in homes and fields["home"][1] != homes[key][3]
             )
             for name, (stamp, value) in fields.items():
                 if duplicate and stamp == fields["home"][0]:
@@ -309,7 +315,7 @@ def _combine(all_: Row, kind: str) -> dict[str, Row]:
                     dates[key][name] = stamp, machine
                     latest[key][name] = value
     result: dict[str, Row] = {}
-    for key, (at, home) in homes.items():
+    for key, (_, _, at, home) in homes.items():
         row = latest[key]
         row.update(id=key, home=home, at=at)
         for name in ("reader", "who", "read", "lead"):
@@ -325,8 +331,57 @@ def groups(state: Path, world: desk.World, now: float) -> dict[str, Group]:
     return dict(_snapshot(state, world, now).units)
 
 
+def arrived(world: desk.World, one: Fault) -> float:
+    """When this report was taken in. Its text can be from a day before the first look."""
+    view = _view(world)
+    home = view.faults.get(one.id, one).home
+    part = view.local if home == world.here else world.older.get(home)
+    row = (part or {}).get("faults", {}).get(one.id, {})
+    return row.get("home", (one.at,))[0]
+
+
+def locations(world: desk.World) -> dict[str, set[str]]:
+    """Repositories on each machine, including projects without an open thread."""
+    result: dict[str, set[str]] = defaultdict(set)
+    for who, repos in world.repos.items():
+        # Intake can use the local project to resolve a report from a reader
+        # no longer listed. That alone says nothing about the other machine.
+        if who in world.states:
+            result[who[0]].update(repos)
+    for machine, offer in work(world).offers.items():
+        for project in offer.get("projects", ()):
+            result[machine].update(project["repos"])
+    return result
+
+
+def reader_until(world: desk.World, one: Fault) -> float:
+    machine = one.reader[0]
+    heard = 0 if world.machines.get(machine) else world.listed.get(machine, 0)
+    return max(heard, arrived(world, one)) + READER_S
+
+
 def known(state: Path, world: desk.World, now: float) -> dict[str, Fault]:
-    return dict(_snapshot(state, world, now).faults)
+    """A forwarded report can get here before the reader's machine takes it in.
+    Give that machine the first decision, also if it first sees our copy through the exchange."""
+    facts = dict(_snapshot(state, world, now).faults)
+    places = None
+    for key, one in facts.items():
+        reader = one.reader[0]
+        if one.home == reader or one.since or one.who or one.state != OPEN:
+            continue
+        if places is None:
+            places = locations(world)
+        heard = world.listed.get(reader, 0)
+        if reader == world.here:
+            if one.repo not in places[reader]:
+                continue
+        elif now >= reader_until(world, one):
+            continue
+        elif heard >= one.at and not world.machines.get(reader):
+            if one.repo not in places[reader]:
+                continue
+        facts[key] = one._replace(home=reader)
+    return facts
 
 
 _last: dict[tuple[Path, tuple[tuple[str, str], ...]], _View] = {}

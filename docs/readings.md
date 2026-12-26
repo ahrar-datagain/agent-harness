@@ -155,6 +155,10 @@ If an unpublished piece caused the fault, its writer hears which piece must wait
 the person editing that function now, then the person who wrote those lines in the last seven days. Each can have
 three open faults. A thread that has stopped or a child that has finished gets no new work.
 
+When the same report reaches two machines, the reader's machine assigns it. A forwarded copy waits for
+news from that machine. If it lacks the repository or cannot be reached for ten minutes, the machine that
+received the copy assigns it.
+
 The rest go to the project's menders, one group at a time. A mender's worktree must have all the repositories in
 the group. A critical fault goes first, even in the middle of another repair. Then come groups with the most high
 faults, oldest first. Medium and low faults included in a group stay with the group. Otherwise they wait
@@ -173,6 +177,8 @@ harness older back 91fce024 "This belongs to a different mender"
 Only the person who has the work can move the day, with a reason. A time alone means the next such time on
 the owner's clock. A returned group goes to another mender and remembers who returned it. A lead's hand
 assignment stays in force while that writer is reachable, even when the deadline passes.
+The lead has already seen the lines in a hand assignment. A critical line that joins later alerts the lead
+even if the report was written before the assignment.
 
 ### When it is due
 
@@ -217,7 +223,8 @@ harness older back 3fa1b2c4 "A different writer owns that change"
 A repair closes when it is published. A dismissal closes at once. A second reader disputing it brings both
 accounts to the lead. When more than 15 percent of at least 20 findings from a model were dismissed, the lead
 hears that once. A mender gets the next group after the last repair has a GO, is published or has waited an hour
-without a reader holding it. A reminder about unfinished work keeps the current conversation.
+without a reader holding it. If the reader asked for changes, the mender keeps the conversation until the
+repair passes or is published. A reminder about unfinished work also keeps the current conversation.
 
 ### Bring in an earlier reading
 
