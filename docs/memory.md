@@ -139,21 +139,27 @@ Moment: order. Not for: review, reader. Unless: how others, others solve.
 **Why:** ...
 ```
 
-- `order` is the moment in which a thread on Claude starts another thread or a helper, or gives a thread its next piece by
-  message ("your next piece", "a new job for you").
-- `reading` is the moment in which it gives somebody a finished piece to read: a helper with the role `review`, a thread that
-  its title calls a reader, a review or "reads ...", or a message to such a thread that names a commit, a difference, a packet
-  or a page, or says "your next piece". A reader gets no `order` lesson, and a writer no `reading` one.
-- The harness knows the title of each thread on this machine and of all others that aren't settled. If it doesn't know one, it
-  can't tell a reader, and the message gets no `reading` lesson.
-- The call that [`harness desk say --ready`](readings.md) prints goes out as it is, because it asks already.
-- What stands between the first line and `**Why:**` is added to the order. It is left out if the title has one of the words after
-  `Not for`, or the order one of those after `Unless`. At most two lessons go into one order, the newest first.
-- Whoever orders hears of it. `harness memory status` says how often a lesson had to be put in, and how often it was there
-  already.
-- **If it is nearly always there already, the lesson has been learned:** retire the note. If the mistake comes again although the
-  lesson is put in, text is not enough: build it into the step itself.
-- Orders from a thread on Codex or Gemini go out as they are.
+What stands between the first line and `**Why:**` is said to whoever gets the message, together with the message. So it doesn't
+matter who wrote it or on which provider, and nobody has to think of it before they order.
+
+- `order` is for a thread or a helper that gets its first order from another agent. It is said once in each thread. If a note is
+  newer than the thread, it comes with the next piece ("your next piece", "a new job for you").
+- `reading` is for whoever is to read a finished piece: a helper with the role `review`, or a thread that its title calls a
+  reader, a review or "reads ...". It is said with each new piece: with the first order, and with a message that names a commit,
+  a difference, a packet or a page. A reader gets no `order` lesson, and a writer no `reading` one.
+- It is left out if the title or the role has one of the words after `Not for`, or if the message has one of those after `Unless`
+  or says it already. At most two are said with one message, the newest first.
+- What a person types gets none, and neither does the brief that [`harness desk say --ready`](readings.md) prints, because it
+  asks already.
+- With the first order also come the four lines of a [hand-in](desk.md#as-an-agent), if the order doesn't have them. An order
+  to read or to research gets none.
+- `harness memory status` says how often a lesson had to be said, how often the message had it itself, and which provider the
+  senders are on. A sender on another machine is "elsewhere".
+- **If the messages nearly always have it already, the lesson has been learned:** retire the note. If the mistake comes again
+  although the lesson is said, text is not enough: build it into the step itself.
+
+A changed note counts from the next message on. The notes for all machines come with the message. Those of a single project can come
+one step later, because its folder has to be found first.
 
 ## On all machines
 

@@ -772,7 +772,7 @@ def _status(args: argparse.Namespace) -> int:
             "copy": copied,
             "reached": dict(reached),
             "policy": described[-1]["policy"],
-            "lessons": moments.told(reach.config),
+            "lessons": [one._asdict() for one in moments.told(reach.config)],
         }
         print(json.dumps(sharing.values(document), indent=1))
         return 0
@@ -802,8 +802,8 @@ def _status(args: argparse.Namespace) -> int:
         lines += [f"  WARNING: {said}"] if (said := _copied(copy.origin)) else []
         described.append(copied)
     lines += [
-        f"  {name}: put into {added:,} orders that lacked it, {there:,} had it themselves; last {_since(at)} ago"
-        for name, added, there, at in moments.told(reach.config)
+        f"  {one.name}: said with {one.said:,} messages that lacked it{_senders(one)}, {one.there:,} had it themselves; last {_since(one.at)} ago"
+        for one in moments.told(reach.config)
     ]
     total = sum(info["notes"] for info in described)
     if total >= MANY:
@@ -812,6 +812,12 @@ def _status(args: argparse.Namespace) -> int:
         )
     print("\n".join(map(sharing.line, lines)))
     return 0
+
+
+def _senders(one: moments.Told) -> str:
+    """Which provider's threads have written them, so that one sees which of them learn it."""
+    by = ", ".join(f"{count:,} from {provider}" for provider, count in one.lacked.items())  # fmt: skip
+    return f" ({by})" if by else ""
 
 
 # --- add and retire -----------------------------------------------------------------------------------------------------

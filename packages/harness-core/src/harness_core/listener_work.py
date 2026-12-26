@@ -87,16 +87,26 @@ def _joined(texts: Iterable[str]) -> str:
 
 
 def _places(ask: Ask) -> str | Row:
-    """Only before a launch or delegation: where it starts, and the lessons that its order lacks. No answer leaves the call alone."""
+    """Only before a launch or delegation: where it starts. No answer leaves the call alone."""
     from harness_core import paths, places
-    from harness_core.memory import moments
 
     thread = os.environ.get("T3CODE_THREAD_ID")
     if not thread:
         return ""
     config = paths.resolve()
-    said = places.decide(config, ask.payload, thread, time.time(), ask.deadline)
-    return moments.order(config, ask.payload, said) or ""
+    return places.decide(config, ask.payload, thread, time.time(), ask.deadline) or ""
+
+
+def _lessons(ask: Ask) -> str:
+    """What our notes say to whoever has just got an order from another agent, or something to read."""
+    from harness_core import paths, waiting
+    from harness_core.memory import moments
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
+    if not me or inside:
+        return ""
+    return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
 
 
 def _waiting(ask: Ask) -> str:
@@ -335,6 +345,8 @@ def _known(ask: Ask) -> str:
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
+# An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
+_PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:])
 _CHANGES: Final = (("same file", _same), ("others", _others), ("scale", _slow))
 _TURN: Final = (
     ("scale", _slow),
@@ -362,7 +374,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("leftovers", _leftovers),
             ("notices", _notices),
         ),
-        "UserPromptSubmit": (*_NEXT, ("commands", _commands), *_TURN),
+        "UserPromptSubmit": (*_PROMPT, ("commands", _commands), *_TURN),
         "SessionStart": (("commands", _commands), ("compact", _summary), *_BEGIN),
         "Stop": _END,
         "StopFailure": _END,
@@ -372,13 +384,14 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "codex": {
         "PostToolUse": (*_NEXT, *_CHANGES, ("notices", _notices)),
-        "UserPromptSubmit": (*_NEXT, *_TURN),
+        "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _END,
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
         "PreInvocation": (
+            ("lessons", _lessons),
             ("checks", _checks),
             ("waiting", _waiting),
             ("same file", _same),
@@ -403,6 +416,10 @@ def load() -> None:
     for one in pkgutil.iter_modules(harness_core.__path__):
         if not one.name.startswith("_"):
             importlib.import_module(f"harness_core.{one.name}")
+    from harness_core import paths
+    from harness_core.memory import moments
+
+    moments.warm(paths.resolve())
 
 
 def _forgets() -> list[Callable[[], None]]:

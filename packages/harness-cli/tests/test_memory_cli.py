@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, places
+from harness_core import paths, threads
 from harness_core.memory import moments, notes, policy, stores
 
 NOTE = """---
@@ -773,58 +773,52 @@ def test_no_way_of_asking_gets_around_a_projects_own_rule(
     assert files_of(world.home) == before
 
 
-def test_a_lesson_goes_into_the_order_that_says_nothing_of_it(
+def test_a_lesson_comes_with_the_order_that_says_nothing_of_it(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     line = "Moment: order. Not for: review, reader. Unless: how others, prior art."
-    path = world.note(
-        "look-first",
-        "Look first",
-        f"{line}\n\nFirst step: look.\n\n**Why:** asked for.",
-    )
+    body = "First step: look.\n\n**Why:** asked for."
+    path = world.note("look-first", "Look first", f"{line}\n\n{body}")
+    body = "Moment: reading.\n\nIs it that?\n\n**Why:** asked for."
+    note = NOTE.format(name="is-it", description="Is it that", kind="feedback", body=body)  # fmt: skip
+    (machine_notes(world, "Nobody Known") / "is-it.md").write_text(note)
     config = paths.resolve()
+    threads_: dict[str, tuple[str, str]] = {}
 
-    def ordered(key: str, title: str, text: str, said: Any = None) -> Any:
-        call = {"title": title, key: text, "projectId": "p"}
-        payload = {"cwd": str(world.checkout), "tool_input": call}
-        return moments.order(config, payload, said)
+    def came(me: str, message: str, sender: str) -> threads.Came:
+        return threads.Came(threads_[me][0], "codex", "", "first", threads_[me][1])
 
-    def sent(text: str) -> Any:
-        name = f"mcp__t3-code__{places.SEND}"
-        call = {"threadId": "t", "message": text}
-        payload = {"cwd": str(world.checkout), "tool_name": name, "tool_input": call}
-        return moments.order(config, payload, None)
+    world.patch.setattr(threads, "came", came)
 
-    for key in ("message", "task"):
-        said = ordered(key, "A new page", "Build it.")["hookSpecificOutput"]
-        assert said["updatedInput"] == {
-            "title": "A new page",
-            key: "Build it.\n\nFirst step: look.",
-            "projectId": "p",
-        }
-        assert "look-first: Look first" in said["additionalContext"]
-    # What another part has changed in the call stays, and so does what it says.
-    moved = {
-        "updatedInput": {"title": "T", "task": "Build it.", "environmentId": "far"},
-        "additionalContext": "It starts far away.",
-    }
-    said = ordered("task", "T", "Build it.", {"hookSpecificOutput": moved})
-    after = said["hookSpecificOutput"]
-    assert after["updatedInput"]["environmentId"] == "far"
-    assert after["updatedInput"]["task"].endswith("look.")
-    assert after["additionalContext"].startswith("It starts far away.\n")
-    # One that says it already, one it is not for, and one without a text go out as they are.
-    assert ordered("task", "A page", "See How Others do it: x") is None
-    assert ordered("task", "REVIEW of a page", "Read it.") is None
-    assert ordered("task", "Rests", "") is None
-    # A message gives something new only if it says so.
-    assert sent("Thanks. A new piece for you: a page.") and sent("Your next unit: X")
-    assert sent("My next piece is done, yours can start.") is None
-    assert moments.told(config)[0][:3] == ("look-first", 5, 1)
+    def got(me: str, title: str, text: str, **more: Any) -> str:
+        threads_.setdefault(me, (title, text))
+        mark = (
+            '[T3 Code: the agent in T3 thread "lead" sent this message, not the user.]'
+        )
+        payload = {"cwd": str(world.checkout), "prompt": f"{mark}\n\n{text}", **more}
+        later: list[Any] = []
+        said = moments.come(config, "claude", payload, me, later)
+        return "\n\n".join(filter(None, [said, *(one() for one in later)]))
+
+    said = got("one", "A new page", "Build it.")
+    assert "First step: look." in said and "Different from the order:" in said
+    # Once in each thread is enough, also if a new piece comes. What isn't an order gets nothing.
+    assert not got("one", "", "A new piece for you: a page.")
+    assert not got("one", "", "Thanks.")
+    # Another message can come right behind the first one, and a person's own gets nothing.
+    assert not got("two", "A page", "See How Others do it. Asked: Seen: Not done: Different from the order:")  # fmt: skip
+    assert not got("three", "A page", "Build it.", prompt="Build it.")
+    # Whoever reads is asked with each new piece.
+    assert got("four", "REVIEW of a page", "Read it.") == "Is it that?"
+    assert got("four", "", "Now read 1a2b3c4d5e.") == "Is it that?"
+    assert not got("four", "", "Thank you.")
+    first, second = sorted(moments.told(config))
+    assert first[:3] == ("is-it", 2, 0) and second[:3] == ("look-first", 1, 1)
+    status = run(capsys, "status")[1]
     assert (
-        "look-first: put into 5 orders that lacked it, 1 had"
-        in run(capsys, "status")[1]
+        "look-first: said with 1 messages that lacked it (1 from codex), 1 had"
+        in status
     )
     # A retired lesson says nothing any more.
     assert run(capsys, "retire", str(path))[0] == 0
-    assert ordered("task", "A new page", "Build it.") is None
+    assert "look." not in got("five", "A new page", "Build it.")
