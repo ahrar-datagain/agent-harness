@@ -2,8 +2,9 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from typing import NamedTuple
 
@@ -43,25 +44,8 @@ def _words(text: str) -> tuple[str, ...]:
     return tuple(re.findall(r"\w+", text.casefold()))
 
 
-def _distinct(f: Fault) -> tuple[str, ...]:
-    """Different quantities and negations already rule out a match."""
-    return tuple(
-        sorted(
-            {
-                word
-                for word in (*_words(f.what), *_words(f.day))
-                if word.isdecimal() or word in ("no", "not", "never", "without")
-            }
-        )
-    )
-
-
-def _close(a: str, b: str) -> bool:
-    """Only small changes of wording. Different numbers and negations must keep their own identity."""
-    x, y = set(_words(a)), set(_words(b))
-    return len(x & y) >= 0.8 * len(x | y) and not any(
-        w.isdecimal() or w in ("no", "not", "never", "without") for w in x ^ y
-    )
+def _title(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text.casefold()) or text
 
 
 def _wrong(said: Said, reason: str) -> Row:
@@ -252,43 +236,87 @@ def _resolve(
     return found
 
 
+type Spot = tuple[str, str, str]
+
+
 def _merge(
-    book: Book, found: list[Fault], repos: Mapping[str, Path], held: Row
+    book: Book,
+    found: list[Fault],
+    repos: Mapping[str, Path],
+    held: Row,
+    *,
+    manual: bool = False,
 ) -> list[str]:
-    """The exact text can pass through many hands. Only a fresh description is a second opinion."""
+    """An unchanged title survives a different example. Rewording counts only across answers by the same reader."""
     if not found:
         return []
-    index = defaultdict[tuple[str, str, str, tuple[str, ...]], list[str]](list)
-    beside = defaultdict[tuple[str, str, str], list[str]](list)
+    titles = defaultdict[tuple[Spot, str], list[str]](list)
+    readers = defaultdict[tuple[Spot, threads.Address], dict[str, float]](dict)
+    beside = defaultdict[Spot, list[str]](list)
+    ended = defaultdict[Spot, set[str]](set)
+    imported = {key for batch in held.get("imports", {}).values() for key in batch}
 
     def add(f: Fault) -> None:
-        for p, place in [(f.path, f.place), *f.names]:
-            index[f.repo, p, place, _distinct(f)].append(f.id)
-            beside[f.repo, p, place].append(f.id)
+        for path, place in [(f.path, f.place), *f.names]:
+            spot = f.repo, path, place
+            titles[spot, _title(f.what)].append(f.id)
+            beside[spot].append(f.id)
+            if f.state == CLOSED and f.commit:
+                ended[spot].add(f.commit)
+            for at, machine, thread in f.seen:
+                if f.id not in imported or (machine, thread) != f.reader:
+                    readers[spot, threads.follow(book.world.moves, (machine, thread))][
+                        f.id
+                    ] = at
 
     for one in book.faults.values():
         add(one)
     closed = defaultdict[str, set[tuple[str, str]]](set)
     for f in found:
-        for key in index[f.repo, f.path, f.place, _distinct(f)]:
-            old = book.faults[key]
-            if old.state == CLOSED and old.commit and len(f.base) >= 40:
-                closed[f.repo].add((f.base, old.commit))
+        if len(f.base) >= 40:
+            for commit in ended[f.repo, f.path, f.place]:
+                closed[f.repo].add((f.base, commit))
     included = {
         repo: older_git.contains(repos[repo], pairs) for repo, pairs in closed.items()
     }
+
+    def exact(f: Fault) -> str:
+        keys = titles[(f.repo, f.path, f.place), _title(f.what)]
+        return next((k for k in keys if same(book.faults[k], f)), "")
+
+    def matches() -> Iterable[tuple[Fault, Fault | None]]:
+        # Reserve exact matches first, so a rewording cannot take its neighbour's ID.
+        for (reader, at), batch in groupby(found, key=lambda f: (f.reader, f.at)):
+            who = threads.follow(book.world.moves, reader)
+            answer = list(batch)
+            used = {exact(f) for f in answer}
+            for f in answer:
+                spot = f.repo, f.path, f.place
+                key = exact(f)
+                if not key and not manual:
+                    earlier = readers[spot, who]
+                    key = max(
+                        (
+                            k
+                            for k, t in earlier.items()
+                            if k not in used and t < at and same(book.faults[k], f)
+                        ),
+                        key=lambda k: (earlier[k], -abs(book.faults[k].line - f.line)),
+                        default="",
+                    )
+                if key:
+                    used.add(key)
+                    if not manual:
+                        readers[spot, who][key] = max(
+                            at, readers[spot, who].get(key, 0)
+                        )
+                    if key not in titles[spot, _title(f.what)]:
+                        titles[spot, _title(f.what)].append(key)
+                yield f, book.faults.get(key)
+
     texts: Row = held.setdefault("texts", {})
-    taken: list[str] = []
-    for f in found:
-        options = [
-            book.faults[k]
-            for k in index[f.repo, f.path, f.place, _distinct(f)]
-            if same(book.faults[k], f)
-        ]
-        old = next(
-            (x for x in options if _close(x.what, f.what) and _close(x.day, f.day)),
-            None,
-        )
+    taken: dict[str, None] = {}
+    for f, old in matches():
         mark = digest([_words(f.what), _words(f.day)])
         if not old:
             if f.id in book.faults:
@@ -348,9 +376,8 @@ def _merge(
         marks = texts.setdefault(one.id, [])
         if mark not in marks:
             marks.append(mark)
-        if one.id not in taken:
-            taken.append(one.id)
-    return taken
+        taken[one.id] = None
+    return list(taken)
 
 
 def _refresh(
@@ -548,7 +575,7 @@ def take(
                 manual is not None,
                 files_by_repo[name],
             )
-    taken = _merge(book, found, repos, held)
+    taken = _merge(book, found, repos, held, manual=manual is not None)
     by_repo = defaultdict[str, list[Fault]](list)
     for f in book.faults.values():
         if f.home == world.here and f.repo in repos:
