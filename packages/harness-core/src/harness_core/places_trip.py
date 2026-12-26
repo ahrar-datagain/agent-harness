@@ -87,6 +87,7 @@ def go(
 ) -> Row:
     """Bring everything there. `asked` has the project there, the branch that is to be made, and by repository the commit to
     begin from. Returns the home folder there and the name to begin from. Raises `No` with the reason if anything is missing."""
+    end = time.monotonic() + limit
     goods = [*parcel.files, *parcel.own]
     manifest = [
         [one.name, one.mark, n >= len(parcel.files)] for n, one in enumerate(goods)
@@ -100,8 +101,7 @@ def go(
             folders=[],
             settings=parcel.settings,
         )
-    end = time.monotonic() + limit
-    with _line(way, "take", limit) as line, ThreadPoolExecutor() as some:
+    with _line(way, "take", end) as line, ThreadPoolExecutor() as some:
         # Whoever doesn't even answer is given up much sooner than one that is at work.
         silent = threading.Timer(ANSWER_S, finish_group, (line,))
         silent.start()
@@ -134,9 +134,7 @@ def go(
             raw = _packed(
                 [goods[int(n)] for n in answer["wants"]], parcel.skipped is not None
             )
-            bring = partial(
-                _bring, config, name, way, asked, stores, end - time.monotonic()
-            )
+            bring = partial(_bring, config, name, way, asked, stores, end)
             # Each of them is another repository, so they don't meet.
             for came in [some.submit(bring, str(id_)) for id_ in answer["lacks"]]:
                 came.result()
@@ -159,12 +157,12 @@ def _bring(
     way: Machine,
     asked: Row,
     stores: Mapping[str, Path],
-    limit: float,
+    end: float,
     id_: str,
 ) -> None:
     """Hand over the commit of one repository, with all that lies before it and is not there."""
     commit: str = asked["start"][id_]
-    with _line(way, "bring", limit) as line:
+    with _line(way, "bring", end) as line:
         source, sink = _ends(line)
         try:
             shared.say(sink, {"v": VERSION, **asked, "id": id_})
@@ -172,17 +170,21 @@ def _bring(
             with shared_git.offer(config, stores[id_], [commit], source, sink) as git:
                 assert line.stdin
                 line.stdin.close()
-                git.wait()
+                git.wait(timeout=max(0.0, end - time.monotonic()))
             _heard(name, line)
+        except subprocess.TimeoutExpired:
+            raise No(f"{name}: no time left to bring the commit") from None
         except OSError as exc:
             raise No(f"{name}: {shared.broke(line, exc)}") from None
 
 
 @contextmanager
-def _line(way: Machine, word: str, limit: float) -> Generator[subprocess.Popen[bytes]]:
-    """A line to `harness places-there WORD`. After the block, or after so many seconds, nothing of it is left."""
+def _line(way: Machine, word: str, end: float) -> Generator[subprocess.Popen[bytes]]:
+    """A line and all its concurrent Git transfers share the peer's absolute deadline."""
+    if time.monotonic() >= end:
+        raise No("no time left for the transfer")
     line = shared.begin(way, word, of=COMMAND)
-    late = threading.Timer(limit, finish_group, (line,))
+    late = threading.Timer(end - time.monotonic(), finish_group, (line,))
     late.start()
     try:
         yield line

@@ -5,7 +5,9 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -27,6 +29,7 @@ from harness_core.catalog import Catalog
 from harness_core.errors import HarnessError
 from harness_core.neighbours_list import World
 from harness_core.places_files import Stays
+from harness_core.processes import finish_group
 
 type Row = dict[str, Any]
 
@@ -51,6 +54,8 @@ KEPT: Final = 300
 KEPT_S: Final = 7 * 86_400
 AGAIN_S: Final = 3_600
 HINT: Final = 600
+FETCH_S: Final = 4.0
+_FETCH_END: Final = ContextVar("fetch_end", default=float("inf"))
 _BOUND: Final = (
     "scratch",
     "attachments",
@@ -82,6 +87,8 @@ def decide(
     deadline: float = float("inf"),
 ) -> Row | None:
     """The changed call and an explanation, or None to leave it alone."""
+    # The listener allows 14 seconds, including the final one-second placement write.
+    end = min(deadline, time.monotonic() + 14) - 1
     given: object = payload.get("tool_input")
     tool = str(payload.get("tool_name", "")).removeprefix("mcp__t3-code__")
     if tool not in (LAUNCH, DELEGATE) or not isinstance(given, dict):
@@ -152,18 +159,18 @@ def decide(
             parent = all_.people.get((here, thread)) if helper else None
             if helper and not parent:
                 raise Stays("the parent's checkout is not known yet")
-            if (
-                parent
-                and (cwd := payload.get("cwd"))
-                and not Path(cwd).resolve().is_relative_to(parent["folder"])
-            ):
-                raise Stays("the parent has changed its checkout")
+            if parent and (cwd := payload.get("cwd")):
+                if (
+                    not Path(cwd)
+                    .resolve()
+                    .is_relative_to(Path(parent["folder"]).resolve())
+                ):
+                    raise Stays("the parent has changed its checkout")
             lines = db.execute("SELECT id, name, problem FROM lines").fetchall()
             ways = {id_: name for id_, name, problem in lines if id_ and not problem}
             missing = [name for id_, name, _ in lines if id_ not in all_.machines]
-        if time.monotonic() >= deadline:
-            raise Stays("the call already went ahead")
-        end = min(deadline, time.monotonic() + places_trip.TRIP_S)
+        if time.monotonic() >= end:
+            raise Stays("no time left to check another machine")
         order = _Order(call, strategy, route, worktree, parent, here, now, end)
         row = _place(config, order, thread, all_, ways, placed, missing)
     except (Stays, shared.No) as no:
@@ -356,10 +363,11 @@ def _local_project(all_: World, here: str, requested: str) -> str:
         for one in offer.get("projects", ())
         if one["id"] == requested
     }
-    if len(matches) == 1 and (
-        local := neighbours_place.project_of(mine, matches.pop())
-    ):
-        return str(local["id"])
+    if len(matches) == 1:
+        local, why = neighbours_place.match(mine, matches.pop())
+        if local:
+            return str(local["id"])
+        raise Stays(why.replace("there", "here"))
     raise Stays("the named project cannot be matched here")
 
 
@@ -439,7 +447,9 @@ def _place(
         project = neighbours_place.project_of(said, wanted)
         assert project
         its = project["repos"]
-        if parent and sorted(its) != sorted(allowed):
+        if parent and worktree and sorted(its) != sorted(allowed):
+            if absent := allowed - set(its):
+                return f"{', '.join(repos[k].name for k in sorted(absent))} not there"
             return "it has a different set of repositories"
         if ids.intersection(its) - allowed:
             return "by the settings here it gets nothing of this project"
@@ -496,16 +506,49 @@ def _place(
             "hint": f'{describe(route)} and {describe(better)}, so try environmentId "auto" next time.'
         }
 
-    # An explicit auto can try another eligible peer after a refusal, within the same trip budget.
-    different = False
-    look = places_files.Look({os.path.normpath(path) for path in projects.values()})
+    # Filter before doing any preparation. A local choice never needs a transfer.
+    ready: list[str] = []
     for best in sorted(able, key=rank):
         if best in late and local_ok and worth(here) < BUSY:
             nots[best] = "it is the last choice, and there is room here"
-            continue
-        if local_ok and worth(best) > worth(here) - NEAR:
+        elif local_ok and worth(best) > worth(here) - NEAR:
             nots[best] = "no more room than here"
-            continue
+        else:
+            ready.append(best)
+
+    def stays(different: bool = False) -> Row:
+        reasons = [f"{all_.machines[k][0]}: {why}" for k, why in nots.items()]
+        reasons.extend(f"{name}: unreachable" for name in missing)
+        why = "no other machine can take it" + (
+            f" ({'; '.join(reasons)})" if reasons else ""
+        )
+        return {"to": here if auto else "", "why": why, "different": different}
+
+    if not ready:
+        return stays()
+    checkout = Path(parent["folder"]) if parent else None
+    prepared = places_files.named(
+        str(call.get("task" if parent else "message") or ""),
+        Path(folder),
+        repos.values(),
+        Path.home(),
+        rules.shut,
+        checkout=checkout or (Path(folder) if auto else None),
+        auto=auto,
+        look=places_files.Look(
+            {os.path.realpath(path) for path in projects.values()},
+            min(end, time.monotonic() + places_files.LOOK_S),
+        ),
+    )
+    starts: dict[str, str] = {}
+    if worktree and not parent:
+        needed = {k for peer in ready for k in choices[peer]["repos"]}
+        starts = _starts(
+            {k: repo for k, repo in repos.items() if k in needed}, strategy, end
+        )
+
+    different = False
+    for best in ready:
         if time.monotonic() >= end:
             nots[best] = "no time left to check it"
             continue
@@ -519,8 +562,8 @@ def _place(
                 Path(folder),
                 repos,
                 model,
-                rules,
-                look,
+                prepared,
+                starts,
             )
             line = _line(
                 all_,
@@ -555,12 +598,7 @@ def _place(
             nots[best] = why.removeprefix(f"{ways[best]} says: ").removeprefix(
                 f"{ways[best]}: "
             )
-    reasons = [f"{all_.machines[k][0]}: {why}" for k, why in nots.items()]
-    reasons.extend(f"{name}: unreachable" for name in missing)
-    why = "no other machine can take it" + (
-        f" ({'; '.join(reasons)})" if reasons else ""
-    )
-    return {"to": here if auto else "", "why": why, "different": different}
+    return stays(different)
 
 
 def _send(
@@ -572,43 +610,32 @@ def _send(
     folder: Path,
     repos: Mapping[str, Path],
     model: Row,
-    rules: places_files.Rules,
-    look: places_files.Look,
+    prepared: places_files.Parcel,
+    starts: Mapping[str, str],
 ) -> tuple[Row, places_files.Parcel]:
-    call, strategy, route, worktree, parent, here, now, end = order
-    omitted = {repo: () for k, repo in repos.items() if k not in project["repos"]}
-    repos = {k: repo for k, repo in repos.items() if repo not in omitted}
+    call, strategy, _, worktree, parent, here, now, end = order
+    its = set(project["repos"])
+    parcel = prepared.for_peer(repo for k, repo in repos.items() if k not in its)
+    repos = {k: repo for k, repo in repos.items() if k in its}
     field = "task" if parent else "message"
     text = str(call.get(field) or "")
     checkout = Path(parent["folder"]) if parent else None
-    parcel = places_files.named(
-        text,
-        folder,
-        repos.values(),
-        Path.home(),
-        {**rules.shut, **omitted},
-        checkout=checkout or (folder if route == machines.AUTO else None),
-        auto=route == machines.AUTO,
-        look=look,
-    )
     asked: Row = {"project": project["id"], "key": places_trip.key(now)}
-    ref = str(strategy.get("baseRef") or "")
     if not worktree:
         asked.update(v=places_trip.ROOT, start={}, branch="", repos=list(repos))
     elif parent and checkout:
         asked |= places_trip.for_helper(folder, repos, checkout, parent["branch"])
         asked.update(caller=here, root=str(folder.resolve()))
     else:
-        origin = strategy.get("startFromOrigin")
         asked["branch"] = str(strategy.get("branch") or "")
-        asked["start"] = {
-            id_: _commit(repo, ref, origin is not False) for id_, repo in repos.items()
-        }
+        asked["start"] = {k: starts[k] for k in repos}
     way = machines.reach(machines.load(config)[name])
-    left = end - time.monotonic()
+    left = min(places_trip.TRIP_S, end - time.monotonic())
     if left <= 0:
         raise Stays("there was no time left to check the project")
     came = places_trip.go(config, name, way, asked, repos, parcel, left)
+    if time.monotonic() >= end:
+        raise Stays("there was no time left to confirm the transfer")
     destination = {"environmentId": best, "projectId": project["id"]}
     change: Row
     if parent:
@@ -673,6 +700,20 @@ def _line(
 # --- what it begins from ----------------------------------------------------------------------------------------------
 
 
+def _starts(repos: Mapping[str, Path], strategy: Row, end: float) -> dict[str, str]:
+    """Resolve each repository once. Even queued fetches share the same four seconds."""
+    until = min(end, time.monotonic() + FETCH_S)
+    ref = str(strategy.get("baseRef") or "")
+    origin = strategy.get("startFromOrigin") is not False
+
+    def start(repo: Path) -> str:
+        with _FETCH_END.set(until):
+            return _commit(repo, ref, origin)
+
+    with ThreadPoolExecutor() as pool:
+        return dict(zip(repos, pool.map(start, repos.values()), strict=True))
+
+
 def _commit(repo: Path, ref: str, origin: bool) -> str:
     """The commit that T3 would begin from here. With `origin` it is the newest one of the server, if that has this branch."""
     branch = ref.removeprefix("refs/heads/").removeprefix("origin/")
@@ -705,11 +746,19 @@ def _fetch(repo: Path, branch: str) -> None:
         "--no-write-fetch-head",
         "--no-auto-maintenance",
     )
+    until = min(_FETCH_END.get(), time.monotonic() + FETCH_S)
+    if time.monotonic() >= until:
+        return
     with suppress(OSError, subprocess.SubprocessError):
-        subprocess.run(
+        process = subprocess.Popen(
             [*ask, "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=4,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
+        try:
+            process.wait(timeout=max(0.0, until - time.monotonic()))
+        finally:
+            finish_group(process)

@@ -14,7 +14,7 @@ import time
 from collections import Counter
 from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -137,6 +137,15 @@ class Parcel:
     skipped: Skipped = None
     labels: dict[str, str] = field(default_factory=dict[str, str])
     settings: list[str] = field(default_factory=list[str])
+    in_repo: dict[Path, set[str]] = field(default_factory=dict[Path, set[str]])
+
+    def for_peer(self, absent: Iterable[Path]) -> Parcel:
+        """Share the checked bytes. Missing repositories and copy conflicts belong to one peer only."""
+        skipped = None if self.skipped is None else self.skipped.copy()
+        for repo in absent:
+            for path in self.in_repo.get(repo, ()):
+                _skip(skipped, path, f"{repo.name} not there")
+        return replace(self, skipped=skipped)
 
     def omissions(self) -> str:
         """One reason per path from the order, including conflicts first seen at the destination."""
@@ -317,9 +326,8 @@ def has_secret(data: bytes) -> bool:
     from harness_core import credential_text, leak
     from harness_core.leak.builtins import TOKEN_CLASSES
 
-    with suppress(UnicodeDecodeError):
-        if any(one.sure for one in credential_text.find(data.decode())):
-            return True
+    if any(one.sure for one in credential_text.find(data.decode(errors="replace"))):
+        return True
     keys = leak.Ruleset.local(classes=frozenset(TOKEN_CLASSES))
     hits = leak.scan_archive(keys, data, path="file").hits
     return any(hit.pattern_id != "scan.unsupported" for hit in hits)
@@ -406,14 +414,15 @@ def named(
 ) -> Parcel:
     """One shared count and deadline. Admit each folder only after its last file has been checked."""
     look = look or Look()
-    trees = [str(one) for one in repos]
+    trees = {repo: repo.resolve() for repo in repos}
+    root = folder.resolve()
     skipped: Skipped = {} if auto else None
     parcel = Parcel([], [], [], {}, skipped)
     asked: dict[tuple[Path, str], list[str]] = {}
     sent: set[str] = set()
     room = LARGEST
     words = _words(_HOME.sub("~", text))
-    if checkout and str(folder) in trees:
+    if checkout and root in trees.values():
         words.extend(re.findall(r"(?<![\w/.-])[\w-]+\.[\w.-]*\w(?![\w/-])", text))
     closed = {_number(one): open_ for one, open_ in shut.items()}
     inner = [
@@ -422,19 +431,31 @@ def named(
         for one in shut
         if not word.startswith(("/", "~/")) and os.path.lexists(one / word)
     ]
-    for word in dict.fromkeys((*words, *inner, *_by_name(text, folder, shut))):
+    for word in dict.fromkeys(
+        (*words, *inner, *_by_name(text, folder, (*shut, *trees)))
+    ):
         far = word.startswith(("/", "~/"))
         at = Path(
             os.path.normpath(
                 home / word[2:] if word.startswith("~/") else folder / word
             )
         )
-        if at == home or at == folder:
+        if at == folder:
             continue
         real = os.path.realpath(at)
+        resolved = Path(real)
+        # A link to a tracked file must never turn it into a loose file. Keep lexical
+        # membership as well for tracked links whose targets lie outside the repo.
+        hit = next(
+            (repo for repo, base in trees.items() if resolved.is_relative_to(base)),
+            None,
+        )
+        if hit is None:
+            hit = next((repo for repo in trees if at.is_relative_to(repo)), None)
         name = _name(str(at), home) or _name(real, home)
-        if not name:
+        if not name and hit is None:
             continue
+        name = name or str(at)
         parcel.labels.setdefault(name, word)
         directory = at.is_dir()
         if _is_shut(str(at), closed, directory=directory):
@@ -442,23 +463,33 @@ def named(
             continue
         if far and not word.startswith("~"):
             parcel.paths[word] = name
-        if hit := next((one for one in trees if at.is_relative_to(one)), ""):
-            if str(at) != hit:
-                current = Path(hit)
-                if checkout and checkout != folder:
-                    current = checkout / current.relative_to(folder.resolve())
-                prefix = _name(hit, home)
-                asked.setdefault((current, prefix), []).append(str(at.relative_to(hit)))
+        if hit is not None:
+            base = trees[hit]
+            relative = (
+                resolved.relative_to(base)
+                if resolved.is_relative_to(base)
+                else at.relative_to(hit)
+            )
+            prefix = _name(str(base), home) or str(base)
+            canonical = f"{prefix}/{relative}" if relative.parts else prefix
+            parcel.labels.setdefault(canonical, word)
+            parcel.in_repo.setdefault(hit, set()).add(canonical)
+            if word in parcel.paths:
+                parcel.paths[word] = canonical
+            if relative.parts:
+                current = base
+                if checkout and checkout != folder and base.is_relative_to(root):
+                    current = checkout / base.relative_to(root)
+                asked.setdefault((current, prefix), []).append(str(relative))
             continue
         if "/.t3/worktrees/" in f"{at}/ {real}/":
             _skip(skipped, name, "somebody's worktree")
             continue
         if auto and (setting(name) or setting(_name(real, home))):
-            if (
-                setting(name)
-                and not directory
-                and name.count("/") > 1
-                and not secret_files.by_path(name)
+            if directory:
+                _skip(skipped, name, "settings folder on this machine")
+            elif (
+                setting(name) and name.count("/") > 1 and not secret_files.by_path(name)
             ):
                 parcel.settings.append(name)
             continue
@@ -476,12 +507,15 @@ def named(
             _skip(skipped, name, "another project")
             continue
         if directory and name.startswith("~/.") and not (auto and _reference(name)):
+            if auto:
+                _skip(skipped, name, "hidden folder on this machine")
             continue
         if directory and (
             at.parent == home or real == str(home) or Path(real).parent == home
         ):
             if not auto:
                 raise Stays("the task names a top-level folder")
+            _skip(skipped, name, "top-level folder on this machine")
             continue
         if not at.is_relative_to(folder) and any(
             (up / ".git").exists() for up in (at, *at.parents)
@@ -560,4 +594,4 @@ def there(text: str, parcel: Parcel, home: str) -> str:
         return text
     # The longest first, and each only where it ends: one path can begin another one.
     some = "|".join(re.escape(word) for word in sorted(turned, key=len, reverse=True))
-    return re.sub(rf"(?<![\w/.~-])({some})(?![\w-])", lambda hit: turned[hit[1]], text)
+    return re.sub(rf"(?<![\w/.~-])({some})(?![\w/-])", lambda hit: turned[hit[1]], text)

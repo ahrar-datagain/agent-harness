@@ -252,14 +252,26 @@ def _alike(all_: World, some: Collection[Address], what: str) -> list[Address]:
 # ---- Which machine ------------------------------------------------------------------------------------------------------
 
 
+def match(said: Row, ids: Collection[str]) -> tuple[Row | None, str]:
+    """Only a unique best match covering more than half of the combined repositories."""
+    wanted = set(ids)
+    best: Row | None = None
+    score = 0.5
+    tied = False
+    for one in said.get("projects", ()):
+        repos = set(one["repos"])
+        fit = len(repos & wanted) / (len(repos | wanted) or 1)
+        if fit > score:
+            best, score, tied = one, fit, False
+        elif best and fit == score:
+            tied = True
+    if tied:
+        return None, "two projects there have these repositories, name the project"
+    return (best, "") if best else (None, "the project is not there")
+
+
 def project_of(said: Row, ids: Collection[str]) -> Row | None:
-    """The project there that has the same repositories, or most of them."""
-
-    def fits(one: Row) -> float:
-        return len({*one["repos"]} & {*ids}) / (len({*one["repos"], *ids}) or 1)
-
-    best = max(said.get("projects", []), key=fits, default=None)
-    return best if best and fits(best) >= 0.5 else None
+    return match(said, ids)[0]
 
 
 def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) -> str:
@@ -269,8 +281,8 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) 
         return f"last heard {neighbours.since(now - heard)} ago"
     if not said:
         return "it says nothing of its room yet"
-    if not project_of(said, ids):
-        return "the project is not there"
+    if why := match(said, ids)[1]:
+        return why
     if not said["providers"]:
         return "no provider is signed in"
     if id_ != here and not all_.offers.get(here):

@@ -216,6 +216,8 @@ What is left unpublished on the branch of a settled thread is not in it.
 In Claude with the harness hook, ask for `auto` to let the harness choose the machine and its project at launch.
 Omit `projectId` for the current project, or use an ID from any known machine. The harness matches the project by its
 repositories and uses the chosen machine's ID, including on local fallback. A launch can keep its `delegatedFrom`.
+The match must be unique and cover more than half of the repositories in the two projects combined. Two out of
+three is enough. One out of two is not. If two projects tie for first, name the machine and project explicitly.
 
 | Tool | Example input for work in the project's main folder | For a checkout of its own, add |
 | --- | --- | --- |
@@ -264,7 +266,10 @@ must be present with the same starting commit for a worktree helper.
   The harness adjusts home paths for the destination.
 - What the new thread writes there stays there. It says in a message what it has found.
 
-The hook has 15 seconds. A call without `auto` goes out as written if the hook is missing or too late.
+The harness checks the files once before contacting any peer. For a worktree launch, repositories refresh in parallel
+with four seconds in total. If a peer is silent for four seconds, `auto` can try another with the same brief and
+starting commits. All attempts share the listener's 14 seconds. If time runs out, the harness keeps the call local
+and explains why. Claude itself waits 15 seconds for the hook.
 
 **A machine that is to get no agents of others** says so in its own `host.toml`, and one with an older harness gets none either:
 
@@ -292,6 +297,8 @@ either budget stays behind as a unit. Files already checked from other folders c
 Name the brief or its specific folder. The harness skips the home folder, its top-level folders, project roots and
 folders containing repositories. Each machine keeps its own settings. When you name a settings file, the peer checks
 only whether it exists. The caller hears about it only if it is missing.
+Skipped folders keep their original spelling in the task. The hint names any requested repository missing on the
+chosen machine. Paths through links count as repository paths when they point into the repository.
 
 With `auto`, a named note or folder under `~/.local/state/agent-harness/reference/` travels like any other brief.
 The same limits apply, and an existing copy stays untouched. A file that doesn't exist here is a place for the result.
