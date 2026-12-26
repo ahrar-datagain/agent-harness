@@ -11,8 +11,6 @@ import json
 import os
 import select
 import signal
-import socket
-import subprocess
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -22,7 +20,6 @@ from harness_core import (
     desk,
     files,
     leftovers,
-    machines,
     migration_view,
     neighbours,
     paths,
@@ -216,26 +213,6 @@ def began(start: int) -> float:
     return 0.0
 
 
-def machine(config: paths.HarnessPaths, address: str) -> str:
-    """Which of our machines has this address, or the address itself. A machine can have one in the internet and one in our own
-    net, and on each of the others either the settings of ssh or the names of the net know it."""
-    label = ""
-    with suppress(OSError):
-        label = socket.gethostbyaddr(address)[0].partition(".")[0]
-    # harness: allow-loop-io the machines of one person, a handful, and only when there is something to say
-    for name, row in machines.load(config).items():
-        host = str(row["ssh"]).rpartition("@")[2]
-        if label in (name, host):
-            return name
-        with suppress(OSError, subprocess.SubprocessError):
-            ask = ["ssh", "-G", "--", host]
-            said = subprocess.run(ask, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)  # fmt: skip
-            real = next((line[9:] for line in said.stdout.splitlines() if line.startswith("hostname ")), "")  # fmt: skip
-            if address in {one[4][0] for one in socket.getaddrinfo(real, 22, proto=socket.IPPROTO_TCP)}:  # fmt: skip
-                return name
-    return address
-
-
 def _keeps(one: Reader, store: Path) -> str:
     """Why nobody but a person may end this one. Empty if nobody waits for it and it can't have changed anything."""
     if one.parent != 1:
@@ -260,9 +237,9 @@ def _keeps(one: Reader, store: Path) -> str:
 
 
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
-    # First the end. To find out the name of a machine can take seconds, and what was seen is old by then.
+    # First the end. What was seen gets old.
     why = _keeps(one, store) or _ends(one, store)
-    where = f", from {machine(config, one.ssh)}" if one.ssh else ""
+    where = f", from {neighbours.name_of(config.state, one.ssh)}" if one.ssh else ""
     who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
     if not why:
         return f"{who} read without a break, and nobody waited for it: ENDED."

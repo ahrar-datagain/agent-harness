@@ -153,6 +153,15 @@ def _called(db: Any, name: str, sure: bool) -> None:
         db.execute("UPDATE machines SET name = ? WHERE id = ?", (name, _here(db)))
 
 
+def _comes_from(db: Any, id_: str, now: float) -> None:
+    """Remember the address from which this machine calls here. It can be another one than the settings of ssh here name."""
+    known = migration_view.kept(db, "comes_from").get("comes_from", {})
+    address = os.environ.get("SSH_CONNECTION", "").partition(" ")[0]
+    # Two behind one router call from the same one, so it says nothing of either.
+    if address and known.get(address) not in (id_, ""):
+        keep(db, now, comes_from={**known, address: "" if address in known else id_})
+
+
 def _have(db: Any, now: float) -> Row:
     """Which parts are here, by the number of each, and who this is. Every meeting begins with it, on both sides."""
     here, gaps = _here(db), dict[str, dict[str, int]]()
@@ -617,6 +626,7 @@ def _answer(
                 )
             else:
                 _called(db, str(said.get("you", "")), False)
+                _comes_from(db, theirs["id"], now)
                 _goes_on(db, theirs, mine["id"], now)
                 rows = _lacks(db, theirs, now)
     _send(sink, {**mine, "same": same, "rows": rows})

@@ -28,10 +28,7 @@ import time
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
-
-if TYPE_CHECKING:
-    from harness_core import paths
+from typing import Any, Final, NamedTuple, cast
 
 type Tags = Mapping[str, str]
 
@@ -493,9 +490,9 @@ def ends(ask: str) -> None:
             why = _end(one)
             if why is not None and (not why or key in asked["named"]):
                 went.append((one, programs, came, why))
-        # To find out the name of a machine can take seconds, and until then the next one would go on.
+        # Whatever is said waits until all of them are ended.
         for one, programs, came, why in went:
-            what = _what(config, one, programs, came)
+            what = _what(config.state, one, programs, came)
             if not why:
                 kept["ended"] = [*kept["ended"], {"what": what, "at": time.time()}][-KEPT:]  # fmt: skip
             elif _names(config.state, one, what, why):
@@ -534,10 +531,10 @@ def _programs(one: Program) -> tuple[str, str]:
     return what, came[1] if came else ""
 
 
-def _what(config: paths.HarnessPaths, one: Program, programs: str, came: str) -> str:
-    from harness_core import desk, write_log
+def _what(state: Path, one: Program, programs: str, came: str) -> str:
+    from harness_core import desk, neighbours, write_log
 
-    where = f", from {write_log.machine(config, came)}" if came else ""
+    where = f", from {neighbours.name_of(state, came)}" if came else ""
     return f"`{programs}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
 
 

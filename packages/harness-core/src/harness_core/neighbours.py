@@ -125,6 +125,15 @@ def name_here(state: Path) -> str:
         return ""
 
 
+def name_of(state: Path, address: str) -> str:
+    """The machine that calls here from this address, or the address if none has met this one from there."""
+    ask = "SELECT m.name FROM kept k, json_each(k.said) a JOIN machines m ON m.id = a.value WHERE k.name = 'comes_from' AND a.key = ?"
+    with suppress(*broken()), opened(state, 0.1) as db:
+        if db and (row := db.execute(ask, (address,)).fetchone()):
+            return row[0]
+    return address
+
+
 def address(peer: str) -> tuple[str, str]:
     machine, _, thread = peer.partition("\t")
     return machine, thread
