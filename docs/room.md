@@ -545,7 +545,9 @@ any = true
 
 Only `harness run` and `harness machines` read that table, and only in one of these
 checkouts. Whoever works in another one doesn't see the name, and `--on spare` is
-`machine_unknown` there. A name stands in one of the two tables, and what has
+`machine_unknown` there. Once an hour each one with `any = true` is asked whether it
+answers, unless `[machines]` has the same address, and [a line](desk.md#as-a-lead)
+says so if it doesn't: a run only passes it by. A name stands in one of the two tables, and what has
 nothing to do with runs, such as `numbers`, is refused here. **A harness from
 before 25 December 2026 knows neither this table nor `shared_sets`** and refuses the
 whole file, so write them only when every harness that reads it is newer.

@@ -5,16 +5,19 @@ never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoev
 
 import json
 import sqlite3
+import subprocess
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     disk_cleaners,
     files,
+    machines,
     neighbours,
     own_changes,
     paths,
@@ -51,7 +54,7 @@ def found(config: paths.HarnessPaths) -> list[Late]:
     from harness_core import used_up
 
     out: list[Late] = []
-    for part in (_timers, _cleaners, _exchange, _silent, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
+    for part in (_timers, _cleaners, _exchange, _silent, _helpers, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
         # A file of ours can have anything in it. That costs only its own line.
@@ -140,3 +143,35 @@ def _silent(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         sleeps = not offer or offer["memory"] < 0 or offer["last"]
         if id_ != here and not sleeps and now - heard > HOUR_S:
             yield Late(f"{SILENT}{id_}", f"{name} has not been heard since {day(heard)}. What its threads say reaches nobody, and nothing reaches them.", f"Look whether it is on: ssh {name}")  # fmt: skip
+
+
+def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
+    """The servers that only do runs. They tell nobody anything, and a run passes by one that is gone. So each is asked, and
+    said if it gives no answer in two looks one after the other."""
+
+    def host(row: Mapping[str, Any]) -> str:
+        return str(row["ssh"]).rpartition("@")[2]
+
+    heard = {host(row) for row in machines.load(config).values()}
+    rows = {name: row for name, row in machines.load(config, "helpers").items() if row.get(machines.ANY) and host(row) not in heard}  # fmt: skip
+    file = config.state / "helpers.json"
+    kept = cast(dict[str, float], files.read_state(file, default={}))
+    with ThreadPoolExecutor(max(1, len(rows))) as pool:
+        there = dict(zip(rows, pool.map(_answers, rows.values()), strict=True))
+    if (new := {name: kept.get(name, now) for name in rows if not there[name]}) != kept:
+        text = json.dumps(new).encode()
+        files.atomic_write(config.ensure_state_dir(config.state) / file.name, text)
+    for name, since in new.items():
+        # Somebody can have looked by hand a minute ago.
+        if now - since > HOUR_S * 0.8:
+            yield Late(f"{SILENT}helper.{name}", f"{name}, which only does runs, has given no answer since {day(since)}. Runs go elsewhere meanwhile.", f"Look whether it is on: ssh {rows[name]['ssh']}")  # fmt: skip
+
+
+def _answers(row: Mapping[str, Any]) -> bool:
+    """Any answer will do, also that there is no such command."""
+    try:
+        argv = [*machines.reach(row).reach, "true"]
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)  # fmt: skip
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    return done.returncode != 255
