@@ -45,11 +45,9 @@ def no_scratch(error: str) -> str:
 
 
 class GitControls:
-    """One invocation's effective config, shared by checkout status and preview."""
+    """The settings of Git that a comparison needs."""
 
-    def __init__(self, repo: Path) -> None:
-        self.repo = repo
-        self.environment = parity.git_environment(repo)
+    def __init__(self, repo: Path, environment: dict[str, str]) -> None:
         keys = git(
             repo,
             "--no-optional-locks",
@@ -59,7 +57,7 @@ class GitControls:
             "--name-only",
             "--null",
             "--list",
-            env=self.environment,
+            env=environment,
         ).split(b"\0")
         self.external_driver = any(
             k.startswith(b"merge.") and k.endswith(b".driver") for k in keys
@@ -133,15 +131,6 @@ class Merge(NamedTuple):
     target: str
     other: str
     bases: tuple[str, ...] = ()
-
-
-def compare(
-    repo: Path, merges: Sequence[Merge], workspace: Path, *, timeout: float = 30
-) -> list[Preview]:
-    """Merge each source and its bases in the same disposable object directory."""
-    if not merges:
-        return []
-    return _previews(repo, merges, workspace, timeout, None, compare_entries=True)
 
 
 def _batch(
@@ -291,35 +280,10 @@ def _questions() -> None:
     json.dump(output, sys.stdout)
 
 
-def previews(
-    repo: Path,
-    target: str,
-    tips: Sequence[str],
-    *,
-    workspace: Path | None,
-    timeout: float = 30,
-    controls: GitControls | None = None,
+def compare(
+    repo: Path, merges: Sequence[Merge], workspace: Path, *, timeout: float = 30
 ) -> list[Preview]:
-    """A workspace requests disposable objects. Landing needs the objects afterward."""
-    return _previews(
-        repo,
-        [Merge(target, tip) for tip in tips],
-        workspace,
-        timeout,
-        controls,
-        compare_entries=False,
-    )
-
-
-def _previews(
-    repo: Path,
-    merges: Sequence[Merge],
-    workspace: Path | None,
-    timeout: float,
-    controls: GitControls | None,
-    *,
-    compare_entries: bool,
-) -> list[Preview]:
+    """Merge each source and its bases in the same disposable object directory."""
     if not merges:
         return []
 
@@ -327,7 +291,7 @@ def _previews(
         return [Preview("", (), reason)] * len(merges)
 
     try:
-        env = parity.git_environment(repo)
+        env = dict(parity.git_environment(repo))
     except HarnessError as exc:
         return unavailable(exc.code)
 
@@ -342,14 +306,12 @@ def _previews(
     except OSError, HarnessError:
         return unavailable("object_directory_unavailable")
 
-    if controls is None or controls.repo != repo or controls.environment != env:
-        try:
-            controls = GitControls(repo)
-        except HarnessError:
-            return unavailable("merge_config_unavailable")
+    try:
+        controls = GitControls(repo, env)
+    except HarnessError:
+        return unavailable("merge_config_unavailable")
     if controls.external_driver:
         return unavailable("external_merge_driver")
-    env = controls.environment.copy()
     argv = [
         "--no-optional-locks",
         "-c",
@@ -357,52 +319,44 @@ def _previews(
         "-c",
         "core.hooksPath=/dev/null",
         *controls.filters,
-        *(["-c", "merge.renames=false"] if compare_entries else []),
+        "-c",
+        "merge.renames=false",
         "merge-tree",
         "--stdin",
         "--write-tree",
         "--name-only",
         "--no-messages",
-        # The caller of `compare` names the bases, and two of them can be of two roots.
-        *(["--allow-unrelated-histories"] if compare_entries else []),
+        # The caller names the bases, and two of them can be of two roots.
+        "--allow-unrelated-histories",
         "-z",
     ]
-    command = ["git", *argv]
-    if workspace is not None:
-        try:
-            scratch = parity.checked_path(scratch_root(), allow_missing=True)
-            if not scratch.exists():
-                return unavailable("scratch_missing")
-            if (
-                not scratch.is_dir()
-                or scratch.is_relative_to(workspace)
-                or not os.access(scratch, os.W_OK | os.X_OK)
-            ):
-                return unavailable("scratch_unavailable")
-            if os.pathsep in str(objects):
-                return unavailable("object_path_unsupported")
-            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(objects)
-            command = [
-                sys.executable,
-                "-I",
-                "-B",
-                str(Path(__file__).with_name("_preview_worker.py")),
-                str(os.getpid()),
-                radar.workspace_id(workspace),
-                str(timeout),
-                str(scratch),
-                *(["--compare"] if compare_entries else []),
-                *argv,
-            ]
-        except OSError, HarnessError:
+    try:
+        scratch = parity.checked_path(scratch_root(), allow_missing=True)
+        if not scratch.exists():
+            return unavailable("scratch_missing")
+        if (
+            not scratch.is_dir()
+            or scratch.is_relative_to(workspace)
+            or not os.access(scratch, os.W_OK | os.X_OK)
+        ):
             return unavailable("scratch_unavailable")
-    data = (
-        json.dumps(merges).encode("ascii")
-        if compare_entries
-        else "".join(f"{oid(q.target)} {oid(q.other)}\n" for q in merges).encode(
-            "ascii"
-        )
-    )
+        if os.pathsep in str(objects):
+            return unavailable("object_path_unsupported")
+        env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(objects)
+        command = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(Path(__file__).with_name("_preview_worker.py")),
+            str(os.getpid()),
+            radar.workspace_id(workspace),
+            str(timeout),
+            str(scratch),
+            *argv,
+        ]
+    except OSError, HarnessError:
+        return unavailable("scratch_unavailable")
+    data = json.dumps(merges).encode("ascii")
     try:
         with subprocess.Popen(
             command,
@@ -414,19 +368,14 @@ def _previews(
             start_new_session=True,
         ) as child:
             try:
-                output, _ = child.communicate(
-                    data, timeout=timeout + (_CLEANUP_SECONDS if workspace else 0)
-                )
+                output, _ = child.communicate(data, timeout=timeout + _CLEANUP_SECONDS)
             finally:
-                if workspace is None:
-                    finish_group(child)
-                else:
-                    _finish_worker(child)
+                _finish_worker(child)
             if child.returncode == 124:
                 return unavailable("merge_timeout")
-            if child.returncode == 3 and workspace is not None:
+            if child.returncode == 3:
                 return unavailable("scratch_missing")
-            if child.returncode == 2 and workspace is not None:
+            if child.returncode == 2:
                 return unavailable("scratch_unavailable")
             if child.returncode:
                 return unavailable("merge_failed")
@@ -435,17 +384,13 @@ def _previews(
     except OSError:
         return unavailable("merge_failed")
     try:
-        if compare_entries:
-            rows = [
-                Preview(
-                    oid(t) if t else "", tuple(paths), error, tuple(names), conflict
-                )
-                for t, paths, error, names, conflict in json.loads(output)
-            ]
-            if len(rows) != len(merges):
-                raise ValueError
-            return rows
-        return parse_previews(output, len(merges))
+        rows = [
+            Preview(oid(t) if t else "", tuple(paths), error, tuple(names), conflict)
+            for t, paths, error, names, conflict in json.loads(output)
+        ]
+        if len(rows) != len(merges):
+            raise ValueError
+        return rows
     except ValueError, TypeError, HarnessError:
         return unavailable("merge_malformed")
 

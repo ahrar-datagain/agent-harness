@@ -19,7 +19,6 @@ from harness_core import (
     paths,
     proof_plan,
     radar,
-    unit_board,
     work,
 )
 
@@ -309,7 +308,6 @@ def test_no_secret_in_a_damaged_name_is_shown_anywhere(day: Day) -> None:
     shown = [
         parity.leftovers_snapshot(day.config, day.root),
         radar.snapshot(day.config, day.root),
-        unit_board.observe(day.config, day.root),
         move_code.stays(row, [name]),
         ready(day),
         closes(day),

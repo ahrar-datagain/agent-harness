@@ -8,7 +8,6 @@ import json
 import os
 import shlex
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,6 @@ from harness_core import (
     parity,
     paths,
     radar,
-    unit_board,
     verify,
     work,
 )
@@ -196,8 +194,6 @@ def test_a_submodule_is_looked_after_in_the_repository_that_names_it(
     assert land.fast_forward(cfg, root)["verdict"] == "UP_TO_DATE"
     cleaned = gc.cleanup_worktrees_and_branches(root, config=cfg, apply=True)
     assert cleaned["issues"] == []
-    board = unit_board.observe(cfg, root, now=int(time.time()))
-    assert [repo["warnings"] for repo in board["repos"]] == [[]], board
     refused = land.land_branch(cfg, root, ACTOR, "main", repo_rel="comp")
     assert (refused["verdict"], refused["code"]) == ("BLOCKED", "repo_is_submodule")
     assert refused["apply_error"] == (

@@ -22,7 +22,6 @@ from harness_core import (
     paths,
     proof_plan,
     radar,
-    unit_board,
     work,
 )
 from harness_core.errors import HarnessError
@@ -203,7 +202,7 @@ def test_a_close_that_git_cannot_answer_says_which_one_it_needs(
 
 
 @pytest.mark.parametrize("version", [OLD, NEW])
-def test_a_comparison_and_the_board_name_it(
+def test_a_comparison_names_it(
     isolated_agent_environment: None, tmp_path: Path, git_is: Says, version: str
 ) -> None:
     repo = repository(tmp_path / "root")
@@ -220,9 +219,6 @@ def test_a_comparison_and_the_board_name_it(
     why = landed_sources._missing(answer)  # pyright: ignore[reportPrivateUsage]
     assert why.startswith("Git could not say")
     assert (f"has Git {OLD}." in why) == (version == OLD)
-    shown = unit_board.render(unit_board.observe(paths.resolve(), repo))
-    assert "merge merge_failed" in shown
-    assert shown.count(f"has Git {OLD}.") == (version == OLD)
 
 
 @pytest.mark.parametrize("version", ["2.53.0", NEW])

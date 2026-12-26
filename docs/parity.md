@@ -362,8 +362,8 @@ for both. An open item is still read right, by its checkout. Receipts, migration
 and landings from then count for the workspace. Settings by folder name apply to both.
 
 **One repository of a workspace can be broken**, for example because its `.git` file leads to a folder that is gone.
-Whatever only shows something names it and shows the others all the same: `harness radar`, `harness brief`, `harness radar
-units`, `harness migration status` and who works where. Whatever changes something by the whole workspace, such as
+Whatever only shows something names it and shows the others all the same: `harness radar`, `harness brief`,
+`harness migration status` and who works where. Whatever changes something by the whole workspace, such as
 `harness gc`, refuses all of it. In the program the first is `parity.apart` (or `parity.usable`), the second
 `parity.checked_workspace`.
 
@@ -676,119 +676,17 @@ takes the name after the last check, `rmdir` can remove that replacement.
 A nonempty replacement keeps its contents. Review retained paths with
 `checkout-audit`.
 
-## Open units in a workspace
+## Where branches are compared
 
-Run `harness radar units [--workspace DIR] [--json]` for a read-only view of
-retained local sources, their work items and their evidence. The command
-leaves Git objects, refs, indexes, checkout files and harness records
-unchanged. SQLite takes normal read locks and can create or update
-`-shm` and `-wal` files beside the local databases, including Radar, work
-and receipts. Keep these reads aware of the write-ahead log. In a test
-with a concurrent writer, SQLite's `immutable=1` mode missed a committed receipt
-that was still in the log. The board saw it. A merge preview also uses
-temporary space as described below.
+A close, a hand-in and the list of landed branches ask Git what a merge would bring, one merge per pair in a batch. No checkout
+changes. The objects it makes live only in a private `harness-<workspace-id>-preview-<pid>-<time>-…` directory. It is
+in `/dev/shm`, or in the temporary folder of the user (`TMPDIR`) where there is no `/dev/shm` to write to, as on a Mac.
+A short-lived helper removes the directory on success, failure, timeout or caller death. If the parent is unavailable,
+inside the workspace or full, there is no comparison, and whoever asked says so with the reason. The helper does not lock
+the directory. If a sweep removes it before the end of the merge, that comparison has failed.
 
-This full view runs on demand. Each physical checkout needs a separate
-Git status read, so neither hooks nor `harness brief` run it. A plain folder
-of sibling repositories gets one header per repository. Each header shows
-the selected local branch, its checkout state and commits ahead of and
-behind the cached remote line. The board uses the same policy, root
-upstream and fallback order as landing (see Settings). It never fetches.
-
-The header names the tip used for topic comparisons. A root on a protected
-line such as `qa`, or on the line named by policy, supplies the local tip.
-When the local line is strictly behind, landing first catches up, so the
-board uses the cached remote tip. A known local line still works without
-a remote. Shallow history or an unresolved explicit line leaves the
-comparison unknown. A branch that Git cannot read is one of the unknowns
-(`name_unreadable`), and no other line is measured against in its place.
-
-When both counts are positive, the local and cached lines have diverged.
-The board still measures each topic against the cached remote tip.
-A preview can still say `READY`, with a warning. **`--apply` and `--ff-only --apply` are blocked
-until the root is reconciled**, even for a clean preview or fast-forward. Run
-the command printed under the warning in that repository. It marks local-only commits with `<` and remote-only
-commits with `>`. Applied markers still use the sampled local head,
-and work on the line stays bound to its local branch and checkout.
-Refresh the comparison after reconciliation.
-
-A topic or detached root remains a unit with a warning. A protected or
-configured line identified by the resolver can provide a comparison
-marked **fallback**. With no such evidence the comparison is unknown.
-Other protected lines appear under the repository header, including the
-state of their checkouts. They do not add topic rows.
-
-Each topic row shows its tip, number of commits outside the comparison
-tip, checkout state, ancestry and merge result. Detached worktrees keep
-separate rows. A contained source stays visible until removed. A
-fast-forward means the comparison tip is a strict ancestor of the topic.
-It requires no three-way merge. Cherry-pick matches are advisory. A clean
-preview says nothing about uncommitted changes or gate eligibility. Review
-all named conflict paths. Missing folders or failed previews are unknown.
-
-Checkout locations are relative to the workspace (`.` is its root).
-For an external checkout, **worktree #N** means the Nth entry in
-`git -C <repo> worktree list`, counting the root as 1. Read the folder
-from that entry and confirm its branch or detached tip before acting.
-Rerun the board if registrations changed. External paths stay private.
-
-The same work ID can appear under multiple sources and counts once. Work
-without a matching source gets its own row. An active claim on an integration
-checkout without a matching work item also has a row, with the number of
-paths and the age in seconds of the newest claim. A missing work store
-reports `work_store_missing`. A missing or unreadable count is `null`.
-Zero means the board read the store and found no matching work.
-Claims expire under Radar's usual lease. An owner, claimant and verifier
-can be different threads.
-
-Verification results identify the actual steps and distinguish evidence for
-the exact tip tree from an older tree. A later failed attempt for the same
-scope supersedes a pass. A work item can still point to a check on a
-different tree. That result applies only to the linked tree.
-A result for selected targets does
-not certify the whole branch. A combined receipt cannot prove an individual
-repository's tree. Reviews and captures show recorded outcomes. The run
-column reflects the last local roster sync. A workspace-local verification
-or dispatch link must establish one host project for the thread before the
-board shows its latest run in that project. Without that evidence the
-board reports `run_scope_unproven` and keeps the opaque owner reference.
-The board never refreshes the ledger. A host without T3 gets a single availability reason and no thread
-column. No host database or provider cache is queried.
-
-JSON schema 1 has `repos`, `units`, `work_count`, `observed_at`, `run_sync_at`,
-`unknowns` and `unknown_count`. The header's `main` key names the selected
-local line, which can be `qa` or another branch. `head` is its local tip.
-`comparison_head` is the actual comparison commit, and `comparison_source`
-is `local`, `cached`, `fallback_local`, `fallback_cached` or `null`.
-`repos[].warnings` is normally empty. A `line_diverged` warning carries
-`code`, `message` and a runnable `next_command` pinned to both sampled
-commits. Show the warning with the header even when there are no unknowns.
-`other_lines` describes the remaining local lines. A checkout's `location`
-is a relative string or the external entry number.
-
-Each source reports its `tip`, `tree`, `ahead` count and `based_on_main`
-relative to `comparison_head` when known. `fast_forward` is a separate
-boolean or `null`. The `merge` field remains `clean`, `conflict` or `null`.
-The board keeps the commit graph internal. To list the commits outside
-the comparison line, run `git rev-list <tip> ^<comparison_head>` in that
-repository using the sampled IDs. Each unknown names its scope, field
-and reason. Missing evidence is a successful observation (exit 0).
-No usable inventory exits 1 and invalid usage exits 2. Version 1 excludes
-pull request and CI state, hand-in cards, owner holds and active rulings.
-
-The preview runs one Git merge per distinct tip in a batch. Generated objects
-live only in a private `harness-<workspace-id>-preview-<pid>-<time>-…` directory. It is
-in `/dev/shm`, or in the temporary folder of the user (`TMPDIR`) where there is no
-`/dev/shm` to write to, as on a Mac. A close, a hand-in and the list of landed branches
-compare in the same way. A short-lived helper removes the directory on success, failure,
-timeout or caller death. If the parent is unavailable, inside the workspace or full,
-there is no preview. A parent that goes away meanwhile reports `scratch_missing`.
-The helper does not lock the directory.
-If a sweep removes it before the end of the merge, the board withholds
-the preview and reports a failed merge operation or unavailable scratch. In a synthetic
-one-file conflict per distinct source, the largest measured allocations at
-1, 100 and 1,000 sources were 8, 800 and 8,000 KiB respectively, measured by
-`du -sk` after the batch. Larger files and more conflicts can use more memory.
+In a synthetic one-file conflict per distinct source, the largest measured allocations at 1, 100 and 1,000 sources were
+8, 800 and 8,000 KiB respectively, measured by `du -sk` after the batch. Larger files and more conflicts can use more memory.
 
 Killing the cleanup helper itself is different from killing the caller.
 A forced kill of the helper can leave its private object directory behind.
@@ -798,7 +696,7 @@ exits on EOF, but the helper can no longer enforce its timeout.
 Currently `harness gc --fix --scratch` only considers directories reported
 by the scratch warnings. With the default settings a directory must be at
 least 12 hours old and at least 50 MiB, carry this workspace's prefix, belong
-to the current user and have no open handles. Smaller abandoned previews,
+to the current user and have no open handles. Smaller abandoned directories,
 including all three examples above, stay behind under the current sweep
 rule even after 12 hours. That command looks only into `/dev/shm`. What a killed helper
 leaves in the temporary folder is for the system to clear, or for you.
