@@ -126,15 +126,17 @@ stopped. `harness_core/goes_on.py` decides about each stop on the thread's own m
 | None has room | It waits. T3 starts it when the account has room again, and until then it is looked every five minutes whether somebody has |
 | The account has room again in less than 20 minutes | It is left to T3 |
 
-It gets one message: when and why it stopped, with what it goes on, that its task and every earlier instruction still stand, and
-that it goes on where it stopped. **A provider has room** if T3 has read less than 80 % in every window that counts for the
-model, not more than half an hour ago and after an account of it was empty here last. At most three threads begin in a minute
-on one machine, so a very large number at once takes longer than ten minutes.
+It gets one message: when and why it stopped, with whom it worked until then and with whom it works from now on, because its
+title goes on naming the old model. Its task and every earlier instruction still stand, and it goes on where it stopped.
+
+**A provider has room** if T3 has read less than 80 % in every window that counts for the model, not more than half an hour ago
+and after an account of it was empty here last. At most three threads begin in a minute on one machine, so a very large number
+at once takes longer than ten minutes.
 
 **These stay with their own provider:** readers, by their title; one whose title says why it is with its provider ("Claude because
-…"); one that Codex's filter has stopped before; one whose beginner nobody knows; and one in whose conversation something looks
-like a password, a key or a code, as far as T3 would hand it on. To Gemini goes only what has fewer than 60 messages and 200,000
-letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
+…"); one whose beginner nobody knows; and one in whose conversation something looks like a password, a key or a code, as far as
+T3 would hand it on. **A provider whose own filter has stopped a thread before** doesn't get it, and every other one may. To
+Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it

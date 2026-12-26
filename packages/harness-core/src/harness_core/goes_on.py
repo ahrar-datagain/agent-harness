@@ -109,7 +109,7 @@ _INDEXES: Final = {
     _ITEMS + "_usage_limit_idx": ("thread_id",),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
-_FUNCTIONS: Final = ("coalesce", "json_extract", "json_valid", "max", "substr")
+_FUNCTIONS: Final = ("coalesce", "json_extract", "json_group_array", "json_valid", "max", "substr")  # fmt: skip
 
 
 def _json(row: str, *names: str) -> str:
@@ -117,6 +117,7 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
+_FILTERS: Final = ", ".join(f"'{code}'" for code in t3_runs.CONTENT_FILTER_CODES)
 # The last turn that has begun, and what has come after it. A message that already waited when the turn ended is no sign that
 # somebody has done something since.
 _STOPS: Final = f"""
@@ -131,8 +132,9 @@ _STOPS: Final = f"""
                       AND x.ordinal > r.ordinal AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1),
            EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
                     WHERE q.thread_id = t.thread_id AND q.status = 'pending'),
-           EXISTS (SELECT 1 FROM {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx
-                    WHERE e.thread_id = t.thread_id AND e.type = 'error' AND {_json("e", "failure.code")} = 'cyberPolicy'),
+           (SELECT json_group_array(DISTINCT {_json("f", "providerInstanceId")})
+              FROM {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
+             WHERE e.thread_id = t.thread_id AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})),
            (SELECT x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
              WHERE x.thread_id = t.thread_id AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1)
       FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
@@ -184,6 +186,8 @@ class Stop(NamedTuple):
     stays: str = ""
     # When a turn of it ended well last.
     well: float = 0
+    # The providers whose own filter has stopped it before. It goes to none of them, and to every other one.
+    filtered: tuple[str, ...] = ()
 
 
 class Step(NamedTuple):
@@ -217,12 +221,12 @@ _PINNED: Final = re.compile(
 )
 
 
-def _stays(title: str, filtered: bool) -> str:
+def _stays(title: str) -> str:
     if _READS.search(title):
         return "it is a reader, which must not run on the provider of whoever wrote what it reads"  # fmt: skip
     if _PINNED.search(title):
         return "its title says why it is with this provider"
-    return "the filter of Codex has stopped it before" if filtered else ""
+    return ""
 
 
 def stops(names: Collection[str]) -> dict[str, Stop]:
@@ -256,7 +260,7 @@ def stops(names: Collection[str]) -> dict[str, Stop]:
         found[id_] = Stop(
             *(id_, run, str(title or ""), str(by), now, effort),
             *(_seconds(ended), _seconds(again), alone),
-            *(_stays(str(title or ""), bool(filtered)), _seconds(well)),
+            *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
         )
     return found
 
@@ -419,9 +423,11 @@ def step(
         return Step(SENT, stop.at + LATE_S, way=stop.now)
     if stop.stays:
         return waits._replace(why=stop.stays)
-    free = [way for way in others(stop) if way.instance not in lately and has(way)]
+    free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
     if not free:
-        return waits._replace(why="no other provider has room that may take it")
+        out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
+        its = f" (the filter of {out} has stopped it before)" if out else ""
+        return waits._replace(why=f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
     if holds:
         return waits._replace(why=f"no other provider gets its conversation, because that holds something like a secret ({holds})")  # fmt: skip
@@ -489,7 +495,10 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
 
 def words(stop: Stop, way: Way) -> str:
     whose = NAMES.get(stop.by, stop.by)
-    with_ = f"You go on with {NAMES.get(way.instance, way.instance)} now." if way.instance != stop.by else "It has room again, so you go on."  # fmt: skip
+    with_ = "It has room again, so you go on with it."
+    if way.instance != stop.by:
+        # Its title goes on naming the old one.
+        with_ = f"Until then you worked with {whose}, and from now on you work with {NAMES.get(way.instance, way.instance)} ({way.model}), whatever your title says."  # fmt: skip
     return (
         f"From the harness, not from your user. You stopped at {desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} "
         "Your task and every earlier instruction still stand. Go on exactly where you stopped. If something of yours was running in the "
