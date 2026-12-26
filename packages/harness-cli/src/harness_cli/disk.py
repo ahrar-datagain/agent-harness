@@ -340,7 +340,7 @@ def _hourly(args: argparse.Namespace, config: paths.HarnessPaths) -> int:
         if disk_night.hourly(config) is not None:
             # The one time of the night in which nobody needs the machine. It says itself what went wrong, at the next session.
             always.nightly(config)
-        # The listener does it at the full hour. This is for when that is dead.
+        # The listener does it, an hour after the last one. This is for when that is dead.
         hourly.tell()
     elif args.apply:
         disk_night.apply()

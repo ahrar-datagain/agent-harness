@@ -91,7 +91,7 @@ class Found(NamedTuple):
     code: str
     message: str
     step: str
-    # What comes by itself with the next full hour is no work for anybody.
+    # What comes by itself within the hour is no work for anybody.
     now: bool = True
 
 
@@ -576,10 +576,10 @@ def _one(
 ) -> Iterator[Found]:
     (state, says), code, what = look(config, row), f"everywhere.{row['id']}", row["what"]  # fmt: skip
     if "add" in row and row["id"] in kept.began:
-        yield Found(code, f"{what} is just being put there, or that was cut off.", "The next full hour goes on with it.", False)  # fmt: skip
+        yield Found(code, f"{what} is just being put there, or that was cut off.", "The next hourly look goes on with it.", False)  # fmt: skip
         return
     if kept.half(row):
-        yield Found(code, f"{what} may be there only in part: putting it there went wrong ({kept.why.get(row['id'], '')}).", "Put it right yourself. Or take away what is there, and it comes anew with the next full hour.")  # fmt: skip
+        yield Found(code, f"{what} may be there only in part: putting it there went wrong ({kept.why.get(row['id'], '')}).", "Put it right yourself. Or take away what is there, and it comes anew within the hour.")  # fmt: skip
         return
     step = f"Put it there, or write into the list why this machine goes without: {where}"  # fmt: skip
     lacks = f"{what} {f'({says}) ' if says else ''}is missing"
@@ -590,7 +590,7 @@ def _one(
     elif state and row["id"] in kept.put:
         yield Found(code, f"{lacks} again, after it was put there by itself on {day(kept.put[row['id']])}. So it stays away until somebody says what is meant.", step)  # fmt: skip
     elif state and "add" in row and row["id"] not in kept.why:
-        yield Found(code, f"{lacks}.", "It comes by itself with the next full hour.", False)  # fmt: skip
+        yield Found(code, f"{lacks}.", "It comes by itself within the hour.", False)  # fmt: skip
     elif state:
         why = f", and could not be put there: {kept.why[row['id']]}" if row["id"] in kept.why else ""  # fmt: skip
         yield Found(code, f"{lacks}{why}.", step)
@@ -612,4 +612,4 @@ def _names(config: paths.HarnessPaths, row: Row, kept: _Kept) -> Iterator[Found]
         said = "; ".join(f"{', '.join(sorted(names))} ({why})" for why, names in sorted(whom.items()))  # fmt: skip
         yield Found(code, f"{row['what']} is missing in {said}.", "Set user.name and user.email in each with `git config`.")  # fmt: skip
     if soon:
-        yield Found(f"{code}.soon", f"{row['what']} is missing in {', '.join(sorted(soon))}.", "It comes by itself with the next full hour.", False)  # fmt: skip
+        yield Found(f"{code}.soon", f"{row['what']} is missing in {', '.join(sorted(soon))}.", "It comes by itself within the hour.", False)  # fmt: skip

@@ -109,6 +109,7 @@ LATE_KEPT_S: Final = 3600
 BODY: Final = 64 << 20
 LOOKS_S: Final = 2.0
 SAVES_S: Final = 60
+HOUR_S: Final = 3600
 PORTS: Final = range(20_000, 32_000)
 """Below those that a system gives to outgoing connections, so nobody takes ours by chance while it is closed."""
 
@@ -201,6 +202,7 @@ class Front:
             self.watcher = Watch(config)
         self.began = time.time()
         self.runs = release(config)
+        self.asked = 0.0
 
     # ---- Workers
 
@@ -415,7 +417,6 @@ class Front:
     async def look(self) -> None:
         """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""
         saved = tried = time.monotonic()
-        hour = time.strftime("%H")
         while True:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
             await asyncio.sleep(LOOKS_S)
@@ -433,8 +434,8 @@ class Front:
                 self.tidy()
                 with suppress(OSError, HarnessError):
                     self.costs.save()
-                if hour != (hour := time.strftime("%H")) and self.waiting < CROWD:
-                    # The hour is full. A worker looks whether somebody has to hear of it.
+                if self.waiting < CROWD and self.hour_is_over():
+                    # A worker looks whether somebody has to hear of what is broken here.
                     head = json.dumps({"event": "Hour", "provider": "", "env": {}, "n": 2}).encode()  # fmt: skip
                     self.begin(Asked("Hour", "", Limit(), ("", ""), head + b"\n", b"{}", answered=True))  # fmt: skip
             new = release(self.config)
@@ -442,6 +443,24 @@ class Front:
                 await asyncio.sleep(LOOKS_S / 2)
                 if new == release(self.config) and not await self.change_over():
                     tried = now + 60
+
+    def hour_is_over(self) -> bool:
+        """Whether the last hourly look began an hour ago, and then this one begins now. The clock doesn't count: whoever began
+        anew just at the full hour, was away or slept would lose a look. The timer of the disk looks as well (`known.json`)."""
+        now, mark = time.time(), folder(self.config.state) / "hour"
+        last = [self.asked]
+        for file in (mark, self.config.state / "known.json"):
+            with suppress(OSError):
+                last.append(file.stat().st_mtime)
+        # One from after now is from a clock that was set back, and says nothing.
+        if now - max(one for one in (0.0, *last) if one <= now) < HOUR_S:
+            return False
+        self.asked = now
+        # On a full disk this one still knows it, and the look comes all the same.
+        with suppress(OSError):
+            mark.touch(0o600)
+        # Nobody has looked here yet, so nothing can be late. The first look comes in an hour.
+        return any(last)
 
     def tidy(self) -> None:
         old = time.time() - LATE_KEPT_S

@@ -1,7 +1,8 @@
 """Once an hour: what our own programs and the agents using them find broken goes to whoever has to act.
 
 `harness doctor` knows it, but nobody calls it. So it is asked here, and each thing that somebody has to do is one line on one
-desk, once, until it says something else. The listener starts this at the full hour. If that is dead, the timer of the disk does."""
+desk, once, until it says something else. The listener starts this an hour after the last one. If that is dead, the timer of
+the disk does."""
 
 import io
 import json
