@@ -48,6 +48,7 @@ MOST: Final = 20
 _RUNS: Final = "orchestration_v2_projection_runs"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _THREADS: Final = "orchestration_v2_projection_threads"
+_ITEMS: Final = "orchestration_v2_projection_turn_items"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: {
         **dict.fromkeys(("run_id", "thread_id", "status", "requested_at"), "TEXT"),
@@ -100,6 +101,15 @@ _ALL: Final = f"""
     SELECT r.thread_id, count(r.run_id), min(r.requested_at), max(coalesce({_json("r", "queueHeld")}, 0))
       FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
      WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued' GROUP BY r.thread_id
+"""
+# When each turn that runs has begun, and when it was last done with a command or a change of a file. Everywhere these two start a hook.
+_WORKS: Final = f"""
+    SELECT r.thread_id, {_json("r", "providerInstanceId")}, {_json("r", "startedAt")},
+           (SELECT i.updated_at FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+             WHERE i.run_id = r.run_id AND i.type IN ('command_execution', 'file_change') AND i.status = 'completed'
+             ORDER BY i.ordinal DESC LIMIT 1)
+      FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
+     WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'running'
 """
 
 
@@ -214,6 +224,20 @@ def _looked(state: Path, me: str) -> tuple[float, bool]:
             info = at.stat()
             return info.st_mtime - EVERY_S, bool(info.st_size)
     return 0.0, False
+
+
+def unheard(state: Path) -> set[str]:
+    """The providers of which a thread here has worked on for a quarter of an hour since we last looked after it. We look at its
+    steps, so its hooks don't reach us, and it hears nothing of what waits for it. Nobody else would notice."""
+    of = dict.fromkeys(("run_id", "type", "status", "updated_at"), "TEXT")
+    columns = {_RUNS: _COLUMNS[_RUNS], _ITEMS: {**of, "ordinal": "INTEGER"}}
+    indexes = {_RUNS + "_recovery_idx": ("status", "thread_id"), _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal")}  # fmt: skip
+    with t3_runs.table_reader(columns, indexes, functions=_FUNCTIONS) as db:
+        return {
+            str(provider)
+            for thread, provider, began, last in db.execute(_WORKS)
+            if _seconds(last) - max(_looked(state, thread)[0], _seconds(began)) > OLD_S
+        }
 
 
 def _next(state: Path, me: str, when: float, always: bool) -> None:

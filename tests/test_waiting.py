@@ -33,6 +33,7 @@ from harness_core import (
     t3_runs,
     telemetry,
     waiting,
+    who_hears,
 )
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -279,6 +280,42 @@ def test_a_codex_thread_of_t3_hears_what_waits_though_its_program_names_none(
     assert "step 3" in heard("PostToolUse")
     heard("SessionEnd")
     assert "T3CODE_THREAD_ID" not in os.environ
+
+
+def test_a_thread_whose_steps_do_not_reach_us_is_noticed(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """26 Dec: for a night no thread on Codex heard anything while it worked, and nothing said so."""
+    items = "orchestration_v2_projection_turn_items"
+    one.sql(f"CREATE TABLE {items}(run_id TEXT, type TEXT, status TEXT, updated_at TEXT, ordinal INTEGER)")  # fmt: skip
+    one.sql(f"CREATE INDEX {items}_run_ordinal_idx ON {items}(run_id, ordinal)")
+    now, said = time.time(), list[str]()
+    monkeypatch.setattr(who_hears, "matter", lambda *a: said.append(a[-1]))  # pyright: ignore[reportUnknownArgumentType,reportUnknownLambdaType]
+
+    def works(thread: str, provider: str, began: float, last: float) -> None:
+        about = json.dumps({"providerInstanceId": provider, "startedAt": stamp(now - began * MIN)})  # fmt: skip
+        one.sql(f"INSERT INTO {RUNS} VALUES(?, ?, 90, 'running', ?, NULL, ?)", thread, thread, stamp(now), about)  # fmt: skip
+        one.sql(f"INSERT INTO {items} VALUES(?, 'command_execution', 'completed', ?, 1)", thread, stamp(now - last * MIN))  # fmt: skip
+        # What it does now has not ended, so no hook has asked yet.
+        one.sql(f"INSERT INTO {items} VALUES(?, 'command_execution', 'running', ?, 2)", thread, stamp(now))  # fmt: skip
+
+    def hour() -> str:
+        head = {"event": "Hour", "provider": "", "env": {}}
+        listener_work._does(head, b"{}", lambda _: None)  # pyright: ignore[reportPrivateUsage]
+        return said[-1]
+
+    # One has just begun, one waits for a long command, and one has been looked after.
+    works("mcp:new", "codex", 5, 0)
+    works("mcp:long", "codex", 90, 80)
+    works("mcp:heard", "claudeAgent", 90, 0)
+    waiting.folder(one.config.state).mkdir(parents=True, exist_ok=True)
+    (waiting.folder(one.config.state) / "mcp:heard.next").touch()
+    at = waiting.folder(one.config.state) / "mcp:long.next"
+    at.touch()
+    os.utime(at, (now - 80 * MIN, now - 80 * MIN))
+    assert hour() == ""
+    works("mcp:deaf", "codex", 90, 0)
+    assert "threads on codex have worked" in hour()
 
 
 @pytest.mark.parametrize(("many", "said_"), [(1, "an attachment"), (3, "3 attachments")])  # fmt: skip

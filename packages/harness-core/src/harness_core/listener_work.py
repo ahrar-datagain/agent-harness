@@ -291,6 +291,20 @@ def _dear(ask: Ask) -> str:
     return ""
 
 
+def _unheard(ask: Ask) -> str:
+    """Once an hour: whether a thread works here and its steps don't reach us. One line on one desk until they do."""
+    from harness_core import neighbours, waiting, who_hears
+    from harness_core.errors import HarnessError
+
+    with suppress(OSError, sqlite3.Error, HarnessError):
+        on, why = " and ".join(sorted(waiting.unheard(ask.state))), ""
+        if on:
+            at = neighbours.name_here(ask.state) or os.uname().nodename
+            why = f"On {at} threads on {on} have worked for a quarter of an hour and more, and none of their steps has reached us. So they hear nothing of what waits for them. On {at}, `harness doctor` says what their hooks lack"
+        who_hears.matter(ask.state, "listener-reach", "OUR CHECKS", why)
+    return ""
+
+
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("waiting", _waiting))
@@ -337,7 +351,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "SessionStart": _BEGIN,
         "Stop": _END,
     },
-    "": {"Hour": (("dear", _dear),)},
+    "": {"Hour": (("dear", _dear), ("unheard", _unheard))},
 }
 """What is said at each event, the most important first. A new part goes in here and nowhere else."""
 

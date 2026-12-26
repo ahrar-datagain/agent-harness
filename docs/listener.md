@@ -28,6 +28,8 @@ A missing listener gives an empty answer immediately (`{}` for Antigravity). Sta
 
 T3 runs all its Codex threads in one program whose environment names none of them. The worker finds the thread of a session in
 T3's own store (`t3_runs.thread_of`). Without that a Codex thread hears nothing of what waits for it.
+Once an hour the last finished step of each running thread is compared with our last look at it (`waiting.unheard`). If that is
+more than a quarter of an hour behind, the lead of the harness gets one line, until the steps reach us again.
 
 In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. Each calls
 `/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, one for
