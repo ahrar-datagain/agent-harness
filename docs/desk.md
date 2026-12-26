@@ -214,7 +214,7 @@ stopped. `harness_core/goes_on.py` decides about each stop on the thread's own m
 | What holds | What happens |
 | --- | --- |
 | Its own provider has room again, after a new sign-in | It goes on there |
-| Another one has room and may take it | T3 is told to run the thread with that one, with the model that `harness roster` names first for a writer, and the same effort |
+| Another one has room and may take it | T3 is told to run the thread with that one, with the model that `harness roster` names first for a writer, and the same effort, or the nearest that it has |
 | None has room | It waits. T3 starts it when the account has room again, and until then it is looked every five minutes whether somebody has |
 | The account has room again in less than 20 minutes | It is left to T3 |
 
@@ -236,6 +236,10 @@ than ten minutes.
 T3 would hand it on. **A provider whose own filter has stopped a thread before** doesn't get it, and every other one may. To
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
+
+**If somebody has set a thread that stands still to another provider and written nothing,** that one comes first among the others. All of
+this holds for it as well, so a reader waits for the word of its lead there too. If it may go nowhere, it goes back to its own provider
+once that has room.
 
 **A machine can keep an account for readers.** Then nobody else goes to that provider by itself, and waits. Its `host.toml` says it:
 
