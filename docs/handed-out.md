@@ -12,12 +12,12 @@ harness handed show check                                                     # 
 harness handed stop check                                                     # ends it
 ```
 
-A command takes the place of `ssh MACHINE 'nohup …'`, `systemd-run` and of every loop that waits for a file. Whoever
-starts something in that way reads once that this command exists. MACHINE is a name in `host.toml`. Then you read, between two steps:
+A command takes the place of `ssh MACHINE 'nohup …'`, `systemd-run` and of every loop that waits for a file. MACHINE is a name in `host.toml`. Then you read, between two steps:
 
 ```
-What you handed out has come back (`harness handed` has all of it):
+What you handed out has come back:
 - check on MACHINE FAILED (exit 1) after 18 min [3f9a1c]. Its last line: "3 of 912 tests failed". More: `harness handed show 3f9a1c`.
+`harness handed` has all of it.
 ```
 
 - **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken

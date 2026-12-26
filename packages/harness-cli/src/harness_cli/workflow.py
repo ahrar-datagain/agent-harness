@@ -61,7 +61,7 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
 def run_stats(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
         prog="harness stats",
-        description="Local telemetry scoreboard: whisper self-heal rate, verify-changed latency, land-check pass rate, and task throughput.",
+        description="Local telemetry scoreboard: verify-changed latency, land-check pass rate, and task throughput.",
     )
     cli.add_argument(
         "--workspace",

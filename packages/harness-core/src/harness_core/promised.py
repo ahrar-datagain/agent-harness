@@ -188,14 +188,8 @@ def behind(one: Promise | None, now: float, clock: Callable[[float], str]) -> st
 
 def _question(one: Promise, now: float, clock: Callable[[float], str]) -> str:
     due = clock(one.due)
-    what = (
-        f'At {clock(one.at)} the owner was told about matter {one.matter}: "{one.said}"'
-    )
-    if now >= one.due:
-        return f"{what} {due} has passed. Is it done? If not, tell the owner the new time now and note it."
-    return (
-        f"{what} Does {due} hold? If not, tell the owner the new time now and note it."
-    )
+    ask = f"{due} has passed. Is it done?" if now >= one.due else f"Does {due} hold?"
+    return f'Matter {one.matter}: {ask} If not, tell the owner the new time now and note it (`harness desk open`). At {clock(one.at)} they were told: "{one.said}"'
 
 
 def _batch(pending: Collection[Promise], now: float) -> list[Promise]:
@@ -366,8 +360,7 @@ def wake(
                 waits.append(now + stopped.EACH_S)
             continue
         lines = _lines(state, lead, batch, now, clock)
-        head = "From the harness, not from your user. Check the times you gave the owner (`harness desk open`)."
-        if lines and who_hears.wake(state, world, to, lines, now, head):
+        if lines and who_hears.wake(state, world, to, lines, now):
             _told(state, lead, lines, now)
         else:
             if lines:

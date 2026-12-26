@@ -19,7 +19,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import desk, files, migration_view, neighbours, t3_runs, threads
+from harness_core import (
+    desk,
+    files,
+    migration_view,
+    neighbours,
+    said_once,
+    t3_runs,
+    threads,
+)
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 
@@ -37,8 +45,6 @@ CALLS: Final = "tool_call"
 """T3's own tool for those of its tools that an agent has not loaded. It has their name and what they are given."""
 EVERY_S: Final = 20
 AGAIN_S: Final = 600
-BLOCKS_S: Final = 300
-"""T3's own limit: from then on it queues every automatic message to the thread."""
 OLD_S: Final = 900
 KEPT_S: Final = 30 * 86_400
 ROOM: Final = {"claude": 9000, "": 6000}
@@ -426,7 +432,7 @@ def _show(
         titles = dict(db.execute(_TITLES, (json.dumps(senders),)).fetchall())
         known: Mapping[str, str] = names() if any(one.there for one in first) else {}
         for one in first:
-            text = str(texts.get(one.message) or "(without a text)")
+            text = said_once.foreign(str(texts.get(one.message) or "")) or "(without a text)"  # fmt: skip
             later = ", sent for a later turn on purpose" if one.later else ""
             head = f"From {_who(one, titles, known)}, {since(now - one.at)} ago{later}:"
             tail = f"-> {_ways(one, active)}"
@@ -445,7 +451,7 @@ def _show(
 def _again(
     queue: list[One], active: str, shown: dict[str, list[float]], now: float
 ) -> list[str]:
-    """One line now and then for what was shown and still waits."""
+    """One line for what was shown and still waits, once for each such message in a turn."""
     still = [one for one in queue if one.run in shown and not one.alone]
     if not still or now - max(shown[one.run][1] for one in still) < AGAIN_S:
         return []
@@ -453,10 +459,11 @@ def _again(
         shown[one.run][1] = now
     many = "1 message" if len(still) == 1 else f"{len(still)} messages"
     begins = threads.one_line(still[0].first, 60)
-    return [
+    line = (
         f"{many} that you have read still wait{'s' if len(still) == 1 else ''} in T3's queue, the oldest for "
         f"{since(now - still[0].at)}{f': "{begins}"' if begins else ''}. {_ways(still[0], active)} All of them: {_call('list')}."
-    ]
+    )
+    return [said_once.once(line)]
 
 
 HEAD: Final = "Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn."
@@ -558,7 +565,8 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
                     out.append(
                         f"{left} more come{'s' if left == 1 else ''} at your next step."
                     )
-                out = [HEAD, *out, TAIL] if out else _again(queue, active, shown, now)
+                around = said_once.once(HEAD), said_once.once(TAIL)
+                out = [around[0], *out, around[1]] if out else _again(queue, active, shown, now)  # fmt: skip
             if queue and now - queue[0].at > OLD_S / 2:
                 # Then all machines are to know it soon, also if nobody here edits anything. It is no reason to say nothing.
                 with suppress(OSError, HarnessError):
@@ -652,7 +660,6 @@ def at_event(
         mine, told = "", list[str]()
         try:
             mine = _look(state, me, room, time.time(), always, begins, told, later)
-            mine = "\n\n".join(filter(None, (mine, _started(payload, state, me))))
             _sets(payload, state, me, event)
         except Exception, migration_view.Late:
             # Both count as read by now. Whatever goes wrong after that must not take them along.
@@ -661,9 +668,6 @@ def at_event(
         return "\n\n".join(filter(None, [mine, *told]))
 
     return _in_time(said)
-
-
-_ELSEWHERE: Final = re.compile(r"\b(swctl run --name|nohup|setsid|systemd-run)\s")
 
 
 def _calls(payload: Mapping[str, Any]) -> list[Row]:
@@ -706,19 +710,6 @@ def _sets(payload: Mapping[str, Any], state: Path, me: str, event: str) -> None:
             kept["set"] = {id_: at for id_, at in before.items() if now - at < OLD_S} | dict.fromkeys(to, now)  # fmt: skip
 
 
-def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
-    """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
-    for _, args in map(asked, _calls(payload)):
-        command = args.get("command")
-        if isinstance(command, list):
-            command = " ".join(map(str, cast(list[object], command)))
-        if isinstance(command, str) and _ELSEWHERE.search(command):
-            from harness_core import handed
-
-            return handed.hint(state, me, time.time()) if "harness handed" not in command else ""  # fmt: skip
-    return ""
-
-
 # ---- Whoever has sent one -----------------------------------------------------------------------------------------------
 
 
@@ -742,9 +733,6 @@ def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
     return {}
 
 
-_MODE: Final = 'you have sent it with `mode="queue"`'
-
-
 def asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
     """Which tool was called and what it was given, also through T3's own `tool_call`."""
 
@@ -762,34 +750,7 @@ def asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
     return name, args
 
 
-def _why(before: list[One], me: str, mode: object, now: float) -> str:
-    if any(one.held for one in before):
-        return "that thread was stopped, and T3 holds its queue"
-    if mode == "queue":
-        return _MODE
-    if before and now - before[0].at >= BLOCKS_S:
-        many = f"{len(before)} older messages wait" if len(before) > 1 else "an older message waits"  # fmt: skip
-        return (
-            f"{many} there, the oldest for {since(now - before[0].at)}. As long as one is older than 5 minutes, T3 queues"
-            " every automatic message to that thread"
-        )
-    if any(one.sender == me for one in before):
-        return "an earlier one of yours still waits there"
-    return "T3 does not say why. Most often its turn has only just begun"
-
-
-_NOW: Final = "Only if it cannot wait, this call makes it part of the turn now. It fails if the recipient has taken it in meanwhile:"
-_SEES: Final = "The recipient sees it at its next step, you need do nothing."
-_MAY: Final = "Whether the recipient sees it before its turn ends cannot be known here."
-SEES: Final = f"{_SEES} {_NOW}"
-MAY: Final = f"{_MAY} {_NOW}"
-_BACK: Final = (
-    "Don't make it part of the turn with `promote_to_steer`: T3 keeps it for {}, with which that thread no longer works, and would"
-    " take it back to that."
-)
-
-
-OWN: Final = "It gets a turn of its own after the present one, and cannot be made part of that. You need do nothing."
+_NOTHING: Final = "Nothing to do."
 
 
 def _apart(args: Row, got: Row) -> str:
@@ -852,7 +813,7 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     got = _answer([payload.get("tool_response"), payload.get("result")])
     if got.get("delivery") not in ("queued", "started", "steered", "restarted"):
         return ""
-    said = _queued(state, me, now, args, got)
+    said = _queued(state, args, got)
     # If the time is over at one of these, it is over for the next one too.
     with suppress(OSError, sqlite3.Error, HarnessError, migration_view.Late):
         said = "\n".join(filter(None, [said, _stands(state, me, now, args, got)]))
@@ -902,47 +863,45 @@ def _stands(state: Path, me: str, now: float, args: Row, got: Row) -> str:
     return out
 
 
-def _queued(state: Path, me: str, now: float, args: Row, got: Row) -> str:
+def _queued(state: Path, args: Row, got: Row) -> str:
+    """One line: when it is read, and what is left to do for whoever has sent it, which is mostly nothing."""
     if got.get("delivery") != "queued" or not isinstance(got.get("runId"), str):
         return ""
     to, run, here = str(got["threadId"]), str(got["runId"]), threads.machine()
     machine = str(args.get("environmentId") or here)
-    alone = _apart(args, got)
+    alone, own = _apart(args, got), "in a turn of its own after the present one"
     if machine != here:
         if alone:
-            return f"T3 has queued your message to thread {to}, because {alone}. {OWN}"
-        reads = _elsewhere(state, machine, to)
-        way = _call(
-            "promote_to_steer",
-            **{"environmentId": machine, "threadId": to, "queuedRunId": run},
-            targetRunId="ACTIVE",
-        )
+            return f"Thread {to} gets your message {own}, because {alone}. {_NOTHING}"
+        if _elsewhere(state, machine, to):
+            return f"Thread {to} reads your message at one of its next steps. {_NOTHING}"  # fmt: skip
+        way = _call("promote_to_steer", environmentId=machine, threadId=to, queuedRunId=run, targetRunId="ACTIVE")  # fmt: skip
         ask = f'`t3_thread_read(environmentId="{machine}", threadId="{to}", limit=1)`'
-        why = ": " + _MODE if args.get("mode") == "queue" else ", and does not say why"
-        return (
-            f"T3 has queued your message to thread {to}{why}. {SEES if reads else MAY} {way}. ACTIVE is"
-            f" the `activeRunId` that {ask} names."
-        )
+        return f"Thread {to} gets your message when its present turn ends. {_NOTHING} If it can't wait: {way}, with the `activeRunId` of {ask}."
     with _reader() as db:
         queue, active = _queue(db, to)
         titles = dict(db.execute(_TITLES, (json.dumps([to]),)).fetchall())
-    before = [one for one in queue if one.run != run and not one.ready]
-    if len(queue) == len(before) + sum(one.ready for one in queue):
-        # It has left the queue meanwhile.
+    its = next((one for one in queue if one.run == run and not one.ready), None)
+    if its is None:
+        # It has left the queue meanwhile, or goes into the turn by itself.
         return ""
-    title = threads.one_line(titles.get(to, ""), 90)
-    [its] = [one for one in queue if one.run == run]
+    name = f'"{threads.one_line(titles.get(to, ""), 90)}"'
     alone = alone or (its.alone if its.alone in (_FRESH, _DATA, _TASK) else "")
-    why = f"because {alone}" if alone else _why(before, me, args.get("mode"), now)
-    said = f'T3 has queued your message to "{title}": {why}.'
+    if any(one.held for one in queue):
+        return f"{name} was stopped, and nobody reads your message until somebody lets it go on."  # fmt: skip
     if not active:
-        return f"{said} No turn runs there, so nobody reads it now."
+        return f"No turn runs in {name}, so nobody reads your message now. It waits in T3's queue."  # fmt: skip
     if alone:
-        return f"{said} {OWN}"
+        return f"{name} gets your message {own}, because {alone}. {_NOTHING}"
+    sees = _looked(state, to)[1]
+    older = sum(one.run != run and not one.ready for one in queue)
+    after = f", after {older} that came before it" if older else ""
+    when = "reads your message at one of its next steps" if sees else f"gets your message when its present turn ends{after}"  # fmt: skip
     if its.left:
-        return f"{said} {_SEES if _looked(state, to)[1] else _MAY} {_BACK.format(_whose(its.left))}"  # fmt: skip
+        # Into the turn it would bring back what the thread no longer works with.
+        return f"{name} {when}. {_NOTHING} Leave it in the queue: `promote_to_steer` would take that thread back to {_whose(its.left)}."
     way = _call("promote_to_steer", threadId=to, queuedRunId=run, targetRunId=active)
-    return f"{said} {SEES if _looked(state, to)[1] else MAY} {way}."
+    return f"{name} {when}. {_NOTHING}" + ("" if sees else f" If it can't wait: {way}.")  # fmt: skip
 
 
 def _elsewhere(state: Path, machine: str, thread: str) -> bool:
@@ -957,9 +916,9 @@ def _elsewhere(state: Path, machine: str, thread: str) -> bool:
 
 
 def after_sent(payload: Mapping[str, Any], state: Path) -> str:
-    """The same for the listener. What went through T3's own `tool_call` has a hook of its own, together with the cards."""
+    """The same for the listener, also for what went through T3's own `tool_call`."""
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or not str(payload.get("tool_name")).endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
+    if not me or not asked(payload)[0].endswith(SENDS) or not neighbours.switched_on():  # fmt: skip
         return ""
     return _in_time(lambda: _sent(payload, state, me, time.time()))
 
@@ -1083,8 +1042,9 @@ def hook() -> None:
     elif (call := asked(payload))[0].endswith(CARD):
         got = [payload.get("tool_response"), payload.get("result")]
         later = text = _card(call[1], got, payload, agent)
-    elif me and neighbours.switched_on():
-        later = text = _in_time(lambda: _sent(payload, state, me, time.time()))
+    elif acp and me and neighbours.switched_on():
+        # The others hear that from the listener, which knows what it has said.
+        later = said_once.once(_in_time(lambda: _sent(payload, state, me, time.time())))
     if acp and later and not _helper(payload) and neighbours.switched_on():
         _in_time(lambda: "" if tell(state, me, later) else "")
     from harness_core import inbox
@@ -1093,7 +1053,7 @@ def hook() -> None:
         print("{}")
     elif text:
         name = "PostToolUse" if event == STEP else event
-        inbox.emit("waiting", payload, inbox.context(name, False, text))
+        inbox.emit("waiting", payload, inbox.context(name, False, said_once.plain(text)))  # fmt: skip
 
 
 def _card(args: Row, said: object, payload: Mapping[str, Any], agent: str) -> str:

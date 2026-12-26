@@ -377,7 +377,7 @@ def after_sent(calls: Iterable[Mapping[str, Any]], state: Path) -> str:
     return "\n\n".join(filter(None, said))
 
 
-HEAD: Final = "What T3 could not bring to another machine:"
+HEAD: Final = "T3 could not bring to another machine:"
 
 
 def between(state: Path, thread: str, now: float, _: bool, room: int) -> str:
@@ -447,7 +447,7 @@ def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
             with _writing(state) as db:
                 _insert(db, Kept(token_hex(3), "", *whom, _digest(text), text, now, now, 0, OPEN, "", LATE))  # fmt: skip
         elif who_hears.reach(world, whom).how == who_hears.WAKE:
-            if not who_hears.wake(state, world, whom, lines, now, f"From the harness, not from your user. {HEAD}"):  # fmt: skip
+            if not who_hears.wake(state, world, whom, lines, now, f"{who_hears.OURS} {HEAD}"):  # fmt: skip
                 continue
         elif whom[1] != its[0].thread:
             with _writing(state) as db:
@@ -551,7 +551,7 @@ def _after(row: Kept, said: object, why: str, now: float, first: float) -> tuple
 # ---- At the machine that it is for --------------------------------------------------------------------------------------
 
 AGENT: Final = "From another agent, not from your user. T3 on this machine did not answer when it was sent, so the harness has kept it and brings it now."  # fmt: skip
-OURS: Final = "From the harness, not from your user."
+OURS: Final = who_hears.OURS
 
 
 class _One(NamedTuple):

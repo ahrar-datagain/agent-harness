@@ -16,9 +16,9 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping, 
 from contextlib import closing, contextmanager, suppress
 from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
-from harness_core import files
+from harness_core import files, said_once
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
@@ -922,17 +922,28 @@ def copied(there: Row | None, now: float) -> str:
 
 
 def turn(
-    state: Path, folder: Path, me: Collection[str], now: float, thread: str = ""
+    state: Path,
+    folder: Path,
+    me: Collection[str],
+    now: float,
+    thread: str = "",
+    touched: bool = False,
 ) -> str:
-    """What an agent reads at the start of a turn: at most three lines, and nothing where there are no migrations."""
+    """What an agent reads of its migrations, and nothing where there are none. At the start of a turn that is only what has just
+    become red for this thread. Whoever has one in hand (`touched`) gets all numbers, in a few lines."""
     who = "seen:" + (thread or min(me, default=""))
-    return "\n".join(_lines(state, folder, me, now, who) or ())
+    return "\n".join(_lines(state, folder, me, now, who, touched) or ())
 
 
 def _lines(
-    state: Path, folder: Path, me: Collection[str], now: float, who: str = ""
+    state: Path,
+    folder: Path,
+    me: Collection[str],
+    now: float,
+    who: str = "",
+    touched: bool = True,
 ) -> list[str] | None:
-    """Give a new clash room even when the workspace has several repositories. Only a turn starts a reading."""
+    """Give a new clash room even when the workspace has several repositories. Only an agent at work starts a reading."""
     known = False
     notes: list[tuple[Path, Path, Row, Row, bool]] = []
     told: list[tuple[tuple[bool, bool], Row, list[str], Row, Row, Path]] = []
@@ -946,7 +957,7 @@ def _lines(
         news = dict(seen)
         for m in parts or ():
             old = seen.get(m["folder"])
-            mark, said, red = _tell(m, me, old, now)
+            mark, said, red = _tell(m, me, old, now, touched)
             told.append(((not red, old == mark), mark, said, m, news, git))
         if who:
             notes.append(
@@ -961,10 +972,10 @@ def _lines(
             # What was not shown is new the next time as well.
             hidden += 1
             continue
-        if who and said and _changed_since(m):
-            said[-1] += f" · something changed here since then, {MORE}"
         shown.append((said, None if ordinary else git))
         room -= len(said)
+        if who and touched and _changed_since(m):
+            said.append(f"Migrations: something changed here since that was read, {MORE}")  # fmt: skip
         news[m["folder"]] = mark
     missed: set[Path] = set()
     for at, git, seen, news, due in notes:
@@ -980,7 +991,7 @@ def _lines(
     out = [
         line
         for lines, repo in shown
-        for line in (lines[:1] if repo in missed else lines)
+        for line in (lines[:touched] if repo in missed else lines)
     ]
     if hidden:
         out[-1] += f" · {hidden} more folders, {MORE}"
@@ -988,7 +999,7 @@ def _lines(
 
 
 def _tell(
-    m: Row, me: Collection[str], seen: Row | str | None, now: float
+    m: Row, me: Collection[str], seen: Row | str | None, now: float, touched: bool
 ) -> tuple[Row, list[str], bool]:
     """What to remember, the lines and whether a clash needs room."""
     # Old readers remembered one string for the whole folder.
@@ -997,60 +1008,105 @@ def _tell(
         # It would call everything new that was published since then. `harness migration status` still shows it.
         return prior, [], False
     mine = four(_hints(m, me), me)
-    own = any(mine[key] for key in ("mine", "reserved", "red", "plain"))
-    # Whoever has some reads the next number at every turn. That alone is no news.
-    state = (
-        {k: v for k, v in mine.items() if k != "next"}
-        if own
-        else [_next(m), mine["inherited"]]
-    )
     # A new neighbour or a changed count is no new clash. Remember only the ones that fit this time.
     shown: set[str] = set(prior.get("red", ()))
     alerts: dict[str, str] = dict(zip(mine["marks"], mine["red"], strict=True))
     fresh = [key for key in alerts if key not in shown]
-    mark = dict(
-        context=_mark([state, _ends(m)]),
-        red=sorted((shown & alerts.keys()) | set(fresh[:2])),
-    )
-    minutes = int(max(0, now - m["at"])) // 60
-    text = f"Migrations{'' if m['folder'] in FOLDERS else ' in ' + m['folder']}: {in_line(mine, m)}"
-    text += f" · read {minutes} min ago" if minutes else ""
-    text += copied(m.get("giver"), now) if mine["reserved"] else ""
-    if left := len(alerts) - len(fresh):
-        text += f" · RED: {left} still open, {MORE}"
-    count = mine["inherited"]
-    verb = "isn't" if count == 1 else "aren't"
-    other = f" · {count} more that {verb} yours, {MORE}" if count else ""
-    if not fresh and mark == prior:
-        return mark, [text + other] if own else [], False
-    out = [text]
-    if said := [alerts[key] for key in fresh] or mine["plain"]:
+    mark: Row = {"red": sorted((shown & alerts.keys()) | set(fresh[:2]))}
+    where = "" if m["folder"] in FOLDERS else " in " + m["folder"]
+
+    def some(said: Sequence[str]) -> str:
         more = f" · {len(said) - 2} more, {MORE}" if len(said) > 2 else ""
-        out.append(("RED: " if fresh else "Also: ") + " · ".join(said[:2]) + more)
-    out[-1] += other
+        return " · ".join(said[:2]) + more
+
+    if not touched:
+        red = f"Migrations{where} RED: {some([alerts[key] for key in fresh])}"
+        return mark, [said_once.EVERY + red] * bool(fresh), bool(fresh)
+    minutes = int(max(0, now - m["at"])) // 60
+    out = [f"Migrations{where}: {in_line(mine, m)}"]
+    out[0] += f" · read {minutes} min ago" if minutes else ""
+    out[0] += copied(m.get("giver"), now) if mine["reserved"] else ""
+    if alerts:
+        first = [*fresh, *(key for key in alerts if key in shown)]
+        # What is new here is said, also if the same was red before and wasn't for a while.
+        new = said_once.EVERY if fresh else ""
+        out.append(f"{new}Migrations RED: {some([alerts[key] for key in first])}")
+    elif mine["plain"]:
+        out.append(f"Migrations, also: {some(mine['plain'])}")
+    if count := mine["inherited"]:
+        out[-1] += f" · {count} more that {'isn' if count == 1 else 'aren'}'t yours, {MORE}"  # fmt: skip
     return mark, out, bool(fresh)
 
 
 def brief(state: Path, folder: Path, me: Collection[str]) -> list[str] | None:
     """The same lines for whoever asks for them, from what is kept. None if nobody has read a map here."""
-    return _lines(state, folder, me, time.time())
+    said = _lines(state, folder, me, time.time())
+    return said and [said_once.plain(line) for line in said]
+
+
+_FILE: Final = re.compile(
+    r"(?:^|[\s\"'=:(])((?:[^\s\"'=:()]*/)?(?:alembic|migrations?)/(?:[^\s\"'()]*/)?[^\s\"'()/]+\.(?:py|sql))\b"
+)
+"""A file of a migration, alone or in a command."""
+_RUNS: Final = re.compile(
+    r"\balembic\s(?:[^|;&\n]*\s)?(?:upgrade|downgrade|revision|merge|stamp)\b"
+    r"|\bflask\s+db\s+(?:upgrade|downgrade|revision|migrate|merge|stamp)\b|\bmanage\.py\s+(?:make)?migrat"
+)
+
+
+def touched(call: Mapping[str, Any], folder: str) -> str:
+    """The folder of the migration that a call has opened, written or run, and nothing for any other call. It is asked after
+    every step, so it only reads what the call says. Whether there are migrations at all is known by whoever has the map."""
+    whole: object = call.get("toolCall")
+    said: object = call.get("tool_input") or (cast(Row, whole).get("args") if isinstance(whole, dict) else None)  # fmt: skip
+    if not isinstance(said, dict):
+        return ""
+    asked = cast(Row, said)
+    at: object = next((asked[key] for key in ("file_path", "Path", "command", "cmd", "patch") if asked.get(key)), "")  # fmt: skip
+    text = " ".join(map(str, cast(list[object], at))) if isinstance(at, list) else str(at)  # fmt: skip
+    if found := _FILE.search(text):
+        return str(Path(folder, Path(found[1]).expanduser()).parent)
+    return folder if _RUNS.search(text) else ""
+
+
+def _note_of(state: Path, conversation: object) -> Path:
+    name = hashlib.sha256(str(conversation).encode()).hexdigest()[:32]
+    return state / "migrations" / f"{name}.touched"
 
 
 def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
     """For a hook. Whatever goes wrong or takes long here, the turn goes on without this text."""
-    first = event == "PreInvocation" and payload.get("invocationNum") == 0
     folder = payload.get("cwd")
-    if (
-        not (first or event == "UserPromptSubmit")
-        or not isinstance(folder, str)
-        or not folder
-    ):
+    if not isinstance(folder, str) or not folder:
+        return ""
+    conversation = payload.get("conversationId")
+    first = event == "UserPromptSubmit" or payload.get("invocationNum") == 0
+    has = ""
+    if "tool_calls" in payload:
+        calls: object = payload["tool_calls"]
+        for call in cast(list[object], calls) if isinstance(calls, list) else ():
+            if isinstance(call, dict):
+                # The last one counts: mostly all are in one folder.
+                has = touched(cast(Row, call), folder) or has
+    elif event == "PostToolUse":
+        has = touched(payload, folder)
+    if event == "PreInvocation":
+        # Gemini takes no text after a tool. What it has touched is said at its next step.
+        note = _note_of(state, conversation)
+        with suppress(OSError):
+            has = note.read_text()
+            # harness: allow-private-unlink A mark in our own private state, for the one step that reads it.
+            note.unlink()
+    elif event == "PostToolUse" and conversation and has:
+        files.ensure_private_dir(state / "migrations", base=state)
+        files.atomic_write(_note_of(state, conversation), has.encode(), durable=False)
+        return ""
+    if not (first or has):
         return ""
     from harness_core.actor import actor_ids, current_actor, is_native_child
 
     # A helper inherits the parent's address and must not read its warnings for it.
     root = payload.get("rootConversationId")
-    conversation = payload.get("conversationId")
     if (
         payload.get("agent_id")
         or (root and root != conversation)
@@ -1062,7 +1118,7 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         session = conversation or payload.get("session_id")
         # A provider restart can give the same thread a new session ID.
         actor = current_actor(session_id=session)
-        return turn(state, Path(folder), actor_ids(actor), time.time(), actor.thread_id)
+        return turn(state, Path(has or folder), actor_ids(actor), time.time(), actor.thread_id, bool(has))  # fmt: skip
 
     return in_time(said, "Migrations")
 

@@ -1,0 +1,211 @@
+"""What an agent has been told in its present conversation, so that nothing is said to it twice.
+
+Every text of a hook goes through `Told.says` right before it leaves, whichever part it is of and for whichever provider. There
+are two kinds. A **state** is how something stands: who else works there, which migrations there are, how the project is. Each line
+of it is said once, and again when it says something else. Times, ages and counts alone are nothing else. An **event** is something
+that has just happened, such as somebody's message, a result or a verdict. It is said as it is, always: two of them can read the
+same, and whoever it comes from has already noted that it was handed over.
+
+It begins anew where the agent knows nothing of it any more: in a new conversation and after a summary. If what is kept can't be
+read, everything is said."""
+
+import hashlib
+import json
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Final
+
+type Who = tuple[str, str]
+"""The conversation, and the helper in it if it is one. A helper has read nothing of what the others were told."""
+type Text = tuple[str, str]
+"""Which part says it, and what."""
+
+STATES: Final = frozenset(
+    "begins commands compact lessons migrations others sent scale".split()
+) | {"same file"}
+"""The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
+something costs a few words, and to swallow a message costs the message."""
+CLOCK: Final = "clock"
+CLOCK_S: Final = 300
+"""So long an agent knows how late it is."""
+ONCE: Final = "\x02"
+"""Before a line of an event that only explains how to deal with it, as in every one of its kind."""
+EVERY: Final = "\x01"
+"""Before a line of a state that is to be said each time all the same."""
+ABOUT: Final = "\x03"
+"""Behind what a line is about. Such a line is compared with the last one about the same, and not with all that were said: what
+clashed, then didn't, and clashes again is said three times."""
+KEPT_S: Final = 2 * 86_400
+"""After so long without a word a conversation has everything told anew."""
+SILENT: Final = "antigravity:"
+"""How the conversations of a provider begin that never says when it has summed up."""
+SILENT_S: Final = 3 * 3600
+"""So for them everything counts as new after this time."""
+MOST: Final = 1_000
+"""So many lines are kept for one conversation, the latest. That is some days of work."""
+
+_TIMES: Final = re.compile(
+    r"(?<!since )\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b"
+    r"|(?<![\w.:/#-])\d[\d.,]* ?(?:ms|s|sec|seconds?|m|min|minutes?|h|hours?|d|days?)\b"
+)
+"""Times and ages. Since when something is so doesn't move as long as it is so. Any other time may."""
+_COUNTS: Final = re.compile(
+    r"(?<![\w.:/#-])\d[\d.,]*(?= ?(?:%|(?:MB|GB|CPU|more|others?|older|open|unread|dated|notes?|messages?|threads?|agents?|files?|"
+    r"dirty|unclaimed|active|stale|repeated|consecutive|fails|pending|without|of (?:them|\d+)|red)\b))|(?<==)\d+\b|(?<=\bby )\d+\b"
+)
+"""A number counts something if one of these stands behind it, or it stands behind `=` or "by". Any other is a name: a migration, a
+ticket, a line."""
+
+
+def core(line: str) -> str:
+    """A line without what changes by itself."""
+    return " ".join(_COUNTS.sub("#", _TIMES.sub("#", line)).split())
+
+
+def _mark(line: str) -> str:
+    return hashlib.blake2s(core(line).encode(), digest_size=8).hexdigest()
+
+
+@dataclass
+class _Heard:
+    """What one conversation has been told. `clock` is when it saw the time last, and `began` when it knew nothing."""
+
+    began: float
+    last: float
+    clock: float = 0.0
+    lines: dict[str, str] = field(default_factory=dict[str, str])
+
+    def new(self, line: str) -> bool:
+        """Whether it hasn't been told this line. From now on it has."""
+        topic, _, said = line.rpartition(ABOUT)
+        mark = _mark(said)
+        key = _mark(topic) if topic else mark
+        # One that is still so stays among the latest.
+        known = self.lines.pop(key, None) == mark
+        self.lines[key] = mark
+        return not known
+
+
+class Told:
+    """All conversations of this machine. Only the front of the listener has one, and everything it says goes through it."""
+
+    def __init__(self, file: Path) -> None:
+        self.file = file
+        self.of: dict[Who, _Heard] = {}
+        self.changed = False
+
+    def begins(self, who: Who) -> None:
+        """This conversation is new, or was just summed up."""
+        self.changed |= self.of.pop(who, None) is not None
+
+    def says(
+        self, who: Who, texts: Iterable[Text], now: float, turn: bool
+    ) -> list[Text]:
+        """What of these is to be said now. At the beginning of a turn the time always is."""
+        heard = self._heard(who, now)
+        out: list[Text] = []
+        for part, text in texts:
+            if part == CLOCK:
+                if not turn and 0 <= now - heard.clock < CLOCK_S:
+                    continue
+                heard.clock = now
+            else:
+                text = _left(heard, part, text)
+            if text:
+                out.append((part, text))
+        if out:
+            heard.last, self.changed = now, True
+        return out
+
+    def _heard(self, who: Who, now: float) -> _Heard:
+        known = self.of.get(who)
+        lasts = SILENT_S if who[0].startswith(SILENT) else float("inf")
+        # Whoever asks without a name is nobody in particular, and nothing is kept for them.
+        if known is None or not who[0] or not 0 <= now - known.began < lasts:
+            known = _Heard(now, now)
+            if who[0]:
+                self.of[who] = known
+        return known
+
+    def tidy(self, now: float) -> None:
+        for who in [who for who, one in self.of.items() if not -60 < now - one.last < KEPT_S]:  # fmt: skip
+            del self.of[who]
+            self.changed = True
+        for one in self.of.values():
+            for mark in [*one.lines][:-MOST]:
+                del one.lines[mark]
+
+    def save(self) -> None:
+        """For whoever goes on after this one. If it ends without that, its last minute is said once more."""
+        from harness_core import files
+
+        if self.changed:
+            rows = [[*who, one.began, one.last, one.clock, one.lines] for who, one in self.of.items()]  # fmt: skip
+            files.atomic_write(self.file, json.dumps(rows).encode(), durable=False)
+            self.changed = False
+
+    def load(self) -> None:
+        """Whatever is wrong with the file: then nobody has been told anything."""
+        try:
+            rows: list[Any] = json.loads(self.file.read_bytes())
+            self.of = {
+                (str(session), str(agent)): _Heard(
+                    float(began), float(last), float(clock), dict(lines)
+                )  # fmt: skip
+                for session, agent, began, last, clock, lines in rows
+            }
+        except OSError, ValueError, TypeError, AttributeError:
+            self.of = {}
+
+
+def _left(heard: _Heard, part: str, text: str) -> str:
+    """What of a text is to be said. Of an event only its own explanations can go, and nothing that somebody has written."""
+    out: list[str] = []
+    if part not in STATES:
+        if ONCE not in text:
+            return text
+        for line in text.split("\n"):
+            if line[:1] != ONCE:
+                out.append(line)
+            elif heard.new(line[1:]):
+                out.append(line[1:])
+        return "\n".join(out).strip("\n")
+    gap = False
+    for line in text.split("\n"):
+        if not line.strip():
+            # A gap stays only between two lines that are said.
+            gap = bool(out)
+        elif line[:1] == EVERY or heard.new(line):
+            out += [""] * gap + [line.removeprefix(EVERY).rpartition(ABOUT)[2]]
+            gap = False
+    return "\n".join(out)
+
+
+def once(text: str) -> str:
+    """An explanation inside an event. Each of its lines is said once in a conversation."""
+    return "\n".join(ONCE + line for line in text.split("\n") if line)
+
+
+def about(topic: str, line: str) -> str:
+    """A line of a state that can go back to how it was, with what it is about."""
+    return f"{topic}{ABOUT}{line}"
+
+
+def in_event(text: str) -> str:
+    """The lines of a state for a part that says events: each once, and what is said each time as it is."""
+    return "\n".join(
+        line[1:] if line[:1] == EVERY else once(line) for line in text.split("\n")
+    )
+
+
+def foreign(text: str) -> str:
+    """What somebody else has written. Nothing in it may be taken for one of our marks."""
+    return text.translate(dict.fromkeys(map(ord, (ONCE, EVERY, ABOUT))))
+
+
+def plain(text: str) -> str:
+    """The same text for whoever doesn't come through here, such as a person at a terminal or a message."""
+    return "\n".join(foreign(line.rpartition(ABOUT)[2]) for line in text.split("\n"))

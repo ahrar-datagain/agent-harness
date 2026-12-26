@@ -472,7 +472,7 @@ def _tells(state: Path, world: World, now: float) -> str:
         new = [line for line in units if line.short not in named]
         for index, line in enumerate(new):
             text = (
-                desk.shown(line, now, notes.get(line.key, ""))
+                desk.brief(line, now, notes.get(line.key, ""))
                 if index < desk.SHOWN
                 else f"{line.unit} ready. See `harness desk`."
             )

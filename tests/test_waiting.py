@@ -31,6 +31,7 @@ from harness_core import (
     neighbours,
     neighbours_list,
     radar,
+    said_once,
     t3_runs,
     telemetry,
     waiting,
@@ -233,13 +234,58 @@ def test_each_message_is_shown_in_full_once_and_then_only_counted(
     real = time.time
     monkeypatch.setattr(time, "time", lambda: real() + 11 * MIN)
     said = step(one)
-    assert said.startswith("3 messages that you have read still wait in T3's queue, the oldest for 3 h: \"Stop the walk. It has the wrong data.\".")  # fmt: skip
+    assert said_once.plain(said).startswith("3 messages that you have read still wait in T3's queue, the oldest for 3 h: \"Stop the walk. It has the wrong data.\".")  # fmt: skip
     assert f'queuedRunId="{first}"' in said and "The number" not in said
     assert step(one) == ""
     for run in (first, second, third):
         queue.leaves(run)
     monkeypatch.setattr(time, "time", lambda: real() + 30 * MIN)
     assert step(one) == ""
+
+
+def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) -> None:
+    """How something stands is said once in a conversation. What somebody has said or done is never held back."""
+    who, helper, at = ("claude", ""), ("claude", "helper"), tmp_path / "told.json"
+    told = said_once.Told(at)
+
+    def says(part: str, text: str, whose: said_once.Who = who, now: float = 1000) -> str:  # fmt: skip
+        return "".join(said for _, said in told.says(whose, [(part, text)], now, False))
+
+    place = '"X" (resting for 5 min) also changes a.py.\nWrite to it: `send(1)`'
+    assert says("others", place) == place
+    assert says("others", place.replace("5 min", "2 h")) == ""
+    assert says("others", place.replace("a.py", "b.py")) == '"X" (resting for 5 min) also changes b.py.'  # fmt: skip
+    assert says("others", place.replace("resting for 5 min", "finished")).startswith('"X" (fin')  # fmt: skip
+    assert says("others", place, helper) == place
+    # What clashed, then didn't and clashes again is said each time, because it is compared with the last word about it.
+    for lines in ("They clash.", "They don't.", "They clash."):
+        assert says("others", said_once.about("X a.py", lines)) == lines
+        assert says("others", said_once.about("X a.py", lines)) == ""
+    assert says("migrations", f"{said_once.EVERY}RED") == "RED" == says("migrations", f"{said_once.EVERY}RED")  # fmt: skip
+    # Two messages, verdicts or results can read the same, also from a part that nobody has thought of here.
+    message = "From an agent, 3 min ago:\n\n\nGo on.\nGo on.\n-> Leave it"
+    for part in ("waiting", "notices", "kept", "checks", "leftovers", "tickets", "new"):
+        assert says(part, message) == message == says(part, message)
+    around = f"{said_once.once(waiting.HEAD)}\n{message}"
+    assert says("waiting", around) == f"{waiting.HEAD}\n{message}"
+    assert says("waiting", around) == message
+    names = {name for of in listener_work.PARTS.values() for its in of.values() for name, _ in its}  # fmt: skip
+    assert names - said_once.STATES == {
+        *("clock", "checks", "waiting", "notices", "kept", "leftovers", "tickets"),
+        *("places", "turn ended", "released", "dear", "unheard", "known"),
+    }
+    # It goes along to the next release. A conversation that knows nothing any more hears everything again.
+    told.save()
+    told = said_once.Told(at)
+    told.load()
+    assert says("others", place) == "" and says("clock", "now 10:00", now=2000)
+    assert not says("clock", "now 10:04", now=2299) and says("clock", "now", now=2300)
+    told.begins(who)
+    assert says("others", place) == place
+    for broken in ("{", '[["claude"]]', "[1]", "null"):
+        at.write_text(broken)
+        told.load()
+        assert says("others", place) == place
 
 
 def test_the_store_is_asked_every_twenty_seconds_and_at_each_turn(

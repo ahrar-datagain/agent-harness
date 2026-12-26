@@ -150,6 +150,7 @@ effort = "xhigh"
 "packages/harness-core/src/harness_core/radar.py" = ["tests/test_session_start_cost.py", "tests/test_workspace_members.py"]
 "packages/harness-core/src/harness_core/readings.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/receipts.py" = ["tests/test_harness_v3.py", "tests/test_review_independence.py", "tests/test_store_rules.py"]
+"packages/harness-core/src/harness_core/said_once.py" = ["tests/test_waiting.py"]
 "packages/harness-core/src/harness_core/screen.py" = ["tests/test_screen.py"]
 "packages/harness-core/src/harness_core/secret_files.py" = ["tests/test_copies_allowed.py", "tests/test_move.py", "tests/test_secret_files.py"]
 "packages/harness-core/src/harness_core/sensors.py" = ["tests/test_clash_left.py"]
@@ -209,3 +210,7 @@ effort = "xhigh"
 
 [verify.commands."."]
 node = ["node", "--test"]
+
+[neighbours]
+# Each worktree has its own record there. It isn't in Git.
+ignore = [".lane/*"]

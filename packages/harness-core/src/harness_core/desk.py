@@ -32,7 +32,7 @@ from secrets import token_hex
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import migration_view, neighbours, t3_runs, threads
+from harness_core import migration_view, neighbours, said_once, t3_runs, threads
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 from harness_core.threads import Address
@@ -1301,6 +1301,24 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
+_NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
+
+
+def brief(line: Line, now: float, note: str = "") -> str:
+    """The same for whoever leads, half as long: what is ready, how it was read, and what is missing or different. What was asked for
+    and what was seen stand on the desk."""
+    where = "".join(f" · {x}" for x in [f"{line.branch} {line.tip[:12]}".strip()] if x)
+    missing = [
+        f" · {label}: {threads.one_line(text, 140)}"
+        for label, text in (("Not done", line.unchecked), ("Different", line.different))
+        if text and not _NOTHING.match(text)
+    ]
+    file = f" · more: {line.file}" if line.file else ""
+    word = "ready" if line.ready else "report"
+    read = f" · {note}" if note else ""
+    return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {threads.one_line(line.text, 180)}{''.join(missing)}{file}"
+
+
 def _ways(ask: Ask) -> tuple[str, ...]:
     """The names of the providers. Each way is INSTANCE/MODEL OPTION…."""
     from harness_core.goes_on import NAMES
@@ -1559,9 +1577,8 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
     return told + ([found.trouble] if found.trouble else [])
 
 
-HEAD: Final = (
-    "On your desk, from agents and not from your user (`harness desk` has all of it):"
-)
+HEAD: Final = "On your desk, from agents and not from your user:"
+_ALL: Final = "`harness desk` has all of it."
 
 
 def _fits(texts: Collection[tuple[str, str]], room: int) -> tuple[list[str], set[str]]:
@@ -1693,7 +1710,7 @@ def _for_lead(
     texts = [(id_, text) for text, id_ in whose.items()][:SHOWN]
     of = {id_: whose[text] for id_, text in all_.items()}
     notes = _notes(state, found, fresh[:SHOWN], now)
-    texts += [(x.key, shown(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
+    texts += [(x.key, brief(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
     space = room - len(HEAD) - 80
     out, names = _fits([(id_, _cut(text, space)) for id_, text in texts], space)
     if not out:
@@ -1709,7 +1726,7 @@ def _for_lead(
     done.read(lead, first, new, now)
     if first:
         done.tell(lead[1], ["quiet"])
-    return [HEAD, *out]
+    return [HEAD, *out, said_once.once(_ALL)]
 
 
 def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:  # fmt: skip

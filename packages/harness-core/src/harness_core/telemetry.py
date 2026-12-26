@@ -2,7 +2,6 @@
 
 Records O(1) indexed SQLite events with bounded retention (30 days / 50k rows) so
 engineering decisions are driven by measured outcomes:
-- PostToolUse AST whisper hit & self-heal rates.
 - verify-changed first-pass rate and median latency.
 - land-check pass rate, top blockers, and cold review packet usage.
 """
@@ -307,16 +306,6 @@ def summarize(
             "pass_rate_pct": None,
             "receipt_hits": 0,
         },
-        "whispers": {
-            "edits_scanned": 0,
-            "edits_with_hits": 0,
-            "total_hits": 0,
-            "hit_targets": 0,
-            "self_healed": 0,
-            "self_heal_rate_pct": None,
-            "top_rules": [],
-            "per_rule": [],
-        },
         "handoff": {
             "packets_written": 0,
             "last_observed_events": None,
@@ -444,97 +433,6 @@ def summarize(
         lb_rcpt = sum(
             1 for r in lb_rows if bool(_parse_meta(r["meta"]).get("receipt_hit", False))
         )
-
-        # 3. PostToolUse AST whispers + overall & per-rule self-heal rate (set-based SQL)
-        w_clean = int(
-            conn.execute(
-                f"SELECT COUNT(*) FROM events WHERE {base_where} AND kind = 'whisper_clean'",
-                base_params,
-            ).fetchone()[0]
-        )
-        w_hit_row = conn.execute(
-            f"SELECT COUNT(*) AS rows, COALESCE(SUM(count), 0) AS hits "
-            f"FROM events WHERE {base_where} AND kind = 'whisper_hit'",
-            base_params,
-        ).fetchone()
-        w_hit_rows = int(w_hit_row["rows"])
-        w_total_hits = int(w_hit_row["hits"])
-        top_rules = [
-            {"rule": str(r["rule"]), "count": int(r["hits"])}
-            for r in conn.execute(
-                f"SELECT rule, COALESCE(SUM(count), 0) AS hits FROM events "
-                f"WHERE {base_where} AND kind = 'whisper_hit' AND rule != '' "
-                f"GROUP BY rule ORDER BY hits DESC, rule ASC LIMIT 6",
-                base_params,
-            )
-        ]
-
-        heal_row = conn.execute(
-            f"""
-            WITH hit_targets AS (
-              SELECT workspace_id, thread_id, path, MIN(id) AS first_hit_id
-              FROM events
-              WHERE {base_where} AND kind = 'whisper_hit' AND path != ''
-              GROUP BY workspace_id, thread_id, path
-            )
-            SELECT
-              COUNT(*) AS hit_targets,
-              SUM(CASE WHEN EXISTS (
-                SELECT 1 FROM events c
-                WHERE c.kind = 'whisper_clean'
-                  AND c.workspace_id = h.workspace_id
-                  AND c.thread_id = h.thread_id
-                  AND c.path = h.path
-                  AND c.id > h.first_hit_id
-              ) THEN 1 ELSE 0 END) AS healed
-            FROM hit_targets h
-            """,
-            base_params,
-        ).fetchone()
-        hit_targets = int(heal_row["hit_targets"] or 0)
-        healed = int(heal_row["healed"] or 0)
-
-        per_rule_rows = conn.execute(
-            f"""
-            WITH rule_targets AS (
-              SELECT rule, workspace_id, thread_id, path,
-                     MIN(id) AS first_hit_id,
-                     COALESCE(SUM(count), 0) AS hits
-              FROM events
-              WHERE {base_where} AND kind = 'whisper_hit' AND rule != '' AND path != ''
-              GROUP BY rule, workspace_id, thread_id, path
-            )
-            SELECT
-              r.rule AS rule,
-              SUM(r.hits) AS total_hits,
-              COUNT(*) AS targets,
-              SUM(CASE WHEN EXISTS (
-                SELECT 1 FROM events c
-                WHERE c.kind = 'whisper_clean'
-                  AND c.workspace_id = r.workspace_id
-                  AND c.thread_id = r.thread_id
-                  AND c.path = r.path
-                  AND c.id > r.first_hit_id
-              ) THEN 1 ELSE 0 END) AS healed
-            FROM rule_targets r
-            GROUP BY r.rule
-            ORDER BY total_hits DESC, r.rule ASC
-            LIMIT 8
-            """,
-            base_params,
-        ).fetchall()
-        per_rule = [
-            {
-                "rule": str(r["rule"]),
-                "hits": int(r["total_hits"] or 0),
-                "hit_targets": int(r["targets"] or 0),
-                "self_healed": int(r["healed"] or 0),
-                "self_heal_rate_pct": _pct(
-                    int(r["healed"] or 0), int(r["targets"] or 0)
-                ),
-            }
-            for r in per_rule_rows
-        ]
 
         # 4. Watchdog nudges
         wd_counts = {
@@ -695,16 +593,6 @@ def summarize(
             "pass_rate_pct": _pct(lb_passed, lb_runs),
             "receipt_hits": lb_rcpt,
         },
-        "whispers": {
-            "edits_scanned": w_clean + w_hit_rows,
-            "edits_with_hits": w_hit_rows,
-            "total_hits": w_total_hits,
-            "hit_targets": hit_targets,
-            "self_healed": healed,
-            "self_heal_rate_pct": _pct(healed, hit_targets),
-            "top_rules": top_rules,
-            "per_rule": per_rule,
-        },
         "handoff": {
             "packets_written": wd_counts.get("handoff_packet_written", 0),
             "last_observed_events": sample[0] if sample else None,
@@ -817,33 +705,6 @@ def format_stats_text(summary: dict[str, Any]) -> str:
             f"  land:           {lb['passed']}/{lb['runs']} passed ({lb['pass_rate_pct']}%, "
             f"applied={lb['applied']}, receipt-hits={lb.get('receipt_hits', 0)})"
         )
-
-    w = cast(dict[str, Any], summary["whispers"])
-    if w["edits_scanned"]:
-        heal = (
-            f", self-healed {w['self_healed']}/{w.get('hit_targets', 0)} ({w['self_heal_rate_pct']}%)"
-            if w.get("hit_targets")
-            else ""
-        )
-        lines.append(
-            f"  AST whispers:   {w['edits_scanned']} edit(s) scanned, "
-            f"{w['edits_with_hits']} hit(s) ({w['total_hits']} findings{heal})"
-        )
-        per_rule = cast(list[dict[str, Any]], w.get("per_rule", []))
-        if per_rule:
-            parts = [
-                f"{r['rule']}={r['hits']} (heal {r['self_healed']}/{r['hit_targets']} "
-                f"{r['self_heal_rate_pct']}%)"
-                for r in per_rule[:4]
-            ]
-            lines.append("    per-rule:     " + "; ".join(parts))
-        else:
-            top = cast(list[dict[str, Any]], w["top_rules"])
-            if top:
-                rules_str = ", ".join(f"{r['rule']}={r['count']}" for r in top[:4])
-                lines.append(f"    top rules:    {rules_str}")
-    else:
-        lines.append("  AST whispers:   no edited source files scanned yet")
 
     wd = cast(dict[str, Any], summary.get("watchdog", {}))
     if wd.get("total_nudges") or wd.get("stuck_threads"):

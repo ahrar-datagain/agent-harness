@@ -6,7 +6,8 @@ name its moment in the first line of its text:
     Moment: order. Not for: review, reader. Unless: how others, others solve.
 
 What follows, up to ``**Why:**``, is said to whoever gets an order from another agent, once in each thread. ``Moment: reading.``
-is said instead to whoever is to read what somebody else has made, with each piece. It stays out where the title has one of the
+is said instead to whoever is to read what somebody else has made: how the answer ends with each piece, and all else once in a
+conversation (`said_once`). It stays out where the title has one of the
 first words or the order one of the others. The first order also gets the hand-in form if it doesn't give it itself.
 
 It is said where the message arrives, on every provider, whoever has sent it. `harness memory status` shows how often it had to be.
@@ -22,7 +23,14 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 from urllib.parse import unquote
 
-from harness_core import goes_on, migration_view, neighbours, paths, threads
+from harness_core import (
+    goes_on,
+    migration_view,
+    neighbours,
+    paths,
+    said_once,
+    threads,
+)
 from harness_core.memory import ask, folders, stores
 
 type Row = Mapping[str, Any]
@@ -92,6 +100,24 @@ _READ_ONLY: Final = re.compile(
     r"^\s*(?:[#*]+\s*)?(?:read[- ]only|review[- ]only|research(?:[- ]only)?)\s*(?:[.:·—]|$)",
     re.I,
 )
+
+
+_LAST: Final = re.compile(r"\W{0,4}Your last line\b", re.I)
+"""How the part of a lesson begins that says how an answer ends. A program counts only that line, and 12 of 14 readers who had just
+read it wrote it."""
+
+
+def _each_time(text: str) -> str:
+    """With each piece again: how the answer ends, up to the end of the sentence that shows it."""
+    out: list[str] = []
+    for line in text.split("\n"):
+        end = line.find("`. ") + 2 if _LAST.match(line) else 0
+        if end:
+            shows, rest = (line[:end], line[end:].strip()) if end > 1 else (line, "")
+            out += [said_once.EVERY + shows, *([rest] if rest else [])]
+        else:
+            out.append(line)
+    return "\n".join(out)
 
 
 class Lesson(NamedTuple):
@@ -258,14 +284,17 @@ def _say(config: paths.HarnessPaths, me: str, came: _Came, moment: str, known: C
         elif len(out) < MOST or lesson.key == HANDED:
             rows[lesson.key], out[lesson.key] = True, lesson.text
     new = _note(config, me, moment, rows, now)
-    return [text for key, text in out.items() if key in new]
+    said = [text for key, text in out.items() if key in new]
+    return [*map(_each_time, said)] if moment == READING else said
 
 
 def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: _Came, moment: str, now: float) -> str:  # fmt: skip
     """The lessons of the thread's own project."""
     with suppress(*neighbours.broken()):
         its = stores.project_stores(config, Path(payload.get("cwd") or "."))
-        return "\n\n".join(_say(config, me, came, moment, lessons(config, its, provider, moment), now))  # fmt: skip
+        said = _say(config, me, came, moment, lessons(config, its, provider, moment), now)  # fmt: skip
+        # It comes behind the messages, as one of the texts that are said as they are.
+        return said_once.in_event("\n\n".join(said))
     return ""
 
 

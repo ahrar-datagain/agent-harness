@@ -493,6 +493,14 @@ def test_a_slow_check_holds_up_nobody_and_is_not_lost(
     assert [ask("now", who=f"slow-{n}")[1] for n in range(4)] == [f"later slow-{n}\n\nnow slow-{n}" for n in range(4)]  # fmt: skip
     assert ask("", who="slow-1")[1] == ""
     assert ask("again", who="stuck")[1] == "again stuck"
+    # Whoever gives up before the answer is there hasn't read it, so it comes with the next step.
+    at = listener.address(paths.resolve().state)
+    assert at
+    line = http.client.HTTPConnection("127.0.0.1", at.port)
+    line.request("POST", f"/{listener.MARK}/PostToolBatch", json.dumps({"session_id": "gone", "say": "unread", "after": 0.2}), {listener.KEY: at.key})  # fmt: skip
+    line.close()
+    time.sleep(1)
+    assert ask("", who="gone")[1] == "unread"
 
 
 def test_a_new_release_takes_over_and_nobody_is_turned_away(

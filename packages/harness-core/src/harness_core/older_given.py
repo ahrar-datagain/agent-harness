@@ -34,7 +34,7 @@ _HOUR: Final = 3600
 _BEFORE: Final = 20 * 60
 _MOST: Final = 3
 _HEAVY: Final = readings.WEIGHTS
-_HEAD: Final = "From the harness, not from your user. Older faults do not hold up the piece that found them."
+_HEAD: Final = f"{who_hears.OURS} Older faults:"
 _WITH: Final = "This came with a piece that is not out yet"
 GIVEN: Final = older.GIVEN
 
@@ -1032,7 +1032,8 @@ def _recover(r: _Round) -> None:
         keys = {
             key
             for _, text, _ in messages
-            if text.startswith(_HEAD)
+            # A release from before had more words behind it.
+            if text.startswith(_HEAD.rstrip(":"))
             for key in re.findall(r"(?m)^\[older ([0-9a-f]{16})\] ", text)
         }
         if keys:

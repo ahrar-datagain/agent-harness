@@ -10,8 +10,8 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
-| Claude | `PostToolBatch` | Messages, delivery, conflicts, scale, compaction, tickets, completed commands and leftovers |
-| Codex | `PostToolUse` | Messages, conflicts, scale and the local clock |
+| Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
+| Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
@@ -39,6 +39,27 @@ In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. E
 SessionEnd and five for the rest. Releases keep these entries stable. Until all five are approved the old
 commands remain. The next install or `harness doctor --fix` clears their slots without shifting other approvals.
 Start a fresh Codex session.
+
+## Nothing is said twice
+
+Every text of a hook leaves through one place, `Front.reply`, on all three providers. There `said_once` remembers for each
+conversation, and for each helper in it, what it has been told. On 26 December 2026 the numbers of the migrations were said 11,506
+times on two machines. Each part had decided by itself whether it speaks, and none knew what stood in the conversation already.
+
+| Kind | Which | What is said |
+| --- | --- | --- |
+| How something stands | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons | Each line once, and again when it says something else. Times, ages and counts alone are nothing else |
+| What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
+| The time | `clock` | At the start of a turn, and after five minutes |
+
+It begins anew with a new conversation and after a summary. After a resume it goes on, so the brief says only what has changed.
+Gemini gives no sign of a summary, so there everything counts as new after three hours. What a listener knows it saves once a minute
+and hands over to the next release. If that can't be read, everything is said. An answer that comes after whoever asked has given up
+doesn't count as told: it comes with the next step.
+
+**A new part counts as something that has happened** until it stands in `STATES`, because a message that is swallowed costs more than a
+line that comes twice. Three marks stand before a line where that isn't enough: `once` for an explanation, `EVERY` for what is to be
+said each time, and `about` for something that can go back to how it was. A program that prints by itself takes them out with `plain`.
 
 ## A new check
 

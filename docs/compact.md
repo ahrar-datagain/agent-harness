@@ -22,6 +22,8 @@ As space allows, the listener names up to 60 open files in the thread's own work
 paths in all. It gives the number left in each list. Run `harness compact files` in the same thread
 for all of them.
 
+After that [nothing counts as told any more](listener.md#nothing-is-said-twice): the brief comes whole, and every state once again.
+
 Both providers send `SessionStart` with source `compact`. Codex 0.180
 [queues that event](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/mod.rs#L5541-L5545)
 when it installs the compacted history and [runs it before continuing](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L875-L903).

@@ -7,7 +7,7 @@ Verifies end-to-end hook contracts across all 3 providers:
    payloads across Claude (`Edit`/`Write`/`Bash`), Codex (`apply_patch`), and
    Antigravity ACP (`write_file`/`edit_file`/`run_command`, deferred PreInvocation drain).
 4. Cross-cwd file edit resolution and T3CODE_THREAD_ID vs conversationId identity.
-5. Watchdog retry-loop & edit-churn nudges, AST whisper self-heal tracking, and latency.
+5. Watchdog retry-loop & edit-churn nudges, and latency.
 """
 
 from __future__ import annotations
@@ -273,10 +273,8 @@ def claude_edit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClaudeEdit:
 
 @pytest.fixture
 def warm_edit(claude_edit: ClaudeEdit) -> ClaudeEdit:
-    # A scannable file initializes telemetry. README.md only warms Radar.
     (claude_edit.target / "prime.py").write_text("pass\n", encoding="utf-8")
     assert claude_edit.send("prime.py") == ""
-    assert telemetry.db_path(claude_edit.cfg).is_file()
     return claude_edit
 
 
@@ -294,10 +292,10 @@ def _counted_edit(edit: ClaudeEdit) -> list[str]:
         patch.object(subprocess, "Popen", wraps=subprocess.Popen) as processes,
     ):
         msg = edit.send()
-    assert "arch.n_plus_one_loop" not in msg
-    assert "arch.silent_except" in msg
-    # Target Radar read, Radar write, telemetry write.
-    assert connections.call_count == 3
+    # What `harness verify` finds in the file is said there and not after each edit.
+    assert msg == ""
+    # Target Radar read and Radar write.
+    assert connections.call_count == 2
     processes.assert_not_called()
     return [sql.strip().upper() for sql in statements]
 
@@ -308,7 +306,7 @@ def test_warm_post_tool_use_work(warm_edit: ClaudeEdit, linked: bool) -> None:
         with radar.open_db(warm_edit.cfg, warm_edit.target, write=True) as db:
             radar.ensure_actor_links(db)
     statements = _counted_edit(warm_edit)
-    assert len(statements) == (21 if linked else 20), statements
+    assert len(statements) == (15 if linked else 14), statements
     link_queries = [sql for sql in statements if "ACTOR_LINKS" in sql]
     assert len(link_queries) == int(linked)
     assert all(sql.startswith("SELECT ") for sql in link_queries)
@@ -385,8 +383,8 @@ def test_damaged_team_hooks_keep_edits_advisory(
         policy, lambda _: {"policy": doc, "sha256": digest(doc, ensure_ascii=True)}
     )
 
-    # The same warm edit must still use only Radar and telemetry.
-    assert len(_counted_edit(warm_edit)) == 20
+    # The same warm edit must still use only Radar.
+    assert len(_counted_edit(warm_edit)) == 14
     for event in ("SessionStart", "PostToolUse"):
         payload: dict[str, object] = {"hook_event_name": event, "cwd": str(root)}
         if event == "PostToolUse":
@@ -411,7 +409,7 @@ def test_damaged_team_hooks_keep_edits_advisory(
                 in out["additionalContext"].splitlines()
             )
         else:
-            assert "arch.silent_except" in out["additionalContext"]
+            assert "arch.silent_except" not in out["additionalContext"]
             assert "harness_core.coordination.view" not in _imports(radar_result)
         command = shlex.join(
             [
@@ -447,7 +445,7 @@ def test_warm_post_tool_use_latency(warm_edit: ClaudeEdit) -> None:
     msg = warm_edit.send()
     dt_ms = (time.monotonic() - t0) * 1000.0
     assert dt_ms < 250.0, f"Warm PostToolUse took {dt_ms:.1f}ms"
-    assert "arch.silent_except" in msg
+    assert msg == ""
 
 
 def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
@@ -455,11 +453,8 @@ def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
 ) -> None:
     cfg, ws_cwd, ws_target = claude_edit
     state = cfg.state / "radar"
-    statements = _counted_edit(claude_edit)
-    assert len(statements) == 26, statements
-    # Cold telemetry creates the events table and its three indexes.
-    assert sum(sql.startswith("CREATE ") for sql in statements) == 4
-    assert telemetry.db_path(cfg).is_file()
+    assert len(_counted_edit(claude_edit)) == 14
+    assert not telemetry.db_path(cfg).exists()
     # Claim landed in ws_target, NOT ws_cwd!
     claims_target, _ = radar.active_claims(cfg, ws_target)
     claims_cwd, _ = radar.active_claims(cfg, ws_cwd)
@@ -482,36 +477,17 @@ def test_claude_code_end_to_end_hook_contracts_and_cross_cwd(
         trace_telemetry=True,
     )
     assert proc.returncode == 0, proc.stderr
-    out_json = json.loads(proc.stdout)
-    assert out_json["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
-    assert "arch.silent_except" in out_json["hookSpecificOutput"]["additionalContext"]
-    assert "permissionDecision" not in out_json["hookSpecificOutput"]
+    assert not proc.stdout
     loaded = _imports(proc)
-    assert {
-        "harness_core.radar",
-        "harness_core.sensors",
-        "harness_core.telemetry",
-    } <= loaded
+    assert "harness_core.radar" in loaded
     assert not loaded.intersection(
-        {"harness_cli", "harness_core.verify", "harness_core.parity"}
+        {
+            "harness_cli",
+            "harness_core.parity",
+            "harness_core.sensors",
+            "harness_core.verify",
+        }
     )
-    # The sensor writes once. Emitting its message adds just one telemetry transaction.
-    transactions = [
-        line.split()[1]
-        for line in proc.stderr.splitlines()
-        if line.startswith(
-            ("telemetry BEGIN", "telemetry COMMIT", "telemetry ROLLBACK")
-        )
-    ]
-    assert transactions == ["BEGIN", "COMMIT"] * 2
-    with telemetry.open_db(cfg) as db:
-        assert (
-            db.execute(
-                "SELECT COUNT(*) FROM events WHERE kind='hook_text' AND rule='radar'"
-            ).fetchone()[0]
-            == 1
-        )
-
     # Watchdog: 3 identical failing Bash calls emit 2-line loop nudge (non-blocking!).
     fail_payload = {
         "hook_event_name": "PostToolUse",
@@ -593,30 +569,9 @@ def test_codex_apply_patch_and_edit_churn_watchdog(
         state,
         config=cfg,
     )
-    assert "arch.silent_except" in out
+    assert out == ""
     claims, _ = radar.active_claims(cfg, ws)
     assert sorted(c.path for c in claims) == ["handler.py", "util.py"]
-
-    # Fix util.py -> silent + per-rule self-heal reaches 100%!
-    f2.write_text("def swallow() -> int:\n    return 1\n", encoding="utf-8")
-    fix_patch = f"*** Begin Patch\n*** Update File: {f2}\n+def swallow() -> int:\n+    return 1\n*** End Patch\n"
-    assert (
-        radar.context(
-            "PostToolUse",
-            {
-                "hook_event_name": "PostToolUse",
-                "cwd": str(ws),
-                "tool_name": "apply_patch",
-                "tool_input": {"patch": fix_patch},
-            },
-            state,
-            config=cfg,
-        )
-        == ""
-    )
-    summary = telemetry.summarize(cfg, workspace=ws, days=7)
-    per_rule = {r["rule"]: r for r in summary["whispers"]["per_rule"]}
-    assert per_rule["arch.silent_except"]["self_heal_rate_pct"] == 100.0
 
     # 6 consecutive edits to handler.py without passing verify -> edit-churn watchdog fires!
     churn_patch = f"*** Begin Patch\n*** Update File: {f1}\n+x = 1\n*** End Patch\n"
@@ -708,21 +663,7 @@ def test_antigravity_acp_identity_deferred_drain_and_error_watchdog(
         env,
     )
     assert pre_proc.returncode == 0, pre_proc.stderr
-    pre_json = json.loads(pre_proc.stdout)
-    injected = pre_json["injectSteps"][0]["systemMessage"]["systemMessage"]
-    assert "arch.hardcoded_customer_branch" in injected
-
-    # Second PreInvocation is clean (`{}`).
-    pre_proc2 = _run_hook_subprocess(
-        str(reg_pre.entry["command"]),
-        {
-            "hookEventName": "PreInvocation",
-            "conversationId": "agy-conv-88",
-            "cwd": str(ws),
-        },
-        env,
-    )
-    assert json.loads(pre_proc2.stdout) == {}
+    assert json.loads(pre_proc.stdout) == {}, "an edit alone is nothing to say"
 
     # 3 consecutive ACP tool errors queue a Watchdog loop nudge delivered on PreInvocation!
     err_payload = {

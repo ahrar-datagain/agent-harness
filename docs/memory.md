@@ -146,7 +146,8 @@ matter who wrote it or on which provider, and nobody has to think of it before t
   newer than the thread, it comes with the next piece ("your next piece", "a new job for you").
 - `reading` is for whoever is to read a finished piece: a helper that was begun with the role `review`, or a thread that its title
   calls a reader, a review or "reads ...". It is said with each new piece: with the first order, and with a message that names a commit,
-  a difference, a packet or a page. A reader gets no `order` lesson, and a writer no `reading` one.
+  a difference, a packet or a page. How the last line of the answer looks is said each time, because a program counts it. The rest comes
+  [once in a conversation](listener.md#nothing-is-said-twice). A reader gets no `order` lesson, and a writer no `reading` one.
 - It is left out if the title or the role has one of the words after `Not for`, or if the message has one of those after `Unless`
   or says it already. At most two of all machines are said with one message, and two of the project, the newest first.
 - What a person types gets none, and neither does the brief that [`harness desk say --ready`](readings.md) prints, because it

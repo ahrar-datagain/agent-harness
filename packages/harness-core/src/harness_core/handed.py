@@ -38,6 +38,7 @@ from harness_core import (
     migration_view,
     neighbours,
     paths,
+    said_once,
     threads,
     who_hears,
 )
@@ -1109,7 +1110,8 @@ def hand_out(
 
 # ---- How it is told -----------------------------------------------------------------------------------------------------
 
-HEAD: Final = "What you handed out has come back (`harness handed` has all of it):"
+HEAD: Final = "What you handed out has come back:"
+_ALL: Final = "`harness handed` has all of it."
 
 
 def ended(job: Job, world_: World) -> str:
@@ -1155,7 +1157,7 @@ def _back(
             owner = found.owner(job)
             why = ""
             if owner != mine:
-                name = found.board.titles.get(owner, (owner[1], 0))[0]
+                name = desk.unit_of(found.board.titles.get(owner, (owner[1], 0))[0])
                 why = f"{name} handed this out and cannot hear the result. "
             lines.append(News([job.id], why + ended(job, found)))
         elif now - job.when < OLD_S and found.now(job.giver) != mine:
@@ -1284,23 +1286,11 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     ]
     if more := len(news) - shown:
         said.append(f"{more} more: `harness handed`.")
-    return "\n".join(said)
+    return "\n".join([*said, said_once.once(_ALL)])
 
 
-HINT: Final = (
-    "What you have just started goes on without you, and nobody would tell you its end. `harness handed run [--on MACHINE] -- "
-    "COMMAND` starts it so that its end comes to you by itself: how it ended, and its last line. This is said once."
-)
-
-
-def hint(state: Path, thread: str, now: float) -> str:
-    """For somebody who starts a command in the old way."""
-    with writing(state, HOOK_S) as db:
-        add = "INSERT OR IGNORE INTO handed_read VALUES('hint', ?, ?)"
-        return HINT if db.execute(add, (thread, now)).rowcount else ""
-
-
-WAKES: Final = "From the harness, not from your user. What you handed out has come back (`harness handed` has all of it):"  # fmt: skip
+_BEGINS: Final = f"{who_hears.OURS} What you handed out"
+WAKES: Final = f"{_BEGINS} has come back:"
 
 
 def _received(
@@ -1322,7 +1312,8 @@ def _received(
         ids = {
             key
             for _, text, _ in messages
-            if text.startswith(WAKES)
+            # A release from before had more words behind it.
+            if text.startswith(_BEGINS)
             for key in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)
         }
         received = [j.id for j in jobs if j.id in ids]

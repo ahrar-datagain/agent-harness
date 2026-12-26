@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import clash_left, paths, radar, sensors
+from harness_core import clash_left, sensors
 from harness_core.leak import repository
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -302,14 +302,3 @@ def test_git_fills_in_by_itself_only_where_the_folder_is_and_that_is_said(
     assert A in again()
     git(repo, "config", "rerere.enabled", "true")
     assert not clash_left.memory(repo), "Somebody has decided it."
-
-
-def test_who_is_still_solving_is_not_told_after_each_save(repo: Path) -> None:
-    (repo / "app.py").write_text(OPEN)
-    assert [f.rule for f in sensors.scan_paths(repo, ["app.py"])] == [RULE]
-    actor = radar.Actor("codex", "lead", True)
-    (repo / "land.sh").write_text("git add -A\n")
-    said, clean, _ = radar._scan_post_edit_whispers(  # pyright: ignore[reportPrivateUsage]
-        paths.resolve(), repo, actor, ["app.py", "land.sh"]
-    )
-    assert clean == ["app.py"] and "arch.broad_git_stage" in said and RULE not in said

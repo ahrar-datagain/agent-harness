@@ -9,11 +9,13 @@ never guesses. See [below](#take-a-number).
 
 ## What an agent sees
 
-At the start of a turn, without asking, at most three lines:
+All numbers, in at most three lines: when a conversation begins, and when the agent opens, writes or runs a migration.
+At the start of a turn only what has just become red for this thread. [Nothing is said twice](listener.md#nothing-is-said-twice): after the
+next step with a migration only the line comes that says something else.
 
 ```
 Migrations: before yours 1157 (QA) · yours 1158 > 9412 · use placeholder 9413 (free here), the lead gives the real one
-RED: 1158 is 2 different migrations, on invoice-dates, search: one takes another number
+Migrations RED: 1158 is 2 different migrations, on invoice-dates, search: one takes another number
 ```
 
 The writer of a migration and whoever edited it hear about a clash under its number. This includes the writer of
@@ -21,10 +23,11 @@ an earlier version if another migration uses that number. A branch that only too
 the end. In a shared checkout a file can name its writer. A new clash gets room first, even if it is in another
 repository. A neighbour hears about a shared number only where different files use it.
 
-Each turn shows up to two new clashes per folder. Each explanation comes once per thread, even across a session
+At most two new clashes per folder are shown at once. Each explanation comes once per thread, even across a session
 restart. The line with the steps before and after yours counts the clashes still open. A change to a clash or its
 return after a repair brings back the explanation. A helper inside a turn leaves the warning for its parent.
-What did not fit or could not be recorded waits for another turn. A folder without migrations gets nothing.
+What did not fit or could not be recorded waits for another turn. A folder without migrations gets nothing. Gemini takes no text after an
+edit, so there the numbers come at the next step, and only after a file was written, because its other steps are not reported.
 
 If the only difference is an earlier version on another unpublished branch, the comparison stays in
 `harness migration status`. The same holds for a different parent alone when the full filename and parsed code

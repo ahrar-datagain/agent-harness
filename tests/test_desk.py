@@ -255,7 +255,8 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     later(2 * MIN)
     said = lead.reads()
     assert "STOCK NEEDS YOUR WORD" in said and "ready · STOCK" in said
-    assert '"/checks/Open list.png"' in said
+    # What a lead needs now. What was asked for and seen stands on the desk itself.
+    assert "Seen:" not in said and '"/checks/Open list.png"' in lead.run()
     lead.run("answer", id_, "Up")
     later(90)
     lead.on.look()
@@ -440,9 +441,9 @@ def test_the_messages_come_first_and_one_that_fails_takes_nothing_from_the_other
 def test_what_does_not_fit_counts_as_unread(lead: Desk, writer: Desk) -> None:
     for name in ("A", "B", "C"):
         writer.say("x" * 290, "--unit", name)
-    first = lead.reads(begins=True, room=900)
+    first = lead.reads(begins=True, room=650)
     assert first.count("report · ") == 2 and "1 more line: `harness desk`" in first
-    assert len(first) <= 900
+    assert len(first) <= 650
     assert lead.reads(begins=True).count("report · ") == 1
     assert lead.reads(begins=True) == ""
 
@@ -880,7 +881,9 @@ class Limits:
         self.told.append((*args[1:], text))
         if args[1] == "configure":
             self.about(name, providerInstanceId=args[4], modelSelection={"instanceId": args[4], "model": args[6], "options": {}})  # fmt: skip
-        elif not text.startswith("From the harness, not from your user. You rest"):
+        elif not re.match(
+            r"From the harness, not from your user\. (?!You stopped at )", text
+        ):
             by = [x[3] for x in self.told if x[:2] == ("configure", args[2])]
             self.turn(name, "running", by[-1] if by else "claudeAgent", text=text)
         return ""

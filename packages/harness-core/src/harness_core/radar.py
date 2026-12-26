@@ -63,10 +63,6 @@ NOTICE_DEFERRED: Final = (
     "Run harness team catch-up for your assignments. " + _BUDGET_SETTING
 )
 _MAX_SCRATCH_ENTRIES: Final = 2000
-_MAX_WHISPER_BYTES: Final = 512 * 1024
-_WHISPER_SUFFIXES: Final[frozenset[str]] = frozenset(
-    {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"}
-)
 _SHELL_TOOLS: Final[frozenset[str]] = frozenset(
     {"Bash", "run_command", "exec_command", "shell", "Shell"}
 )
@@ -812,7 +808,7 @@ def effective_settings(
                 str(r["key"]): str(r["value"])
                 for r in conn.execute(
                     "SELECT key, value FROM meta WHERE key IN "
-                    "('enabled','whispers','lease_minutes','scratch_warn_mb',"
+                    "('enabled','lease_minutes','scratch_warn_mb',"
                     "'scratch_cache_seconds','session_step_budget')"
                 )
             }
@@ -842,11 +838,6 @@ def effective_settings(
         enabled = env_flag.strip().lower() not in ("0", "false", "off", "no")
     else:
         enabled = stored.get("enabled", "1") != "0"
-    whisper_flag = e.get("HARNESS_RADAR_WHISPERS")
-    if whisper_flag is not None:
-        whispers = whisper_flag.strip().lower() not in ("0", "false", "off", "no")
-    else:
-        whispers = stored.get("whispers", "1") != "0"
     try:
         limit = int(stored.get("session_step_budget", str(read_budget.DEFAULT_LIMIT)))
     except ValueError as exc:
@@ -857,7 +848,6 @@ def effective_settings(
         "scratch_warn_mb": scratch_mb,
         "scratch_cache_seconds": scratch_cache_s,
         "enabled": enabled,
-        "whispers": whispers,
     }
 
 
@@ -869,7 +859,6 @@ def configure(
     scratch_warn_mb: int | None = None,
     session_step_budget: int | None = None,
     enabled: bool | None = None,
-    whispers: bool | None = None,
 ) -> dict[str, Any]:
     """Persist per-workspace radar settings in SQLite."""
     ws = workspace.resolve()
@@ -886,8 +875,6 @@ def configure(
         pairs.append(("session_step_budget", str(_session_limit(session_step_budget))))
     if enabled is not None:
         pairs.append(("enabled", "1" if enabled else "0"))
-    if whispers is not None:
-        pairs.append(("whispers", "1" if whispers else "0"))
     with open_db(config, ws, write=True) as conn:
         assert conn is not None
         if pairs:
@@ -1908,10 +1895,7 @@ def snapshot(
         "collisions": collisions,
         "locks": active_locks,
         "migrations": active_migrations,
-        # At the start of a session the text of the first turn brings them.
-        "migration_lines": []
-        if advisory
-        else migration_view.brief(config.state, ws, viewer),
+        "migration_lines": migration_view.brief(config.state, ws, viewer),
         "everywhere": neighbours.overview(config.state, viewer, float(ts)),
         "pull_requests": pulls.of_project(config.state, ws),
         "alembic_warnings": alembic_warnings,
@@ -2082,10 +2066,11 @@ def build_brief(
     quiet_if_clean: bool = False,
     use_scratch_cache: bool = False,
     advisory: bool = False,
+    numbers: bool = True,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Produce a compact (<10 lines) situational brief for session start or handoff."""
+    """Produce a compact (<10 lines) situational brief for session start or handoff. Without `numbers` it has no migrations."""
     data = snapshot(
         config,
         workspace,
@@ -2107,6 +2092,8 @@ def build_brief(
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
     active_migs = cast(list[dict[str, Any]], data.get("migrations", []))
+    if not numbers:
+        data["migration_lines"], active_migs = [], []
     alembic_warns = cast(list[dict[str, Any]], data.get("alembic_warnings", []))
     repos = cast(list[dict[str, Any]], data["repos"])
     any_behind = any(r.get("upstream_behind") for r in repos)
@@ -2914,94 +2901,15 @@ def _format_collision_hint(collisions: list[ClaimRecord]) -> str:
     )
 
 
-def _format_whisper_hint(findings: Sequence[Any]) -> str:
-    lines: list[str] = ["Harness sensor whisper (advisory, non-blocking):"]
-    for f in findings[:3]:
-        lines.append(f"- [{f.rule}] {f.path}:{f.line} — {f.message} Fix: {f.fix}")
-    if len(findings) > 3:
-        lines.append(
-            f"- (+{len(findings) - 3} more; run `harness sensors` for the full list)"
-        )
-    return "\n".join(lines)
-
-
-def _scan_post_edit_whispers(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: Actor,
-    claimed_paths: Sequence[str],
-) -> tuple[str, list[str], dict[str, str]]:
-    """Run fast single-file AST sensors on edited source files; silent on clean edits."""
-    from harness_core import migration_view, sensors, telemetry
-
-    ws = workspace.resolve()
-    scannable: list[str] = []
-    for rel in claimed_paths:
-        full = ws / rel
-        if full.suffix.lower() not in _WHISPER_SUFFIXES:
-            continue
-        try:
-            st = full.stat(follow_symlinks=False)
-        except OSError:
-            continue
-        if not full.is_file() or st.st_size > _MAX_WHISPER_BYTES:
-            continue
-        scannable.append(rel)
-    if not scannable:
-        return "", [], {}
-
-    known = partial(migration_view.headers, config.state)
-    # Whoever solves a clash saves the file with the other ones still marked.
-    cfg = sensors.load_config(ws).without(sensors.CLASH).without("arch.n_plus_one_loop")
-    findings = sensors.scan_paths(ws, scannable, config=cfg, known=known)
-    by_path: dict[str, list[Any]] = {}
-    for f in findings:
-        by_path.setdefault(f.path, []).append(f)
-
-    clean_paths = [p for p in scannable if p not in by_path]
-    events: list[dict[str, Any]] = [
-        {"kind": "whisper_clean", "ok": True, "path": p, "count": 0}
-        for p in clean_paths
-    ]
-    hit_notices: dict[str, str] = {}
-    for p, pfindings in by_path.items():
-        hit_notices[p] = _format_whisper_hint(pfindings)
-        by_rule = Counter(f.rule for f in pfindings)
-        for rule_name, cnt in by_rule.items():
-            events.append(
-                {
-                    "kind": "whisper_hit",
-                    "ok": False,
-                    "rule": rule_name,
-                    "path": p,
-                    "count": cnt,
-                }
-            )
-    telemetry.record_many(config, ws, actor, events)
-
-    if not findings:
-        return "", clean_paths, {}
-    return _format_whisper_hint(findings), clean_paths, hit_notices
-
-
 def _merge_pending_notice(
     slot: Path,
     state: Path,
     *,
-    collision_text: str,
-    clean_paths: Sequence[str],
-    hit_notices: dict[str, str],
+    collision_text: str = "",
     watchdog_text: str = "",
 ) -> None:
-    """Merge deferred advisory notices for Antigravity PreInvocation and clear fixed paths."""
-    if not collision_text and not hit_notices and not clean_paths and not watchdog_text:
-        return
-    if (
-        not collision_text
-        and not hit_notices
-        and not watchdog_text
-        and not slot.is_file()
-    ):
+    """Merge deferred advisory notices for Antigravity PreInvocation."""
+    if not collision_text and not watchdog_text:
         return
     files.ensure_private_dir(slot.parent, base=state)
 
@@ -3015,16 +2923,6 @@ def _merge_pending_notice(
         )
         if collision_text and collision_text not in cols:
             cols.append(collision_text)
-        whispers: dict[str, str] = {}
-        raw_w = cur.get("whispers")
-        if isinstance(raw_w, dict):
-            for k, v in raw_w.items():
-                if isinstance(v, str):
-                    whispers[k] = v
-        for cp in clean_paths:
-            whispers.pop(cp, None)
-        for hp, msg in hit_notices.items():
-            whispers[hp] = msg
         raw_wd = cur.get("watchdog")
         wd_list: list[str] = (
             [w for w in raw_wd if isinstance(w, str)]
@@ -3035,13 +2933,9 @@ def _merge_pending_notice(
             wd_list.append(watchdog_text)
         # Cap stored notices so pending state stays bounded.
         trimmed_cols = cast(list[files.JSON], cols[-3:])
-        trimmed_whispers: dict[str, files.JSON] = {
-            k: v for k, v in list(whispers.items())[-5:]
-        }
         trimmed_wd = cast(list[files.JSON], wd_list[-2:])
         return {
             "collisions": trimmed_cols,
-            "whispers": trimmed_whispers,
             "watchdog": trimmed_wd,
         }
 
@@ -3068,11 +2962,6 @@ def _drain_pending_notice(slot: Path) -> list[str]:
     cols = record.get("collisions")
     if isinstance(cols, list):
         parts.extend(c.strip() for c in cols if isinstance(c, str) and c.strip())
-    whispers = record.get("whispers")
-    if isinstance(whispers, dict):
-        parts.extend(
-            v.strip() for v in whispers.values() if isinstance(v, str) and v.strip()
-        )
     wd = record.get("watchdog")
     if isinstance(wd, list):
         parts.extend(w.strip() for w in wd if isinstance(w, str) and w.strip())
@@ -3219,8 +3108,10 @@ def context(
     *,
     defer: bool = False,
     config: paths.HarnessPaths | None = None,
+    goes_on: bool = False,
 ) -> str:
-    """Strictly advisory hook handler. Never blocks or denies any tool call."""
+    """Strictly advisory hook handler. Never blocks or denies any tool call. A conversation that `goes_on` hears of migrations
+    when it has one in hand."""
     if data.get("hook_event_name") != event:
         return ""
     cfg = paths.resolve() if config is None else config
@@ -3287,6 +3178,7 @@ def context(
                 quiet_if_clean=True,
                 use_scratch_cache=True,
                 advisory=True,
+                numbers=not goes_on,
             )
             if not helper:
                 shown(cfg, found)
@@ -3320,9 +3212,6 @@ def context(
             _merge_pending_notice(
                 _pending_slot(state, actor.thread_id),
                 state,
-                collision_text="",
-                clean_paths=(),
-                hit_notices={},
                 watchdog_text=watchdog_text,
             )
             return ""
@@ -3335,9 +3224,6 @@ def context(
                 _merge_pending_notice(
                     _pending_slot(state, actor.thread_id),
                     state,
-                    collision_text="",
-                    clean_paths=(),
-                    hit_notices={},
                     watchdog_text=watchdog_text,
                 )
                 return ""
@@ -3348,16 +3234,13 @@ def context(
                 _merge_pending_notice(
                     _pending_slot(state, actor.thread_id),
                     state,
-                    collision_text="",
-                    clean_paths=(),
-                    hit_notices={},
                     watchdog_text=watchdog_text,
                 )
                 return ""
             return watchdog_text
     # Explicit edits already resolved their own workspace before the watchdog.
     # The shell fallback returns only paths relative to ws.
-    claimed, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
+    _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
     if collisions:
         from harness_core import neighbours
 
@@ -3367,26 +3250,16 @@ def context(
         collisions = [c for c in collisions if (c.thread_id, c.path) in news]
     collision_text = _format_collision_hint(collisions) if collisions else ""
 
-    whisper_text = ""
-    clean_paths: list[str] = []
-    hit_notices: dict[str, str] = {}
-    if target_settings.get("whispers", True) and claimed:
-        whisper_text, clean_paths, hit_notices = _scan_post_edit_whispers(
-            cfg, target_ws, actor, claimed
-        )
-
     if defer:
         _merge_pending_notice(
             _pending_slot(state, actor.thread_id),
             state,
             collision_text=collision_text,
-            clean_paths=clean_paths,
-            hit_notices=hit_notices,
             watchdog_text=watchdog_text,
         )
         return ""
 
-    parts = [p for p in (collision_text, whisper_text, watchdog_text) if p]
+    parts = [p for p in (collision_text, watchdog_text) if p]
     return "\n\n".join(parts)
 
 
@@ -3396,8 +3269,9 @@ def acp_context(
     state: Path,
     *,
     config: paths.HarnessPaths | None = None,
+    goes_on: bool = False,
 ) -> str:
-    """ACP adapter for Antigravity: PostToolUse records claims + AST whispers + watchdog, PreInvocation/SessionStart injects."""
+    """ACP adapter for Antigravity: PostToolUse records claims + watchdog, PreInvocation/SessionStart injects."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -3444,6 +3318,7 @@ def acp_context(
             },
             state,
             config=config,
+            goes_on=goes_on,
         )
     if event != "PreInvocation":
         return ""

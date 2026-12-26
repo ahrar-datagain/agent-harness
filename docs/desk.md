@@ -89,7 +89,8 @@ Between two steps you read by yourself what is new:
 | What is ready | At the next step. If you rest with an unread hand-in, your machine wakes you once |
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
-What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
+A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
+`harness desk`. What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
 dealt with. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
 **`harness land`, `harness work land`, `harness run --on` and `harness handed run --on` name an open don't and go on.**

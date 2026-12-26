@@ -447,7 +447,9 @@ def fresh(world: World) -> bool:
     return True
 
 
-_HEAD: Final = "From the harness, not from your user. You rest, and this can't wait (`harness desk` has all of it):"  # fmt: skip
+OURS: Final = "From the harness, not from your user."
+"""So begins each message of the harness itself. After it comes what it is about, and no explanation: it lands in the conversation
+of somebody who leads."""
 
 
 def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *, at_step: bool = False) -> list[str]:  # fmt: skip
@@ -497,7 +499,7 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     ]
 
 
-def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = _HEAD, *, fresh_context: bool = False, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
+def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = OURS, *, fresh_context: bool = False, returning: bool = False, check_reply: bool = False) -> bool | None:  # fmt: skip
     """Send somebody who rests one message with these lines, each under a key of its own. True if they have all of them.
     With `check_reply`, None means T3 may still record the message. Keep the attempt for the next look.
 

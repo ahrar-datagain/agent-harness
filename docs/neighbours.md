@@ -8,12 +8,15 @@ settle it with each other.
 
 ## What a thread reads
 
-After an edit, a shell command (Claude) or at the start of a turn, two lines for each other thread:
+After an edit, a shell command (Claude) or at the start of a turn, one line for each place and thread, and one that says how to settle it:
 
 ```
 Same place, another thread: "Export by batch" on big (running) also changes total in app/export.py (backend).
 Settle it directly with that thread, and copy the lead only on a decision. Write to it now: `t3_thread_send(…)`
 ```
+
+The second line is the same for the next place of that thread, so it comes [once in a conversation](listener.md#nothing-is-said-twice). The
+first one comes again when it says something else, for example that the lines clash now.
 
 - **A line comes only if there is something to do.** That is one of three things:
   - What the two share is a tenth or more of what one of them changes. Whoever takes away or rewrites a whole file shares
@@ -47,6 +50,7 @@ Settle it directly with that thread, and copy the lead only on a decision. Write
 - **Where an answer is expected, only one is asked to write**: the one whose change made them meet. The other one reads "It has
   been told to write to you, so answer there", and the call for the case that nothing comes by its next turn.
 - A thread that rests reads its lines when its next turn starts. Until then it changes nothing.
+- **Whoever was stopped by a person is sent nothing**, because a message would start it again. The line says so.
 - A child thread that is done is named as finished, with its branch and the thread it worked for. A message to it would
   start a new task. What is published is no reason at all, and a settled thread holds nothing.
 - What was there before the list first knew both machines is only listed. It is new as soon as one of the two changes that

@@ -419,6 +419,6 @@ def hook() -> None:
             waits = _beside("Waiting messages", lambda: waiting.at_event(event, payload, state))  # fmt: skip
         message = "\n\n".join(filter(None, (message, said, others, waits)))
     if message or acp:
-        from harness_core import inbox
+        from harness_core import inbox, said_once
 
-        inbox.emit("scale", data, inbox.context(event, acp, message))
+        inbox.emit("scale", data, inbox.context(event, acp, said_once.plain(message)))

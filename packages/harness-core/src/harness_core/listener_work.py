@@ -51,6 +51,8 @@ class Ask(NamedTuple):
     spent: int
     deadline: float
     later: list[Callable[[], str]]
+    # Whether this conversation still has what it was told before. Only the front knows that.
+    goes_on: bool = False
 
 
 # ---- The parts of a step ------------------------------------------------------------------------------------------------
@@ -124,11 +126,17 @@ def _notices(ask: Ask) -> str:
 
 
 def _sent(ask: Ask) -> str:
-    """Why a message waits that this step has sent, or that one is kept that did not get through."""
-    from harness_core import kept_messages, waiting
+    """What becomes of a message that this step has sent and T3 has queued."""
+    from harness_core import waiting
 
-    said = [waiting.after_sent(call, ask.state) for call in calls(ask)]
-    return _joined([*said, kept_messages.after_sent(calls(ask), ask.state)])
+    return "\n".join(filter(None, (waiting.after_sent(call, ask.state) for call in calls(ask))))  # fmt: skip
+
+
+def _kept(ask: Ask) -> str:
+    """That one is kept that did not get through."""
+    from harness_core import kept_messages
+
+    return kept_messages.after_sent(calls(ask), ask.state)
 
 
 def _same(ask: Ask) -> str:
@@ -152,10 +160,12 @@ def _slow(ask: Ask) -> str:
 
 
 def _migrations(ask: Ask) -> str:
-    """Which migrations of others concern this turn. And it says that there may be a new commit."""
+    """All numbers for whoever has a migration in hand, and at a turn what has become red for this thread. And that there may be
+    a new commit, at each turn."""
     from harness_core import migration_view, shared_wake
 
-    shared_wake.at_event(ask.state)
+    if "PostTool" not in ask.event:
+        shared_wake.at_event(ask.state)
     return migration_view.at_event(ask.event, ask.payload, ask.state)
 
 
@@ -249,7 +259,8 @@ def _clock(ask: Ask) -> str:
 
 
 def _begins(ask: Ask) -> str:
-    """What a session should know at its start. Git has half of the time, so the rest is said also if it doesn't answer."""
+    """What a session should know at its start. Git has half of the time, so the rest is said also if it doesn't answer. Of one that
+    goes on only what is new gets out of here (`said_once`), and the migrations wait until it has one in hand."""
     from harness_core import installation, paths, radar
     from harness_core.leak import repository
 
@@ -258,8 +269,8 @@ def _begins(ask: Ask) -> str:
         installation.finish(paths.resolve())
     with repository.within(radar.START_S / 2):
         if ask.provider == "antigravity":
-            return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
-        brief = radar.context(ask.event, ask.payload, ask.state / "radar")
+            return radar.acp_context(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)  # fmt: skip
+        brief = radar.context(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)  # fmt: skip
         if ask.payload.get("source") != "compact":
             return brief
         from harness_core import compact
@@ -342,12 +353,19 @@ def _known(ask: Ask) -> str:
     return ""
 
 
+_WHERE: Final = ("session_id", "conversationId", "cwd")
+"""What of a question says where its text belongs, in the record of what conversations are filled with."""
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 # An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
 _PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:])
-_CHANGES: Final = (("same file", _same), ("others", _others), ("scale", _slow))
+_CHANGES: Final = (
+    ("same file", _same),
+    ("migrations", _migrations),
+    ("others", _others),
+    ("scale", _slow),
+)
 _TURN: Final = (
     ("scale", _slow),
     ("migrations", _migrations),
@@ -368,6 +386,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             *_NEXT,
             ("commands", _commands),
             ("sent", _sent),
+            ("kept", _kept),
             *_CHANGES,
             ("compact", _point),
             ("tickets", _tickets),
@@ -383,7 +402,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostCompact": (("compact", _summary),),
     },
     "codex": {
-        "PostToolUse": (*_NEXT, *_CHANGES, ("notices", _notices)),
+        "PostToolUse": (*_NEXT, ("sent", _sent), *_CHANGES, ("notices", _notices)),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _END,
@@ -496,8 +515,8 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         spent,
         head.get("deadline", float("inf")),
         [],
+        head.get("goes_on", False),
     )
-    told: list[tuple[str, str]] = []
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _notices and not ask.later:
             continue
@@ -514,13 +533,17 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
                 )
             continue
         text, more = _apart(said)
-        says({"part": name, "ms": round(_spent() - began, 3), "said": text, "more": more})  # fmt: skip
+        row: Row = {"part": name, "said": text, "more": more}
         if text:
-            told.append((name, text))
-    if told:
+            row["of"] = {k: payload[k] for k in _WHERE if k in payload}
+        says({**row, "ms": round(_spent() - began, 3)})
+    if counts := cast(list[Row], head.get("counts") or []):
+        # The front knows what it has said of all that. Whoever asks here doesn't wait for this.
         says({"ready": True})
         began = _spent()
-        inbox.record_texts(payload, [(name, len(text)) for name, text in told])
+        # harness: allow-loop-io what was said since the last question, a few conversations at most
+        for one in counts:
+            inbox.record_texts(one["of"], [(part, size) for part, size in one["sizes"]])
         says({"part": "counts", "ms": round(_spent() - began, 3)})
 
 

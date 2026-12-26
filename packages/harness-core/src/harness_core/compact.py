@@ -841,7 +841,7 @@ def hook() -> None:
         reply = KEEP if event == "PreCompact" else None
     if event == "PostToolUse" and _dict(data).get("tool_name") not in EDITS:
         # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
-        from harness_core import neighbours
+        from harness_core import neighbours, said_once
 
         # First what may take long. What the others have said counts as told, and nobody would read it.
         new = opened(_dict(data), datetime.now(UTC).timestamp())
@@ -850,7 +850,7 @@ def hook() -> None:
             known = _dict(_dict(reply).get("hookSpecificOutput")).get(
                 "additionalContext"
             )
-            text = "\n\n".join(filter(None, (known, said)))
+            text = "\n\n".join(filter(None, (known, said_once.plain(said))))
             reply = {**_dict(reply), **inbox.context(event, False, text)}
     if reply:
         inbox.emit("compact", data, reply)

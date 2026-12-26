@@ -21,6 +21,8 @@ Between two steps, each message in full once, the oldest first:
 > one: don't do it twice. What you take in has left the queue. A command that runs when it comes may be moved to the background,
 > where it goes on.
 
+The first line and the last paragraph come [once in a conversation](listener.md#nothing-is-said-twice), the messages always.
+
 **A message that would take the thread back to a provider it has left has no such call.** Most messages follow the thread. But with
 what its user has typed, and with what was to go into a turn that ended before it was read, T3 keeps the provider and the model
 that the thread had then, and takes it back to those. On 26 December 2026 a reader whose account was empty was taken back to it that
@@ -37,8 +39,8 @@ A drop hides the message for both sides. User messages have no drop call.
 You get one warning if a Claude or Codex sender withdraws a message you saw.
 You get none for Antigravity senders or messages you remove yourself.
 
-After that, one line every ten minutes for as long as they wait: how many, since when, and the calls. As soon as the old ones
-have left the queue, T3 lets automatic messages through again.
+If one still waits ten minutes after that, one more line says how many, since when, and the calls. It comes again only when another one is
+the oldest. As soon as the old ones have left the queue, T3 lets automatic messages through again.
 
 | Provider | When it reads | Its own entry |
 | --- | --- | --- |
@@ -65,13 +67,15 @@ for next time. It looks for a commit ID or words such as “ready” and “hand
 messages that start a separate task. This is advice after the call. It changes no delivery and keeps only the day.
 You can see the [latest lines across the project](desk.md#all-the-units-of-a-project) with `harness desk units`.
 
-If T3 answers `queued` to `t3_thread_send`, the sender hears at once why, as far as T3 lets anybody know, and gets the call that
-makes the message part of the turn. Whether the recipient reads it by itself at its next step is said only if a hook has done
-that for this thread before, here or on its machine. Otherwise it says that nobody can know it. The call is only for what cannot
-wait. If the recipient has taken the message in meanwhile, it fails, and nothing is lost by that. In Codex this is an entry of
-its own as well, which has to be trusted.
+If T3 answers `queued` to `t3_thread_send`, the sender gets one line with what becomes of the message, once for each thread:
 
-A message that would take the recipient back to a provider it has left comes without the call, here on the same machine.
+> "REVIEW K3" reads your message at one of its next steps. Nothing to do.
+
+That is said only if a hook has shown that thread its queue before, here or on its machine. Otherwise it says that the message comes when
+the present turn ends, with the call that makes it part of the turn, for what can't wait. If the recipient has taken the message in
+meanwhile, the call fails, and nothing is lost by that. The line also says when nobody reads the message: no turn runs there, or
+somebody has stopped the thread. If the call would take the recipient back to a provider it has left, the line says to leave the
+message in the queue.
 
 **If the recipient stands still because its account is empty, the sender hears that right after sending.** T3 itself only says that
 a turn has begun, and that one ends within seconds. On 26 December 2026 three agents wrote to such a reader, and none of them knew.

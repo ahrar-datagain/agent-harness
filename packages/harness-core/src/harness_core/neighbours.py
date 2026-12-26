@@ -221,11 +221,12 @@ def _lines(things: Collection[Row]) -> str:
 
 
 def about(things: list[Row], now: float) -> list[str]:
-    """What is said about one other thread, in two lines."""
-    from harness_core import threads
+    """What is said about one other thread, in two lines: the place, and how to deal with that thread. The second one is the same for
+    its next place, and so it isn't said again (`said_once`)."""
+    from harness_core import said_once, threads
 
     peer, place = things[0], _where(things)
-    first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}."
+    first = f"Same place, another thread: {called(peer)} on {peer['machine']} ({state_of(peer, now)}) also changes {place}. {_lines(things)}".rstrip()
     to = address(peer["peer"])
     light = all(thing.get("light") for thing in things)
     if peer["finished"]:
@@ -239,6 +240,9 @@ def about(things: list[Row], now: float) -> list[str]:
         # It reads its own line of this once it goes on, before it changes anything.
         when = "If your lines meet, settle it" if light else "Settle it"
         way = f"{when} once that thread goes on, which `harness radar` shows: {HELD}."
+    elif peer["state"] in threads.BY_HAND:
+        # A message would start it again, and somebody has decided that it rests.
+        way = "Somebody has stopped it, so send it nothing now. Look at its lines, and settle it once it goes on, which `harness radar` shows."
     elif light:
         way = f"Write to it only if your lines meet: {send(*to, peer['state'])}"
     else:
@@ -252,7 +256,7 @@ def about(things: list[Row], now: float) -> list[str]:
                 else f"It has been told to write to you, so answer there. If nothing has come by your next turn: {send(*to, peer['state'])}"
             )
         )
-    return [first, _lines(things) + way]
+    return [said_once.about(f"{peer['peer']} {place}", first), way]
 
 
 def _joined(peer: str, thing: str, who: str | None) -> Row:

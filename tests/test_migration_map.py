@@ -687,7 +687,8 @@ def begun(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
 
 def turn(world: World, at: Path, who: str = "me", later: float = 0) -> list[str]:
     now = time.time() + later
-    return migration_view.turn(world.config.state, at, [who], now).splitlines()
+    said = migration_view.turn(world.config.state, at, [who], now, touched=True)
+    return said.splitlines()
 
 
 def test_a_turn_asks_git_nothing_and_leaves_at_once_without_migrations(
@@ -760,8 +761,21 @@ def test_nothing_that_goes_wrong_ends_a_turn(
     world.map()
     state = world.config.state
     payload = {"cwd": str(world.repo), "session_id": "me"}
-    ask = "UserPromptSubmit"
-    assert migration_view.at_event(ask, payload, state).startswith("Migrations:")
+    ask = "PostToolBatch"
+    file = f"{world.repo}/alembic/versions/1160_new.py"
+    # All numbers for whoever has a migration in hand, and nothing for anybody else.
+    for tool, given, says in (
+        ("Read", {"file_path": file}, True),
+        ("Bash", {"command": "cd api && uv run alembic upgrade head"}, True),
+        ("Bash", {"command": f"cat {file} | head"}, True),
+        ("Read", {"file_path": f"{world.repo}/app/bills.py"}, False),
+        ("Bash", {"command": "rg migration docs"}, False),
+    ):
+        calls = [{"tool_name": tool, "tool_input": given}]
+        said = migration_view.at_event(ask, payload | {"tool_calls": calls}, state)
+        assert said.startswith("Migrations:") == says, given
+    assert migration_view.at_event("UserPromptSubmit", payload, state) == ""
+    payload |= {"tool_calls": [{"tool_name": "Write", "tool_input": {"file_path": file}}]}  # fmt: skip
     for bad in ({}, {"cwd": 3}, {"cwd": ""}, {"cwd": "/nowhere"}):
         assert migration_view.at_event(ask, bad, state) == ""
 
