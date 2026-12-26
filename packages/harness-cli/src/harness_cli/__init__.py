@@ -36,6 +36,7 @@ _UTILITY_COMMANDS = {
     "move": ("harness_cli.move", "run"),
     "copies": ("harness_cli.copies", "run"),
     "reach": ("harness_cli.reach", "run"),
+    "bench": ("harness_cli.bench", "run"),
     "routes": ("harness_cli.workflow", "run_routes"),
     "stats": ("harness_cli.workflow", "run_stats"),
     "eval": ("harness_cli.workflow", "run_eval"),
@@ -108,6 +109,7 @@ def _usage() -> str:
         f"  commits     Every commit goes to one place by itself: what is there, and send it now (status, send)\n"
         f"  listener    What our own checks cost for each step of an agent, and whether the program that does them answers\n"
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
+        f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"
         f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
         f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
         f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"

@@ -198,7 +198,7 @@ _KINDS: Final = f"""
      GROUP BY i.thread_id
 """
 # Which sessions of Codex and Claude T3 knows, by their own ids, and whether the thread is deleted.
-_SESSIONS: Final = f"""
+SESSIONS: Final = f"""
     SELECT {_json("s", "nativeThreadRef.nativeId")}, s.thread_id, t.thread_id IS NULL OR t.deleted_at IS NOT NULL
       FROM {_PROVIDERS} s LEFT JOIN {_THREADS} t ON t.thread_id = s.thread_id
 """
@@ -261,7 +261,7 @@ def revisions(tids: Iterable[str] | None = None) -> dict[str, list[Any]]:
 def known_sessions() -> dict[str, dict[str, bool]]:
     """T3's threads for each session it knows, and whether the thread is deleted."""
     found: defaultdict[str, dict[str, bool]] = defaultdict(dict)
-    for native, tid, gone in _ask(_SESSIONS):
+    for native, tid, gone in _ask(SESSIONS):
         if native:
             found[native][tid] = bool(gone)
     return found

@@ -37,6 +37,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 - **A heavy command:** `harness run --limit TIME -- COMMAND` waits for [room on this machine](docs/room.md).
 - **On another machine, or longer than your turn:** `harness handed run` instead of `ssh … nohup`, `systemd-run` or a loop that waits for a file. [Its end comes back by itself](docs/handed-out.md).
 - **A commit that isn't here:** `harness radar who --commit COMMIT --get` [brings it](docs/neighbours.md#a-commit-from-another-machine---get). Your own commits [go to one place by themselves](docs/commits.md).
+- **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
 - **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).

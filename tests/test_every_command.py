@@ -63,6 +63,12 @@ STEPS: Final[dict[str, list[_Step]]] = {
         ("status", 0, ""),
     ],
     "reach": [("HEAD~1..HEAD", 0, "")],
+    "bench": [
+        ("label", 0, "0 moments sorted"),
+        ("try no.such:part", 1, "There is no such function"),
+        ("check-the-judge", 1, "There is no such trial"),
+        ("halves reader --since 2026-12-27", 0, "Objections for 100 answers"),
+    ],
     "routes": [("", 0, "/prices")],
     "stats": [("", 0, "Harness Scoreboard (shop")],
     "eval": [("list", 1, "evals_cases_not_found")],

@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from harness_core import screen
+from harness_core import ask, screen
+from harness_core.bench import asking, collect, store, trial
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
@@ -244,3 +245,56 @@ def test_bytes_are_a_name_and_not_a_list_of_numbers() -> None:
     assert screen.command("git show {}", b"abc") == "git show abc"
     assert screen.command("git show {}", [b"a b", "c"]) == "git show 'a b' c"
     assert screen.command("git show {}", b"\xff") == ""
+
+
+def test_no_word_of_a_person_leaves_the_bench(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part gets nothing of what came of a moment, and neither an error nor the result of a trial holds a word of anybody."""
+    theirs, given = "zebra", list[trial.Moment]()
+
+    def one(n: int, kind: str) -> trial.Moment:
+        said = [[n * 1e5, f"{theirs} {n}"]]
+        whose = {"id": f"{n}", "project": f"p{n % 3}", "thread": f"t{n}", "at": n * 1e5}
+        then = {"words": said, "steps": [], "shown": said, "ended": True}
+        return {**whose, **then, "next": "giraffe", "label": {"kind": kind, "quote": "giraffe"}}  # fmt: skip
+
+    def part(moment: trial.Moment) -> dict[str, object]:
+        given.append(moment)
+        if len(given) == 1:
+            raise ValueError(moment["words"])
+        return {"points": [{"do": moment["words"][0][1]}]}
+
+    def judge(system: str, text: str, **_: object) -> ask.Reply:
+        rows = [
+            {"n": n + 1, "came": "again", "quote": "giraffe"}
+            for n in range(text.count("===== CASE"))
+        ]
+        return ask.Reply({"cases": rows}, "", 1, 1, 0.1)
+
+    monkeypatch.setattr(trial, "part", lambda name: part)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    monkeypatch.setattr(asking, "ask", judge)
+    monkeypatch.setattr(collect, "typed", lambda *_: ({}, {}))  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    some = [one(n, "AC"[n // 3 % 2]) for n in range(1, 19)]
+    with store.writing(tmp_path) as db:
+        db.executemany(
+            "INSERT INTO moments(id, project, thread, at, ended, data, kind) VALUES (?, ?, ?, ?, 1, ?, ?)",
+            [
+                (
+                    x["id"],
+                    x["project"],
+                    x["thread"],
+                    x["at"],
+                    store.packed({k: v for k, v in x.items() if k != "label"}),
+                    x["label"]["kind"],
+                )
+                for x in some
+            ],  # fmt: skip
+        )
+    tried = trial.run(tmp_path, "part")
+    assert len(given) > 6 and "giraffe" not in repr(given)
+    assert tried.failed == 1 and tried.why == "ValueError"
+    assert theirs not in repr(tried) and "giraffe" not in repr(tried)
+    assert tried.all.new.back == tried.all.new.points == len(given) - 1
+    modes = {path: path.stat().st_mode & 0o77 for path in (tmp_path / "bench").rglob("*")}  # fmt: skip
+    assert modes and not any(modes.values()), modes

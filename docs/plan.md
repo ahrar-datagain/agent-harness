@@ -82,10 +82,12 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 | The same, Sonnet 5.6 | 83 real ends | 2,470 | 40 | 15 of 40 | 0 |
 | **The stricter question, Sonnet 5.6** | the same 83 | 2,500 | 25 | 12 of 25 | 0 |
 
-How far to trust this: one company's model sorted the 432 answers and judged whether the person came back to a point. Another company's
-model judged 40 of the points again without knowing that, and said the same for 35. It found the person coming back in 16 of 40
-instead of 21, and three points where it had been good that the agent waited. The lead read 34 points by hand and found about three
-of four right. What counts in the end are the numbers of piece 3 in real use.
+How far to trust this: the bench has judged the last form again and more strictly, and found a third of its points worth it
+instead of half ([piece 1](#1-the-bench-every-change-is-tried-on-real-work-first)). One company's model sorted the 432 answers and
+judged whether the person came back to a point. Another company's model judged 40 of the points again without knowing that, and
+said the same for 35. It found the person coming back in 16 of 40 instead of 21, and three points where it had been good that the
+agent waited. The lead read 34 points by hand and found about three of four right. What counts in the end are the numbers of piece
+3 in real use.
 
 From ten finished pieces of one project, followed from the wish to the end:
 
@@ -143,31 +145,54 @@ anything. 9 needs 1 to 3, and 11 needs what 6 finds out about which ticket a thr
 **For what:** nobody can say today whether a change of the harness helps. With this, each one is tried on moments that really
 happened, in projects it wasn't made for, before anybody gets it.
 
-**What gets built:** `harness bench` with three calls.
+**What is there:** `harness bench` ([bench.md](bench.md)), with five calls.
 
-- `collect` makes moments from the recorded conversations on this machine, of all projects and providers. A moment is: what the
-  person had said until then, the agent's steps since (one line each), the agent's last message, whether its turn had ended with it,
-  and what the person wrote next.
+- `collect` makes moments from the recorded conversations on this machine, of all projects, of Claude and of Codex. A moment is:
+  what the person had said until then, the agent's steps since (one line each), the agent's last message, whether its turn had
+  ended with it, and what the person wrote next. After the first run only what is new is read.
 - `label` has a strong model say once for each moment what the next words mean: the course was wrong, something else was wrong, or
-  no objection. 1,700 tokens each.
-- `try NAME` runs a part on the same moments, old against new: at least 90, from at least three projects, half of them with an
-  objection. It prints for each project what was raised, what the person came back to, what was wrong, tokens and seconds. A second
-  sample that nobody has looked at yet confirms it.
+  no objection. Ten moments go into one question. That takes half the tokens of the first trial, and tells an objection from the
+  rest as before in 95 to 97 of 100.
+- `try PART` runs a part on the same moments, old against new: at least 90, from at least three projects, half of them with an
+  objection where there are so many, never two from the same two hours of a thread. It prints for each project what was raised,
+  what the person came back to, what was wrong, tokens and seconds, each share with how sure it is. A second sample that nobody
+  has looked at yet confirms it.
+- `check-the-judge` and `halves NAME`, see below.
 
-**What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What changes
-how agents work, such as a packet, a limit or a part that goes, is switched on for every second thread, and the numbers of piece 3
-are compared between the two halves. `harness bench halves NAME` shows them.
+**What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What
+changes how agents work, such as a packet, a limit or a part that goes, is switched on for every second thread (`halves.with_it`,
+the only place that decides it), and the numbers are compared between the two halves. `harness bench halves NAME` shows them.
+Objections alone need many answers: with 200 of them only a difference of about 35 in 100 is certain, with 1,650 one of 10. So a
+part also counts what the agent does right after it.
 
-**The rule for keeping a change:** better in at least two projects, worse in none, and never judged on the project it came from.
+**The rule for keeping a change:** better for certain over all projects together, a gain in at least two of them, worse for
+certain in none, and never judged on the project it came from. With 96 moments hardly any project alone can show a gain for
+certain.
 
 **The judge is checked too:** another company's model judges 40 again without knowing the first answers. If the two agree in fewer
-than 8 of 10, the question for the judge is wrong, not the part. At the first trial it was 35 of 40.
+than 8 of 10, the question for the judge is wrong, not the part. That happened at once: with the question of the first trial it
+was 29 of 40, and our judge saw the person come back twice as often as the other one. It had let words on a related matter pass.
+Now it has to copy the person's words about that very thing, and the program checks the copy. With that it was 39 of 40, on cases
+of the other sample. The sorting was the same in 34 of 40. All five differences about an objection go one way, so our shares are
+good for comparing but rather too high.
+
+**The reader of piece 2, tried with it** on 189 moments at real ends of turns, from 8 projects, in two separate samples. 45 of
+them were in the first trial too. Sonnet 5.6, thinking low, judged by the stricter question:
+
+| Reader | Spoke in | The person came back to it | Wrong |
+| --- | --- | --- | --- |
+| The question before it | 83 of 189 | 24 of 83 (20 to 39 %) | 2 |
+| **The stricter question** | 54 of 189 | 18 of 54 (22 to 47 %) | 2 |
+| of these: the agent **waits** | 26 | 13 of 26 (32 to 68 %) | 1 |
+| of these: something is **open** | 28 | 5 of 28 (8 to 36 %) | 1 |
+
+So a point is worth it in one of three cases, not in one of two as the first trial said. **Points of the kind "wait" are worth it
+in half, those of the kind "open" in a fifth.** That was so in both samples and with both questions. How sure the model says it is
+(`sure`) tells nothing: from 60 on it was right in 9 of 29, below in 9 of 25.
 
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
 a page.
-
-**What is there:** the trial of 27 December, six small programs. Their place is in the ticket.
 
 **How we see that it helps:** no part goes out any more without a line that says what it did on the bench.
 
