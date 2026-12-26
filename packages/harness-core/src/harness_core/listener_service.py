@@ -153,6 +153,7 @@ def check(
     seconds: int,
     stop: threading.Event,
     weight: str = "idle",
+    clears: int = 1,
 ) -> tuple[int, bytes]:
     """Own unit, own budget and a private result. No manager means unavailable, even for the first check."""
     label = "harness-check-" + secrets.token_hex(12)
@@ -180,7 +181,8 @@ def check(
         f"--property=MemoryMax={memory_mib}M",
         f"--property=RuntimeMaxSec={seconds}",
         "--property=TimeoutStartSec=5",
-        "--property=TimeoutStopSec=1",
+        # So long it may clear up after itself when it is stopped. What runs elsewhere has to end that too.
+        f"--property=TimeoutStopSec={clears}",
         "--",
         *cmd,
     ]

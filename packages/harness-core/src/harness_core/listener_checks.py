@@ -1135,7 +1135,9 @@ class Checks:
         seconds = work.entry.get("seconds", 240 if work.away else 90)
         # At idle weight a quick look would wait on a full machine for the whole ones. A light machine has none, and people
         # work there, so nothing of ours takes anything from them.
-        more = {"weight": "100"} if quick and not work.guarded else {}
+        more: Row = {"weight": "100"} if quick and not work.guarded else {}
+        if work.away and not quick:
+            more["clears"] = 10
         job = asyncio.create_task(
             asyncio.to_thread(
                 listener_service.check,
@@ -1169,7 +1171,8 @@ class Checks:
             "whole",
             work.away,
             started=1,
-            pause_ms=max(0, round((work.due - work.edited) * 1000)),
+            # After a merge a look begins without an edit of its own.
+            pause_ms=max(0, round((work.due - (work.edited or work.due)) * 1000)),
             wait_ms=wait,
         )
         files = work.files.copy()
