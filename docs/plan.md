@@ -141,8 +141,8 @@ person, with the reason.
 
 ## The pieces
 
-Where each piece stands is in its ticket, not here. 1 is built and 4 has taken out what nobody used. 2, 5, 6 and 8 are being written, 7, 10 and 11 come next. 9 needs 1 to 3, and 11 needs what
-6 finds out about which ticket a thread works on. The exact forms that several pieces share stand [at the end](#exact-forms).
+Where each piece stands is in its ticket, not here. 9 needs 1 to 3, and 11 needs what 6 finds out about which ticket a thread works on. The exact forms that several pieces share
+stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
 
@@ -526,6 +526,9 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 03:15.** The first packet of a real piece was read word by word: a conversation of 172,000 tokens had become 647 words. Two things in it were wrong that no test
+  had seen: it pointed at the record of the piece before, and gave lines of the shell as results. Follows for every part: whoever ordered it reads its first real output whole, within the hour.
+- **27 Dec, 03:15.** The line above that said which pieces are built was wrong after three hours. Follows: where something stands is written in one place only, its ticket.
 - **27 Dec, 03:00.** Four helpers sat for twelve minutes on a machine whose account was empty. T3 had said "running" to each, and the harness knew better and only spoke of the load. Now
   it's said at once. Follows for every part: "accepted" is not "begun", as "sent" is not "live". Whoever starts something is told when it hasn't begun.
 - **27 Dec, 02:46.** The parts of three programs of different kinds were found by a program and named by a small model in six seconds each. A person would have
