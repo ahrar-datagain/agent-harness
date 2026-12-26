@@ -76,10 +76,8 @@ else is FIX, except a piece that isn't what was asked for.
   ```
 - **Words, colours and layout** go live without a reader. The release tool of a project says from the changed files that a piece
   is only that, and never its writer. A reader who still gets such a piece says so and gives GO.
-- **None of it is lost.** The line with the verdict says how many are due today and how many are older, for the writer and for
-  the lead. The writer files them with `harness work add FILE --to ...`, which first shows the tickets that fit, and gets the
-  finished message for the lead if an older one is CRITICAL, because it may be live. One that came with another piece isn't, so
-  it goes to the writer of that piece.
+- **The verdict counts both kinds.** The writer files what is due today with `harness work add`. The harness collects
+  [older faults](older-faults.md) itself. See `harness older` for their groups and any report it could not understand.
 
 ## The verdict
 
