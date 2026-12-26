@@ -245,8 +245,8 @@ def _resolve(
                 else "The repository is not on this machine."
             )
             f = entry.found
-            wrong[digest([entry.said.reader, f])] = _wrong(
-                entry.said, f"{f.path}:{f.line}. {problem}"
+            wrong[digest([entry.said.reader, entry.said.file, entry.said.root, f])] = (
+                _wrong(entry.said, f"{f.path}:{f.line}. {problem}")
             )
     return found
 
@@ -581,7 +581,12 @@ def take(
             rejected[source] = list(wrong)
         elif taken:
             imports[import_key] = taken
-    bad.update(wrong)
+    # File errors last until a corrected import. Conversation errors travel for one week.
+    bad = {
+        key: row
+        for key, row in (bad | wrong).items()
+        if row["source"] or row["at"] > now - older.WEEK
+    }
     revised = bad != saved.get("bad", {})
     folders = {k: str(v) for k, v in repos.items() if k in by_repo}
     with older.writing(state) as db:

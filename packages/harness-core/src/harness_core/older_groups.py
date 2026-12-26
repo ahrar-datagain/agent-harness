@@ -26,6 +26,26 @@ def same(a: Fault, b: Fault) -> bool:
     )
 
 
+def _projects(world: desk.World) -> dict[str, str]:
+    """Overlapping checkouts connect every repository of a project, even through a third checkout."""
+    parent: dict[str, str] = {}
+
+    def root(repo: str) -> str:
+        parent.setdefault(repo, repo)
+        while parent[repo] != repo:
+            parent[repo] = parent[parent[repo]]
+            repo = parent[repo]
+        return repo
+
+    for repos in world.repos.values():
+        if repos:
+            project = root(min(repos))
+            for repo in repos:
+                project, other = sorted((project, root(repo)))
+                parent[other] = project
+    return {repo: root(repo) for repo in parent}
+
+
 def changes[T: (Fault, Group)](
     before: Mapping[str, T], after: Mapping[str, T]
 ) -> dict[str, Row]:
@@ -112,12 +132,7 @@ class Book:
         todo = list(keys)
         if not todo:
             return
-        projects: dict[str, str] = {}
-        for repos in self.world.repos.values():
-            if repos:
-                project = min(repos)
-                for repo in repos:
-                    projects[repo] = min(project, projects.get(repo, repo))
+        projects = _projects(self.world)
         rest = {
             projects.get(g.repo, g.repo): g.id
             for g in sorted(

@@ -67,8 +67,7 @@ _BLANK: Final = re.compile(r"<[^>\n]+>")
 
 def safe(text: str) -> bool:
     return not (
-        _BLANK.search(text)
-        or any(x.sure for x in credential_text.find(text))
+        any(x.sure for x in credential_text.find(text))
         or credential_text.NOTE.search(text)
     )
 
@@ -101,6 +100,7 @@ def parse(text: str, manual: bool = False) -> Report:
             )
             if (
                 not head.name
+                or _BLANK.fullmatch(head.name.strip(" `*_."))
                 or not safe(before)
                 or (head.until and not head.who)
                 or any(not _TICKET.fullmatch(key) for key in head[2:4] if key)
@@ -136,7 +136,10 @@ def parse(text: str, manual: bool = False) -> Report:
         mended = data.get("Mended", "")
         if mended and (not manual or not re.fullmatch(r"[0-9a-fA-F]{7,64}", mended)):
             wrong.append("Mended needs one commit in a file.")
-        elif not safe(section):
+        elif any(
+            _BLANK.fullmatch(value.strip(" `*_."))
+            for value in (title[2], location, day)
+        ) or not safe(section):
             wrong.append("A blank or a possible secret was left out.")
         elif not where or not day or len(data) != len(fields):
             wrong.append("Give one Where with a file and line, and one When.")
