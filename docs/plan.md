@@ -120,6 +120,12 @@ person, with the reason.
 | Every rule and every version on all machines, not on some | 24, 26 Dec | 5; versions go out like that already |
 | What is finished is on, for everybody, without a switch | 24, 25 Dec | 7 |
 | Tickets, documents and board slimmer and connected | 25, 26 Dec | 6 hands them over, 7 closes them, LEAN takes out what nobody uses (4) |
+| Colophon is where all of this is seen and steered, and we go on building it | 16 to 18, 25, 26, 27 Dec | 11 |
+| A ticket in work shows what is going on: words, steps, pages, walks | 18 Dec | 11 |
+| Plans and documents are pages in Colophon, with pictures, and never out of date | 18, 21, 25, 26 Dec | 11 |
+| A ticket starts an agent by itself | 22 Dec | 11 |
+| Milestones, to-dos and deadlines can be seen | 18 Dec | Colophon has them. 11 fills them |
+| Walks with video, notes of agents on every machine, old versions deleted | 16, 23, 26 Dec | work in Colophon, stay |
 | Every problem in one list, each with an honest answer, and it gets shorter by itself | 26 Dec | 3 counts them, 9 works on the largest group |
 | Whoever researches hands over the sources, not a summary of summaries | 26 Dec | 6: the packet names them |
 | How long a screen takes to answer, measured on the way | 26 Dec | 8: each way notes its seconds, old beside new |
@@ -130,7 +136,7 @@ person, with the reason.
 ## The pieces
 
 Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5, 7 and 8 don't depend on
-anything. 9 needs 1 to 3, and 10 its trial. The exact forms that several pieces share stand [at the end](#exact-forms).
+anything. 9 needs 1 to 3, and 11 needs what 6 finds out about which ticket a thread works on. The exact forms that several pieces share stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
 
@@ -379,19 +385,29 @@ number is worse.
 **For what:** agents find the right place without reading half the project, and the person sees in one picture what their program
 consists of and where work is going on. The person has asked for it four times.
 
-**First a trial, running since 27 December, 02:00:** 24 changes that were really made, eight each from three projects of different kinds.
-The same agent gets the sentence of the wish and the code as it was before, once with the map and once without, and names the places
-that have to change. Counted are the places found, tokens, steps and seconds.
+**Tried on 27 December, 02:00:** 24 changes that were really made, eight each from three projects of different kinds. The same agent got the
+sentence of the wish and the code as it was before, once with a map that it could ask and once without, and named the places that have to
+change.
 
-**It's built only if** the agents with the map find at least as much with at least 15 % fewer tokens, in at least two of the three projects.
-Otherwise the numbers go in here and the part for agents is dropped.
+| Project | Places found, without and with | Tokens read, without and with | Difference |
+| --- | --- | --- | --- |
+| Web service and app, TypeScript | 81 %, 100 % | 113,000, 85,000 | 25 % fewer |
+| App with a database, Python and TypeScript | 66 %, 66 % | 322,000, 264,000 | 18 % fewer |
+| This one, Python | 81 %, 84 % | 219,000, 251,000 | 14 % more |
+| **All 24** | 76 %, 83 % | 218,000, 200,000 | 8 % fewer, cost 13 % less |
 
-**What gets built then:**
+The rule set before the trial was: at least as much found with at least 15 % fewer tokens in two of the three projects. That's met, but only the
+first project's saving is larger than chance. Eight changes are few, and single ones went from a third of the tokens to more than double.
 
-- *For agents:* one command. A few words, and it names the places that fit, with their code, who uses them and what they use. The map is made
-  from the commit itself in 4 to 15 seconds and answers in 0.2, so it is never out of date. Nothing is put into a conversation unasked.
+**The program alone, without any model,** names 72 % of the files and half of the places in 0.2 seconds, in 3,200 tokens. So the next
+thing to try is not a tool that an agent asks again and again, but its answer in the packet from the start (piece 6).
+
+**What gets built:**
+
+- *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. The same command answers
+  when somebody asks. The map is made from the commit itself in 4 to 15 seconds, so it is never out of date.
 - *For the person:* a page for each project, drawn from the same map each night: the parts of the program and how they hang together,
-  where agents are at work now, what changed this week, what is live. It hangs on the project's board.
+  where agents are at work now, what changed this week, what is live. It is a page in Colophon (piece 11).
 
 **Where:** `harness_core/reach.py` already reads every place of a program in Python, TypeScript and JavaScript and what it uses. The map is a search
 over that. Other languages come when a project needs them.
@@ -404,10 +420,50 @@ hours on three machines on 26 December.
 
 **When it goes:** if a provider brings one that does as well on the same 24 changes, or if agents don't ask it.
 
+### 11. Colophon shows by itself what is happening
+
+**For what:** Colophon is where people see and steer the work: tickets, roadmap, documents, pages, finished walks. Its tickets can show the current
+state, steps, outputs and who is at work, but only what an agent types in. Counted on 27 December: of 32 tickets in work in three projects 8 said what was
+going on, all in the one project whose lead asks for it. Of its last 100 finished ones it was 11. The harness's own ten said nothing.
+
+**What gets built in the harness:** what agents say and do anyway goes into the ticket by itself, every few minutes. No model, and not a word in any
+conversation.
+
+| What happens anyway | What the ticket then shows |
+| --- | --- |
+| A thread gets an order that names a ticket | In work, by whom, with a link to the thread |
+| The steps in the record of the piece get their ticks | The same steps with the same ticks |
+| `harness desk say` | Done, going on, held up by, what's next |
+| The reader's verdict | With the reader, and each finding as a point |
+| A page or a walk is published for it | Among its outputs |
+| Its commit is in a version, and the version is live | Done, with the version and the time |
+
+- *Pages that draw themselves:* one starting page for each project, made from what is there: the plan from its file in the repository, how far each
+  piece is, the map (10), the four numbers (3), what is live. No second board, and none kept by hand.
+- *The other way round:* what a person writes, answers or decides in a ticket reaches the agent that works on it, as a word of the person. A
+  person who sets a ticket to "start" has started an agent.
+
+**What gets built in Colophon itself:** only what can't be done from outside. First what is there gets filled. Then we see what people still miss.
+
+**Where:** the queue to the ticket program (`colophon_tickets.py`, `harness work sync`), the desk, the readings, `harness ui publish`. Colophon has the
+calls for all of it: `context update`, `work update`, `issue move`, `issue edit --working-in`, `changes --follow`.
+
+**How we see that it helps:** every ticket in work says what is going on, and no agent typed it for that. And the person asks less often what is
+happening.
+
+**When it goes:** if nobody has opened a ticket or the starting page for 60 days.
+
 ## Learned while building
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 02:20.** The map: 8 % fewer tokens over all, 25 % fewer in one project, 14 % more in another. Follows: a program puts its answer into the
+  packet, and that is tried on the same 24 changes before PACKET gets it.
+- **27 Dec, 02:10.** LEAN took out 19,300 of 273,500 lines without taking anything that was used. The first nightly copy of unfinished work took 43 minutes, the
+  second 4. Follows: the largest saving in our own code was what had no user, not better writing.
+- **27 Dec, 02:05.** This plan had no word about Colophon, although the person had spoken of it on 17 days in December. I had held the plan against
+  the open list only, not against everything they've said. Follows: a wish that was once called done is looked at again, on the running
+  program: 24 of 32 tickets in work show nothing.
 - **27 Dec, 02:03.** The find about maps stood only in a conversation until the person asked why it wasn't here. Follows: the line at the top of
   this page, "in the same hour".
 - **27 Dec, 01:55.** A map had been asked for four times and was missing from this plan. Follows: before a plan is called complete, it's held against
