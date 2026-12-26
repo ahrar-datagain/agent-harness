@@ -33,6 +33,7 @@ from typing import Any, Final, NamedTuple, cast
 from urllib.parse import parse_qs
 
 from harness_core import (  # fmt: skip
+    fetched,
     files,
     machines,
     neighbours,
@@ -639,13 +640,11 @@ def _program(kept: Kept, folder: Path) -> Path:
     address = _FROM.format(VERSION, {"x86_64": "amd64", "aarch64": "arm64"}[kind[1]])
     archive = folder / "bao.tar.gz"
     try:
-        with urllib.request.urlopen(address, timeout=60) as answer, archive.open("wb") as to:  # fmt: skip
-            shutil.copyfileobj(answer, to)
+        good = fetched.genuine(address, archive, "sha256", SUMS[kind])
     except OSError:
         raise no("server_no_download") from None
-    with archive.open("rb") as raw:
-        if hashlib.file_digest(raw, "sha256").hexdigest() != SUMS[kind]:
-            raise no("server_not_genuine")
+    if not good:
+        raise no("server_not_genuine")
     with tarfile.open(archive) as packed:
         packed.extract("bao", folder, filter="data")
     archive.unlink()

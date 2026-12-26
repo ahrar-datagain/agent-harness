@@ -312,7 +312,7 @@ def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
 # What the pieces have changed
 
 
-def _counts(path: str) -> bool:
+def counts(path: str) -> bool:
     """Tests too: two of the first six serious findings lay there."""
     return reach.is_program(path) and not _PROGRAMS_MADE.search(path)
 
@@ -372,7 +372,7 @@ def _work(
         base = parents[0] if parents else _nothing(repo)
         if (base, run[-1]) not in asked:
             # harness: allow-loop-io a few questions for each stretch of a piece, and a version has few
-            work = reach.changed(repo, base, run[-1], _counts)
+            work = reach.changed(repo, base, run[-1], counts)
             asked[base, run[-1]] = list(work.places)
         for path, name in asked[base, run[-1]]:
             found.places[path].add(name)
@@ -580,7 +580,7 @@ def _listed(
     count = Counter[str]()
     wanted = [
         row
-        for row in reach.programs(repo, end, _counts)
+        for row in reach.programs(repo, end, counts)
         if reach.is_code(row[0]) or row[0] in changed
     ]
     for path, text in reach.texts(repo, wanted):

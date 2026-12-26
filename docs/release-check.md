@@ -461,6 +461,7 @@ provider settings, before anybody works on the new build:
 | [Commits to one place](commits.md) | Linux, if the settings name that place or a copy |
 | [Which model versions have worked](roster.md#the-version-in-use) | where T3 is |
 | [Git keeps what it fetches](git-packs.md) | everywhere, unless somebody has set `false` |
+| [TypeScript 7](reach.md#who-uses-what-was-changed), which finds who uses something in the screens | everywhere, 30 MB in the harness's own folder |
 
 What is there already is not touched. An entry that is to the letter ours counts as ours, also in settings that somebody has
 copied from another machine. An entry that somebody has changed stays, and is named. If a person has switched off all hooks of an

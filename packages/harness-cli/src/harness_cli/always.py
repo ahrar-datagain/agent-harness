@@ -33,6 +33,7 @@ from harness_core import (
     shared,
     shared_service,
     threads,
+    typescript,
     user_timer,
     vault_over,
     who_hears,
@@ -51,6 +52,9 @@ _WORDS: Final = {
     "no_scheduler": _SILENT,
     "listener_silent": "it was started and does not answer. See: harness listener",
     "history_zone_unset": "nobody knows in which time zone a day ends here, because history.toml has no time_zone",
+    "typescript_not_fetched": "TypeScript could not be fetched from registry.npmjs.org. This is tried again each night",
+    "typescript_not_genuine": "what came as TypeScript is not the version that was tried here, so it was thrown away",
+    "typescript_not_for_this_machine": "TypeScript has no program here for this kind of machine",
     "git_settings_closed": f"your Git settings are a link or can't be written, so please run `{git_packs.SET}` yourself",
 }
 
@@ -212,6 +216,7 @@ def _put(config: paths.HarnessPaths) -> Ended:
     parts: dict[str, Callable[[], None]] = {
         "Git keeps what is fetched": git_packs.keep,
         "what was given before there was one vault": partial(_given, config),
+        "who uses what was changed in the screens": partial(typescript.fetch, config),
     }
     # A change that was cut off stops all others in that file, until the one that it belongs to has had its turn.
     hooks_ = [*_hooks(config)] and [*_hooks(config)]

@@ -186,6 +186,34 @@ def _plain(path: str, text: str) -> str:
     return rule.sub(_words, text)
 
 
+_ASKS_PYTHON: Final = re.compile(r"\{([^{}\n]+)\}")
+_ASKS_SCRIPT: Final = re.compile(r"\$\{([^{}\n]+)\}")
+
+
+def bare(path: str, text: str) -> str:
+    """The text with blanks for its remarks and sentences, so that each sign of the program stands where it was. What a sentence asks
+    the program for stays as well: `f"{total(bill)}"`."""
+
+    def blank(some: str) -> str:
+        return re.sub(r"[^\n]", " ", some)
+
+    def without(found: re.Match[str]) -> str:
+        said = found[0]
+        if found.lastgroup:
+            before = found[found.lastgroup]
+            return before + blank(said[len(before) :])
+        asks = _ASKS_SCRIPT if said[0] == "`" else _ASKS_PYTHON if text[found.start() - 1 : found.start()] in ("f", "F") else None  # fmt: skip
+        if not asks:
+            return blank(said)
+        at, kept = 0, ""
+        for one in asks.finditer(said):
+            kept += blank(said[at : one.start(1)]) + one[1]
+            at = one.end(1)
+        return kept + blank(said[at:])
+
+    return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).sub(without, text)
+
+
 def _brackets(line: str) -> int:
     """How many more are opened than closed."""
     return sum(line.count(one) for one in "([{") - sum(map(line.count, ")]}"))
@@ -343,6 +371,8 @@ def programs(
 class _Change(NamedTuple):
     path: str
     """After the change."""
+    was: str
+    """And before it. A file that got another name is still the same."""
     old: str
     new: str
     """The blobs before and after it."""
@@ -360,7 +390,7 @@ def _changes(
     # First comes the list with exact names, then the patch in the same order.
     head, _, patch = raw.partition(b"\0\0")
     said = iter(head.split(b"\0"))
-    files: list[tuple[str, str, str, bool]] = []
+    files: list[tuple[str, str, str, str, bool]] = []
     for row in said:
         if not row:
             continue
@@ -375,14 +405,14 @@ def _changes(
         )
         # What was a test, or no program, is new as a whole.
         moved_in = was != name and not counts(os.fsdecode(was))
-        one = os.fsdecode(name), "" if moved_in else old, new, moved_in
+        one = os.fsdecode(name), os.fsdecode(was), "" if moved_in else old, new, moved_in  # fmt: skip
         files += [one] * (1 + (kind[0] == "T"))
     found: dict[str, _Change] = {}
     parts = re.split(rb"^diff --git .*$", patch, flags=re.M)[1:]
-    for (path, old, new, moved_in), part in zip(files, parts, strict=True):
+    for (path, was, old, new, moved_in), part in zip(files, parts, strict=True):
         if not counts(path):
             continue
-        one = found.setdefault(path, _Change(path, old, new, []))
+        one = found.setdefault(path, _Change(path, was, old, new, []))
         if moved_in:
             one.hunks.append(((1, 0), (1, LARGEST)))
             continue
@@ -390,6 +420,13 @@ def _changes(
             a, b, c, d = (int(n) if n is not None else 1 for n in hunk.groups())
             one.hunks.append(((a, a + b - 1), (c, c + d - 1)))
     return list(found.values())
+
+
+class Sides(NamedTuple):
+    """What was changed in a file: its name before that, and the lines before and after that belong to each other (`_Change`)."""
+
+    was: str
+    hunks: list[tuple[Lines, Lines]]
 
 
 class Changed(NamedTuple):
@@ -402,6 +439,8 @@ class Changed(NamedTuple):
     """All that stands in the changed lines, before and after."""
     calls: set[str]
     """What is called in the new lines."""
+    files: dict[str, Sides] = {}
+    """Each changed file."""
 
 
 def _meet(some: Iterable[Lines], others: Iterable[Lines]) -> bool:
@@ -422,9 +461,10 @@ def changed(
             [(one.path, one.new) for one in changes],
         )
     ]
-    found = Changed({}, {}, set(), set())
+    found = Changed({}, {}, set(), set(), {})
     for one in changes:
         old, new = (read(one.path, side.get(one.path, "")) for side in sides)
+        found.files[one.path] = Sides(one.was, one.hunks)
         found.before.update({(one.path, place.name): place for place, _ in old.places})
         lines = [after for _, after in one.hunks if after[1] >= after[0]]
         gone = [was for was, after in one.hunks if after[1] < after[0]]
@@ -579,8 +619,8 @@ def why(one: Found) -> str:
     return said + "."
 
 
-def look(repo: Path, base: str, tip: str) -> Reach:
-    """The places that are most like those changed between two commits. Only what lies above their common one counts."""
+def between(repo: Path, base: str, tip: str) -> tuple[str, str, int]:
+    """The two commits and how many lie between them. Only what lies above their common one counts."""
     tip = _commit(repo, tip)
     asked = calm_git.look(repo, "merge-base", _commit(repo, base), tip, missing=True)
     if not asked:
@@ -588,7 +628,12 @@ def look(repo: Path, base: str, tip: str) -> Reach:
     base = asked.decode().strip()
     if base == tip:
         raise HarnessError("reach_nothing_above")
-    count = int(calm_git.look(repo, "rev-list", "--count", tip, "^" + base))
+    return base, tip, int(calm_git.look(repo, "rev-list", "--count", tip, "^" + base))
+
+
+def look(repo: Path, base: str, tip: str) -> Reach:
+    """The places that are most like those changed between two commits."""
+    base, tip, count = between(repo, base, tip)
     work = changed(repo, base, tip)
     if not work.places:
         return Reach(base, tip, count, [], 0, 0, [], [])
