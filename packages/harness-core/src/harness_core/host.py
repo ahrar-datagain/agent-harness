@@ -86,11 +86,11 @@ def _check(entry: object) -> bool:
         if key == "jobs":
             if type(value) is not int or not 1 <= value <= 3:
                 return False
-        elif key in ("memory_mib", "seconds"):
+        elif key in ("memory_mib", "seconds", "pause"):
             if type(value) is not int or value < 1:
                 return False
         elif (
-            key not in ("command", "tools", "suffixes", "threads")
+            key not in ("command", "quick", "tools", "suffixes", "threads")
             or not isinstance(value, list)
             or not value
             and key != "threads"
@@ -100,9 +100,15 @@ def _check(entry: object) -> bool:
             )
         ):
             return False
-    if "command" in row:
-        return "tools" not in row and row["command"][0].startswith(("/", "~/"))
-    return bool(row.get("tools")) and set(row["tools"]) <= {"ruff", "pyright"}
+    if any(
+        not row[name][0].startswith(("/", "~/"))
+        for name in ("command", "quick")
+        if name in row
+    ):
+        return False
+    if "command" in row or "tools" not in row:
+        return "tools" not in row and ("command" in row or "quick" in row)
+    return set(row["tools"]) <= {"ruff", "pyright"}
 
 
 def read(path: Path) -> bytes | None:

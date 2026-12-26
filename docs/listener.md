@@ -93,10 +93,21 @@ optional `unavailable`. Exit 0 means clean, 1 findings and 2 incomplete. Each ch
 with `memory_mib = 2048` and `seconds = 90` by default. `harness listener --findings ID` shows overflow until the next edit.
 Light hosts run only native Ruff. The listener runs up to three jobs per machine at idle CPU weight.
 Each project gets one at a time by default. Set `jobs` to 2 or 3 to allow more across its worktrees.
-Optional `threads` selects writers. Omit it to include everyone. `harness listener` shows hourly queue times,
+Optional `threads` selects writers. Omit it to include everyone.
+
+With `quick = ["~/bin/quick", "server", "--small"]` a second command runs right after each edit, in three places
+of its own. It gets the same paths and answers in the same form, but should only look at the changed files. The writer
+hears what is wrong and nothing else. Its silence is never reported, because only the whole look can call files clean.
+With `pause = 90` the whole look begins after that many seconds without an edit in the checkout, and at the latest
+three pauses after the first edit. A commit, a hand-in and the end of a turn begin it at once and go to the head of
+the queue. Light hosts run only `quick` where it is given, so an entry there needs no `command`.
+
+`harness listener` shows hourly queue times,
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
 the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.
-The hourly count of replies waiting over two minutes starts at the edit and includes answers still waiting for a hook.
+The hourly count of replies waiting over two minutes starts when the look was due and includes answers still waiting for a hook.
+For each kind of look it shows the pause, the queue, the time asking and the wait for the next step. It compares each whole
+look with the quick one before it if both saw the same files, and counts each mistake once: named by both, by one, or missed.
 
 Unmerged Git entries pause checks for that checkout. The listener stops the running job, holds the edits
 and checks again once the last conflict clears, even when only the index changed.

@@ -147,7 +147,12 @@ def apply() -> None:
 
 
 def check(
-    repo: Path, cmd: list[str], memory_mib: int, seconds: int, stop: threading.Event
+    repo: Path,
+    cmd: list[str],
+    memory_mib: int,
+    seconds: int,
+    stop: threading.Event,
+    weight: str = "idle",
 ) -> tuple[int, bytes]:
     """Own unit, own budget and a private result. No manager means unavailable, even for the first check."""
     label = "harness-check-" + secrets.token_hex(12)
@@ -169,7 +174,7 @@ def check(
         "--setenv=PATH",
         "--property=KillMode=control-group",
         "--property=OOMPolicy=kill",
-        "--property=CPUWeight=idle",
+        f"--property=CPUWeight={weight}",
         "--property=Nice=15",
         "--property=MemorySwapMax=0",
         f"--property=MemoryMax={memory_mib}M",

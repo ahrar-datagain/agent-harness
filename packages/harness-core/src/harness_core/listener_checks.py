@@ -33,6 +33,11 @@ _SETTLE = 0.35
 # Under load, status took up to 96 ms. Allow a second scan for overlapping commands
 # and leave time for validation inside the client's 250 ms timeout.
 _GIT_WAIT = 0.16
+# A writer who never pauses still gets a whole look after this many pauses.
+_LONGEST = 3
+# Quick looks have places of their own. They take seconds and never wait for a whole one.
+_QUICK_AT_ONCE = 3
+_QUICK_SECONDS = 60
 
 
 def _handing_in(command: str, cwd: Path) -> bool:
@@ -74,7 +79,11 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
         host.place(config, root).resolve(): entry
         for root, entry in settings["checks"].items()
         if ("threads" not in entry or thread in entry["threads"])
-        and (not settings.get("light") or "ruff" in entry.get("tools", []))
+        and (
+            not settings.get("light")
+            or "quick" in entry
+            or "ruff" in entry.get("tools", [])
+        )
     }
     if not entries:
         return []
@@ -105,11 +114,15 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
     result: list[Row] = []
     for repo, owner in matches:
         entry: Row = entries[owner].copy()
-        if "command" in entry:
-            program, *args = entry["command"]
-            entry["command"] = [str(host.place(config, program)), *args]
         if settings.get("light"):
-            entry["tools"] = ["ruff"]
+            entry.pop("command", None)
+            entry.pop("tools", None)
+            if "quick" not in entry:
+                entry["tools"] = ["ruff"]
+        for name in ("command", "quick"):
+            if name in entry:
+                program, *args = entry[name]
+                entry[name] = [str(host.place(config, program)), *args]
         entry.pop("threads", None)
         names = (str(p.relative_to(repo)) for p in touched if p.is_relative_to(repo))
         suffixes = tuple(entry.get("suffixes", [".py", ".pyi"]))
@@ -120,6 +133,7 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
                 agent=[ask.provider, who, data.get("agent_id") or ""],
                 entry=entry,
                 handoff=handing_in,
+                now=handing_in or ask.event in ("Stop", "StopFailure"),
                 scan=scan,
                 seed=ask.event in ("SessionStart", "UserPromptSubmit"),
                 since=time.time_ns() - ask.spent * 1_000_000,
@@ -397,6 +411,44 @@ def _findings(
     return found, _versions(repo, related - versions.keys())
 
 
+def told(counts: Row) -> list[str]:
+    """What an hour's looks took, kind by kind, and how the quick ones compare with the whole ones."""
+    lines: list[str] = []
+    looks: dict[str, dict[str, int]] = counts.get("looks", {})
+    for kind, look in sorted(looks.items()):
+        get = Counter(look)
+        n, heard = max(1, get["started"]), max(1, get["told"])
+        lines.append(
+            f"{kind} · {get['started']} begun, {get['completed']} finished, {get['stopped']} stopped · "
+            f"each: pause {get['pause_ms'] / n / 1000:.1f} s, queue {get['wait_ms'] / n / 1000:.1f} s, "
+            f"asking {get['run_ms'] / n / 1000:.1f} s · {get['told']} told, "
+            f"{get['step_ms'] / heard / 1000:.1f} s until the next step"
+        )
+    if same := counts.get("compared"):
+        rules: dict[str, int] = same.get("missed_rules", {})
+        most = ", ".join(f"{rule} {n}" for rule, n in Counter(rules).most_common(6))
+        lines.append(
+            f"{same.get('looks', 0)} whole looks after a quick one of the same files · named by both "
+            f"{same.get('same', 0)}, only by the quick one {same.get('quick_only', 0)}, missed by it "
+            f"{same.get('missed_in_changed', 0)} in changed files and {same.get('missed_elsewhere', 0)} elsewhere"
+            + (f" ({most})" if most else "")
+        )
+    return lines
+
+
+@dataclass
+class Quick:
+    """The look right after an edit. It can name a mistake. Its silence says nothing, so nobody hears of it."""
+
+    running: asyncio.Task[None] | None = None
+    files: Versions | None = None
+    related: Versions = field(default_factory=dict[str, tuple[int, ...]])
+    found: Findings = field(default_factory=dict[Key, str])
+    named: set[Key] = field(default_factory=set[Key])
+    ready: bool = False
+    ended: float = 0
+
+
 @dataclass(eq=False)
 class Work:
     repo: Path
@@ -414,7 +466,14 @@ class Work:
     queued: float = 0
     edited: float = 0
     started: float = 0
+    # The oldest edit that no whole look has answered, and when the look for it was to begin.
+    oldest: float = 0
+    due: float = 0
+    at_once: bool = False
     running: asyncio.Task[None] | None = None
+    quick: Quick = field(default_factory=Quick)
+    compared: set[Key] = field(default_factory=set[Key])
+    ended: float = 0
     ready: Report | None = None
     related: Versions = field(default_factory=dict[str, tuple[int, ...]])
     current: Findings = field(default_factory=dict[Key, str])
@@ -435,6 +494,10 @@ class Work:
     @property
     def suffixes(self) -> tuple[str, ...]:
         return tuple(self.entry.get("suffixes", [".py", ".pyi"]))
+
+    @property
+    def whole(self) -> bool:
+        return "command" in self.entry or "tools" in self.entry
 
     def brief(self, rows: list[str], space: int, versions: Versions) -> list[str]:
         if len(rows) <= space:
@@ -458,6 +521,30 @@ class Work:
                 or (r.tools and not self.visible and not r.unavailable)
             )
         )
+
+    def take_quick(self, *, dated: bool = False) -> str:
+        """Only what is wrong. The files stay open for the whole look, which alone may call them clean."""
+        quick = self.quick
+        quick.ready = False
+        new = [text for k, text in quick.found.items() if k not in self.told]
+        self.told.update(quick.found)
+        seen = (quick.files or {}) | quick.related
+        self.last_checked.update(seen)
+        if not self.whole:
+            self.files.clear()
+        if not new:
+            return ""
+        lines = ["Wrong here, from a quick look at what you changed"]
+        if dated:
+            when = time.strftime("%H:%M:%S UTC", time.gmtime(quick.ended))
+            lines[0] += f" as of {when}. Git is still checking for edits"
+        lines.extend(self.brief(new, 4, seen))
+        lines.append(
+            "Fix these. The whole program is checked when you pause, commit or hand in."
+            if self.whole
+            else "Fix these. Nothing else was checked here."
+        )
+        return "\n".join(lines)
 
     def take(self, *, dated: bool = False) -> str:
         """At the actual reply. A timed-out question consumes nothing and no unversioned text enters the late mailbox."""
@@ -518,6 +605,8 @@ class Checks:
         self.by_agent: dict[tuple[str, ...], Work] = {}
         self.waiting: dict[Work, float] = {}
         self.active: set[Work] = set()
+        self.quick_waiting: dict[Work, float] = {}
+        self.quick_active: set[Work] = set()
         self.driver: asyncio.Task[None] | None = None
         self.scans = asyncio.Semaphore(3)
         self.closed = False
@@ -525,6 +614,13 @@ class Checks:
     def count(self, name: str, n: int = 1) -> None:
         row = self.costs.hour().setdefault("checks", {})
         row[name] = row.get(name, 0) + n
+
+    def look(self, kind: str, **more: int) -> None:
+        """What each kind of look took, where it ran and how long its answer waited for a step."""
+        looks = self.costs.hour().setdefault("checks", {}).setdefault("looks", {})
+        row = looks.setdefault(f"{kind} here", {})
+        for name, n in more.items():
+            row[name] = row.get(name, 0) + n
 
     def offer(self, request: Row) -> Work | None:
         if self.closed:
@@ -541,7 +637,13 @@ class Checks:
         )
         work.last = time.monotonic()
         work.handoff |= request["handoff"] and bool(work.told - work.reminded)
-        if versions := {p: tuple(v) for p, v in request["versions"].items()}:
+        versions = {p: tuple(v) for p, v in request["versions"].items()}
+        if request["now"] or request["scan"] or versions:
+            # The scan of this same step may find the edit that is being committed.
+            work.at_once = request["now"]
+        if work.at_once and work in self.waiting:
+            self.waiting[work] = min(self.waiting[work], time.monotonic())
+        if versions:
             self.edit(work, versions)
             if work.dirty is not None:
                 work.dirty.update(versions)
@@ -549,7 +651,7 @@ class Checks:
         pending = work.index is None and bool(work.files) and not work.scan
         if request["scan"] or seed or pending:
             self.rescan(work, seed, request["since"])
-        return work if work.ready or work.handoff else None
+        return work if work.ready or work.quick.ready or work.handoff else None
 
     def rescan(
         self, work: Work, seed: bool, since: int, *, verifying: bool = False
@@ -627,6 +729,7 @@ class Checks:
             work.paused = True
             work.index = None
             self.waiting.pop(work, None)
+            self.quick_waiting.pop(work, None)
             self.cancel(work)
         finally:
             work.scan = None
@@ -635,6 +738,11 @@ class Checks:
         work.ready = None
         if work.running and not work.running.cancelling() and work.running.cancel():
             self.count("superseded")
+            self.look("whole", stopped=1)
+        quick = work.quick
+        quick.ready = False
+        if quick.running and not quick.running.cancelling() and quick.running.cancel():
+            self.look("quick", stopped=1)
 
     def edit(self, work: Work, versions: Versions, *, force: bool = False) -> None:
         if not force and all(
@@ -650,7 +758,14 @@ class Checks:
             work.edited = now
         if force or work not in self.waiting:
             work.queued = now
-        self.waiting[work] = now + _SETTLE
+        if "quick" in work.entry:
+            self.quick_waiting[work] = now + _SETTLE
+        if work.whole:
+            work.oldest = work.oldest or now
+            pause = 0 if force or work.at_once else work.entry.get("pause", 0)
+            self.waiting[work] = max(
+                now + _SETTLE, min(now + pause, work.oldest + _LONGEST * pause)
+            )
         if not self.driver or self.driver.done():
             self.driver = asyncio.create_task(self.dispatch())
 
@@ -673,7 +788,7 @@ class Checks:
             if (
                 work.ready
                 and not work.ready.counted
-                and now - work.queued > 120
+                and now - work.due > 120
                 and work.pending()
             ):
                 work.ready.counted = True
@@ -681,7 +796,7 @@ class Checks:
 
     async def replies(self, works: list[Work], deadline: float) -> str:
         """Wait once for the scans of completed checks only. Never cancel a scan with the hook."""
-        repos = {w.repo for w in works if w.pending()}
+        repos = {w.repo for w in works if w.pending() or w.quick.ready}
         scans = {w.scan for w in self.by_agent.values() if w.repo in repos and w.scan}
         replies: list[str] = []
         if scans:
@@ -695,18 +810,18 @@ class Checks:
         return "\n\n".join(replies)
 
     async def answer(self, work: Work) -> str:
+        dated = any(w.scan for w in self.by_agent.values() if w.repo == work.repo)
         if work.ready:
             report = work.ready
             if await self.valid(work):
-                dated = any(
-                    w.scan for w in self.by_agent.values() if w.repo == work.repo
-                )
                 text = work.take(dated=dated)
                 if text:
                     # Count the first reply, never the reminder at hand-in. It may be a later hour than the edit.
-                    ms = round((time.monotonic() - work.queued) * 1000)
-                    if ms > 120_000 and not report.counted:
+                    now = time.monotonic()
+                    ms = round((now - work.queued) * 1000)
+                    if now - work.due > 120 and not report.counted:
                         self.count("over_two_minutes")
+                    self.look("whole", told=1, step_ms=round((now - work.ended) * 1000))
                     checks = self.costs.hour().setdefault("checks", {})
                     sent = checks.setdefault("delivery", {}).setdefault(
                         work.provider, [0, 0, 0]
@@ -714,6 +829,16 @@ class Checks:
                     sent[0] += 1
                     sent[1] += ms
                     sent[2] = max(sent[2], ms)
+                return text
+        elif work.quick.ready:
+            if await self.quick_valid(work) and (text := work.take_quick(dated=dated)):
+                now = time.monotonic()
+                self.look(
+                    "quick",
+                    told=1,
+                    step_ms=round((time.time() - work.quick.ended) * 1000),
+                    told_ms=round((now - work.edited) * 1000),
+                )
                 return text
         elif work.handoff and not work.files:
             keys = work.told - work.reminded
@@ -730,6 +855,15 @@ class Checks:
                             work.brief(lines, 4, now)
                         )
         return ""
+
+    async def quick_valid(self, work: Work) -> bool:
+        quick = work.quick
+        seen = (quick.files or {}) | quick.related
+        try:
+            now = await asyncio.to_thread(_versions, work.repo, seen)
+        except OSError:
+            return False
+        return await self.readable(work) and quick.ready and seen == now
 
     async def valid(self, work: Work) -> bool:
         report = work.ready
@@ -770,23 +904,48 @@ class Checks:
         return []
 
     async def dispatch(self) -> None:
-        while self.waiting or self.active:
-            # Watch only jobs with work outstanding. A merge can start or finish between hooks.
-            watched = {w for w in self.waiting.keys() | self.active if not w.scan}
+        while self.waiting or self.active or self.quick_waiting or self.quick_active:
+            # Watch only jobs that are due or running. A merge can start or finish between hooks.
+            now = time.monotonic()
+            due_now = {
+                w
+                for queue in (self.waiting, self.quick_waiting)
+                for w, due in queue.items()
+                if due <= now
+            }
+            watched = {
+                w for w in due_now | self.active | self.quick_active if not w.scan
+            }
             indexes = await asyncio.to_thread(
                 lambda: {repo: _index(repo) for repo in {w.repo for w in watched}}
             )
+            busy = self.active | self.quick_active
             eligible = {
                 w
                 for w in watched
-                if (w in self.waiting or w in self.active)
+                if (w in self.waiting or w in self.quick_waiting or w in busy)
                 and self.indexed(w, indexes[w.repo])
             }
-            if self.waiting.keys().isdisjoint(eligible):
-                await asyncio.sleep(0.2)
-                continue
+            for work, due in list(self.quick_waiting.items()):
+                if len(self.quick_active) >= _QUICK_AT_ONCE:
+                    break
+                if (
+                    work in eligible
+                    and not work.scan
+                    and not work.quick.running
+                    and time.monotonic() >= due
+                ):
+                    del self.quick_waiting[work]
+                    self.quick_active.add(work)
+                    work.quick.running = asyncio.create_task(self.run_quick(work, due))
+                    work.quick.running.add_done_callback(
+                        lambda _, w=work: self.quick_finished(w)
+                    )
             # The services already run at idle CPU weight. Keep a machine-wide bound on memory.
-            for work, due in list(self.waiting.items()):
+            # Whoever hands in goes first, then whoever has paused longest.
+            for work, due in sorted(
+                self.waiting.items(), key=lambda one: (not one[0].at_once, one[1])
+            ):
                 if len(self.active) >= 3:
                     break
                 if (
@@ -800,30 +959,125 @@ class Checks:
                 if same >= work.entry.get("jobs", 1):
                     continue
                 del self.waiting[work]
+                work.due = due
                 self.active.add(work)
                 work.running = asyncio.create_task(self.run(work))
                 work.running.add_done_callback(lambda _, w=work: self.finished(w))
-            if self.waiting or self.active:
+            if self.waiting or self.active or self.quick_waiting or self.quick_active:
                 await asyncio.sleep(0.2)
 
     def finished(self, work: Work) -> None:
         self.active.remove(work)
         work.running = None
 
-    async def invoke(self, work: Work, tool: str, cmd: list[str]) -> Report:
+    def quick_finished(self, work: Work) -> None:
+        self.quick_active.remove(work)
+        work.quick.running = None
+
+    async def run_quick(self, work: Work, due: float) -> None:
+        began, stamp, quick = time.monotonic(), time.time_ns(), work.quick
+        files = work.files.copy()
+        self.look("quick", started=1, wait_ms=round((began - due) * 1000))
+        try:
+            names = ["./" + p for p in sorted(files)]
+            report = await self.invoke(
+                work, "quick look", [*work.entry["quick"], *names], quick=True
+            )
+            found, related = await asyncio.to_thread(
+                _findings, work.repo, files, report, work.original
+            )
+            now = await asyncio.to_thread(_versions, work.repo, files)
+            if files != now or any(v and v[-1] > stamp for v in related.values()):
+                self.look("quick", stale=1)
+                return
+            if report.unavailable:
+                self.look("quick", failed=1)
+            else:
+                # Only what a quick look has named can be gone for it. It knows nothing about the other rules.
+                gone = {
+                    k
+                    for k in quick.named & work.current.keys() - found.keys()
+                    if k[0] in files
+                }
+                self.count("gone", len(gone))
+                self.forget(work, gone)
+                quick.named -= gone
+            new = found.keys() - work.current.keys()
+            self.count("findings", len(new))
+            self.look("quick", completed=1, findings=len(new))
+            work.current.update(found)
+            inputs = frozenset(files)
+            for key in found:
+                if key[0] in related:
+                    work.callers[key] = inputs
+            quick.named.update(found)
+            quick.files, quick.related, quick.found = files, related, found
+            quick.ended = time.time()
+            quick.ready = not work.told.issuperset(found)
+            if not work.whole and not quick.ready:
+                work.last_checked.update(files)
+                work.files.clear()
+        except Exception as exc:
+            print(f"Quick look failed ({type(exc).__name__}).", file=sys.stderr)
+            self.look("quick", failed=1)
+        finally:
+            self.look("quick", run_ms=round((time.monotonic() - began) * 1000))
+
+    def forget(self, work: Work, gone: set[Key]) -> None:
+        for key in gone:
+            work.current.pop(key, None)
+            work.callers.pop(key, None)
+        work.told.difference_update(gone)
+        work.reminded.difference_update(gone)
+
+    def compare(self, work: Work, files: Versions, found: Findings) -> None:
+        """What the quick look had said about the very same files. Each mistake counts once while it stays."""
+        if "quick" not in work.entry:
+            return
+        rows = self.costs.hour().setdefault("checks", {})
+        row = rows.setdefault("compared", {})
+        if work.quick.files != files:
+            row["other_state"] = row.get("other_state", 0) + 1
+            return
+        quick = work.quick.found.keys()
+        for name, keys in (
+            ("same", quick & found.keys()),
+            ("quick_only", quick - found.keys()),
+            ("missed_in_changed", {k for k in found.keys() - quick if k[0] in files}),
+            (
+                "missed_elsewhere",
+                {k for k in found.keys() - quick if k[0] not in files},
+            ),
+        ):
+            fresh = keys - work.compared
+            row[name] = row.get(name, 0) + len(fresh)
+            if name.startswith("missed"):
+                rules = row.setdefault("missed_rules", {})
+                for key in fresh:
+                    rules[key[1]] = rules.get(key[1], 0) + 1
+        row["looks"] = row.get("looks", 0) + 1
+        work.compared = {*quick, *found}
+
+    async def invoke(
+        self, work: Work, tool: str, cmd: list[str], *, quick: bool = False
+    ) -> Report:
         from harness_core import listener_service
 
         if not cmd:
             return Report([], [], [tool])
         stop = threading.Event()
+        seconds = work.entry.get("seconds", 90)
+        # A quick look at idle weight would wait on a full machine for the whole ones.
+        more = {"weight": "100"} if quick else {}
         job = asyncio.create_task(
             asyncio.to_thread(
                 listener_service.check,
                 work.repo,
                 cmd,
                 work.entry.get("memory_mib", 2048),
-                work.entry.get("seconds", 90),
+                min(seconds, _QUICK_SECONDS) if quick else seconds,
                 stop,
+                **more,
             )
         )
         try:
@@ -839,12 +1093,17 @@ class Checks:
     async def run(self, work: Work) -> None:
         began = work.started = time.monotonic()
         stamp = time.time_ns()
-        queued = work.queued
-        wait = round((began - queued) * 1000)
+        wait = round((began - work.due) * 1000)
         self.count("started")
         self.count("wait_ms", wait)
         row = self.costs.hour()["checks"]
         row["max_wait_ms"] = max(row.get("max_wait_ms", 0), wait)
+        self.look(
+            "whole",
+            started=1,
+            pause_ms=max(0, round((work.due - work.edited) * 1000)),
+            wait_ms=wait,
+        )
         files = work.files.copy()
         report = Report([], [], [])
         try:
@@ -899,11 +1158,8 @@ class Checks:
                 if removed:
                     self.count("removed", len(removed))
                     work.removed = f"Finding gone with {_one(min(removed))}. Check that removal was intended."
-            for key in gone:
-                del work.current[key]
-                work.callers.pop(key, None)
-            work.told.difference_update(gone)
-            work.reminded.difference_update(gone)
+                self.compare(work, files, found)
+            self.forget(work, gone)
             work.current.update(found)
             inputs = frozenset(files)
             for key in found:
@@ -917,20 +1173,28 @@ class Checks:
             work.visible = {}
             work.related = {}
         finally:
-            self.count("run_ms", round((time.monotonic() - began) * 1000))
+            ms = round((time.monotonic() - began) * 1000)
+            self.count("run_ms", ms)
+            self.look("whole", run_ms=ms)
         work.ready = report
+        work.quick.ready = False
+        work.oldest = 0
+        work.ended = time.monotonic()
         self.count("completed")
+        self.look("whole", completed=1)
         if report.unavailable:
             self.count("failed")
-        if time.monotonic() - queued > 60:
+        if work.ended - work.due > 60:
             self.count("over_minute")
 
     def drop(self, key: tuple[str, ...]) -> None:
         work = self.by_agent.pop(key)
         self.waiting.pop(work, None)
+        self.quick_waiting.pop(work, None)
         work.ready = None
+        work.quick.ready = False
         work.index = None
-        for task in (work.scan, work.running):
+        for task in (work.scan, work.running, work.quick.running):
             if task and not task.cancelling():
                 task.cancel()
 

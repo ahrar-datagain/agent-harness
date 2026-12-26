@@ -13,7 +13,14 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import listener, listener_cost, listener_cpu, listener_service, paths
+from harness_core import (
+    listener,
+    listener_checks,
+    listener_cost,
+    listener_cpu,
+    listener_service,
+    paths,
+)
 from harness_core.errors import HarnessError
 from harness_core.guard import settings
 
@@ -244,8 +251,10 @@ def _show(config: paths.HarnessPaths) -> int:
                 f"{counts.get('gone', 0)} gone at recheck, "
                 f"wait {wait:.0f} ms mean / {counts.get('max_wait_ms', 0)} max, "
                 f"{counts.get('over_minute', 0)} over a minute, "
-                f"{counts.get('over_two_minutes', 0)} replies waiting over two minutes since edit."
+                f"{counts.get('over_two_minutes', 0)} replies waiting over two minutes since due."
             )
+            for line in listener_checks.told(counts):
+                print(f"    {line}")
             for provider, (n, total, longest) in sorted(
                 counts.get("delivery", {}).items()
             ):

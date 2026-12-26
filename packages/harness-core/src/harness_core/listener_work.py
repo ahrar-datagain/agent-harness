@@ -360,7 +360,7 @@ _BEGIN: Final = (
     ("migrations", _migrations),
     ("others", _others),
 )
-_END: Final = (("turn ended", _ended),)
+_END: Final = (("checks", _checks), ("turn ended", _ended))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places),),
