@@ -293,6 +293,9 @@ Name the brief or its specific folder. The harness skips the home folder, its to
 folders containing repositories. Each machine keeps its own settings. When you name a settings file, the peer checks
 only whether it exists. The caller hears about it only if it is missing.
 
+With `auto`, a named note or folder under `~/.local/state/agent-harness/reference/` travels like any other brief.
+The same limits apply, and an existing copy stays untouched. A file that doesn't exist here is a place for the result.
+
 The placement hint fits in 600 characters. It names at most three requested paths with reasons, groups skipped
 children by folder and counts any further paths. Git-ignored files are silent unless named directly.
 

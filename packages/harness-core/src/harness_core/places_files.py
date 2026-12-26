@@ -31,6 +31,7 @@ LARGEST: Final = 20 << 20
 MANY: Final = 2_000
 LOOK_S: Final = 3.0
 """One allowance for the whole call. The listener must still have time to reach the peer."""
+_REFERENCE: Final = f"~/.local/state/{paths.APP}/reference"
 _SETTINGS: Final = {
     ".config",
     ".claude",
@@ -474,7 +475,7 @@ def named(
         if directory and (real in look.projects or str(at) in look.projects):
             _skip(skipped, name, "another project")
             continue
-        if directory and name.startswith("~/."):
+        if directory and name.startswith("~/.") and not (auto and _reference(name)):
             continue
         if directory and (
             at.parent == home or real == str(home) or Path(real).parent == home
@@ -532,9 +533,18 @@ def named(
     return parcel
 
 
+def _reference(name: str) -> bool:
+    """A lead's brief or report under the harness reference folder is work, even inside .local."""
+    return name == _REFERENCE or name.startswith(_REFERENCE + "/")
+
+
 def setting(name: str) -> bool:
     """The peer can check for a specifically named settings file. No contents or hashes are exchanged."""
-    return name.startswith("~/") and name[2:].partition("/")[0] in _SETTINGS
+    return (
+        name.startswith("~/")
+        and name[2:].partition("/")[0] in _SETTINGS
+        and not _reference(name)
+    )
 
 
 def there(text: str, parcel: Parcel, home: str) -> str:
