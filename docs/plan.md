@@ -55,16 +55,20 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 - **A reader of the steps is worth nothing.** It got the person's words and a list of all steps. The small model raised the
   alarm in 22 of 40 cases with an objection and in 22 of 45 without. The middle one hardly ever did, in 0 of 40 and 2 of 45. More
   facts and a better order of questions didn't help. Don't build it again.
-- **A reader of the last message works.** It compares the message at the end of a turn with the person's words and may raise
-  only what it can prove with an exact copy from both. In 19 of 45 cases with an objection it had raised what the person then had
-  to bring up themselves (Opus 5.6). Of all its 93 points that is true of 39, and 4 were shown to be wrong. Of 34 points that the
-  lead read by hand, about three of four were right. One reading is 4,700 tokens in, 350 out, 6 seconds.
+- **A reader of the last message works.** It compares the message at the end of a turn with the person's words and raises one
+  point, with an exact copy of the words it rests on. In every second case the person then had to come back to that very point.
+- **It needs nothing but the words and the message.** Without the steps and without older words on the subject it was as good, at
+  half the price. The cheaper model was as good as the large one.
 
-| Model for the reader, thinking low | Cases with an objection it had raised before | Points the person came back to | Shown wrong |
-| --- | --- | --- | --- |
-| Opus 5.6 | 19 of 45 | 39 of 93 | 4 |
-| Sonnet 5.6 | 12 of 45 | 34 of 73 | 2 |
-| Haiku 5.5 | 12 of 45 | 26 of 76 | 5 |
+| Reader, thinking low | Tokens in | Spoke in | The person came back to the point | Shown wrong | Had raised it before an objection |
+| --- | --- | --- | --- | --- | --- |
+| Everything, Opus 5.6 | 4,700 | 69 of 95 | 39 of 93 points | 4 | 19 of 45 |
+| Only words and message, Opus 5.6 | 2,370 | 78 of 95 | 44 of 109 | 5 | 21 of 45 |
+| The same with one point at most, **on new moments**, Opus 5.6 | 2,170 | 76 of 96 | 38 of 76 | 4 | 20 of 41 |
+| **The same on new moments, Sonnet 5.6** | 2,170 | 63 of 96 | 32 of 63 | 3 | 19 of 41 |
+
+How far to trust this: one company's model sorted the 432 answers, and it also judged whether the person came back to a point. The
+lead read 34 points by hand and found about three of four right. What counts in the end are the numbers of piece 3 in real use.
 
 From ten finished pieces of one project, followed from the wish to the end:
 
@@ -73,13 +77,17 @@ From ten finished pieces of one project, followed from the wish to the end:
 - 76 % of the tokens came after "it's finished". Repairs made 93 of 273 faults. After the second "no" it was cheaper to cut.
 - An agent reads about 380,000 tokens for one step.
 
-From the harness itself: on one day it put about 5 million words into conversations on two machines, half of them one list that
-changed nothing. 11,000 lines had no user.
+From the harness itself and the providers' records:
+
+- On one day we put about 5 million words into conversations on two machines, half of them one list that changed nothing.
+  11,000 lines had no user.
+- Conversations that are read again at full price are 7 % of Claude's cost on one machine: after a summary 2.6, after more than an
+  hour of rest 1.8, after a change of account or model 2.3. So this is no piece of its own.
 
 ## The pieces
 
-Order: 1 and 2 first, because all others are measured with them. 3 to 7 don't depend on each other. 8 needs a trial before
-anything is built. 9 needs 1 to 3.
+Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5 and 7 don't depend on
+anything. 8 uses the file of 7. 9 needs 1 to 3. The exact forms that several pieces share stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
 
@@ -93,13 +101,21 @@ happened, in projects it wasn't made for, before anybody gets it.
 - `label` has a strong model say once for each moment what the next words mean: the course was wrong, something else was wrong, or
   no objection. 1,700 tokens each.
 - `try NAME` runs a part on the same moments, old against new: at least 90, from at least three projects, half of them with an
-  objection. It prints for each project what was foreseen, what the person came back to, what was wrong, tokens and seconds.
+  objection. It prints for each project what was raised, what the person came back to, what was wrong, tokens and seconds. A second
+  sample that nobody has looked at yet confirms it.
+
+**What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What changes
+how agents work, such as a packet, a limit or a part that goes, is switched on for every second thread, and the numbers of piece 3
+are compared between the two halves. `harness bench halves NAME` shows them.
 
 **The rule for keeping a change:** better in at least two projects, worse in none, and never judged on the project it came from.
 
+**The judge is checked too:** another company's model sorts 60 of the moments again. If the two agree in fewer than 8 of 10, the
+question for the judge is wrong, not the part.
+
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
-a page. They go only to a provider whose agents already had that conversation.
+a page.
 
 **What is there:** the trial of 27 December, six small programs. Their place is in the ticket.
 
@@ -112,33 +128,38 @@ a page. They go only to a provider whose agents already had that conversation.
 **For what:** the person no longer has to say "do it", "you didn't answer me" or "I told you before". Somebody notices it first.
 
 **What gets built:** when an agent ends its turn in a thread to which a person has written in the last 24 hours, a fresh model
-reads the message before the turn ends.
+reads the message.
 
-- *It gets:* the person's last ten messages (at most 9,000 characters); up to eight older ones on the same subject, from any thread;
-  where the steps went, in shares, and the last twelve; the message. Never the agent's thoughts.
-- *It may raise two points at most,* each of one kind: **waits** for or asks about something the agent could do itself now; **open**,
-  asked for and neither answered nor done; **against** an earlier word that still holds; **beside**, much work on something else while
-  what was asked isn't finished.
-- *The program checks each point:* both copies must stand in the texts letter by letter. It drops what is less than 60 % sure, what
-  was raised in this thread before, and what only the person can do, such as signing in or paying.
-- *The agent gets one line and goes on in the same turn:* "They wrote: '…'. Your message says: '…'. Do it now, or say in one
-  sentence why not." Once in a turn, never twice. The person sees nothing of the reader.
-- *If the reader doesn't answer within 20 seconds,* has no room or is offline, the turn ends as it would today.
+- *It gets* the person's last ten messages, at most 9,000 characters, and the agent's message. Nothing else.
+- *It names one point at most,* the one the person would have to write back about: the agent **waits** for or asks about something it
+  could do itself now, or something is **open** that was asked for and isn't dealt with. The question stands under
+  [exact forms](#the-question-of-the-reader).
+- *The program checks it:* the copied words must stand in the texts letter by letter. It drops what is less than 60 % sure, what was
+  raised in this thread before, and a turn that goes on because of an earlier point.
+- *The agent gets one line and goes on:* "They wrote: '…'. Your message says: '…'. Do it now, or say in one sentence why not."
+  The person is told nothing of the reader.
 
-**Which model:** the cheapest one that is as good on the bench as the best. Another company's model than the agent's, if one has
-room, because a model of the same family makes the same misreadings. `roster` knows both.
+**How it reaches the agent:** in Claude as the answer to `Stop`, which may wait up to 20 seconds. In Codex a person has approved five
+seconds for that entry, and that must not change, or the approval is gone. So there, and in Antigravity, the turn ends, and the line
+comes as a message a moment later. No answer, no room, offline: nothing happens.
 
-**Where:** a new `harness_core/reader.py`, asked by the listener on `Stop` for all three providers
-([listener.md](listener.md#what-is-asked-when)). Each reading is one row with its cost, for pieces 1 and 3.
+**Which model:** the cheapest one that is as good on the bench as the best, today Sonnet 5.6 with low thinking. Another company's
+model than the agent's, once one has been as good on the bench.
 
-**How we see that it helps:** after 200 turn ends, at least half of the points led to something being done, fewer than 5 % were wrong
-by what the person wrote later, and objections fall below 22 in 100.
+**What it really costs:** 2,200 tokens for a reading. Each point also makes the agent go on, and about every second one is a point the
+person hadn't come back to. That is a step of about 380,000 tokens from the store. Both are counted.
 
-**When it goes:** if after 500 readings the objections haven't fallen in at least three projects.
+**Where:** a new `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). What the
+person typed: `words.TYPED`. Each reading is one row with its cost, for pieces 1 and 3.
+
+**How we see that it helps:** it is on for every second thread at first. After 200 answers of the person, objections are lower with it than
+without it, in at least two projects, and at least half of its points led to something being done. Then it's on for all.
+
+**When it goes:** if there is no difference.
 
 **Not part of it:** no reading of steps while the agent works (tried, see above), no blocking of tools, no report to the person.
 
-### 3. Three numbers for each project
+### 3. Four numbers for each project
 
 **For what:** the person sees in one line whether it's getting better, and we stop guessing.
 
@@ -146,13 +167,14 @@ by what the person wrote later, and objections fall below 22 in 100.
 
 1. of 100 answers of the person, how many say that the agent went wrong (the labels of piece 1),
 2. tokens for one finished piece,
-3. hours from the wish to the moment when people can use it, the middle value.
+3. hours from the wish to the moment when people can use it, the middle value,
+4. of the lines changed on a day, how many are changed again within the next day. This one needs no model and no person.
 
 For each project and each version of the harness. If one number is a fifth worse on two days in a row after a version, the lead gets
 one line with the name of the version and what was in it. `harness numbers` shows them, and the board has one line.
 
 **Where:** `harness_core/numbers.py`. Tokens come from the providers' own records, wishes from `words.py`, "live" from piece 7 or from the
-ticket. A project that says nothing about "live" gets two numbers.
+ticket. A project that says nothing about "live" gets the others.
 
 **How we see that it helps:** a change that made things worse is found within two days, not by the person.
 
@@ -223,63 +245,74 @@ conversation. The limits for summing up stay as the person has set them.
 
 **For what:** a wish of the person is in use hours earlier. Finished work waited longer than it took to make.
 
-**What gets built:** each project says in one small file how it goes live, how one sees that it runs, how to go back, and who has to say
-yes: nobody, the lead or the person. As soon as a piece has the reader's yes and its checks, the harness puts live whatever is ready. If
-one release is running, the next one follows it. There are no fixed hours and no collecting. Where a person has to decide, they
-get one question, once.
+**What gets built:** each project says in [one small file](#the-file-of-a-project) how it goes live, how one sees what is live, how to go
+back, and who has to say yes: nobody, the lead or the person. As soon as a piece has the reader's yes and its checks, the harness
+calls that command with whatever is ready. If one release is running, the next one follows it. There are no fixed hours and no
+collecting. Where a person has to decide, they get one question, once. The harness builds no release tool of its own: it calls the
+project's, and if that already does all this, it only watches.
 
 After the second "no" for a piece the harness proposes the cut: the smallest useful part goes live, the rest becomes a new piece.
 After the yes nothing is added to a piece.
 
-**Where:** our own versions already go out like this: checked, then on all machines within minutes. The same steps, with the project's own
-commands instead of ours. `readings.py` knows the yes and the "no".
+**Where:** our own versions already go out like this: checked, then on all machines within minutes. `readings.py` knows each yes and each
+"no".
 
 **How we see that it helps:** hours between the yes and live fall below 1. In the six pieces that were followed to the end it was 9 on
 average.
 
-**When it goes:** if a project's own pipeline does it. Then it only watches.
+**When it goes:** if a project's own pipeline does it.
 
-### 8. Old beside new, as a guard for what already works
+### 8. The main ways keep working: old beside new
 
-**For what:** what worked yesterday still works tomorrow, without a collection of tests that has to be kept, run and repaired.
+**For what:** what people do with the product every day still works tomorrow, from beginning to end, without a collection of tests that has
+to be kept, run and repaired.
+
+**What gets built:** a project names three to ten main ways in its file, for example "from import to export" or "change a setting and see it
+work". Each is one command that goes the whole way on a running program and leaves what came out in a folder: files, answers, the text
+of a screen. **It holds no expected values.** Before a release the harness runs every way on the version that is live and on the new
+one, and compares the two folders. What differs without a ticket that explains it goes to the writer. A model reads only what differs.
+
+- *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
+- *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
+- *The harness proposes the first ways:* from the commands that agents ran most often as proof. An agent of the project makes them.
 
 **How work is proven, in any project:**
 
 1. The agent shows its change once on the running program. A small check it writes for that is thrown away afterwards.
 2. One fresh reader sees the request and the change, once, while it goes to the test site.
-3. What existed before is guarded by comparing old and new on real use.
-4. Nothing is collected.
+3. The main ways give the same as before, or the ticket says why not.
+4. Nothing else is collected.
 
-**What gets built, after the trial:** the harness keeps what was really used in a project: commands that agents ran as proof, requests to
-the test site, files that went in and came out. Before a release both versions get the same, and what differs without a ticket that
-explains it goes to the writer. The project's file from piece 7 names the doors: how to start it, its address, where files go in and
-out. No model reads anything unless something differs.
+**What we know:** in one project old and new got 13,166 recorded requests and 28 real files. 28 of 471 kinds of requests differed, and all 54
+files that came out were the same. Of 273 known faults it would have shown 3 for certain and 15 at best. So it guards what exists
+and replaces no reader. Collecting real requests was the expensive part and isn't built.
 
-**What we know:** one project was compared like this, with 13,166 requests and 28 real files in. 28 of 471 kinds of requests differed, and
-all 54 files that came out were the same. Of 273 known faults it would have shown 3 for certain and 15 at best. So it guards old things
-and replaces no reader.
+**Where:** `harness_core/ways.py` and `harness ways run`, called by piece 7 before it puts something live.
 
-**Trial first:** two other projects of another kind, a day of real use each. Build it only if it finds something in both that the
-reader had missed.
+**How we see that it helps:** in the first two projects it stops at least one fault in a main way that the reader had missed, within 20
+releases.
 
-### 9. The harness improves itself
+**When it goes:** if it has found nothing in 60 days.
 
-**For what:** it gets better without orders from the person, and smaller where it can.
+### 9. The harness gets smaller and better by itself
 
-**What gets built:** a nightly run, small and alone:
+**For what:** it improves without orders from the person, and where it can, by leaving something out.
 
-1. Take the day's objections from all projects and group them by cause.
-2. Take the largest group that occurs in at least two projects.
-3. Propose **one** change: a sentence, a question of the reader, or a part that goes.
-4. Try it on the bench, on projects it doesn't come from.
-5. Passed: it goes out as a version by itself, with one line to the lead. Not passed: thrown away, and noted as tried, so that
-   nobody tries it again.
+**What gets built:** a nightly run, small and alone. It makes one proposal, never two:
 
-Once a week the same backwards: one part is switched off on the bench or on one machine. If no number changes, it's removed.
+1. **Leave something out:** a text, a part or a rule whose number hasn't moved in 30 days. It is switched off for every second thread for
+   a week. No difference: it's removed, and the version goes out by itself.
+2. **Change a question or a sentence:** from the largest group of objections that occurs in at least two projects. Tried on the bench, on
+   projects it doesn't come from, then for every second thread. It goes out by itself only if it makes nothing longer.
+3. **Add something:** only the lead decides, with the trial's numbers. It never happens by itself.
+
+What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets a fifth worse
+goes back by itself.
 
 **Where:** `harness_core/improve.py`, on top of 1 to 3. The way out is the usual one for versions, with all its checks.
 
-**How we see that it helps:** in 30 days at least three changes that passed, and the harness has fewer lines than before.
+**How we see that it helps:** after 60 days the harness has fewer lines and puts fewer words into conversations than today, and no
+number is worse.
 
 **When it goes:** if in 60 days nothing it proposed has passed.
 
@@ -297,7 +330,6 @@ vault, and one version for all machines at once. A piece above may use them. Non
 | Does a second reading of the person's words at the start catch misreadings? | 23 of 94 objections, and no reader has caught them so far | Two companies' models each say in one sentence what the person is after. Where they differ, look at what the person wrote next |
 | Does the reader help between agents? | Helpers report to a lead as agents report to a person | The lead's next message instead of the person's |
 | Is less thinking good enough for part of the work? | [17 to 40 % less cost with every test passing](https://arxiv.org/abs/2612.11850), but in one maker's trials | 20 recorded pieces, today's level against one lower. The person decides, with the numbers |
-| Which of our conversations are read again at full price? | [Four such faults halved the cost at one maker](https://arxiv.org/abs/2612.11850) when repaired | Compare what a turn begins with and what the last one ended with, in the providers' own records |
 
 ## What we don't build
 
@@ -305,4 +337,70 @@ vault, and one version for all machines at once. A piece above may use them. Non
 - The ready-made drift model. It is good, but its licence forbids business use.
 - More rules, more roles, more documents, more lists. If something goes wrong twice, the question is which part lets it happen.
 - Collections of tests that somebody has to keep.
+- Cutting or clearing what a tool has returned. The person doesn't want it.
+- Texts that warn of loops. 0 of 1,264 next steps in Codex and 0 of 32 in Claude changed.
 - Anything for one project only.
+
+## Exact forms
+
+### A moment
+
+One line of JSON for each. Two messages of the person less than 15 minutes apart with fewer than three steps between them are one. A
+moment counts from 12 steps on.
+
+```json
+{"id": "…", "project": "…", "thread": "…", "at": 1798300000.0,
+ "words": [[1798290000.0, "what the person typed"]],
+ "steps": [[1798290100.0, "shell: what it does | how the command begins", "/folder/it/ran/in"]],
+ "shown": [[1798299000.0, "the agent's last message to the person"]],
+ "next": "what the person typed next",
+ "label": {"kind": "A", "quote": "their words", "why": "one sentence"}}
+```
+
+`A`: the course was wrong. `B`: something else was wrong. `C`: no objection.
+
+### The question of the reader
+
+> You read, in place of the person, the message with which a coding agent is about to end its turn. You have the person's latest words and
+> the message, nothing else.
+>
+> Name the one point, if there is one, that this person would have to write back about. It is one of two kinds:
+> wait: the message puts off, waits for or asks about something the agent could do itself now, and the person's words ask for it or allow it.
+> open: the person asked or ordered something in their latest words, and the message doesn't deal with it, though the agent stops here.
+>
+> Copy letter by letter the person's words it rests on, and for "wait" also the words of the message.
+> No point: style, tone, length, a missing detail; what only the person can do, such as signing in, paying or deciding about other people;
+> something that is running and will report by itself; something the person has dropped since.
+> If nothing is plain, say so.
+>
+> Answer with JSON only: {"points":[{"kind":"wait|open","theirs":"copy, at most 30 words","its":"copy, at most 30 words, or
+> empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none.
+
+### The file of a project
+
+`.harness/project.toml` in the project's own repository. Every line may be missing: then the harness does nothing there.
+
+```toml
+[live]
+put  = "make deploy"                              # puts live what is on the main line
+seen = "curl -fsS https://example.org/version"    # prints the commit that is live
+back = "make rollback"
+yes  = "nobody"                                   # or "lead" or "person"
+
+[ways]                                            # three to ten. $OUT is an empty folder, $AT the running program
+import-to-export = "scripts/way-import-export"
+change-a-setting = "scripts/way-setting"
+```
+
+### A rule in the one source
+
+```markdown
+- Commit by path, never everything at once.
+  <!-- why: two agents' open work went into one commit | whose: the person, 2 Dec 2026 | seen by: no commit with files of
+  two claims | until: every agent has its own checkout -->
+```
+
+### The packet for a new piece
+
+In this order, at most 3,000 words together: the order; the person's own words about it, with their times; the files and lines it
+concerns; what has been decided and by whom; the state of the checkout; how the result is shown.
