@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core import paths, threads
+from harness_core import paths, said_once, threads
 from harness_core.memory import moments, notes, policy, stores
 
 NOTE = """---
@@ -803,7 +803,9 @@ def test_a_lesson_comes_with_the_order_that_says_nothing_of_it(
         texts.setdefault(me, []).append(text)
         payload = {"cwd": str(world.checkout), "prompt": f"{mark}\n\n{text}", **more}
         later: list[Any] = []
-        return moments.come(config, "claude", payload, me, later), later
+        said = moments.come(config, "claude", payload, me, later)
+        # The listener takes the marks out before anybody reads it.
+        return said_once.plain(said), [lambda one=one: said_once.plain(one()) for one in later]  # fmt: skip
 
     def got(*args: str, **more: Any) -> str:
         said, later = comes(*args, **more)
