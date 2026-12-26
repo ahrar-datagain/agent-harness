@@ -70,37 +70,43 @@ def _flat(text: str) -> str:
 
 # Every sign beyond the plain ones of which `_fold` makes a plain letter or sign. A test goes through all there are.
 _BECOME_PLAIN: Final = "ßẞİŉſẚ\u037e\u1fef\u212aﬀﬁﬂﬃﬄﬅﬆ"
-_PLAIN: Final = re.compile(r"[\x21-\x7e]+")
+_PLAIN: Final = re.compile(r"[\x20-\x7e]+")
+_BLANK: Final = r"[\s\x1c-\x1f]+"
+"""All that `_flat` makes one blank of."""
+_FEW: Final = 200
+"""So many files are read sooner than all of them are searched once more."""
 
 
-def candidates(root: Path, files: Sequence[Path], words: str) -> Iterator[Path]:
-    """Those of ``files`` that can hold ``words``. It names some that do not, and misses none.
+def candidates(root: Path, files: Sequence[Path], terms: Sequence[str]) -> Iterator[Path]:  # fmt: skip
+    """Those of ``files`` that can hold all of ``terms``. It names some that do not, and misses none.
 
-    ripgrep looks once through all files, for the longest plain part of the words in any case, and for the few signs that a
-    plain letter can come from. Words without a plain part are looked for here."""
-    parts: list[str] = _PLAIN.findall(_flat(words))
+    A file has the words as they were said. So ripgrep looks through all files for the longest plain part of a term, a whole
+    phrase if it is one, in any case and with any blanks, and for the few signs that a plain letter can come from. Terms
+    without a plain part are looked for here."""
+    parts = [max(map(str.strip, _PLAIN.findall(term)), key=len, default="") for term in terms]  # fmt: skip
     rg = shutil.which("rg")
-    if parts and rg:
-        plain = re.escape(max(parts, key=len))
+    left: set[str] | None = None
+    for part in sorted(filter(None, {*parts}), key=len, reverse=True) if rg else ():
+        plain = _BLANK.join(map(re.escape, part.split()))
         done = subprocess.run(
-            [rg, "--no-config", "--no-ignore", "--text", "--files-with-matches"]
-            + [
-                "--glob",
-                "*.txt",
-                "--glob",
-                "!_*",
-                f"--regexp=(?i:{plain})|[{_BECOME_PLAIN}]",
-            ]
-            + ["--", str(root)],
+            [str(rg), "--no-config", "--no-ignore", "--text", "--files-with-matches"]
+            + ["--multiline", "--glob", "*.txt", "--glob", "!_*"]
+            + [f"--regexp=(?i:{plain})|[{_BECOME_PLAIN}]", "--", str(root)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=120,
         )
-        if done.returncode in (0, 1):
-            found = {*map(os.fsdecode, done.stdout.splitlines())}
-            yield from (path for path in files if str(path) in found)
-            return
-    longest = max(_flat(words).split(), key=len, default="")
+        if done.returncode not in (0, 1):
+            left = None
+            break
+        found = {*map(os.fsdecode, done.stdout.splitlines())}
+        left = found if left is None else left & found
+        if len(left) < _FEW:
+            break
+    if left is not None:
+        yield from (path for path in files if str(path) in left)
+        return
+    longest = max(_flat(" ".join(terms)).split(), key=len, default="")
     for path in files:
         # One can be forgotten at this moment.
         with suppress(FileNotFoundError):
@@ -147,7 +153,7 @@ class _Search(NamedTuple):
             if key not in state.forgotten and (since is None or day >= since)
         ]
         by_day: defaultdict[date, list[Path]] = defaultdict(list)
-        for path in candidates(config.root, sorted(files), " ".join(self.terms)):
+        for path in candidates(config.root, sorted(files), self.terms):
             by_day[day_of(path)].append(path)
         hits: list[Hit] = []
         titles: set[str] = set()
