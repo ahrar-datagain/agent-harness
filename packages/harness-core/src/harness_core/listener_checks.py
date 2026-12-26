@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness_core import calm_git, host, inbox, paths
+from harness_core import calm_git, host, inbox, paths, room
 from harness_core.errors import HarnessError
 from harness_core.guard import shell, ticket_tools
 from harness_core.leak import repository
@@ -926,9 +926,16 @@ class Checks:
                 if (w in self.waiting or w in self.quick_waiting or w in busy)
                 and self.indexed(w, indexes[w.repo])
             }
+            held = any(not w.whole for w in self.quick_waiting) and (
+                await asyncio.to_thread(room.paused, paths.resolve())
+            )
             for work, due in list(self.quick_waiting.items()):
                 if len(self.quick_active) >= _QUICK_AT_ONCE:
                     break
+                # A light host keeps to the project's number, and still while another project holds its starts.
+                same = sum(other.owner == work.owner for other in self.quick_active)
+                if not work.whole and (held or same >= work.entry.get("jobs", 1)):
+                    continue
                 if (
                     work in eligible
                     and not work.scan

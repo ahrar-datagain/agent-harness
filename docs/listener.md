@@ -100,7 +100,8 @@ of its own. It gets the same paths and answers in the same form, but should only
 hears what is wrong and nothing else. Its silence is never reported, because only the whole look can call files clean.
 With `pause = 90` the whole look begins after that many seconds without an edit in the checkout, and at the latest
 three pauses after the first edit. A commit, a hand-in and the end of a turn begin it at once and go to the head of
-the queue. Light hosts run only `quick` where it is given, so an entry there needs no `command`.
+the queue. Light hosts run only `quick` where it is given, so an entry there needs no `command`. There `jobs` counts
+for `quick`, and nothing starts while [another project holds the starts](room.md).
 
 `harness listener` shows hourly queue times,
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
