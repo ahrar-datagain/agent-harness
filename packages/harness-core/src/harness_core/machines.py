@@ -67,7 +67,11 @@ def load(
 
     A word that nobody here knows costs only itself: a newer harness may have it on another machine, and the file is mostly
     the same on all of them. `unknown` names it."""
-    found = host.settings(config).get(table, {})
+    return _rows_for(host.settings(config), table)
+
+
+def _rows_for(settings: Mapping[str, Any], table: str) -> dict[str, Mapping[str, Any]]:
+    found = settings.get(table, {})
     if not isinstance(found, dict):
         raise HarnessError("machine_settings_invalid", detail={"key": table})
     machines = cast(dict[str, Any], found)
@@ -146,10 +150,20 @@ def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, An
 
     They stand in a table of their own, because whoever reads `[machines]` may use what is in it, for every project.
     """
-    rows = load(config, "helpers")
-    if twice := {*rows} & {*load(config)}:
+    _, rows = _tables(host.settings(config))
+    if not rows:
+        return {}
+    store = content.common(repo)
+    return {name: row for name, row in rows.items() if _listed(config, row, store)}
+
+
+def _tables(
+    settings: Mapping[str, Any],
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    known, rows = _rows_for(settings, "machines"), _rows_for(settings, "helpers")
+    if twice := {*rows} & {*known}:
         raise HarnessError("machine_settings_invalid", detail={"machine": min(twice), "key": "name"})  # fmt: skip
-    return {name: row for name, row in rows.items() if _listed(config, row, repo)}
+    return known, rows
 
 
 def may_have(config: paths.HarnessPaths, name: str, repo: Path) -> bool:
@@ -179,12 +193,11 @@ def _own(config: paths.HarnessPaths) -> Path | None:
     return None
 
 
-def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], repo: Path) -> bool:
+def _listed(config: paths.HarnessPaths, row: Mapping[str, Any], store: Path) -> bool:
     """A folder in `checkouts` is a checkout, or has several in it: a project of many repositories needs one line."""
     listed = [host.place(config, item).resolve() for item in row["checkouts"]]
     # A checkout can be a worktree itself, or keep its store somewhere else. Then only its own name says so.
     own = {(folder / ".git").resolve() for folder in listed}
-    store = content.common(repo)
     return store in own or any(store.is_relative_to(folder) for folder in listed)
 
 
@@ -222,6 +235,30 @@ def kept(machine: Machine) -> Machine:
     return replace(machine, reach=over)
 
 
+def _here(config: paths.HarnessPaths) -> Machine:
+    uv = shutil.which("uv") or "uv"
+    # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
+    return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
+
+
+def _destinations(
+    config: paths.HarnessPaths,
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, Mapping[str, Any]]]:
+    settings = host.settings(config)
+    if "machines" not in settings:
+        raise HarnessError("machines_not_set")
+    return _tables(settings)
+
+
+def observers(config: paths.HarnessPaths) -> list[Machine]:
+    """Potential room probes only. Permission to send a checkout requires for_checkout on each trip."""
+    known, extra = _destinations(config)
+    return [
+        _here(config),
+        *(reach(row) for row in (known | extra).values() if row.get(ANY)),
+    ]
+
+
 def for_checkout(
     config: paths.HarnessPaths, name: str, repo: Path, *, unasked: bool = False
 ) -> Machine:
@@ -230,16 +267,15 @@ def for_checkout(
     It is known by its folder. The address of a remote is no proof: anyone can change it in a clone. What goes `here`
     does not leave this machine. But without a `[machines]` in the settings nothing goes anywhere, and not here either.
     """
-    if "machines" not in host.settings(config):
-        raise HarnessError("machines_not_set")
-    row = (load(config) | helpers(config, repo)).get(name)
+    known, extra = _destinations(config)
     if name == HERE:
-        uv = shutil.which("uv") or "uv"
-        # Not in the state folder. Our own tests refuse to touch anything there, and so they could not run.
-        return Machine(("sh", "-c"), sys.executable, uv, str(config.cache / "trips"))
+        return _here(config)
+    row = known.get(name) or extra.get(name)
     if row is None:
         raise HarnessError("machine_unknown")
-    if not _listed(config, row, repo):
+    if not _listed(config, row, content.common(repo)):
+        if name in extra:
+            raise HarnessError("machine_unknown")
         raise HarnessError("machine_not_for_this_checkout", detail={"machine": name})
     if unasked and not row.get(ANY):
         raise HarnessError("machine_only_by_name", detail={"machine": name})
@@ -248,9 +284,11 @@ def for_checkout(
 
 def unasked(config: paths.HarnessPaths, repo: Path) -> dict[str, Machine]:
     """This machine, and all others to which this checkout may go without being sent there."""
-    found = {HERE: for_checkout(config, HERE, repo)}
-    for name, row in (load(config) | helpers(config, repo)).items():
-        if row.get(ANY) and _listed(config, row, repo):
+    known, extra = _destinations(config)
+    store = content.common(repo)
+    found = {HERE: _here(config)}
+    for name, row in (known | extra).items():
+        if row.get(ANY) and _listed(config, row, store):
             found[name] = reach(row)
     return found
 

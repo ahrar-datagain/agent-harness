@@ -17,7 +17,6 @@ import base64
 import fcntl
 import gzip
 import hashlib
-import importlib.metadata
 import io
 import json
 import math
@@ -177,7 +176,9 @@ class Machine:
     bundle: bytes = field(default=b"", compare=False, repr=False)
 
     def start(self) -> str:
-        return "exec " + shlex.join([self.python, "-I", "-c", _START, self.folder])
+        return "exec " + shlex.join(
+            [self.python, "-I", "-S", "-c", _START, self.folder]
+        )
 
     def argv(self) -> list[str]:
         return [*self.reach, self.shell or self.start()]
@@ -341,6 +342,8 @@ def together(machines: Mapping[str, Machine]) -> dict[str, Machine]:
 
 def _released(here: Path, files: Mapping[str, bytes]) -> bool:
     """Whether these are the bytes that the installed release brought."""
+    import importlib.metadata
+
     try:
         brought = importlib.metadata.files("harness-core") or []
     except importlib.metadata.PackageNotFoundError:
@@ -955,6 +958,10 @@ def _answer(line: Line, own: Path, kept: threading.Event) -> dict[str, Any]:
                         else:
                             stream.close()
                             os.rename(own / "pack", own / "content")
+                            if job["reuse"]:
+                                # No more input can arrive for this checkout. Keep listening for cancellation,
+                                # but the result and cleanup confirmation can travel together.
+                                kept.set()
                     except OSError as error:
                         trouble.append(type(error).__name__)
                         stop.set()
@@ -1075,7 +1082,7 @@ def _run(
     }
 
     def ours(name: str, into: Path = own, counts: bool = False) -> Step:
-        call = [sys.executable, "-I", "-c", _STEP, str(own), name, str(into)]
+        call = [sys.executable, "-I", "-S", "-c", _STEP, str(own), name, str(into)]
         return Step(name, call, own, env, counts)
 
     def place(
@@ -1120,9 +1127,8 @@ def _run(
         if job["reuse"]:
             # The place and its direct child stay in one service step. A descriptor cannot cross systemd-run.
             step = replace(ours("workplace"), env=env | more)
-            work = Work(
-                step, limit + _PREPARE_S + _LOOK_S, (ours("content"),), _PREPARE_S
-            )
+            # The same process waits for permission and then takes the place. Keep both preparation budgets.
+            work = Work(step, limit + 2 * _PREPARE_S + _LOOK_S)
             return _checked(own, place(work, label, ask))
         command = Step("command", argv, source, env | more)
         work = Work(command, limit, ready, _PREPARE_S, (ours("look"),), _LOOK_S)
@@ -1169,19 +1175,25 @@ def _run(
     )
 
 
+def _wait_for_content(own: Path) -> None:
+    """Wait for the final marker. A store hit by itself never authorizes starting a command."""
+    until = time.monotonic() + _PREPARE_S
+    with fs.SafeDir.open(own.parent, root=own.parent) as area:
+        fcntl.flock(area.fd, fcntl.LOCK_EX)
+        clear(area, _FOLDER, (), _remove)
+        fcntl.flock(area.fd, fcntl.LOCK_UN)
+    while not (own / "content").exists():
+        if time.monotonic() > until:
+            raise TimeoutError
+        time.sleep(0.02)
+
+
 def step(folder: str, name: str, into: str) -> int:
     """What the service does before and after the command. Each has the limits of the run, and its end."""
     own = Path(folder)
     job, source, want = json.loads((own / "job").read_text()), own / "src", own / "want"
     if name == "content":
-        with fs.SafeDir.open(own.parent, root=own.parent) as area:
-            fcntl.flock(area.fd, fcntl.LOCK_EX)
-            clear(area, _FOLDER, (), _remove)
-            fcntl.flock(area.fd, fcntl.LOCK_UN)
-        while not (own / "content").exists():
-            time.sleep(0.05)
-        if job.get("reuse"):
-            return 0  # The winning machine has the tree in its store.
+        _wait_for_content(own)
         with (own / "content").open("rb") as stream:
             content.unpack(stream, source, job["tree"])
         (own / "content").unlink()
@@ -1242,6 +1254,10 @@ def _check(own: Path, job: Mapping[str, Any]) -> int:
         return 0
 
     try:
+        try:
+            _wait_for_content(own)
+        except TimeoutError:
+            return record(Outcome("not_started", reason="content_timed_out"))
         with workplace.take(project, commit, "check", root=Path(job["root"])) as p:
             if p.tree != job["tree"]:
                 raise HarnessError("workplace_wrong_tree")

@@ -520,6 +520,7 @@ def test_only_the_measurement_survives_a_probe(
 def test_one_observer_many_callers_and_an_expired_answer(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    settings(config, SETTINGS + "\n[machines]\n")
     stand = Stand()
     stand.fixed = [held(2)]
     hint = room.Room(config, services=stand, read=quiet).view(hint=True)
@@ -570,6 +571,33 @@ def test_one_observer_many_callers_and_an_expired_answer(
         path.write_text(bad)
         assert anywhere.look(machines, ONE)["here"].why == "in_line"
     assert len(direct) == 3
+
+
+def test_one_git_lookup_for_all_destinations_and_fresh_permission_before_sending(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import content, machines
+
+    lookups: list[Path] = []
+
+    def common(repo: Path) -> Path:
+        lookups.append(repo)
+        return repo / ".git"
+
+    monkeypatch.setattr(content, "common", common)
+    project = config.home / "project"
+    lines = 'any=true\nssh="host"\nfolder="folder"\npython="python"\nuv="uv"\ncheckouts=["~/project"]\n'
+    for count in (1, 1000):
+        lookups.clear()
+        settings(
+            config,
+            "[machines]\n" + "".join(f"[helpers.h{i}]\n{lines}" for i in range(count)),
+        )
+        assert len(machines.unasked(config, project)) == count + 1
+        assert lookups == [project]
+    settings(config, "[machines]\n[helpers.h0]\n" + lines.replace("project", "other"))
+    with pytest.raises(HarnessError, match="machine_unknown"):
+        machines.for_checkout(config, "h0", project, unasked=True)
 
 
 def test_refusal_wakes_the_next_machine_before_the_first_stops_waiting() -> None:

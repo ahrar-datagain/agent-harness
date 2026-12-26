@@ -7,7 +7,6 @@ that really has room gets the content. The others are let go before anything has
 
 import hashlib
 import json
-import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -178,23 +177,7 @@ class Watch:
         wanted: dict[Path, Machine] = {}
         if folder.is_dir():
             try:
-                rows = machines.load(self.config) | machines.load(
-                    self.config, "helpers"
-                )
-                targets = [
-                    machines.reach(row)
-                    for row in rows.values()
-                    if row.get(machines.ANY)
-                ]
-                targets.append(
-                    Machine(
-                        ("sh", "-c"),
-                        sys.executable,
-                        "",
-                        str(self.config.cache / "trips"),
-                    )
-                )
-                for machine in targets:
+                for machine in machines.observers(self.config):
                     path = folder / _key(machine)
                     if _wanted(path):
                         wanted[path] = machine
