@@ -97,7 +97,9 @@ Recordings can only try what reads or speaks once. What changes how agents work 
 
 ```python
 from harness_core import halves
-halves.with_it("reader", thread_id)   # the same answer on every machine, for as long as the thread lives
+
+# The same answer on every machine, for as long as the thread lives.
+halves.with_it("reader", thread_id)
 ```
 
 This is the only place that decides it. Each part divides anew, or the threads with one part would have all the others too. A part

@@ -137,8 +137,8 @@ person, with the reason.
 
 ## The pieces
 
-Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5, 7 and 8 don't depend on
-anything. 9 needs 1 to 3, and 11 needs what 6 finds out about which ticket a thread works on. The exact forms that several pieces share stand [at the end](#exact-forms).
+Where each piece stands is in its ticket, not here. 1 is built and 4 has taken out what nobody used. 2, 5, 6 and 8 are being written, 7, 10 and 11 come next. 9 needs 1 to 3, and 11 needs what
+6 finds out about which ticket a thread works on. The exact forms that several pieces share stand [at the end](#exact-forms).
 
 ### 1. The bench: every change is tried on real work first
 
@@ -430,15 +430,30 @@ map that it could ask, and once with the map's answer to the wish standing in th
 - The program alone, without any model, names 72 % of the files and half of the places.
 - Finding the places is about a third of a whole piece. So for the piece as a whole this will be less than a tenth, not a quarter.
 
-**Now being tried on the same 24 changes:** the two most used ready-made maps, Graphify and CodeGraph, without a network. The best one is taken. Our own only
-stays if it finds more.
+**The two most used ready-made maps, tried on 16 of the same changes** (27 December, 02:35, cut off from the network). Each program got the wish in plain words, without a model:
+
+| | Files named | Places named | Tokens of the answer | Ready after | Size |
+| --- | --- | --- | --- | --- | --- |
+| **Our own** (`reach.py` and a search over it) | 78 % | 50 % | 3,100 | 4 to 15 s | 15 to 32 MB |
+| [CodeGraph](https://github.com/colbymchenry/codegraph) `explore` | 43 % | 16 % | 5,700 | 25 s | 60 to 80 MB |
+| CodeGraph `context` | 24 % | 5 % | 1,300 | | |
+| [Graphify](https://github.com/Graphify-Labs/graphify) `query` | 41 % | 20 % | 2,400 | 25 to 50 s | 12 to 80 MB |
+
+They answer "who calls this function", and well. A wish names no function. So our own stays, and takes over what others do better:
+
+- *One map for all, a thin layer for each.* One map of the main line that everybody shares, and on top of it only the files that this working copy has
+  changed, read at the moment of the question. [ivar](https://dev.to/mnzs/a-code-graph-for-agents-that-spans-repos-and-parallel-features-dme) does that: 18 ms for
+  177 changed files. CodeGraph builds one for each working copy, and [its users ask for a shared one](https://github.com/colbymchenry/codegraph/issues/1236).
+  Graphify keeps the map [as a file in Git](https://docs.graphify.com/guides/team-workflows) with a merge program of its own.
+- *It says that it can't rather than answering from an old map.*
+- *Expect little for a whole piece:* the same maker measured 38 % fewer tokens for finding out, and 5 % for a change with its tests.
 
 **What gets built:**
 
 - *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. The same command answers
   when somebody asks. The map is made from the commit itself in seconds, once for each commit, and kept outside the repository. So it is never out of
   date, nobody edits it, and two agents can't clash over it. Graphify's own way for teams, the map as a file in Git with a merge program of its own, is what we don't do.
-- *For the person:* a page for each project, drawn from the same map each night: the parts of the program and how they hang together,
+- *For the person:* a page for each project, drawn from the same map: the parts of the program and how they hang together,
   where agents are at work now, what changed this week, what is live. It is a page in Colophon (piece 11).
 
 **Where:** `harness_core/reach.py` already reads every place of a program in Python, TypeScript and JavaScript and what it uses. The map is a search
@@ -494,6 +509,10 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 02:45.** A version was turned away after five minutes of preparation because of one comment that was written too long. The same look takes a second here. Follows for piece 7: whoever
+  sends something looks at everything that takes seconds first, by the same command.
+- **27 Dec, 02:40.** A picture of everything is a picture of nothing: Graphify draws this project as 541 dots without names. The links between files alone, grouped by a program, gave eight parts that
+  make sense. Follows for the person's map: at most 20 parts. A program finds and draws them, a small model names them, once.
 - **27 Dec, 02:35.** Two versions passed their check and never reached a machine. A new script had taken the name of the one that installs, and nothing said that a green version had not
   arrived. Follows for piece 7: what counts is not "sent" but "seen running", and whoever sent it hears after ten minutes if it isn't.
 - **27 Dec, 02:20.** The person saw at once what I hadn't: a page that a program publishes every few minutes makes thousands of versions, and what many agents write to breaks.
