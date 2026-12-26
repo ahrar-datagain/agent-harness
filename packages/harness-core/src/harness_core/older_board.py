@@ -23,7 +23,7 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     colophon_tickets,
@@ -120,6 +120,21 @@ def _kept(state: Path) -> Row:
     return {name: json.loads(said) for name, said in rows}
 
 
+def _previous(board: Row) -> dict[str, list[str]]:
+    """A damaged entry must not hide the other tickets that still need their lines removed."""
+    if not isinstance(left := board.get("left"), dict):
+        return {}
+    return {
+        id_: [
+            key
+            for key in cast(list[object], keys)
+            if isinstance(key, str) and colophon_tickets.ISSUE_KEY_RE.fullmatch(key)
+        ]
+        for id_, keys in cast(Row, left).items()
+        if isinstance(keys, list)
+    }
+
+
 def _has_list() -> bool:
     """Whether this machine can say which names may not go out."""
     with suppress(HarnessError, OSError):
@@ -152,7 +167,7 @@ def everywhere(state: Path, world: desk.World | None = None) -> Row:
         # The faults themselves and the order for each group don't depend on it.
         kept = {}
         found[""] = f"What was written on the tickets can't be read right now on the machine that writes them ({type(exc).__name__}). They wait for that."  # fmt: skip
-    where: Row = {"projects": said_, "left": kept.get("left", {})}
+    where: Row = {"projects": said_, "left": _previous(kept)}
     if not _has_list():
         return where
     opened: dict[str, str] = {}
@@ -170,7 +185,7 @@ def leaves(state: Path, group: Group, key: str, now: float) -> None:
     """Somebody names another ticket for this group. What it was named until now is noted, or its lines would stay there."""
     if group.ticket and group.ticket != key:
         with migration_view.writing(state, store(state)) as db:
-            left = migration_view.kept(db, "left").get("left", {})
+            left = _previous(migration_view.kept(db, "left"))
             left[group.id] = sorted({*left.get(group.id, ()), group.ticket})
             neighbours_list.keep_all(db, now, {"left": left})
 
@@ -197,9 +212,8 @@ def _left(state: Path, world: desk.World) -> dict[str, set[str]]:
     with suppress(*neighbours.broken()):
         own = _kept(state)
     for part in (own, *(part.get("board", {}) for part in world.older.values())):
-        for id_, keys in part.get("left", {}).items():
-            with suppress(*neighbours_list.ODD):
-                found[id_] |= {*keys}
+        for id_, keys in _previous(part).items():
+            found[id_].update(keys)
     return found
 
 
