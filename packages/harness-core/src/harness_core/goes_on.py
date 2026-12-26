@@ -325,6 +325,8 @@ class Stop(NamedTuple):
     # With which provider its lead has said that it goes on, and when.
     word: str = ""
     worded: float = 0
+    # When a message has come that may still begin a turn by itself. Until then nobody does anything.
+    begins: float = 0
     # The providers that this machine keeps for readers, if it is none. It goes to none of them by itself.
     kept: tuple[str, ...] = ()
 
@@ -436,8 +438,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
     for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:  # fmt: skip
         on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
         class_, again = json.loads(failure or "[null, null]")
-        begins = _seconds(newer) > time.time() - BEGINS_S
-        if status != "failed" and run not in ours or class_ != "usage_limit" or begins:
+        if status != "failed" and run not in ours or class_ != "usage_limit":
             continue
         now = _way(model, str(on))
         # T3 lets each of them go on by itself. If that is off for this very turn, somebody has pressed Stop.
@@ -462,6 +463,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
             *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
             *(count := json.loads(unread))[:1],
             since=_seconds(count[1]),
+            begins=at if (at := _seconds(newer)) > time.time() - BEGINS_S else 0,
             **_behind(behind),
         )
     return found
@@ -720,10 +722,14 @@ def step(
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
         return stays("it has stopped again after each of three starts, so you decide how it goes on")._replace(until=0)  # fmt: skip
     lately = {instance for instance, at in before if at > max(now - AGAIN_S, stop.worded)}  # fmt: skip
-    if stop.now.instance not in lately and has(stop.now):
-        return Step(SENT, stop.at + LATE_S, way=stop.now)
     never_ = stop.stays in (_NAMED, _UNREAD_RULE)
     free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
+    if stop.now.instance not in lately and has(stop.now):
+        # It may have got another provider already, and only the start has failed. Then it is still a move.
+        if stop.now.instance == stop.by or not (holds := looks(stop)[1]):
+            return Step(SENT, stop.at + LATE_S, way=stop.now)
+        back = next((way for way in free if way.instance == stop.by), None)
+        return Step(SENT, stop.at + LATE_S, way=back) if back else stays(_HOLDS.format(holds))  # fmt: skip
     wanted = [way for way in free if way.instance == stop.word and not never_]
     if stop.word and not wanted and not never_:
         cannot = "whose filter has stopped it before" if stop.word in stop.filtered else "with which it has stopped again" if stop.word in lately else "which has no room now"  # fmt: skip
@@ -895,15 +901,19 @@ def _starts(
         return False
     # To claim it can take seconds, and a lead may have written to it in this moment.
     last = stops([stop.thread], ours).get(stop.thread)
-    if last is None or (last.run, last.alone, last.now) != (stop.run, "", stop.now):
+    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):  # fmt: skip
         _undone(state, stop, 0.0)
         return False
     try:
         ended = way != stop.now and _changes(state, stop, way)
-        if ended and stop.thread not in stops([stop.thread], [stop.run]):
+        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.begins):  # fmt: skip
             # Somebody has written to it while T3 ended the rest. So it goes on already.
             _undone(state, stop, 0.0)
             return False
+        if way.instance != stop.by:
+            # Now, because its turn can end before the others are started, and then T3 begins with what waits.
+            _along(state)
+        _holds_none(stop, way)
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
     except _Later:
         _undone(state, stop, 0.0)
@@ -919,6 +929,12 @@ class _Later(Exception):
     """It can't have another provider now, and it is worth waiting."""
 
 
+def _holds_none(stop: Stop, way: Way) -> None:
+    """Right before anything goes to another provider than the one that has stopped it. Somebody can write to it until then."""
+    if way.instance != stop.by and waits_with(stop.thread):
+        raise _Later
+
+
 def _changes(state: Path, stop: Stop, way: Way) -> bool:
     """Give it the other provider. True if something was ended for that.
 
@@ -930,9 +946,7 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
     options = [part for one in way.options for part in ("--option", one)]
 
     def change() -> None:
-        # Also in the seconds until T3 has ended the rest somebody can write to it.
-        if way.instance != stop.now.instance and waits_with(stop.thread):
-            raise _Later
+        _holds_none(stop, way)
         move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
 
     try:
@@ -968,7 +982,8 @@ def _along(state: Path) -> set[str]:
     secret stays with the old provider. Returns the threads for which that has failed now."""
     from harness_core import move_t3
 
-    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER)}  # fmt: skip
+    # Also of one whose start has failed or got no answer. Who still has the old provider is left out by the question itself.
+    left = {(row["thread"], row["by"]) for row in _rows(state)}
     if not left:
         return set()
 
@@ -1075,7 +1090,7 @@ def look(state: Path, world: World, now: float) -> float:
 
     has: Room | None = None
     todo: list[tuple[Stop, Step]] = []
-    for stop in sorted(found.values(), key=turn):
+    for stop in sorted((stop for stop in found.values() if not stop.begins), key=turn):
         who = world.here, stop.thread
         if who_hears.not_known(world, who):
             stop = stop._replace(stays=stop.stays or "nobody knows who began it")
@@ -1107,9 +1122,11 @@ def look(state: Path, world: World, now: float) -> float:
         # What the others read of it is said by the next look.
         desk.spread(state, now)
     todo = [(stop, what) for stop, what in todo if what.how != ALONE]
+    due = [stop.begins + BEGINS_S for stop in found.values() if stop.begins]
     if not todo:
-        return now + EACH_S if left else 0.0
-    due = [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
+        due += [now + EACH_S] if left else []
+        return min(due) if due else 0.0
+    due += [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
     # Of those that can go on now some may be left for the next minute.
     due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
     return min((*due, now + EACH_S))
