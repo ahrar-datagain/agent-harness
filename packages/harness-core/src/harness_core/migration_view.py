@@ -344,8 +344,10 @@ def ring(rows: Iterable[Row]) -> list[str]:
 
 def own_ends(m: Row, place: str) -> list[str]:
     """What a new migration on this branch has to follow. More than one means that nobody can tell."""
-    rows = [r for r in m["migrations"] if place in r["places"] and not r["out"]]
-    return ends(rows or [r for r in m["migrations"] if not r["places"]])
+    if place in m["places"]:
+        # Older maps lack the full count. The open migrations alone cannot prove a split.
+        return list(m["places"][place].get("heads", ()))
+    return ends(r for r in m["migrations"] if not r["places"])
 
 
 def riddle(m: Row, place: str) -> str:
@@ -452,7 +454,7 @@ def four(m: Row, me: Collection[str]) -> Row:
         for s in left[len(left) if last is None else last :]
         if not s["given_by"] and s["owner_thread"] not in ids
     ]
-    if len(tips := ends(r for r in here if not r["out"])) > 1:
+    if place and len(tips := own_ends(m, place)) > 1:
         both = f"your branch has {len(tips)} ends, {listed(tips)}: one has to follow the other"
         said.insert(0, (True, riddle(m, place) or both))
     return dict(
