@@ -451,20 +451,27 @@ def ends(ask: str) -> None:
     config, asked = paths.resolve(), cast(dict[str, list[str]], json.loads(ask))
     config.ensure_state_dir(config.state)
     note = _note(config.state)
-    with suppress(HarnessError), files.exclusive_lock(note.with_suffix(".lock"), timeout_s=30):  # fmt: skip
+    # An end takes twenty seconds at most, and there can be several.
+    with suppress(HarnessError), files.exclusive_lock(note.with_suffix(".lock"), timeout_s=300):  # fmt: skip
         kept = cast(dict[str, Any], files.read_state(note, default={"named": [], "ended": []}))  # fmt: skip
         before = json.dumps(kept)
         kept["named"] = [key for key in kept["named"] if not _over(config.state, key)]
+        went: list[tuple[Program, str, str, str]] = []
         for key in asked["due"]:
             if not (one := _still(key)) or key in kept["named"]:
                 continue
-            what, why = _what(config, one), _end(one)
-            if why is None:
-                continue
+            # Nobody can ask it for its programs once it is gone.
+            programs, came = _programs(one)
+            why = _end(one)
+            if why is not None and (not why or key in asked["named"]):
+                went.append((one, programs, came, why))
+        # To find out the name of a machine can take seconds, and until then the next one would go on.
+        for one, programs, came, why in went:
+            what = _what(config, one, programs, came)
             if not why:
                 kept["ended"] = [*kept["ended"], {"what": what, "at": time.time()}][-KEPT:]  # fmt: skip
-            elif key in asked["named"] and _names(config.state, one, what, why):
-                kept["named"].append(key)
+            elif _names(config.state, one, what, why):
+                kept["named"].append(_key(one))
         if json.dumps(kept) != before:
             files.atomic_write(note, json.dumps(kept).encode())
 
@@ -484,9 +491,8 @@ def _over(state: Path, key: str) -> bool:
     return True
 
 
-def _what(config: paths.HarnessPaths, one: Program) -> str:
-    from harness_core import desk, write_log
-
+def _programs(one: Program) -> tuple[str, str]:
+    """Its programs, and the address that it came from."""
     # Only which programs, and never what they were started with. A password can stand anywhere in that.
     names = dict.fromkeys(each.name for each in together(one.session))
     what = ", ".join([name for name in names if name not in (*_SHELLS, "?")][:4]) or one.name  # fmt: skip
@@ -497,8 +503,14 @@ def _what(config: paths.HarnessPaths, one: Program) -> str:
     except OSError:
         around = ""
     came = re.search(r"(?:^|\0)SSH_CONNECTION=(\S+)", around)
-    where = f", from {write_log.machine(config, came[1])}" if came else ""
-    return f"`{what}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
+    return what, came[1] if came else ""
+
+
+def _what(config: paths.HarnessPaths, one: Program, programs: str, came: str) -> str:
+    from harness_core import desk, write_log
+
+    where = f", from {write_log.machine(config, came)}" if came else ""
+    return f"`{programs}` (process {one.pid}{where}, since {desk.clock(write_log.began(one.began))})"  # fmt: skip
 
 
 def _names(state: Path, one: Program, what: str, why: str) -> bool:
