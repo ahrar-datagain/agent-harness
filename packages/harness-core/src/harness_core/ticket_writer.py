@@ -166,7 +166,8 @@ class Run:
             with suppress(HarnessError):
                 self.place["projects"] = [one["key"] for one in colophon_tickets.list_projects()]  # fmt: skip
                 who: Row = colophon_tickets.call(["whoami", "--json"])
-                self.place["user"] = (who.get("person") or {}).get("id", "")
+                person: Row = who.get("person") or {}
+                self.place["user"] = person.get("id", "")
                 self.place["asked"] = self.now
                 ticket_of.knows(self.state, self.place["projects"], self.now)
                 self.save(_PLACE)
