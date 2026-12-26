@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
+from importlib import import_module
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -218,6 +219,9 @@ def _start(
     work = older.work(r.world)
     names = {one.repo: work.names.get(one.repo, "this repository") for one in faults}
     folder = work.people.get(who, {}).get("folder", "your current worktree")
+    if r.tickets is None:
+        r.tickets = import_module("harness_core.older_board").tickets(r.state, r.world)
+    ticket = group.ticket or (r.tickets or {}).get(group.id, "")
     start = [
         "Here is the rest of the project to sort."
         if group.rest
@@ -262,7 +266,7 @@ def _start(
             *start,
             f"Group {group.id}. {group.name.rstrip('.')}. Due {_clock(group.due, r.zone)}. Folder `{folder}`. "
             f"Repositories: {', '.join(sorted(names.values()))}."
-            + (f" Ticket {group.ticket}." if group.ticket else "")
+            + (f" Ticket {ticket}." if ticket else "")
             + (f" Cause recorded: {group.cause.rstrip('.')}." if group.cause else ""),
             "1. Read all lines and original reports. Take a CRITICAL line of yours first, as its own piece. Leave work already with another writer to them.",
             *(
@@ -357,6 +361,8 @@ class _Round:
     unstaffed: set[str] = field(default_factory=set[str])
     changes: Changes = field(default_factory=dict[str, dict[str, Any]])
     changed_groups: Changes = field(default_factory=dict[str, dict[str, Any]])
+    # The tickets that the program has opened, once for all messages of a round.
+    tickets: dict[str, str] | None = None
 
     def change(self, one: Fault | Group, **fields: Any) -> None:
         if isinstance(one, Group):

@@ -378,6 +378,15 @@ def _again(state: Path, one: Reading) -> Said:
     ]
 
 
+def _alone(thread: str, repo: Path) -> bool:
+    """Whether T3 has this folder as the own one of this thread, and of no other that is open."""
+    try:
+        own = threads.own_worktree(thread)
+    except neighbours.broken():
+        return False
+    return own is not None and repo.resolve().is_relative_to(own[0])
+
+
 def ready(
     state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float
 ) -> Said:
@@ -393,7 +402,8 @@ def ready(
     called = own_changes.identity(repo)
     # Whoever reads in the writer's folder hands in the same commit, but later than the writer, and began after it was made.
     before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)  # fmt: skip
-    own = first and not before and 0 < threads.born(mine[1]) <= first
+    # Where more than one thread works, nobody can say whose this commit is. Then it stays until somebody has read it.
+    own = first and not before and 0 < threads.born(mine[1]) <= first and _alone(mine[1], repo)  # fmt: skip
     desk.made(state, mine_[-1], called if own else "", now)
     older = open_ - {line["tip"]}
     if open_ and not base:

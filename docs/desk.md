@@ -76,8 +76,9 @@ is or as the same change under another number. `harness desk` shows it once as `
 gets a message. Its open word, a stuck or a don't stays. The hand-in stays too
 
 - if one commit is missing, was changed on the way, or joins two branches;
-- if its commit is somebody else's. It is their own only if they began before it was made in this folder, and if nobody else has
-  handed in the same one before. Whoever reads comes later than both. In doubt it stays;
+- if its commit can be somebody else's. It is their own only if T3 has this folder for their thread alone, if they began before it
+  was made there, and if nobody else has handed in the same one before. So what comes from the main checkout stays, and what a
+  reader says in the folder of the writer. In doubt it stays;
 - if it was out already when it was handed in, or a verdict comes later. Then it has something else to say.
 
 Between two steps you read by yourself what is new:

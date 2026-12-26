@@ -4,6 +4,7 @@ import argparse
 import json
 import shlex
 import sys
+import traceback
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -14,7 +15,7 @@ from harness_core.errors import HarnessError, render
 
 type Said = tuple[pieces.Row, list[str]]
 
-# Also an answer of Colophon in a form that nobody here knows.
+# The last three are mistakes in the harness itself.
 FAILS = (HarnessError, OSError, UnicodeError, LookupError, TypeError, AttributeError)
 
 
@@ -48,7 +49,10 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     elif isinstance(exc, (HarnessError, OSError, UnicodeError)):
         why = f"It didn't work: {render(exc)}"
     else:
-        why = f"Colophon has answered in a form that can't be read here ({code})."
+        # Only the place, for what the mistake says itself can have a name in it.
+        at = [one for one in traceback.extract_tb(exc.__traceback__) if "harness_" in one.filename]  # fmt: skip
+        where = f" in {Path(at[-1].filename).name}:{at[-1].lineno}" if at else ""
+        why = f"The harness itself broke{where} ({code}). That is no answer of Colophon. Tell whoever leads the harness."  # fmt: skip
     return {"ok": False, "code": code, "message": why}
 
 
@@ -85,7 +89,7 @@ def _targets(given: Sequence[str], count: int) -> dict[int, str]:
 
 
 def _asked(query: str) -> list[pieces.Row]:
-    return colophon_tickets.call(["issue", "list", query, "--all", "--limit", "200", "--json"])  # fmt: skip
+    return pieces.known(colophon_tickets.call(["issue", "list", query, "--all", "--limit", "200", "--json"]), "key")  # fmt: skip
 
 
 def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:

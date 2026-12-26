@@ -33,7 +33,7 @@ from collections.abc import (
     Sequence,
 )
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -368,12 +368,24 @@ def _read_meta(conn: sqlite3.Connection | None) -> dict[str, str]:
         return {}
 
 
-def saved_project(config: paths.HarnessPaths, workspace: Path) -> str:
-    """What `harness work config --project` has saved for this folder. A store that can't be read has nothing."""
+def saved_project(
+    config: paths.HarnessPaths, workspace: Path, *, strict: bool = False
+) -> str:
+    """What `harness work config --project` has saved for this folder. A store that can't be read has nothing, or with `strict`
+    says so."""
     try:
+        if strict:
+            # In a folder that nobody may open, no store looks like none.
+            with suppress(FileNotFoundError):
+                db_path(config, workspace).stat()
         with open_db(config, workspace) as db:
+            if strict and db is not None:
+                ask = "SELECT value FROM meta WHERE key = 'project_key'"
+                return str((db.execute(ask).fetchone() or ("",))[0])
             return _read_meta(db).get("project_key", "")
-    except sqlite3.Error, HarnessError:
+    except OSError, sqlite3.Error, HarnessError:
+        if strict:
+            raise
         return ""
 
 

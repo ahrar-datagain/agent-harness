@@ -52,10 +52,11 @@ def _list(book: Book, full: bool) -> Answer:
     bad: Row = {}
     for part in ({**world.older, world.here: older.local(state)}).values():
         bad.update(part.get("bad", {}))
+    stands: dict[str, str] = {}
     try:
-        notes: dict[str, str] = import_module("harness_core.older_board").said(
-            state, world
-        )
+        board = import_module("harness_core.older_board")
+        notes: dict[str, str] = board.said(state, world)
+        stands = board.tickets(state, world)
     except (ImportError, *neighbours.broken()) as exc:
         notes = {"board": f"Could not read the board list ({type(exc).__name__})."}
     opened = [f for f in facts.values() if f.state in (OPEN, MENDED)]
@@ -67,6 +68,7 @@ def _list(book: Book, full: bool) -> Answer:
         f.id
         for f in opened
         if not (f.ticket or f.group in groups and groups[f.group].ticket)
+        and f.group not in stands
     ]
     totals = dict(
         open=len(opened),
@@ -95,7 +97,7 @@ def _list(book: Book, full: bool) -> Answer:
         owner = _name(world, group.who)
         since = neighbours.since(now - (group.since or group.at))
         out.append(
-            f"{group.id}  {group.name}. {done} of {len(rows)} done. {owner} for {since}. {when(group.due)}. {group.ticket or 'No ticket yet'}."
+            f"{group.id}  {group.name}. {done} of {len(rows)} done. {owner} for {since}. {when(group.due)}. {group.ticket or stands.get(group.id, 'No ticket yet')}."
         )
         if group.why:
             out.append(group.why)
@@ -174,7 +176,10 @@ def _list(book: Book, full: bool) -> Answer:
     out.extend(f"Left out: {one}." for one in half)
     return {
         **totals,
-        "groups": [g._asdict() for g in groups.values()],
+        "groups": [
+            g._asdict() | {"ticket": g.ticket or stands.get(g.id, "")}
+            for g in groups.values()
+        ],
         "faults": [f._asdict() for f in facts.values()],
         "unknown": list(bad.values()),
         "board": notes,
@@ -235,6 +240,14 @@ def _ticket(book: Book, id_: str, key: str) -> Answer:
     if key:
         key = pieces.ticket_key(key)
         pieces.fit([], [key])
+        board = import_module("harness_core.older_board")
+        first = board.holder(book.state, book.world, key, book.now)
+        if first not in ("", group.id):
+            raise desk.No(
+                "older_ticket_taken",
+                f"{key} is the ticket of the group {first} already, and it has room for one group. Name another one, or put the faults together: `harness older group ID ID --to {first}`.",
+            )
+        board.leaves(book.state, group, key, book.now)
         older.say_group(book.state, group.id, book.now, ticket=key)
         return {"group": group.id, "ticket": key}, [
             f"Group {group.id} uses {key}. The board will bring its lines up to date."

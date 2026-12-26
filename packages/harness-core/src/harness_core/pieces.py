@@ -64,6 +64,14 @@ class Piece(NamedTuple):
     ids: Sequence[str] = ()
 
 
+def known(said_: object, *needs: str) -> list[Row]:
+    """These rows of an answer of Colophon, if they have what is needed. Whatever breaks after that is our own."""
+    rows = cast(list[object], said_) if isinstance(said_, list) else [None]
+    if any(not isinstance(one, dict) or not {*needs} <= cast(Row, one).keys() for one in rows):  # fmt: skip
+        raise No("colophon_form", "Colophon has answered in a form that can't be read here.")  # fmt: skip
+    return cast(list[Row], rows)
+
+
 def _pages(*words: str, of: str) -> tuple[list[Row], int]:
     """All that these words ask for, and the version of the ticket at the first page. Whoever writes names that one, so if
     somebody has changed the ticket between two pages, Colophon refuses it, and all is read anew."""
@@ -72,7 +80,8 @@ def _pages(*words: str, of: str) -> tuple[list[Row], int]:
     while not seen or seen[-1]["next"]:
         more = ["--cursor", seen[-1]["next"]] if seen else []
         # harness: allow-loop-io one page after the other, as Colophon hands them out
-        seen.append(colophon_tickets.call([*words, *more, "--limit", "200"]))
+        page = colophon_tickets.call([*words, *more, "--limit", "200"])
+        seen += known([page], of, "next")
         found += seen[-1][of]
         if len({page["next"] for page in seen}) < len(seen):
             raise No("piece_pages", "Colophon hands out the same page again and again.")

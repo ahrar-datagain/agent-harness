@@ -341,32 +341,43 @@ From: the first reading, line 19
 Each group has one ticket at Colophon. It says what the faults have in common, which agent has them and until when. Its lines are
 the faults of the group, the heaviest first, and within a weight as they came. The title of a line is what goes wrong. Its note
 has the place, the day on which it happens, what is known of its repair and where it was found. **A line is ticked when its repair is live, or when there was no fault**, and
-its note says which. The ticket closes with its last line and opens again when a fault comes back. Nobody writes there by hand, and
-nothing has to be switched on. A change is on the board within ten minutes.
+its note says which. A ticket that the program has opened closes with its last line and opens again when a fault comes back.
+Nobody writes there by hand, and nothing has to be switched on. A change is on the board within ten minutes.
 
 - **The ticket opens by itself, once**, as soon as a group has an open line. It stands under the subject that `--under` names.
   Where the project asks for a subject and none is named yet, it waits under "Older faults, not looked through yet".
-- **A ticket that is there already** goes on with `harness older ticket ID KEY`. The lines go there. A ticket that was opened for
-  the group before closes and says where they are now.
+- **A ticket that is there already** goes on with `harness older ticket ID KEY`. What a person or a file has named always counts,
+  on whichever machine it was said. Every other ticket that the group has had loses its lines then, so no fault stands on two. One
+  that the program had opened is cancelled and says where they are now. A ticket has room for one group, so the command refuses one
+  that belongs to another.
+- **All tickets that the program has opened have the label `older-faults`,** so one link shows them. One that a person has made
+  gets none.
 - **What somebody else has set stays.** That includes a title, a day, an agent, words in the text, a tick or a line taken off. The program changes
   only what it has written itself, and `harness older` says where it leaves something alone. An agent that you have taken off stays
-  off until the group gets another one. As long as a line or an outcome of your own is open the ticket stays open, also when all
-  its faults have moved to other groups.
-- **A ticket that a person has closed or moved stays there.** One that an agent has moved to another open step goes on as usual.
-- **A line with a private name or a key in it** stands there as "a line that may not be shown" with its ID. `harness older` says
-  which rule it has met.
-- **The ticket has one outcome of the program's own: every line is ticked.** Only that one is fulfilled when the ticket closes. The
-  note names the readers who said GO to the repairs, and says of how many lines no reading was found. If somebody has set it to
-  failed, or another outcome isn't met, the ticket stays open, and the list says so.
+  off until the group gets another one.
+- **The program moves only a ticket that is its own to the end.** It closes, cancels or opens one again only if it has opened that
+  ticket itself and nobody else has moved it or touched one of its outcomes. It reads that in the history of the ticket. A history
+  that lacks a change counts as touched, and so does a step whose answer was lost. An outcome that has failed is never met by the
+  program. Every other ticket gets its ticks and stays where it is. Then the lead of the group reads once "All 5 faults of EX-12 are
+  repaired and live. Close it." with the reason, on whichever machine they are, and `harness older` says it for as long as it is open.
+- **A line with a private name or a key in its title** stands there as "a line that may not be shown" with its ID. If it stands only
+  beside the title, only that part is missing. `harness older` says which rule it has met. A link to a file of one machine loses its
+  target.
+- **The ticket has one outcome of the program's own: every line is ticked.** When the program closes a ticket, it fulfils that one
+  and those that the project gives to every ticket. The note on each names the readers who said GO to the repairs, and says of how
+  many lines no reading was found. It also closes if none was found. If one of them asks for a proof or for a person's yes, the
+  ticket stays open.
 - **Which project a repository has** is what `.harness.toml` or `harness work config --project KEY` says there, on whichever machine
   it is. Otherwise it is the one project whose key, or every word of whose name, stands in the name of the folder. If none or
-  several fit, the group has no ticket, and the list names the command.
+  several fit, the group has no ticket, and the list names the command. Every machine says of each of its repositories which project
+  that is, or that nobody has said one. No ticket opens before a machine that has the repository has said it.
 
 **One machine writes all tickets, and only one that has the list of private names,** because a reader's sentence can have the name
 of a client in it. It writes them for the groups of all machines, and each list shows what it has to say. If no machine that has
 been heard from has that list, nobody writes, and the list says so at its top. If the one that writes is silent, the
 tickets wait for it, because only it knows what it has written. If Colophon doesn't answer, it tries again later, at least once an
-hour, and the list says since when. After an hour the one who leads the harness hears of it, once.
+hour, and the list says since when. After an hour the one who leads the harness hears of it, once. The same holds for a group that
+waits for its ticket for so long, because a machine with its repository doesn't say which project that is.
 
 ## The days it has to hold
 

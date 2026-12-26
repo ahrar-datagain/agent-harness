@@ -668,15 +668,28 @@ def _older(said: Row) -> Row:
 
     odd: dict[str, None] = {}
 
-    def good[T](rows: Any, one: Callable[..., T], name: str = "") -> list[T]:
+    def good[T](part: Row, kind: str, one: Callable[..., T], name: str = "") -> list[T]:
         """Each by itself: one in another form takes none of the others with it, and it is named."""
         found: list[T] = []
-        for row in rows:
+        rows: Any = part.get(kind) or ()
+        if not isinstance(rows, (dict, list, tuple)):
+            odd[f"{UNKNOWN}all of {kind}"] = None
+            return found
+        for row in cast(Any, rows.items() if isinstance(rows, dict) else rows):
             try:
                 found.append(one(*row))
             except ODD:
                 odd[UNKNOWN + threads.one_line(name or row[0], 40)] = None
         return found
+
+    def texts(kind: str, most: int) -> dict[str, str]:
+        def one(key: str, text: str) -> tuple[str, str]:
+            return _id_or_none(key), _texts(most)(text)
+
+        return dict(good(board, kind, one))
+
+    def named(key: str, tickets: Any) -> tuple[str, list[str]]:
+        return _id(key), _ids(tickets)
 
     def reading(key: str, row: Row) -> tuple[str, Row]:
         return _id(key), {
@@ -702,7 +715,7 @@ def _older(said: Row) -> Row:
         def one(key: str, row: Row) -> tuple[str, Row]:
             return _id(key), change(row, keys=fields)
 
-        return dict(good(said.get(kind, {}).items(), one))
+        return dict(good(said, kind, one))
 
     def change(row: Row, *, keys: tuple[str, ...]) -> Row:
         names: Row = {}
@@ -744,24 +757,33 @@ def _older(said: Row) -> Row:
         return names
 
     with suppress(*ODD):
-        board = said.get("board", {})
+        there, edition, trouble = (
+            said.get(key) for key in ("board", "edition", "trouble")
+        )
+        board = cast(Row, there) if isinstance(there, dict) else {}
+        if edition and not (isinstance(edition, str) and _ID.fullmatch(edition)):
+            # It only says that something is new, and an odd one says it as well.
+            edition = digest(edition)
+        trouble = cast(list[Any], trouble) if isinstance(trouble, list) else []
         found: Row = {
             "board": {
                 "list": board.get("list") is True,
-                "said": _table(board.get("said", {}), _id_or_none, _texts(1200)),
-                "projects": _table(board.get("projects", {}), _id, _texts(40)),
+                "said": texts("said", 1200),
+                "projects": texts("projects", 40),
+                "opened": texts("opened", 40),
+                "left": dict(good(board, "left", named)),
             }
             if board
             else {},
-            "edition": _id_or_none(said.get("edition", "")),
-            "trouble": _list(said.get("trouble", []), _texts(200)),
-            "bad": dict(good(said.get("bad", {}).items(), reading)),
+            "edition": edition or "",
+            "trouble": [_texts(200)(one) for one in trouble],
+            "bad": dict(good(said, "bad", reading)),
             "faults": kept("faults", older.Fault._fields),
             "groups": kept("groups", older.Group._fields),
-            "events": good(said.get("events", ()), event, "a day"),
-            "stopped": good(said.get("stopped", ()), ended, "the end of a mender"),
-            "menders": good(said.get("menders", ()), mender, "a mender"),
-            "same": dict(good(said.get("same", {}).items(), point)),
+            "events": good(said, "events", event, "a day"),
+            "stopped": good(said, "stopped", ended, "the end of a mender"),
+            "menders": good(said, "menders", mender, "a mender"),
+            "same": dict(good(said, "same", point)),
         }
         found["trouble"] = [*dict.fromkeys([*found["trouble"], *odd])]
         return found
