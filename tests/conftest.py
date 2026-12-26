@@ -100,13 +100,14 @@ CREATE TABLE orchestration_v2_projection_provider_threads(
 # T3 writes an entry to its log in the transaction of each change. These triggers do the same.
 _T3_LOG = """
 CREATE TABLE orchestration_events(
- sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, aggregate_kind TEXT, stream_id TEXT);
-CREATE INDEX idx_orch_events_stream_sequence ON orchestration_events(aggregate_kind, stream_id, sequence);
+ sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, aggregate_kind TEXT, stream_id TEXT, stream_version INTEGER);
+CREATE UNIQUE INDEX idx_orch_events_stream_version ON orchestration_events(aggregate_kind, stream_id, stream_version);
 """ + "".join(
     f"""
 CREATE TRIGGER log_{table}_{act} AFTER {act} ON orchestration_v2_projection_{table} BEGIN
- INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id)
- VALUES('event:' || hex(randomblob(8)), 'thread', {row}.thread_id);
+ INSERT INTO orchestration_events(event_id, aggregate_kind, stream_id, stream_version)
+ SELECT 'event:' || hex(randomblob(8)), 'thread', {row}.thread_id, coalesce(max(stream_version), 0) + 1
+   FROM orchestration_events WHERE aggregate_kind = 'thread' AND stream_id = {row}.thread_id;
 END;"""
     for table in ("threads", "messages", "turn_items", "runtime_requests", "subagents")
     for act, row in (("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD"))

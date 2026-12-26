@@ -105,13 +105,15 @@ _COLUMNS: Final = {
     | _texts("payload_json"),
     _PROJECTS: _texts("project_id", "title"),
     _PROVIDERS: _texts("thread_id", "payload_json"),
-    _LOG: _texts("aggregate_kind", "stream_id", "event_id") | {"sequence": "INTEGER"},
+    _LOG: _texts("aggregate_kind", "stream_id", "event_id")
+    | {"sequence": "INTEGER", "stream_version": "INTEGER"},
 }
 _INDEXES: Final = {
     _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
     _ITEMS + "_node_ordinal_idx": ("node_id", "ordinal"),
-    "idx_orch_events_stream_sequence": ("aggregate_kind", "stream_id", "sequence"),
+    # It keeps the numbers unique, so T3 can't do without it. The one by `sequence` was dropped on 26 December 2026.
+    "idx_orch_events_stream_version": ("aggregate_kind", "stream_id", "stream_version"),
 }
 _FUNCTIONS: Final = (
     "coalesce",
@@ -119,7 +121,6 @@ _FUNCTIONS: Final = (
     "instr",
     "json_extract",
     "json_valid",
-    "max",
 )
 
 
@@ -137,8 +138,8 @@ _REVISIONS: Final = f"""
     SELECT t.thread_id, e.sequence, e.event_id, p.title
       FROM json_each(?1) k CROSS JOIN {_THREADS} t LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
       LEFT JOIN {_LOG} e ON e.sequence = (
-           SELECT max(x.sequence) FROM {_LOG} x INDEXED BY idx_orch_events_stream_sequence
-            WHERE x.aggregate_kind = 'thread' AND x.stream_id = t.thread_id)
+           SELECT x.sequence FROM {_LOG} x INDEXED BY idx_orch_events_stream_version
+            WHERE x.aggregate_kind = 'thread' AND x.stream_id = t.thread_id ORDER BY x.stream_version DESC LIMIT 1)
      WHERE t.thread_id = k.value AND t.deleted_at IS NULL
 """
 _WEIGHTS: Final = f"""
