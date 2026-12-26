@@ -1,0 +1,4 @@
+# Which model `ask.py` asks if nobody names one: the cheapest that was as good as the best one on 83 real ends of turns, on
+# 27 December 2026. Another version doesn't take its place by itself, because each has to pass the same trial first.
+model = "claude-sonnet-5-6"
+effort = "low"
