@@ -63,6 +63,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 
 - Readiness, cleanup and how a change gets onto the line: [docs/parity.md](docs/parity.md)
 - Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
+- The one map of a program, how good it is, and its parts for a picture: [docs/where.md](docs/where.md)
 - Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
 - The main ways of a program, the old version beside the new one, and how a project names them: [docs/ways.md](docs/ways.md)

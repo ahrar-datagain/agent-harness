@@ -35,6 +35,7 @@ _UTILITY_COMMANDS = {
     "disk": ("harness_cli.disk", "run"),
     "move": ("harness_cli.move", "run"),
     "copies": ("harness_cli.copies", "run"),
+    "where": ("harness_cli.where", "run"),
     "reach": ("harness_cli.reach", "run"),
     "bench": ("harness_cli.bench", "run"),
     "numbers": ("harness_cli.numbers", "run"),
@@ -116,6 +117,7 @@ def _usage() -> str:
         f"  tickets     What a ticket would show now of the work on it, and what hasn't arrived there (show, leave, take)\n"
         f"  listener    What our own checks cost for each step of an agent, and whether the program that does them answers\n"
         f"  reader      Ends of turns that a fresh model has read in the person's place, what it cost and what came of it\n"
+        f"  where       Show the places of a program that a few words are about, with their code (--show FILE:NAME, --parts)\n"
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"
         f"  numbers     Whether each project gets better, in four numbers of all machines, and which version made one worse (why, did)\n"

@@ -11,6 +11,7 @@ for likeness and proves nothing. So whoever shows a list says as well what it ca
 
 import math
 import os
+import posixpath
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -329,6 +330,49 @@ def read(path: str, text: str) -> File:
             one = Place(path, name, n, frozenset(names), frozenset(told - code))
             places.append((one, at))
     return File(lines, places)
+
+
+# What a file brings in from others. A list in brackets can go over many lines, and each pattern takes a sign once.
+_BRINGS_PYTHON: Final = re.compile(
+    r"^[ \t]*(?:from[ \t]+([.\w]+)[ \t]+import[ \t]*(\([^)]{0,20000}+\)|[^\n]*)|import[ \t]+([^\n]+))", re.M
+)  # fmt: skip
+_BRINGS_SCRIPT: Final = re.compile(
+    r"^(?:import|export)\b([^;\"'`()]{0,20000}+)[\"']([^\"'\n]{1,300})[\"']|\b(?:import|require)\(\s*[\"'`]([^\"'`\n]{1,300})[\"'`]", re.M
+)  # fmt: skip
+
+
+def module(path: str) -> str:
+    """What others call this file when they bring something in from it. One that stands for its folder has the folder's name."""
+    *_, folder, file = ("", *path.split("/"))
+    stem = file.partition(".")[0]
+    return folder if stem in ("__init__", "index") else stem
+
+
+def brings(path: str, text: str) -> frozenset[tuple[str, str]]:
+    """The names that a file brings in from others, each with the file it comes from (`module`), or the name that it had before
+    `as`. That file stands there too, with nothing behind it."""
+    found: set[tuple[str, str]] = set()
+    if _is_python(path):
+        for at, some, whole in _BRINGS_PYTHON.findall(text):
+            # Each dot after the first is one folder up.
+            above = path.split("/")[: -max(1, len(at) - len(at.lstrip(".")))]
+            of = at.strip(".").rpartition(".")[2] or (above or [""])[-1]
+            names = re.findall(r"\w+", re.sub(r"#[^\n]*", "", some))
+            found.update((name, of) for name in names)
+            found.update((one, "") for one in re.findall(r"\w+", f"{at} {whole}"))
+            # What gets another name here stands for the first one.
+            found.update((b, a) for a, b in re.findall(r"(\w+)\s+as\s+(\w+)", f"{some} {whole}"))  # fmt: skip
+            found.add((of, ""))
+        return frozenset(found - {("as", ""), ("", "")} - {("as", of) for _, of in found})  # fmt: skip
+    for some, at, other in _BRINGS_SCRIPT.findall(text):
+        at = (at or other).rstrip("/")
+        if at.startswith("."):
+            at = posixpath.normpath(posixpath.join(posixpath.dirname(path), at))
+        of = module(at)
+        names = {*re.findall(r"[\w$]+", some)} - {"as", "from", "type", "import"}
+        found.update((name, of) for name in names)
+        found.add((of, ""))
+    return frozenset(found - {("", "")})
 
 
 def _commit(repo: Path, said: str) -> str:

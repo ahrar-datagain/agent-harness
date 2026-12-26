@@ -64,6 +64,11 @@ STEPS: Final[dict[str, list[_Step]]] = {
         ("write --gives-way", 0, "Everything is in it."),
         ("status", 0, ""),
     ],
+    "where": [
+        ("the prices", 0, "src/app.py\n 1. 6-8 prices"),
+        ("--show src/shop.py:price", 0, "def price() -> int:\n    return 1"),
+        ("elephants", 1, "Nothing in this program has one of these words"),
+    ],
     "reach": [("HEAD~1..HEAD", 0, "")],
     "bench": [
         ("label", 0, "0 moments sorted"),

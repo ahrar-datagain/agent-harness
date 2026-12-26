@@ -1,0 +1,67 @@
+"""`harness where "a few words"`: the places of this program that a wish is about, with their code, who uses them and what they use.
+With `--show FILE:NAME` one place whole, and with `--parts` what the program consists of and who is at work in which part."""
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from harness_core import screen, where
+
+
+def _parts(found: dict[str, Any], working: Sequence[dict[str, Any]]) -> str:
+    said = [f"{screen.name(found['project'])} at {found['commit']}: {found['files']:,} files in {len(found['parts'])} parts"]  # fmt: skip
+    if found["alone"]:
+        said[0] += f", and {found['alone']} that belong to none"
+    for part in sorted(found["parts"], key=lambda part: -part["lines"]):
+        week = part["week"].get("commits", 0)
+        said.append(f"\n{part['id']:2}. {part['name']}  ({part['files']} files, {part['lines']:,} lines, {week} changes in 7 days)")  # fmt: skip
+        said += [f"    {part['does']}"] if part["does"] else []
+        said += [f"    At work: {screen.line(one['title'], 90)} ({screen.line(one['state'])})" for one in working if part["id"] in one["parts"]]  # fmt: skip
+    if why := found["named"].get("why_not"):
+        said.append(f"\nNo model has named the parts that are called after a folder ({why}). It's tried again with the next commit.")  # fmt: skip
+    return "\n".join(said)
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="harness where", description=__doc__, allow_abbrev=False
+    )
+    parser.add_argument("words", nargs="*", help="what you want to change or find")
+    parser.add_argument(
+        "--show",
+        metavar="FILE:NAME",
+        help="one place whole, with everything that uses it. :NAME looks in all files",
+    )
+    parser.add_argument(
+        "--parts",
+        action="store_true",
+        help="the parts of the program, what changed there this week, and who works there now",
+    )
+    parser.add_argument(
+        "--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout"
+    )
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if bool(args.words) + bool(args.show) + args.parts != 1:
+        parser.error('say one of these: "a few words", --show FILE:NAME, --parts')
+    root = args.repo.resolve()
+    try:
+        if args.parts:
+            parts, working = where.parts(root), where.working(root)
+            data, text = {**parts, "working": working}, _parts(parts, working)
+        else:
+            with where.opened(root) as maps:
+                if args.show:
+                    found = where.show(maps, args.show)
+                    data, text = where.data(maps, found), where.shown(found)
+                else:
+                    found, also = where.look(maps, " ".join(args.words))
+                    data, text = where.data(maps, found, also), where.text(maps, found, also)  # fmt: skip
+    except where.NoAnswer as exc:
+        print(exc.why, file=sys.stderr)
+        return 1
+    print(json.dumps(screen.data(data)) if args.json else text)
+    return 0

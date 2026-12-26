@@ -1,4 +1,5 @@
-"""Several sessions that open a store for the first time in the same moment wait for each other."""
+"""Several sessions that open a store for the first time in the same moment wait for each other. And the one map of a program that all
+of them share says after each commit what a new one would say, and nobody reads half of one."""
 
 import sqlite3
 import subprocess
@@ -24,6 +25,8 @@ from harness_core import (
     receipts,
     selection,
     telemetry,
+    where,
+    where_map,
     work,
 )
 from harness_core.leak.cache import ScanCache
@@ -194,3 +197,104 @@ def test_every_store_is_shared_in_this_one_way() -> None:
         if "journal_mode=wal" in path.read_text().lower()
     ]
     assert found == ["files.py"]
+
+
+BEFORE = {
+    "app/prices.py": '"""What things cost."""\n\ndef price(thing):\n    return tax(thing) + 1\n\n\ndef old(thing):\n    return thing\n',
+    "app/taxes.py": "from app import prices\n\n\ndef tax(thing):\n    return 19 if thing else prices.price(None)\n",
+    "app/gone.py": "from app.taxes import tax\n\n\ndef gone():\n    return tax(1)\n",
+    "web/shop.ts": 'import { basket } from "./basket";\n\nexport function shop() {\n  return basket();\n}\n',
+    "web/basket.ts": "export function basket() {\n  return 1;\n}\n",
+}
+AFTER = {
+    "app/prices.py": '"""What things cost now."""\n\ndef price(thing):\n    return tax(thing) + rebate(thing)\n\n\ndef rebate(thing):\n    return 0\n',
+    "web/basket.ts": "export function basket() {\n  return rebate();\n}\n",
+    "app/new/bills.py": "from app import prices\n\n\nclass Bill:\n    def pay(self):\n        return prices.rebate(self)\n",
+}
+
+
+def _all(db: sqlite3.Connection) -> dict[str, list[Any]]:
+    """All that a map says, without the numbers that things have in it."""
+    of = "JOIN places p ON p.id = {} JOIN files f ON f.id = p.file"
+    ask = {
+        "files": "SELECT f.path, n.name, f.lines, f.says FROM files f JOIN names n ON n.id = f.module",
+        "places": "SELECT f.path, p.name, n.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file JOIN names n ON n.id = p.last",
+        "uses": f"SELECT n.name, f.path, p.name FROM uses u JOIN names n ON n.id = u.name {of.format('u.place')}",
+        "brings": "SELECT f.path, n.name, o.name FROM brings b JOIN files f ON f.id = b.file JOIN names n ON n.id = b.name LEFT JOIN names o ON o.id = b.of WHERE b.of",
+        "through": f"SELECT f.path, p.name, n.name, o.name FROM through t JOIN names n ON n.id = t.name JOIN names o ON o.id = t.of {of.format('t.place')}",
+        "names": "SELECT name FROM names WHERE defined + used > 0",
+        "counted wrong": "SELECT name FROM names n WHERE defined <> (SELECT count(*) FROM places WHERE last = n.id) OR used <> (SELECT count(*) FROM uses WHERE name = n.id)",
+        "words": f"SELECT f.path, p.name FROM words w {of.format('w.rowid')} WHERE words MATCH 'price OR rebate OR basket OR gone OR old'",
+    }
+    return {what: sorted(db.execute(sql).fetchall()) for what, sql in ask.items()}
+
+
+def _program(repo: Path, some: dict[str, str]) -> None:
+    for path, text in some.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(text)
+
+
+def _commit(repo: Path) -> str:
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+        )
+        return done.stdout.strip()
+
+    if not (repo / ".git").exists():
+        git("init", "-q", "-b", "main")
+    git("add", "--", "app", "web")
+    git("-c", "user.name=a", "-c", "user.email=a@b.c", "commit", "-q", "-m", "x")
+    return git("rev-parse", "HEAD")
+
+
+def test_a_map_that_went_on_says_what_a_new_one_says(tmp_path: Path) -> None:
+    repo = tmp_path / "shop"
+    _program(repo, BEFORE)
+    first = _commit(repo)
+    with (
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as goes_on,
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as open_files,
+        closing(sqlite3.connect(":memory:", isolation_level=None)) as new,
+    ):
+        for db in (goes_on, open_files):
+            where_map.make(db, repo, first)
+        assert not where_map.worn(goes_on)
+        _program(repo, AFTER)
+        (repo / "app/gone.py").unlink()
+        where_map.make(goes_on, repo, _commit(repo))
+        where_map.make(new, repo, "HEAD")
+        changes = [(path, "", text) for path, text in AFTER.items()]
+        where_map.replace(open_files, [*AFTER, "app/gone.py"], changes)
+        said = _all(new)
+        assert _all(goes_on) == said == _all(open_files)
+        assert ("app/new/bills.py", "Bill.pay") in said["words"]
+        assert ("app/new/bills.py", "Bill.pay", "rebate", "prices") in said["through"]
+        assert not said["counted wrong"]
+        # SQLite weighs words by all places there ever were. So a map doesn't go on forever.
+        assert where_map.worn(goes_on)
+        assert not where_map.worn(new)
+
+
+def test_nobody_reads_half_a_map(
+    config: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, folder = tmp_path / "shop", config.cache / "where" / "shop"
+    files.ensure_private_dir(folder, base=config.cache)
+    _program(repo, BEFORE)
+    first = _commit(repo)
+    whole = where_map.make
+
+    def half(db: sqlite3.Connection, repo: Path, commit: str) -> None:
+        whole(db, repo, commit)
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(where_map, "make", half)
+    where.make(str(repo), str(folder), first)
+    assert not [*folder.glob("*.db"), *folder.glob("*.tmp*")]
+    assert (folder / "why").read_text() == "OperationalError"
+    monkeypatch.setattr(where_map, "make", whole)
+    where.make(str(repo), str(folder), first)
+    assert [one.name for one in folder.iterdir() if one.suffix in {".db", ".tmp"}] == [f"{first}.{where_map.FORM}.db"]  # fmt: skip
+    assert not (folder / "why").exists()

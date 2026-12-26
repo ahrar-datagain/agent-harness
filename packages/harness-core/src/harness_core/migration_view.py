@@ -23,6 +23,7 @@ from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
     import sqlite3
+    import subprocess
 
 type Row = dict[str, Any]
 _KEPT: Final = """
@@ -822,16 +823,17 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     return held(folder)
 
 
-def away(code: str, *args: str) -> None:
-    """Run this with the harness of whoever asks, in a process of its own. Nobody waits for it."""
+def away(code: str, *args: str) -> subprocess.Popen[bytes]:
+    """Run this with the harness of whoever asks, in a process of its own. Nobody has to wait for it."""
     import subprocess
-    import sys
 
     load = f"import sys; sys.path.append(sys.argv[1]); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
-    subprocess.Popen(
+    return subprocess.Popen(
         [*python, str(Path(__file__).parents[1]), *args],
-        **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         cwd="/",
         start_new_session=True,
     )

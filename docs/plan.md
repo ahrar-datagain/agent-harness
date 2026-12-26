@@ -488,16 +488,20 @@ They answer "who calls this function", and well. A wish names no function. So ou
 sentence, once. 14, 12 and 10 parts, six seconds and 7,500 tokens a project. Each fits what the project does. From the list of who changes what on which machine it is known in
 which part each thread is at work, without asking anybody.
 
-**What gets built:**
+**What is true at the end:**
 
-- *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. The same command answers
-  when somebody asks. The map is made from the commit itself in seconds, once for each commit, and kept outside the repository. So it is never out of
-  date, nobody edits it, and two agents can't clash over it. Graphify's own way for teams, the map as a file in Git with a merge program of its own, is what we don't do.
+- *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. `harness where` answers the same
+  when somebody asks. [How it's read and how good it is](where.md): 79 % of the files and 64 % of the places on 152 real changes of four
+  programs that it had never seen, in at most 3,500 tokens.
+- *One map for all.* It is made from the commit itself in seconds, once for each commit and machine, and kept outside the repository. What a working copy has
+  otherwise is read at the moment of the question. So it is never out of date, nobody edits it, and twenty agents who ask at once get their answers from
+  one map.
+- *The parts keep their number, name and place* from commit to commit, so that a person who knows the picture finds everything again.
 - *For the person:* a page for each project, drawn from the same map: the parts of the program and how they hang together,
   where agents are at work now, what changed this week, what is live. It is a page in Colophon (piece 11).
 
-**Where:** `harness_core/reach.py` already reads every place of a program in Python, TypeScript and JavaScript and what it uses. The map is a search
-over that. Other languages come when a project needs them.
+**Where:** `harness_core/reach.py` reads every place of a program in Python, TypeScript and JavaScript and what it uses. `where_map.py` keeps that, `where_rank.py`
+finds, `where_parts.py` groups. Other languages come when a project needs them, and [what each costs](where.md#another-language) is known.
 
 - *For what was said and decided:* an agent that searches all recorded conversations with its own tools reads up to 22 GB for one question. The
   quick way (`harness history find`) is named to it at that moment, once.
@@ -554,6 +558,10 @@ The newest first. One or two lines each: what happened, and what follows for the
   of a piece that never came at most 26 %. Follows: whoever asks "is it in?" compares what was written, not only the number of a commit.
 - **27 Dec, 04:15.** 3 of 46 open threads knew their ticket, although the order of nearly each had named it. Read from the order, the record and the title it was 15 of 42, and none wrong. An order that names
   three tickets gives none. Follows: an order names one ticket as its own, and the others as something else.
+- **27 Dec, 04:15.** The map called its links between places sure, and nobody had measured it: against Python's own parser 65 % were right, now 95. And its search got a
+  little worse with each commit, and one branch waited 85 seconds for each answer. No test would have failed. Follows for whatever keeps something: compare it once with
+  something that knows, compare "went on" with "made anew", try the largest project, and read one real answer whole.
+- **27 Dec, 04:15.** Our texts have 2.7 letters to a token, not 4. Follows: a limit in tokens is measured with a model once.
 - **27 Dec, 04:05.** A person had paused all agents. An older program for accounts saw free room and told 33 of them to go on: it didn't know that somebody had pressed Stop. Follows: a pause
   is one state in one place, not a row of single stops, and every program that starts or wakes agents asks there first.
 - **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most

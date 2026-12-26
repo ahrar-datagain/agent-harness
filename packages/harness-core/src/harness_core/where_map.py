@@ -1,0 +1,256 @@
+"""The map of a program: every place of one commit, the words that stand in it, and which places name each other.
+
+It is one SQLite file outside the checkout, made from the commit and never from files that somebody has open. What `reach` reads of a
+file goes in here, and nothing else reads source code. A map of a later commit is the one before it with the changed files taken in
+anew (`replace`), and the open changes of whoever asks are taken in the same way, into a copy in memory."""
+
+import math
+import re
+import sqlite3
+from collections.abc import Collection, Iterable, Sequence
+from pathlib import Path
+from typing import Final
+
+from harness_core import calm_git, reach
+
+FORM: Final = 1
+"""Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
+SAID: Final = 4000
+"""So many commits of the past say in their own words what they have changed."""
+_WORN: Final = 1.25
+"""SQLite's search weighs a word by how many places there ever were, also those that are gone. When it's this many times as many as
+there are, the next map is made anew instead of going on, or the weights would move away a little with each commit."""
+_TOGETHER: Final = 30
+"""A commit that has changed more files than this says little about each of them."""
+
+_TABLES: Final = """
+CREATE TABLE about(name TEXT PRIMARY KEY, said) WITHOUT ROWID;
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE, module INT, blob TEXT, lines INT, says TEXT);
+CREATE INDEX files_module ON files(module);
+CREATE TABLE brings(file INT, name INT, of INT, PRIMARY KEY(file, name, of)) WITHOUT ROWID;
+CREATE TABLE places(id INTEGER PRIMARY KEY, file INT, name TEXT, last INT, a INT, b INT, doc TEXT);
+CREATE INDEX places_file ON places(file);
+CREATE INDEX places_last ON places(last, file);
+CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT 0, used INT DEFAULT 0);
+CREATE TABLE uses(name INT, place INT, PRIMARY KEY(name, place)) WITHOUT ROWID;
+CREATE INDEX uses_place ON uses(place);
+CREATE TABLE through(place INT, name INT, of INT, PRIMARY KEY(place, name, of)) WITHOUT ROWID;
+CREATE VIRTUAL TABLE words USING fts5(name, path, doc, body, content='', contentless_delete=1, tokenize='porter unicode61');
+CREATE TABLE touched(commit_ INT, path TEXT);
+CREATE INDEX touched_commit ON touched(commit_);
+CREATE INDEX touched_path ON touched(path, commit_);
+CREATE VIRTUAL TABLE told USING fts5(said, content='', tokenize='porter unicode61');
+"""
+
+_THROUGH: Final = re.compile(r"(?<![\w$])(?=([\w$]+)\s*\??\.\s*([\w$]+))")
+_CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
+_SIGNS: Final = re.compile(r"[_./-]")
+_REMARK: Final = ("#", "//", "*", "/*")
+_DOC_PYTHON: Final = re.compile(r'"""(.*?)(?:"""|\n\s*\n)', re.S)
+_FIRST: Final = (
+    re.compile(r'\A(?:#!.*\n)?\s*[rR]?"""(.*?)(?:\n\s*\n|""")', re.S),
+    re.compile(
+        r"\A(?:\s*['\"]use \w+['\"];?)?\s*/\*\*?\s*(.*?)(?:\*/|\n\s*\*?\s*\n)", re.S
+    ),
+    re.compile(r"\A(?:#!.*\n)?\s*(?://|#)\s*(.*)"),
+)
+
+
+def apart(text: str) -> str:
+    """The words that a name consists of: `paidBills` and `paid_bills` are found with "paid bills"."""
+    return _SIGNS.sub(" ", _CAMEL.sub(r"\1 \2", text))
+
+
+def _above(lines: Sequence[str], a: int) -> str:
+    """The remark right above a place."""
+    k = a - 2
+    while k >= 0 and lines[k].strip().startswith(_REMARK):
+        k -= 1
+    return " ".join(line.strip(" \t#/*") for line in lines[k + 1 : a - 1])
+
+
+def _says(text: str) -> str:
+    """What a file says about itself in its first words."""
+    head = text[:3000]
+    found = next((m for rule in _FIRST if (m := rule.match(head))), None)
+    return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
+
+
+def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
+    """The number of each name. They stay in `asked` until somebody counts (`_count`)."""
+    db.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS asked(name TEXT PRIMARY KEY) WITHOUT ROWID"
+    )
+    rows = [(name,) for name in dict.fromkeys(names)]
+    db.executemany("INSERT OR IGNORE INTO names(name) VALUES(?)", rows)
+    db.executemany("INSERT OR IGNORE INTO asked VALUES(?)", rows)
+    return dict(db.execute("SELECT name, id FROM asked JOIN names USING(name)"))
+
+
+def _count(db: sqlite3.Connection) -> None:
+    """How many places define each of the names that were asked for, and how many have it."""
+    db.execute(
+        "UPDATE names SET defined = (SELECT count(*) FROM places WHERE last = names.id),"
+        " used = (SELECT count(*) FROM uses WHERE name = names.id) WHERE name IN (SELECT name FROM asked)"
+    )
+    db.execute("DELETE FROM asked")
+
+
+def replace(
+    db: sqlite3.Connection, gone: Collection[str], files: Iterable[tuple[str, str, str]]
+) -> int:
+    """The files at these paths are no longer what they were, and these are there now, each with its path, its blob and its text.
+    So many places have come in."""
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS gone(place INTEGER PRIMARY KEY)")
+    db.execute("DELETE FROM gone")
+    rows = [(path,) for path in gone]
+    db.executemany("INSERT INTO gone SELECT p.id FROM files f JOIN places p ON p.file = f.id WHERE f.path = ?", rows)  # fmt: skip
+    had = db.execute(
+        "SELECT n.name FROM names n WHERE n.id IN (SELECT name FROM uses WHERE place IN (SELECT place FROM gone)"
+        " UNION SELECT last FROM places WHERE id IN (SELECT place FROM gone))"
+    ).fetchall()
+    _name(db, [name for (name,) in had])
+    db.execute("DELETE FROM words WHERE rowid IN (SELECT place FROM gone)")
+    db.execute("DELETE FROM uses WHERE place IN (SELECT place FROM gone)")
+    db.execute("DELETE FROM through WHERE place IN (SELECT place FROM gone)")
+    db.execute("DELETE FROM places WHERE id IN (SELECT place FROM gone)")
+    db.executemany("DELETE FROM brings WHERE file = (SELECT id FROM files WHERE path = ?)", rows)  # fmt: skip
+    db.executemany("DELETE FROM files WHERE path = ?", rows)
+    many = _take(db, files)
+    _count(db)
+    return many
+
+
+def _take(db: sqlite3.Connection, files: Iterable[tuple[str, str, str]]) -> int:
+    last = "SELECT (SELECT coalesce(max(id), 0) FROM files), (SELECT coalesce(max(id), 0) FROM places)"
+    file, place = db.execute(last).fetchone()
+    rows: list[tuple[int, int, str, int, int, str]] = []
+    uses: list[tuple[int, frozenset[str]]] = []
+    known: list[tuple[int, str, str, str, int, str]] = []
+    brings: list[tuple[int, frozenset[tuple[str, str]]]] = []
+    through: list[tuple[int, str, str]] = []
+    words: list[tuple[int, str, str, str, str]] = []
+    for path, blob, text in files:
+        file += 1
+        lines = text.split("\n")
+        known.append((file, path, reach.module(path), blob, len(lines), _says(text)))
+        python = path.endswith((".py", ".pyi"))
+        some = reach.brings(path, text)
+        brings.append((file, some))
+        # What each name can stand for: itself, what it was called before `as`, and the file that it comes from.
+        stands: dict[str, set[str]] = {name: {name} for name, _ in some}
+        for name, of in some:
+            stands[name].add(of)
+        said_path = apart(path)
+        for one, at in reach.read(path, text).places:
+            place += 1
+            a, b = at[0]
+            body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
+            doc = _DOC_PYTHON.search(body) if python else None
+            said = " ".join(f"{_above(lines, a)} {doc[1] if doc else ''}".split())
+            rows.append((place, file, one.name, a, b, said[:600]))
+            uses.append((place, one.names))
+            through += {(place, n, of) for m, n in _THROUGH.findall(body) if n in one.names for of in stands.get(m, ()) if of}  # fmt: skip
+            words.append((place, apart(one.name), said_path, said[:2000], apart(body[:60_000])))  # fmt: skip
+    ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(of for _, _, of in through), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
+    db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])  # fmt: skip
+    db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])  # fmt: skip
+    named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]  # fmt: skip
+    db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?)", named)
+    db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))  # fmt: skip
+    db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])  # fmt: skip
+    db.executemany("INSERT INTO words(rowid, name, path, doc, body) VALUES(?,?,?,?,?)", words)  # fmt: skip
+    return len(rows)
+
+
+def _past(db: sqlite3.Connection, repo: Path, commit: str) -> None:
+    """What earlier commits say, and which files they have changed."""
+    raw = calm_git.look(
+        *(repo, "log", "--no-merges", f"-{SAID}", "--name-only", "--no-renames", "-z"),
+        *("--format=%x01%B%x02", commit),
+    )
+    said: list[tuple[int, str]] = []
+    touched: list[tuple[int, str]] = []
+    for n, row in enumerate(raw.decode(errors="replace").split("\x01")[1:], 1):
+        text, names = [*row.split("\x02"), ""][:2]
+        paths = [p for p in names.strip("\0\n").split("\0") if reach.is_code(p)]
+        if paths and len(paths) <= _TOGETHER:
+            said.append((n, apart(text[:4000])))
+            touched += [(n, path) for path in paths]
+    db.execute("DELETE FROM touched")
+    db.execute("INSERT INTO told(told) VALUES('delete-all')")
+    db.executemany("INSERT INTO told(rowid, said) VALUES(?,?)", said)
+    db.executemany("INSERT INTO touched VALUES(?,?)", touched)
+
+
+def _about(db: sqlite3.Connection, name: str) -> int:
+    said = db.execute("SELECT said FROM about WHERE name = ?", (name,)).fetchone()
+    return said[0] if said else 0
+
+
+def worn(db: sqlite3.Connection) -> bool:
+    """Whether the next map had better be made anew than from this one."""
+    (now,) = db.execute("SELECT count(*) FROM places").fetchone()
+    return _about(db, "ever") > _WORN * now
+
+
+def make(db: sqlite3.Connection, repo: Path, commit: str) -> None:
+    """The map of a commit: the whole one into an empty store, and a map of another commit goes on to this one."""
+    if not db.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]:
+        db.executescript(_TABLES)
+    db.execute("BEGIN")
+    had = dict(db.execute("SELECT path, blob FROM files"))
+    now = dict(reach.programs(repo, commit))
+    fresh = [(path, blob) for path, blob in now.items() if had.get(path) != blob]
+    gone = [path for path, blob in had.items() if now.get(path) != blob]
+    ever = _about(db, "ever") + replace(db, gone, ((path, now[path], text) for path, text in reach.texts(repo, fresh)))  # fmt: skip
+    _past(db, repo, commit)
+    about = {"form": FORM, "commit": commit, "read": len(fresh), "ever": ever}
+    db.executemany("INSERT OR REPLACE INTO about VALUES(?,?)", about.items())
+    db.execute("COMMIT")
+
+
+_FROM_B: Final = """(x.of = f.module OR EXISTS(SELECT 1 FROM files g JOIN brings v ON v.file = g.id AND v.name = f.module
+    WHERE g.module = x.of AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = g.id)))"""
+"""What comes from there comes from the file of `b`, or through one that passes it on."""
+SURE: Final = f"""(a.file = b.file
+OR EXISTS(SELECT 1 FROM through x JOIN files f ON f.id = b.file WHERE x.place = a.id AND x.name = n.id AND {_FROM_B})
+OR NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file)
+    AND EXISTS(SELECT 1 FROM brings x JOIN files f ON f.id = b.file WHERE x.file = a.file AND x.name = n.id AND {_FROM_B}))"""
+"""Whether place `a`, which has the name `n`, means the place `b` that defines it: it's in the same file, or the place says `desk.close()` and
+`desk` is the file of `b`, or else its own file doesn't define it and brings it in from there. Otherwise it can be two things with one
+name. Tried against Python's own parser: docs/where.md."""
+
+
+def between_files(db: sqlite3.Connection) -> dict[tuple[str, str], float]:
+    """How much each file uses each other one, by what is sure."""
+    (places,) = db.execute("SELECT count(*) FROM places").fetchone()
+
+    def worth(used: int) -> float:
+        return weight(places, used)
+
+    db.create_function("weight", 1, worth, deterministic=True)
+    # What a file defines itself is looked at first: that leaves a sixth of the pairs.
+    rows = db.execute(
+        "WITH away AS MATERIALIZED (SELECT a.id AS place, n.id AS name FROM names n JOIN uses u ON u.name = n.id JOIN places a ON a.id = u.place"
+        " WHERE n.defined BETWEEN 1 AND 40 AND NOT EXISTS(SELECT 1 FROM places o WHERE o.last = n.id AND o.file = a.file))"
+        " SELECT one.path, other.path, sum(weight(n.used)) FROM away w JOIN places a ON a.id = w.place JOIN names n ON n.id = w.name"
+        f" JOIN places b ON b.last = n.id JOIN files one ON one.id = a.file JOIN files other ON other.id = b.file WHERE {SURE} GROUP BY 1, 2"
+    )
+    return {(one, other): much for one, other, much in rows}
+
+
+def known(db: sqlite3.Connection) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """The names that hardly anybody else has: the files that define each of them, and those that have one that isn't defined here."""
+    defines: dict[str, list[str]] = {}
+    uses: dict[str, list[str]] = {}
+    for name, path in db.execute("SELECT DISTINCT n.name, f.path FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file WHERE n.defined <= 4 AND length(n.name) > 5"):  # fmt: skip
+        defines.setdefault(name, []).append(path)
+    for name, path in db.execute("SELECT DISTINCT n.name, f.path FROM names n JOIN uses u ON u.name = n.id JOIN places p ON p.id = u.place JOIN files f ON f.id = p.file WHERE n.defined = 0 AND n.used <= 40 AND length(n.name) > 5"):  # fmt: skip
+        uses.setdefault(name, []).append(path)
+    return defines, uses
+
+
+def weight(places: int, used: int) -> float:
+    """How much it says that a place has this name: the rarer, the more."""
+    return math.log(1 + places / (1 + used))
