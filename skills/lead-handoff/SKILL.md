@@ -108,18 +108,12 @@ the runtime gap.
    lead's ID, and `--at MACHINE` if that was elsewhere. Without it the
    open questions and "don't"s stay on the old lead's desk.
 
-The advisory uses positive integers in the workspace's `[handoff]` table.
-Tune the initial values to local practice. They came from 19 h 48 min of
-telemetry covering 16 threads, with file scans and checks as proxies.
-The first successful boundary after `observed_events = 200`,
-`boundary_events = 6` or `age_minutes = 240` can fire. Repeat at most once
-per `interval_minutes = 120`. Count observed Radar edits, confirmed Claude
-commits and outer command attempts including failures (`verify` and its
-`verify-changed` alias, `work verify`, `work submit`, `land --apply`,
-`work land` and `work done`). Reported compactions have a separate count.
-The next Radar event may repeat the line. An overdue brief keeps it visible.
-`harness stats` counts firings and packet writes. `harness gc --fix` removes
-watchdog slots idle for 30 days.
+The packet shows how long the thread has worked: observed Radar edits,
+confirmed Claude commits, outer command attempts including failures
+(`verify` and its `verify-changed` alias, `work verify`, `work submit`,
+`land --apply`, `work land` and `work done`) and reported compactions.
+Nothing reminds you of a hand-over. `harness stats` counts packet writes.
+`harness gc --fix` removes watchdog slots idle for 30 days.
 
 ## Close or resume
 

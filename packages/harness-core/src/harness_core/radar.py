@@ -2116,7 +2116,6 @@ def build_brief(
         parity,
         pulls,
         waiting,
-        watchdog,
         words,
     )
     from harness_core.errors import render
@@ -2155,14 +2154,6 @@ def build_brief(
         if self_thread and data["settings"]["enabled"]:
             counters = handoff_interval.status(config, self_thread, now=now)
             data["handoff"] = counters
-            if (
-                not policy_error
-                and counters["available"]
-                and watchdog.handoff_policy(workspace).due(
-                    counters, int(time.time()) if now is None else now
-                )
-            ):
-                reminders.append(handoff_interval.ADVICE)
     except (OSError, HarnessError, ValueError) as exc:
         reminders.append("Handoff warning · " + render(exc))
 
@@ -3281,8 +3272,6 @@ def context(
         from harness_core import watchdog as watchdog_mod
         from harness_core import workspace_policy
 
-        if not data.get("agent_id"):
-            watchdog_mod.record_observation(cfg, ws, actor, kind="start")
         with workspace_policy.command_scope(shape_only=True, report_warnings=False):
             try:
                 warning = workspace_policy.validate(ws)

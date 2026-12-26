@@ -166,9 +166,6 @@ def record_many(
                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 rows,
             )
-            if strict and len(rows) == 1 and rows[0][5] == "handoff_advice":
-                # The hook must not scan history. Normal command telemetry and GC prune it.
-                return
             max_row = conn.execute("SELECT MAX(id) FROM events").fetchone()
             max_id = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
             if max_id > 0 and (max_id % _PRUNE_STRIDE) < len(rows):
@@ -321,7 +318,6 @@ def summarize(
             "per_rule": [],
         },
         "handoff": {
-            "advice_fired": 0,
             "packets_written": 0,
             "last_observed_events": None,
         },
@@ -545,7 +541,7 @@ def summarize(
             str(r["kind"]): int(r["n"])
             for r in conn.execute(
                 f"SELECT kind, COUNT(*) AS n FROM events "
-                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge','handoff_advice','handoff_packet_written') "
+                f"WHERE {base_where} AND kind IN ('watchdog_loop_nudge', 'watchdog_churn_nudge','handoff_packet_written') "
                 f"GROUP BY kind",
                 base_params,
             )
@@ -553,7 +549,7 @@ def summarize(
         loop_nudges = wd_counts.get("watchdog_loop_nudge", 0)
         churn_nudges = wd_counts.get("watchdog_churn_nudge", 0)
         sample = conn.execute(
-            f"SELECT count FROM events WHERE {base_where} AND kind IN ('handoff_advice','handoff_packet_written') ORDER BY ts DESC,id DESC LIMIT 1",
+            f"SELECT count FROM events WHERE {base_where} AND kind = 'handoff_packet_written' ORDER BY ts DESC,id DESC LIMIT 1",
             base_params,
         ).fetchone()
 
@@ -710,7 +706,6 @@ def summarize(
             "per_rule": per_rule,
         },
         "handoff": {
-            "advice_fired": wd_counts.get("handoff_advice", 0),
             "packets_written": wd_counts.get("handoff_packet_written", 0),
             "last_observed_events": sample[0] if sample else None,
         },
@@ -861,7 +856,7 @@ def format_stats_text(summary: dict[str, Any]) -> str:
     handoff = summary.get("handoff", {})
     last = handoff.get("last_observed_events")
     lines.append(
-        f"  Handoff · advice fired {handoff.get('advice_fired', 0)} · packets written {handoff.get('packets_written', 0)} · observed events at last sample {last if last is not None else 'unavailable'}"
+        f"  Handoff · packets written {handoff.get('packets_written', 0)} · observed events at last sample {last if last is not None else 'unavailable'}"
     )
     lines.append(
         "    Counts Radar edits, confirmed Claude commits and outer attempts including failures (verify/verify-changed, work verify, work submit, land --apply, work land/done)."

@@ -383,9 +383,9 @@ def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:
     files.update_state(path, fn, timeout_s=LOCK_S)
 
 
-def _observe(data: dict[str, Any], state: Path, kind: str) -> str:
+def _observe(data: dict[str, Any], state: Path, kind: str) -> None:
     if data.get("agent_id"):
-        return ""
+        return
     from harness_core import paths, radar, watchdog
 
     config = paths.resolve(state_dir=str(state.parent.resolve()))
@@ -393,7 +393,7 @@ def _observe(data: dict[str, Any], state: Path, kind: str) -> str:
     workspace = radar.resolve_workspace(
         Path(folder) if isinstance(folder, str) and folder else None, config=config
     )
-    return watchdog.record_observation(
+    watchdog.record_observation(
         config,
         workspace,
         radar.current_actor(session_id=data.get("session_id")),
@@ -501,15 +501,11 @@ def _advise(
     roots: list[Path],
 ) -> dict[str, Any] | None:
     """That this is a good moment to sum up, if the context is long. It is said once for each step of tokens."""
-    line = _observe(data, state, "commit") if committed else ""
-    reminder = (
-        {"hookSpecificOutput": {"hookEventName": event, "additionalContext": line}}
-        if line
-        else None
-    )
+    if committed:
+        _observe(data, state, "commit")
     fd = transcript(data, roots)
     if fd is None:
-        return reminder
+        return None
     lines = tail(fd)
     tokens, sampled = usage(lines)
     seen = boundary_time(lines)
@@ -536,7 +532,7 @@ def _advise(
 
     _update(advice, decide)
     if not advise or tokens is None:
-        return reminder
+        return None
     size = f"about {tokens // 1000}k tokens"
     if data.get("agent_id"):
         text = (
@@ -551,8 +547,6 @@ def _advise(
         "state the remaining items and verification status in your next message. If the work is complete, give your "
         "final report as usual."
     )
-    if line:
-        text += "\n" + line
     reply: dict[str, Any] = {
         "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}
     }

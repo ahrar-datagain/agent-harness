@@ -162,8 +162,6 @@ nothing runs in `workspace_policy.only_shows()`.
   of a walk with its page, `"bucket"` puts them into
   [the owner's bucket](walks.md#recordings-in-your-own-bucket).
 - `[parity]` governs [checkout readiness and cleanup](parity.md).
-  `[handoff]` accepts positive integer thresholds in `observed_events`,
-  `boundary_events`, `age_minutes` and `interval_minutes`.
 
 For example, to follow the provider default while keeping a fixed effort request,
 add this table to the owning workspace policy.

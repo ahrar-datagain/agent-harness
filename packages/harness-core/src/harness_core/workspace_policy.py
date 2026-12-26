@@ -42,11 +42,11 @@ TABLES = frozenset(
         "leak",
         "parity",
         "land",
-        "handoff",
         "verify",
         "memory",
-        # Of a command that is gone. A project that still has it must not lose all its other settings.
+        # Of a command and a reminder that are gone. A project that still has them must not lose all its other settings.
         "candidate",
+        "handoff",
         "migrations",
         "neighbours",
         "copies",
@@ -54,9 +54,9 @@ TABLES = frozenset(
         "walks",
     }
 )
-# In doubt these have an answer of their own. Private names are checked (`allow_private_names`), the notes are given to nobody
-# (`memory.stores`), and the interval of a reminder decides nothing.
-ANSWERED = frozenset({"leak", "memory", "handoff"})
+# In doubt these have an answer of their own. Private names are checked (`allow_private_names`), and the notes are given to
+# nobody (`memory.stores`).
+ANSWERED = frozenset({"leak", "memory"})
 
 
 @dataclass(frozen=True)
@@ -678,10 +678,6 @@ def _validate_document(workspace: Path, loc: Location) -> _Validated:
             from harness_core import verify_policy
 
             verify_policy.validate_verify(doc["verify"])
-        if "handoff" in doc:
-            from harness_core import handoff_interval
-
-            handoff_interval.validate_handoff(doc["handoff"])
         if "migrations" in doc:
             from harness_core import migration_map
 

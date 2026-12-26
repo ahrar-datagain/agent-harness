@@ -3,19 +3,14 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, cast
 
 from harness_core import files, paths, radar
 from harness_core.errors import HarnessError
 
-ADVICE = (
-    "Long thread. At this boundary run `harness work handoff --check`. "
-    "If safe, prepare `harness work handoff --lead`."
-)
 _COUNTS = (
     "observed_events",
     "observed_edits",
@@ -25,31 +20,6 @@ _COUNTS = (
     "compactions_seen",
 )
 type Row = dict[str, Any]
-
-
-@dataclass(frozen=True)
-class HandoffPolicy:
-    observed_events: int = 200
-    boundary_events: int = 6
-    age_minutes: int = 240
-    interval_minutes: int = 120
-
-    def due(self, counts: Row, ts: int) -> bool:
-        return bool(counts) and (
-            counts["observed_events"] >= self.observed_events
-            or counts["boundary_events"] >= self.boundary_events
-            or ts - counts["first_seen"] >= self.age_minutes * 60
-        )
-
-
-def validate_handoff(raw: Mapping[str, Any]) -> HandoffPolicy:
-    keys = {f.name for f in fields(HandoffPolicy)}
-    for key, value in raw.items():
-        if key not in keys or type(value) is not int or value <= 0:
-            raise HarnessError(
-                "workspace_policy_invalid", detail={"key": f"handoff.{key}"}
-            )
-    return HandoffPolicy(**raw)
 
 
 def read_slot(slot: Path) -> Row:
@@ -65,7 +35,7 @@ def _counts(slot: Row, ts: int) -> Row:
         raise HarnessError("handoff_slot_invalid")
     data = cast(Row, raw)
     data.setdefault("first_seen", ts)
-    for k in (*_COUNTS, "first_seen", "last_advice_at", "last_observed_at"):
+    for k in (*_COUNTS, "first_seen", "last_observed_at"):
         value = data.setdefault(k, 0)
         if type(value) is not int or value < 0:
             raise HarnessError("handoff_slot_invalid")
@@ -83,8 +53,6 @@ def _merge(data: Row, native: Row, ts: int) -> None:
     counts["first_seen"] = min(counts["first_seen"], other["first_seen"])
     if other["last_observed_at"] > counts["last_observed_at"]:
         counts["last_observed_at"] = other["last_observed_at"]
-    if other["last_advice_at"] > counts["last_advice_at"]:
-        counts.update(last_advice_at=other["last_advice_at"], echo=other.get("echo"))
     data["handoff"] = counts
 
 
@@ -183,7 +151,6 @@ def status(
                 *_COUNTS,
                 "first_seen",
                 "last_observed_at",
-                "last_advice_at",
                 "last_boundary",
             )
         },
@@ -191,40 +158,19 @@ def status(
     }
 
 
-def observe(
-    data: Row,
-    *,
-    kind: str,
-    ts: int,
-    workspace_id: str,
-    boundary: str = "",
-    policy: HandoffPolicy | None = None,
-) -> str:
-    """The firing and its optional echo share a last_advice_at watermark."""
+def observe(data: Row, *, kind: str, ts: int, boundary: str = "") -> None:
     counts = data["handoff"] = _counts(data, ts)
     counts["last_observed_at"] = ts
     if kind == "compaction":
         counts["compactions_seen"] += 1
-    elif kind != "start":
-        field = {
-            "edit": "observed_edits",
-            "command": "observed_commands",
-            "commit": "commits",
-        }[kind]
-        counts[field] += 1
-        counts["observed_events"] += 1
-    if kind in ("edit", "start") and counts.get("echo") == workspace_id:
-        counts.pop("echo")
-        return ADVICE
-    if not boundary:
-        return ""
-    assert policy is not None
-    counts["boundary_events"] += 1
-    counts["last_boundary"] = boundary
-    last = counts["last_advice_at"]
-    if policy.due(counts, ts) and (
-        not last or ts - last >= policy.interval_minutes * 60
-    ):
-        counts.update(last_advice_at=ts, echo=workspace_id)
-        return ADVICE
-    return ""
+        return
+    field = {
+        "edit": "observed_edits",
+        "command": "observed_commands",
+        "commit": "commits",
+    }[kind]
+    counts[field] += 1
+    counts["observed_events"] += 1
+    if boundary:
+        counts["boundary_events"] += 1
+        counts["last_boundary"] = boundary

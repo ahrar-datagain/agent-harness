@@ -21,14 +21,7 @@ from typing import Any, Final, cast
 
 from harness_core import files, paths, radar
 from harness_core.errors import HarnessError, render
-from harness_core.handoff_interval import (
-    HandoffPolicy,
-    locked_slot,
-    observe,
-    read_slot,
-    stripe,
-)
-from harness_core.handoff_interval import validate_handoff as validate_handoff
+from harness_core.handoff_interval import locked_slot, observe, read_slot, stripe
 
 FAILURE_LOOP_THRESHOLD: Final = 3
 EDIT_CHURN_THRESHOLD: Final = 6
@@ -115,12 +108,6 @@ def _update_streak_index(
         pass
 
 
-def handoff_policy(workspace: Path) -> HandoffPolicy:
-    from harness_core.workspace_policy import load_section
-
-    return validate_handoff(load_section(workspace, "handoff"))
-
-
 def _warning(exc: BaseException) -> None:
     print("warning handoff " + render(exc), file=sys.stderr)
 
@@ -168,45 +155,18 @@ def record_observation(
     kind: str,
     boundary: str = "",
     now: int | None = None,
-) -> str:
-    """Observe an outer CLI attempt, a confirmed commit, a compaction or session start."""
+) -> None:
+    """Count an outer CLI attempt, a confirmed commit or a compaction. The packet of a hand-over shows the counts."""
     if actor.provider == "shell":
-        return ""
+        return
     ts = int(time.time()) if now is None else now
     try:
-        if kind == "start":
-            # A resumed native session usually has no pending echo. Its brief
-            # reads current counters without needing a second slot write.
-            previous = read_slot(thread_slot(config, actor.thread_id))
-            if isinstance(previous.get("handoff"), dict) and not previous[
-                "handoff"
-            ].get("echo"):
-                return ""
-        else:
-            with radar.open_db(config, workspace) as conn:
-                if not radar.effective_settings(conn)["enabled"]:
-                    return ""
-        policy = handoff_policy(workspace) if boundary else None
+        with radar.open_db(config, workspace) as conn:
+            if not radar.effective_settings(conn)["enabled"]:
+                return
         with locked_slot(config, actor, ts) as (slot, cur):
-            line = observe(
-                cur,
-                kind=kind,
-                ts=ts,
-                workspace_id=radar.workspace_id(workspace),
-                boundary=boundary,
-                policy=policy,
-            )
+            observe(cur, kind=kind, ts=ts, boundary=boundary)
             write_slot(slot, cur)
-        if boundary and line:
-            _track(
-                config,
-                workspace,
-                actor,
-                "handoff_advice",
-                cur["handoff"]["observed_events"],
-                ts,
-            )
-        return line
     except (OSError, HarnessError, sqlite3.Error, ValueError) as exc:
         # Radar reports damaged workspace policy once at SessionStart.
         # A commit observation must stay advisory without repeating that warning.
@@ -216,7 +176,6 @@ def record_observation(
             and exc.code.startswith("workspace_policy_")
         ):
             _warning(exc)
-        return ""
 
 
 def command_result(
@@ -231,11 +190,9 @@ def command_result(
         or report.get("applied") is True
         or report.get("verdict") == "FAST_FORWARDED"
     )
-    line = record_observation(
+    record_observation(
         config, workspace, actor, kind="command", boundary=name if passed else ""
     )
-    if line:
-        print(line, file=sys.stderr)
     try:
         radar.remember_message_target(config, workspace, actor)
     except (OSError, sqlite3.Error, HarnessError) as exc:
@@ -308,7 +265,7 @@ def record_tool_event(
                 else:
                     counts[shadow] = counts.get(shadow, 0) + 1
             echo = (
-                observe(cur, kind="edit", ts=ts, workspace_id=ws_id)
+                observe(cur, kind="edit", ts=ts)
                 if tool_name in _EDIT_TOOLS and actor.provider != "shell"
                 else ""
             )
