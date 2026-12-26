@@ -679,8 +679,12 @@ def _commit(repo: Path, ref: str, origin: bool) -> str:
     tried = [ref] if ref else []
     if origin:
         far = f"refs/remotes/origin/{branch}" if branch else "refs/remotes/origin/HEAD"
-        if branch and places_trip.resolve_ref(repo, far):
-            _fetch(repo, branch)
+        if branch:
+            tip, cached = neighbours_place.origin_tip(repo, branch)
+            if cached:
+                return tip
+            if tip:
+                _fetch(repo, branch)
         tried = [far, *tried]
     # T3 begins in a repository without this branch from what is checked out there.
     for one in (*tried, "HEAD"):

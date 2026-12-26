@@ -61,18 +61,31 @@ def _memory() -> int:
     return -1
 
 
+def origin_tip(repo: Path, name: str) -> tuple[str, bool]:
+    """The cached commit and whether the shared place supplied it. A direct fetch can have moved it since."""
+    from harness_core import who_has
+
+    if "\n" in name:
+        return "", False
+    remote = f"refs/remotes/origin/{name}"
+    twin = f"refs/harness/published/origin/{name}"
+    tip, known = who_has.commits_of(repo, (remote, twin))
+    return tip, bool(tip and tip == known)
+
+
 def _base(git: Path) -> tuple[str, bool]:
-    """The branch that the main folder of a repository is on, and whether the server has one of this name. Nothing where
-    it stands on no branch."""
+    """The name to start from and whether T3 should fetch it. A relayed name works even without a remote."""
     kind, _, name = (git / "HEAD").read_text().strip().partition("ref: refs/heads/")
+    if name == ".invalid" and (git / "reftable").is_dir():
+        # In this format the file is only a placeholder.
+        from harness_core import parity
+
+        raw = parity.read(git, "symbolic-ref", "-q", "HEAD", missing=True)
+        kind, _, name = os.fsdecode(raw).strip().partition("refs/heads/")
     if kind or not name:
         return "", False
-    there = os.path.lexists(git / "refs/remotes/origin" / name)
-    if not there:
-        with suppress(OSError):
-            packed = (git / "packed-refs").read_text()
-            there = f" refs/remotes/origin/{name}\n" in packed
-    return name, there
+    tip, cached = origin_tip(git, name)
+    return (f"origin/{name}", False) if cached else (name, bool(tip))
 
 
 def _used(catalog: Catalog, instance: str) -> dict[str, list[float]]:
