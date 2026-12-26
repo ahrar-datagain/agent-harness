@@ -173,6 +173,17 @@ def _target(
     return who
 
 
+def _warning(world: desk.World, who: Address, now: float) -> str:
+    """An absent thread can be a real, settled helper. Never undo the assignment for that."""
+    machine, thread = who
+    name, last = world.told.get(machine, ("", 0))
+    if machine != world.here and now - world.listed.get(machine, last) >= older.AWAY_S:
+        return f"Nobody can check {thread} on {name or machine} right now. The assignment stands."
+    if who not in world.states:
+        return f"{name or machine} has no open thread named {thread}. That is expected for a finished helper. Otherwise check the name."
+    return ""
+
+
 def _day(opts: argparse.Namespace, now: float) -> tuple[float, str]:
     if not opts.until:
         return older_given.group_day(now, words.zone()), "Given by the lead"
@@ -233,7 +244,7 @@ def _manual(
     return updates, changes
 
 
-def reserve(book: _Book, key: str, who: str, until: str) -> None:
+def reserve(book: _Book, key: str, who: str, until: str) -> str:
     """A named group in a file is assigned in the transaction that takes the file in."""
     rows = [f for f in book.faults.values() if f.group == key]
     group = book.groups[key]
@@ -252,6 +263,7 @@ def reserve(book: _Book, key: str, who: str, until: str) -> None:
     book.groups[key] = group._replace(**fields)
     for id_, change in changes.items():
         book.faults[id_] = book.faults[id_]._replace(**change)
+    return _warning(book.world, fields["who"], book.now)
 
 
 def _group(
@@ -274,6 +286,7 @@ def _group(
     if previous and previous not in crew and not group.manual:
         previous = world.now(previous)
     updates: dict[str, Any]
+    warning = ""
     if opts.verb == "back":
         urgent = previous is None and mine in crew and any(f.who == mine for f in lines)
         if previous != mine and not urgent:
@@ -311,17 +324,12 @@ def _group(
                 not group.lead or mine != world.now(group.lead)
             ):
                 raise ValueError("Only a lead of this group can name its writer.")
-            if (
-                previous
-                and group.manual
-                and previous[1] == opts.to
-                and (not opts.at or opts.at == previous[0])
-                and not opts.until
-            ):
-                return f"Group {group.id} already belongs to this thread."
             updates, changes = _manual(
                 world, group, rows, opts.to, now, due, reason, opts.at
             )
+            warning = _warning(world, updates["who"], now)
+            if group.manual and previous == updates["who"] and not opts.until:
+                return f"Group {group.id} already belongs to this thread. {warning}".rstrip()
         else:
             if previous != mine:
                 raise ValueError("Only the person with this group can change its day.")
@@ -335,7 +343,7 @@ def _group(
     else:
         raise ValueError("Give a fault number for this reply.")
     older.say_many(state, changes, now, groups={group.id: updates})
-    return f"Group {group.id}. {text}"
+    return f"Group {group.id}. {text} {warning}".rstrip()
 
 
 def _do(opts: argparse.Namespace, now: float) -> str:
@@ -431,7 +439,7 @@ def _do(opts: argparse.Namespace, now: float) -> str:
         if opts.until:
             due, why = _day(opts, now)
             changes.update(due=due, why=why)
-        text = "Given to the named thread."
+        text = f"Given to the named thread. {_warning(world, target, now)}".rstrip()
     older.say(state, one.id, now, **changes)
     return f"{one.id}. {text}"
 

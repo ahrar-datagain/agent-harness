@@ -122,7 +122,12 @@ harness older --days 7
 The first line counts open faults, critical ones and those past their day, and gives the age of the oldest.
 Below it are the groups, who has each fault and what still waits for a mender. `--all` shows the faults of
 lesser weight too. The daily counts run from 21:00 to 21:00 on the owner's clock. A fault that comes back
-counts as new again. A repair counts when it is live.
+counts as new again. A repair counts when it is live. When the last open line closes, the lead gets
+one final evening report showing zero open.
+
+Machines share a closed group for 30 days, while a new finding at the same place can reopen it.
+The whole group travels together until then, including its ticket, closed lines and history.
+The machines keep their own records after they stop sending them.
 
 A change of name or file keeps the same place when the lines around the fault identify it. When they do
 not, the list says its place is gone. Check whether the fault is gone too. The same title at the same place
@@ -168,9 +173,11 @@ at their place. Whoever edits it next sees them once.
 The lead can give a fault or a whole group to a particular writer. A resting writer gets a message and a
 reminder before the deadline. A helper whose turn has ended, a failed thread or one missing from the list
 gets the assignment at its next step. For a missing thread, add `--at MACHINE` or write
-`Who: THREAD on MACHINE` in the file. Use the machine's name or environment ID. Work given by hand and the rest of the
-project always stay in the current conversation. Only a registered mender starts an automatically assigned
-group with an empty memory. That waits until the mender's hand assignments have no open lines left.
+`Who: THREAD on MACHINE` in the file. Use the machine's name or environment ID. If the thread is missing
+from the open list or the machine has been silent for an hour, the command says so and keeps the assignment.
+Work given by hand and the rest of the project always stay in the current conversation. Only a registered
+mender starts an automatically assigned group with an empty memory. That waits until the mender's hand
+assignments have no open lines left.
 
 ```sh
 harness older give 91fce024 --to THREAD --until "30 Dec 14:00"

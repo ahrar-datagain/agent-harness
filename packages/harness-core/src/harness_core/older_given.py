@@ -1245,7 +1245,9 @@ def _reports(r: _Round, mail: Mail) -> None:
             if group.unheard + 86400 <= days[recipient].at:
                 missing[recipient][group.who] += 1
     for lead, day in days.items():
-        if lead[0] == world.here and (lead in open_ and day.open or bad[lead]):
+        # Keep the evening snapshot even if the last repair closes before the
+        # next look. An empty day after the final closure has nothing to say.
+        if lead[0] == world.here and (day.open or day.mended or day.none or bad[lead]):
             count = crew[lead]
             more = (
                 " More open for the second day running. Start one more mender."
@@ -1322,14 +1324,14 @@ def _alarm(r: _Round, mail: Mail) -> None:
 
     now = r.now
     live = [f for f in r.faults.values() if f.state in (older.OPEN, older.MENDED)]
-    if not live and not r.bad:
+    last = older.evening(now)
+    if (
+        not live
+        and not r.bad
+        and max((f.over for f in r.faults.values()), default=0) <= last.timestamp()
+    ):
         return
-    tonight = datetime.fromtimestamp(now, r.zone).replace(
-        hour=21, minute=0, second=0, microsecond=0
-    )
-    if tonight.timestamp() <= now:
-        tonight += timedelta(days=1)
-    waits = [tonight.timestamp()]
+    waits = [(last + timedelta(days=1)).timestamp()]
     waits.extend(
         last + older.AWAY_S
         for machine, last in r.world.listed.items()
@@ -1371,6 +1373,7 @@ def _alarm(r: _Round, mail: Mail) -> None:
 def look(state: Path, world: World, now: float) -> None:
     """Right after intake. The caller reports a busy or broken list and retries on the next look."""
     r = _snapshot(state, world, now)
+    older.remember_ends(state, world, now)
     if not r.faults:
         if r.bad:
             _reports(r, {})

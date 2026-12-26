@@ -31,6 +31,8 @@ from harness_core.threads import Address
 
 OPEN, LIES, MENDED, CLOSED, NOT = "open", "lies", "mended", "closed", "not"
 WEEK: Final = 7 * 86400
+REOPEN_S: Final = 30 * 86400
+"""A closed group can still reopen for this long. Its ticket and all its lines travel together."""
 READER_S: Final = 10 * 60
 AWAY_S: Final = 3600
 ID: Final = re.compile("[0-9a-f]{8}")
@@ -207,12 +209,67 @@ _decoded: dict[Path, tuple[str, Row]] = {}
 
 def everywhere(state: Path, now: float) -> Row:
     board = import_module("harness_core.older_board")
-    return {
+    own = {
         **local(state),
         "board": desk.kept(
             "older board", state, lambda: board.everywhere(state), board.store(state)
         ),
     }
+    if not (
+        own.get("faults")
+        or own.get("groups")
+        or any(own["board"].get(k) for k in ("said", "opened", "left"))
+    ):
+        return own
+    world = desk.glimpse(state, threads.machine())
+    return _travelling(world, own, _snapshot(state, world, now), now)
+
+
+def _travelling(world: desk.World, own: Row, view: _View, now: float) -> Row:
+    """A machine can have only the receipt or the ticket. Keep those while
+    any machine still has an open line or needs to learn of its closure."""
+    cutoff = now - REOPEN_S
+    # An old repair can be open again by a word from another machine.
+    faults = {
+        f.id
+        for f in view.faults.values()
+        if f.state not in (CLOSED, NOT) or not 0 < f.over <= cutoff
+    }
+    groups = {g.id for g in view.units.values() if not 0 < g.over <= cutoff}
+    for part in {**world.older, world.here: own}.values():
+        for key, row in part.get("faults", {}).items():
+            if "home" in row:
+                if row.get("state", (0, OPEN))[1] not in (CLOSED, NOT):
+                    faults.add(key)
+            elif key not in view.faults and any(at > cutoff for at, _ in row.values()):
+                faults.add(key)
+        for key, row in part.get("groups", {}).items():
+            if "home" in row:
+                if not row.get("over", (0, 0))[1]:
+                    groups.add(key)
+            elif key not in view.units and any(at > cutoff for at, _ in row.values()):
+                groups.add(key)
+    groups.update(f.group for f in view.faults.values() if f.group and f.id in faults)
+    faults.update(f.id for f in view.faults.values() if f.group in groups)
+    data = {**own}
+    for name, keep in (("faults", faults), ("groups", groups)):
+        data[name] = {k: v for k, v in own.get(name, {}).items() if k in keep}
+    data["events"] = [event for event in own.get("events", ()) if event[0] in faults]
+    if any(len(data[k]) != len(own.get(k, ())) for k in ("faults", "groups", "events")):
+        # Time alone can change the exchange. Invalidate the other machines' merged view too.
+        data["edition"] = neighbours_list.digest(
+            [own.get("edition"), sorted(data["faults"]), sorted(data["groups"])]
+        )
+    board = dict(own["board"])
+    for name in ("said", "opened", "left"):
+        if name in board:
+            board[name] = {
+                k: v
+                for k, v in board[name].items()
+                if not k or k in groups or k in faults
+            }
+    data["board"] = board
+    return data
 
 
 def local(state: Path) -> Row:
@@ -251,7 +308,12 @@ type Changes = Mapping[str, Mapping[str, Any]]
 
 
 def put(
-    db: sqlite3.Connection, changes: Changes, now: float, *, grouping: bool = False
+    db: sqlite3.Connection,
+    changes: Changes,
+    now: float,
+    *,
+    grouping: bool = False,
+    from_peer: bool = False,
 ) -> None:
     """One statement for the whole reading or assignment. A late writer cannot overwrite a newer field."""
     table = "older_groups" if grouping else "older"
@@ -260,12 +322,13 @@ def put(
     for key, change in changes.items():
         if not ID.fullmatch(key) or change.keys() - keys:
             raise HarnessError("older_bad_change")
-        rows.extend([key, k, [now, v]] for k, v in change.items() if k != "id")
+        stamp = change["over"] if from_peer else now
+        rows.extend([key, k, [stamp, v]] for k, v in change.items() if k != "id")
     if rows:
         changed(db, now)
         if not grouping:
             events = [
-                [key, item.get("at", now), item["state"]]
+                [key, item["over"] if from_peer else item.get("at", now), item["state"]]
                 for key, item in changes.items()
                 if "state" in item
             ]
@@ -274,6 +337,9 @@ def put(
                     "INSERT OR REPLACE INTO older_days SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)",
                     (json.dumps(events),),
                 )
+        # A duplicate imported after the original closed can have a newer
+        # initial timestamp. Only its untouched initial fields may yield to
+        # that earlier closure. A later reply still wins.
         db.execute(
             f"""
             WITH changes AS (SELECT value ->> 0 id, value ->> 1 name, value -> 2 datum FROM json_each(?))
@@ -281,10 +347,11 @@ def put(
             SELECT c.id, json_group_object(c.name, json(c.datum))
               FROM changes c LEFT JOIN {table} o ON o.id=c.id
              WHERE coalesce(json_extract(o.fields, '$.' || c.name || '[0]'), 0) <= c.datum ->> 0
+                OR (? AND json_extract(o.fields, '$.' || c.name || '[0]') = json_extract(o.fields, '$.home[0]'))
              GROUP BY c.id
             ON CONFLICT(id) DO UPDATE SET fields=json_patch(fields, excluded.fields)
         """,
-            (json.dumps(rows),),
+            (json.dumps(rows), from_peer),
         )
 
 
@@ -328,6 +395,33 @@ def _view(world: desk.World) -> _View:
     if world.older_view is None:
         world.older_view = _View(neighbours_list.World({}), {})
     return cast(_View, world.older_view)
+
+
+def remember_ends(state: Path, world: desk.World, now: float) -> None:
+    """An end can be recorded elsewhere. Let each machine with the original
+    keep that end before the other machine stops sending its part of it."""
+    view = _view(world)
+    own = view.local or {}
+    faults: Row = {}
+    groups: Row = {}
+    for key, row in own.get("faults", {}).items():
+        if "home" not in row or not (one := view.faults.get(key)):
+            continue
+        if one.state in (CLOSED, NOT) and one.over > row["over"][1]:
+            faults[key] = dict(
+                state=one.state, over=one.over, why=one.why, commit=one.commit
+            )
+    for key, row in own.get("groups", {}).items():
+        if (
+            "home" in row
+            and (group := view.units.get(key))
+            and group.over > row["over"][1]
+        ):
+            groups[key] = dict(over=group.over)
+    if faults or groups:
+        with writing(state) as db:
+            put(db, faults, now, from_peer=True)
+            put(db, groups, now, from_peer=True, grouping=True)
 
 
 def projects(world: desk.World) -> dict[str, str]:
