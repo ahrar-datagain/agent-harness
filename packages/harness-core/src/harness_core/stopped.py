@@ -179,17 +179,20 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         kind, text, resets = _reason(why.get(row[0][0]), by)
         # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
         first, at = row[0]
+        its = None
         for run, when in row:
             other = _reason(why.get(run), by)
             if (other[1], other[2] // 3600) != (text, resets // 3600):
                 break
             first, at = run, when
+            # Of a message that has just failed too nobody has decided yet. Then it stands still as before.
+            its = its or told.get(run)
         at_ = _seconds(at) or open_[thread].last
         more: Row = {}
         news = f"{text}\n{resets // 3600}"
         if kind == desk.LIMIT:
             # Before anybody has decided about it, it may still go on by itself.
-            its = told.get(row[0][0]) or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
+            its = its or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
             if at := typed.get(thread):

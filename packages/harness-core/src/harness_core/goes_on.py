@@ -738,8 +738,10 @@ def step(
     if stop.stays and stop.stays != _READER:
         return stays(stop.stays)
     if stop.stays:
-        # Until nothing of it runs in the background T3 refuses another provider, and the calls would fail.
-        short, holds = looks(stop) if free and not stop.behind else (False, "-")
+        # Some minutes for what it has begun last. After that its lead decides, because another provider ends it.
+        short, holds = (
+            looks(stop) if free and not _finishes(stop, now) else (False, "-")
+        )
         may = [way for way in free if not holds and (short or way.instance != GEMINI)]
         why = f", and {_HOLDS.format(holds)}" if holds not in ("", "-") else ""
         return stays(stop.stays + why, may)
@@ -960,18 +962,22 @@ def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float)
         db.execute(f"UPDATE desk_limits SET {what} = ? WHERE run = ?", (at, stop.run))
 
 
-def _along(state: Path) -> None:
+def _along(state: Path) -> set[str]:
     """What still waits for the provider that a thread has left because its account was empty goes along to the one it works with
     now, or T3 would take the thread back with it (`waiting.KEEPS`). It does not matter who let the thread go on. What looks like a
-    secret stays with the old provider."""
+    secret stays with the old provider. Returns the threads for which that has failed now."""
     from harness_core import move_t3
 
     left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER)}  # fmt: skip
     if not left:
-        return
-    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()  # fmt: skip
-    found = {run: tuple(its) for run, *its in rows}
+        return set()
+
+    def lie() -> dict[str, tuple[str, ...]]:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()  # fmt: skip
+        return {run: tuple(its) for run, *its in rows}
+
+    found = lie()
     waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]  # fmt: skip
 
     def same(one: move_t3.Queued) -> bool:
@@ -983,14 +989,18 @@ def _along(state: Path) -> None:
         # If T3 doesn't do it, each thread still reads at its next step what waits for it, and how to do that where it is.
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             move_t3.take_along(waits, same)
+        # T3 may have refused one of them without a word.
+        still = lie()
+        return {one.thread for one in waits if one.run in still}
+    return set()
 
 
-def _lets_go(state: Path) -> None:
+def _lets_go(state: Path, but: Collection[str]) -> None:
     """T3 holds back the messages that waited for a thread when Stop was pressed. Once it goes on they follow, or nobody would
-    ever read them."""
+    ever read them. Not of these: a message of theirs would still take them back to the provider that they have left."""
     from harness_core import move_t3
 
-    pressed = {row["run"]: row for row in _rows(state) if row["pressed"]}
+    pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}  # fmt: skip
     if not pressed:
         return
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
@@ -1042,14 +1052,15 @@ def look(state: Path, world: World, now: float) -> float:
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
     ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
-    _along(state)
-    if ours:
-        _lets_go(state)
-    if not names:
-        return now + EACH_S if ours else 0.0
     began = time.monotonic()
-    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED}  # fmt: skip
+    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}  # fmt: skip
     news = _settles(state, kept, {stop.run for stop in found.values()})
+    # In this order: whoever goes on takes along what waits, and only then T3 lets go of that. Or it begins with the old provider.
+    left = _along(state)
+    if ours:
+        _lets_go(state, left)
+    if not names:
+        return now + EACH_S if ours or left else 0.0
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
     named = _never(found) if found else {}
@@ -1091,14 +1102,13 @@ def look(state: Path, world: World, now: float) -> float:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now, ours, what.why)
     if news:
-        # In this order, or T3 begins one of them with the old provider.
-        _along(state)
-        _lets_go(state)
+        left = _along(state)
+        _lets_go(state, left)
         # What the others read of it is said by the next look.
         desk.spread(state, now)
     todo = [(stop, what) for stop, what in todo if what.how != ALONE]
     if not todo:
-        return 0.0
+        return now + EACH_S if left else 0.0
     due = [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
     # Of those that can go on now some may be left for the next minute.
     due += [now + MINUTE_S] if any(what.way or stop.busy and what.how == SOON for stop, what in todo) else []  # fmt: skip
@@ -1123,7 +1133,8 @@ def _readers(state: Path, world: World, now: float) -> set[str]:
     from harness_core import readings
 
     its = readings.known(state, world, now)
-    return {one.reader[1] for one in its.readings if one.reader[0] == world.here}
+    # One of them can have come from another machine since.
+    return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}  # fmt: skip
 
 
 # ---- What whoever waits for it reads ------------------------------------------------------------------------------------
