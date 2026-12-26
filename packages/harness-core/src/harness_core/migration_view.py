@@ -824,19 +824,12 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
 
 
 def away(code: str, *args: str) -> subprocess.Popen[bytes]:
-    """Run this with the harness of whoever asks, in a process of its own. Nobody has to wait for it."""
-    import subprocess
+    """Run this with the harness of whoever asks, in a process of its own (`processes.apart`). Nobody has to wait for it."""
+    from harness_core import processes
 
     load = f"import sys; sys.path.append(sys.argv[1]); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
-    return subprocess.Popen(
-        [*python, str(Path(__file__).parents[1]), *args],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        cwd="/",
-        start_new_session=True,
-    )
+    return processes.apart([*python, str(Path(__file__).parents[1]), *args])
 
 
 def _begin(folder: Path, state: Path, git: Path) -> None:

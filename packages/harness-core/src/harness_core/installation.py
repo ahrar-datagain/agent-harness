@@ -3,13 +3,12 @@
 import os
 import re
 import stat
-import subprocess
 import time
 from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import files, paths
+from harness_core import files, paths, processes
 from harness_core.errors import HarnessError
 
 REVISION = re.compile("(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -239,9 +238,4 @@ def finish(config: paths.HarnessPaths) -> None:
             return
     config.ensure_state_dir(tried.parent)
     files.atomic_write(tried, b"")
-    subprocess.Popen(
-        [str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"],
-        **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
-        cwd="/",
-        start_new_session=True,
-    )  # fmt: skip
+    processes.apart([str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"])  # fmt: skip

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Mapping
+from collections.abc import Collection, Generator, Mapping
 from contextlib import suppress
 
 # The guard below calls these by their own names, and nothing that looks them up in `os` again, as
@@ -83,7 +83,8 @@ _STARTED: dict[str, tuple[int, int, int | None]] = {
     "os.posix_spawn": (0, 2, None),
     "os.exec": (0, 2, None),
 }
-# These only speak to the manager of services, and that gives a service the real home whatever a test has set.
+# These only speak to the manager of services, and that gives a service the real home whatever a test has set. Only a scope runs
+# with what it is given, as any other program.
 _TO_THE_MANAGER = ("systemctl", "systemd-run")
 # Which arguments are paths, each with the argument that holds the folder it is relative to.
 # `open` does not tell that folder, so a file opened below an open folder is not seen.
@@ -212,7 +213,8 @@ def _keep_out(event: str, args: tuple[object, ...]) -> None:
         given = {_text(key): _text(value) for key, value in pairs.items()}
         home = given.get("HOME")
         # Git asks `HOME` alone. Without it, it finds no home at all.
-        if name in _TO_THE_MANAGER or (name == "git" and not home):
+        scope = "--scope" in cast(Collection[object], args[1])
+        if (name in _TO_THE_MANAGER and not scope) or (name == "git" and not home):
             return
         for path in _state(home or _NO_HOME, given):
             # One that is relative is meant from where the program stands.
