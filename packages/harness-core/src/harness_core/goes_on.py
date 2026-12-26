@@ -1069,9 +1069,9 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
 
 
 def _undone(state: Path, stop: Stop, at: float) -> None:
-    """Nobody is to read that it has gone on. `at` is when it was tried."""
+    """Nobody is to read that it has gone on. `at` is when it was tried. If it wasn't, nothing that waits for it goes along either."""
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET how = 'soon', at = ? WHERE run = ?", (at, stop.run))  # fmt: skip
+        db.execute("UPDATE desk_limits SET how = 'soon', at = ?1, goes = CASE WHEN ?1 > 0 THEN goes ELSE '' END WHERE run = ?2", (at, stop.run))  # fmt: skip
 
 
 def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str]) -> bool:  # fmt: skip
@@ -1160,7 +1160,8 @@ def look(state: Path, world: World, now: float) -> float:
     todo = [(stop, what) for stop, what in todo if what.how != ALONE]
     due = [stop.begins + BEGINS_S for stop in found.values() if stop.begins]
     if not todo:
-        due += [now + EACH_S] if left else []
+        # Or a queue would be held back for good if T3 has just refused to let go of it.
+        due += [now + EACH_S] if left or ours else []
         return min(due) if due else 0.0
     due += [stop.at + WAIT_S for stop, _ in todo if stop.at + WAIT_S > now]
     # Of those that can go on now some may be left for the next minute.
