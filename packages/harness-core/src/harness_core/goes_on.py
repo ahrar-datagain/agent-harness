@@ -549,12 +549,11 @@ _HASH: Final = re.compile(
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
 # A guess takes the stars of a word in bold for the signs of a password. They close behind it.
-_BOLD: Final = re.compile(r"[*_]+[A-Z]?[a-z]+")
-_CLOSES: Final = re.compile(r"[^*_\n]{0,200}[*_]")
+_BOLD: Final = re.compile(r"(\*+|_+)[A-Za-z]+(?:-[A-Za-z]+)*")
 # "The password is read right before …" says something about it. "The password is sunshine and …" names one, and so does one in quotes.
 # Behind the first verb: what comes after a second one or a quote can be the middle of a longer password.
 _IS: Final = re.compile(
-    r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”*_:=\n]){1,60} ?\b(?:is|was|are) \Z"
+    r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”‘’*_:=\n]){1,60} ?\b(?:is|was|are) \Z"
 )
 _GOES: Final = re.compile(r" (?!and\b)[a-z]")
 """What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
@@ -611,9 +610,9 @@ def _says(text: str, one: credential_text.Found, before: str) -> bool:
     if one.kind == "password":
         plain = word.isalpha() and word.islower()
         return plain and bool(_IS.search(before) and _GOES.match(text, one.end))
-    return one.kind.startswith("possible") and bool(
-        _BOLD.fullmatch(word) and _CLOSES.match(text, one.end)
-    )
+    bold = _BOLD.fullmatch(word) if one.kind.startswith("possible") else None
+    line = text[one.end : one.end + 200].partition("\n")[0]
+    return bold is not None and bold[1] in line
 
 
 def secret(text: str) -> str:
