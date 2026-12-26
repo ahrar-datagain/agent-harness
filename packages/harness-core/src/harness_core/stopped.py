@@ -172,6 +172,9 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         t3_runs.table_reader(_WHY_COLUMNS, _WHY_INDEXES, functions=_FUNCTIONS) as db,
     ):
         why = dict(db.execute(_WHY, (json.dumps([run for _, row, _ in ended for run, _ in row]),)).fetchall())  # fmt: skip
+    lies: dict[str, goes_on.Lies] = {}
+    with suppress(OSError, sqlite3.Error, HarnessError):
+        lies = goes_on.lies([thread for thread, _, _ in ended])
     for thread, row, by in ended:
         kind, text, resets = _reason(why.get(row[0][0]), by)
         # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
@@ -189,7 +192,10 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             its = told.get(row[0][0]) or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
-            more["ways"] = [*its.ways]
+            what = lies.get(thread, goes_on.Lies())
+            if what.typed:
+                more["text"] += f". Its user has written to it at {desk.clock(what.typed)}, and nobody has read that yet"  # fmt: skip
+            more["ways"], more["queued"] = [*its.ways], [*what.queued]
             news += "\nways" if its.opened else ""
         rows.append(
             {

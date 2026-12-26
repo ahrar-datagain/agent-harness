@@ -182,7 +182,8 @@ are replaced by a note such as `[github secret removed]`. One rule says what a s
 - a private key from its first line through its last. If a message holds only a part, what looks like the
   key goes. One line from the middle of a key, all by itself, can stay;
 - a password in a sentence, also one of several words between quotes, a code or PIN, also in groups such
-  as "482 913", and what looks like a password after a word such as "login";
+  as "482 913", and what looks like a password after a word such as "login", but not the number of a ticket such as
+  ABC-1234 unless a sign gives it to that word, as in "login: ABC-1234";
 - a value beside its name, as in `api_key: …`, `password (staging): …`, `the token is …`, `bearer …` or a table, or
   below it if it is all of its line, also without a colon as on a screen. The value itself must look like a
   secret, so "the token is expired" stays;

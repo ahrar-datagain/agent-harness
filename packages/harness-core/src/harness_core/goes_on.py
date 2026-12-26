@@ -25,11 +25,13 @@ from harness_core import (
     paths,
     t3_runs,
     threads,
+    waiting,
     who_hears,
 )
 from harness_core.desk import World
 from harness_core.errors import HarnessError
 from harness_core.threads import Address
+from harness_core.words import TYPED
 
 if TYPE_CHECKING:
     from harness_core.catalog import Catalog
@@ -88,7 +90,7 @@ CREATE TABLE IF NOT EXISTS desk_limits(
 ) STRICT, WITHOUT ROWID;
 """
 """One row for each turn that an empty account has ended. `until` is until when nobody need hear of it, `goes` with which provider
-the thread was started again, and `at` when that was tried last. Behind `why` stand the ways of a reader, each after a tab. `secret` is what its conversation holds, and NULL as long as nobody has looked.
+the thread was started again, and `at` when that was tried last. Behind `why` stand the ways of a reader, each after a tab. `secret` is by which rule it was looked at, whether it is short, and what its conversation holds.
 `busy` is when T3 has refused another provider because something still ran in the background, and `pressed` when Stop was pressed for
 that, until the messages that it holds back are let go."""
 
@@ -114,6 +116,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
 }
 _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+    _RUNS + "_thread_status_idx": ("thread_id", "status"),
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
     _ITEMS + "_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id"),
@@ -122,7 +125,7 @@ _INDEXES: Final = {
     _SESSIONS + "_thread_idx": ("thread_id",),
 }
 _FUNCTIONS: Final = (
-    *("coalesce", "count", "json_array", "json_extract", "json_group_array"),
+    *("coalesce", "count", "glob", "json_array", "json_extract", "json_group_array"),
     *("json", "json_valid", "max", "min", "substr"),
 )
 
@@ -203,6 +206,40 @@ _STOPS: Final = f"""
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE x.thread_id = t.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
 """
+# What nobody has read of a thread that stands still: what waits in its queue, and what has begun a turn that ended at once. Whether
+# whoever has read it can take it out of the queue, and whether its user has typed it.
+_LIES: Final = f"""
+    SELECT k.value, r.run_id, r.requested_at, r.status = 'queued' AND {waiting.KEEPS} AND {waiting.PLAIN}, {TYPED},
+           {_json("m", "text")}
+      FROM json_each(?) k CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
+        ON r.thread_id = k.value AND r.status IN ('queued', 'failed')
+      CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+     WHERE r.status = 'queued' OR r.ordinal > coalesce((
+           SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
+            WHERE y.thread_id = k.value AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1), -1)
+     ORDER BY r.requested_at, r.ordinal
+"""
+_AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))  # fmt: skip
+_STILL: Final = f"""
+    SELECT {_AS_IT_IS} FROM {_RUNS} r CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
+      CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+     WHERE r.run_id = ? AND r.status = 'queued'
+"""
+# What still waits for the provider that a thread has left, and with what the thread works now. Its user may have named the other
+# provider on purpose, but not in what they typed before the thread worked with the new one.
+_LEFT: Final = f"""
+    SELECT r.run_id, {_AS_IT_IS}
+      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = json_extract(k.value, '$[0]')
+      CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx ON r.thread_id = t.thread_id AND r.status = 'queued'
+      CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+     WHERE {waiting.KEEPS} AND {_json("r", "modelSelection.instanceId")} = json_extract(k.value, '$[1]')
+       AND {_json("t", "modelSelection.instanceId")} <> json_extract(k.value, '$[1]')
+       AND ({_json("m", "createdBy")} = 'agent' OR EXISTS (
+            SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = t.thread_id
+               AND {_json("x", "startedAt")} > r.requested_at
+               AND {_json("x", "providerInstanceId")} = {_json("t", "modelSelection.instanceId")}))
+     ORDER BY r.requested_at, r.ordinal
+"""
 # The providers whose own filter has stopped one of these threads.
 _FILTERED: Final = f"""
     SELECT DISTINCT {_json("f", "providerInstanceId")}
@@ -225,13 +262,13 @@ _AFTER: Final = f"""
            SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE y.thread_id = r.thread_id AND y.ordinal > r.ordinal AND {threads.began("y")} ORDER BY y.ordinal LIMIT 1)
 """
-# Whose thread goes on again, and whose messages a Stop still holds back.
+# Whose thread goes on again, and whose messages a Stop still holds back. After a restart of T3 one can be older than the turn.
 _HELD: Final = f"""
     SELECT k.value,
            EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
                     WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal AND {threads.began("x")}),
            EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-                    WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1)
+                    WHERE x.thread_id = r.thread_id AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1)
       FROM json_each(?) k CROSS JOIN {_RUNS} r ON r.run_id = k.value
 """
 
@@ -309,6 +346,7 @@ _PINNED: Final = re.compile(
 )
 
 
+_HOLDS: Final = "no other provider gets its conversation, because that holds something like a secret ({})"
 _READER: Final = "it is a reader, which must not run on the provider of whoever wrote what it reads"  # fmt: skip
 
 
@@ -402,51 +440,68 @@ _HEAD: Final = 420
 _OUTPUT: Final = 2000
 _COMMANDS: Final = 60
 _TALK: Final = f"""
-    SELECT i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, '')
+    SELECT i.type, coalesce({_json("i", "text")}, {_json("i", "markdown")}, {_json("i", "failure.message")}, ''),
+           coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
      WHERE i.thread_id = ? AND i.type IN ('user_message', 'assistant_message', 'proposed_plan', 'error') ORDER BY i.ordinal
 """
 _DONE: Final = f"""
-    SELECT {_json("i", "input")}, substr({_json("i", "output")}, -{_OUTPUT})
+    SELECT {_json("i", "input")}, substr({_json("i", "output")}, -{_OUTPUT}),
+           coalesce({_json("i", "startedAt")}, {_json("i", "updatedAt")}, '')
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_ordinal_idx
      WHERE i.thread_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT {_COMMANDS}
 """
-_TICKET: Final = re.compile(r"[A-Z][A-Z0-9]+-$")
 _HASH: Final = re.compile(r"[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
 """What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
 
 
-def handed_on(talk: Sequence[tuple[str, str]], done: Sequence[str]) -> list[str]:
+class Part(NamedTuple):
+    """Something that would go to another provider with a conversation, and when it was said or done."""
+
+    kind: str
+    text: str
+    at: str
+
+
+_WHERE: Final = {
+    "user_message": "in the message that came in at",
+    "assistant_message": "in what it said itself at",
+    "proposed_plan": "in its plan of",
+    "command_execution": "in the command of",
+    "queued": "in the message that waits for it since",
+}
+
+
+def handed_on(talk: Sequence[Part], done: Sequence[Part]) -> list[Part]:
     """What T3 hands to another provider: the last word of each side and the first one, the last command, and then as much of
     the conversation as fits, the newest first. Commands take what is left. `done` has the newest first."""
-    left, got = _BUDGET, dict[int, str]()
+    left, got = _BUDGET, dict[int, Part]()
 
-    def add(n: int, text: str) -> None:
+    def add(n: int, one: Part) -> None:
         nonlocal left
-        size = len(json.dumps(text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
+        size = len(json.dumps(one.text, ensure_ascii=False).encode(errors="replace")) + _HEAD  # fmt: skip
         if n not in got and size <= left:
-            got[n], left = text, left - size
+            got[n], left = one, left - size
 
-    says = [n for n, (kind, _) in enumerate(talk) if kind == "user_message"]
-    answers = [n for n, (kind, _) in enumerate(talk) if kind == "assistant_message"]
+    says = [n for n, one in enumerate(talk) if one.kind == "user_message"]
+    answers = [n for n, one in enumerate(talk) if one.kind == "assistant_message"]
     for n in (*says[-1:], *answers[-1:], *says[:1]):
-        add(n, talk[n][1])
+        add(n, talk[n])
     commands = [*enumerate(done, len(talk))]
-    for n, text in (*commands[:1], *((n, talk[n][1]) for n in reversed(range(len(talk)))), *commands):  # fmt: skip
-        add(n, text)
+    for n, one in (*commands[:1], *((n, talk[n]) for n in reversed(range(len(talk)))), *commands):  # fmt: skip
+        add(n, one)
     return [*got.values()]
 
 
 def secret(text: str) -> str:
-    """What in this text could open something. Not the number of a ticket, a hash or an ID beside such a word, and not the
-    sign-in of a database that a script makes on this machine for itself."""
+    """What in this text could open something. Not a hash or an ID beside such a word, and not the sign-in of a database that a
+    script makes on this machine for itself."""
     for one in credential_text.find(text):
         value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]  # fmt: skip
         if (
             one.sure
-            and not (value.isdigit() and _TICKET.search(before))
             and not (one.kind.startswith("possible") and _HASH.fullmatch(value))
             and not (
                 one.kind.startswith(_GUESSED)
@@ -458,13 +513,40 @@ def secret(text: str) -> str:
 
 
 def conversation(thread: str) -> tuple[bool, str]:
-    """Whether a thread is short, and what secret would go to another provider with it."""
+    """Whether a thread is short, and what secret would go to another provider with it, and where that stands."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        talk = db.execute(_TALK, (thread,)).fetchall()
-        done = [f"{a or ''}\n{b or ''}" for a, b in db.execute(_DONE, (thread,))]
-    said = [text for kind, text in talk if kind in ("user_message", "assistant_message")]  # fmt: skip
+        talk = [Part(*one) for one in db.execute(_TALK, (thread,))]
+        done = [Part("command_execution", f"{a or ''}\n{b or ''}", at) for a, b, at in db.execute(_DONE, (thread,))]  # fmt: skip
+        # What waits goes along with it.
+        lies = [Part("queued", text or "", at) for _, _, at, _, _, text in db.execute(_LIES, (json.dumps([thread]),))]  # fmt: skip
+    said = [one.text for one in talk if one.kind in ("user_message", "assistant_message")]  # fmt: skip
     short = len(said) < FEW and sum(map(len, said)) < LETTERS
-    return short, next((kind for text in handed_on(talk, done) if (kind := secret(text))), "")  # fmt: skip
+    for one in (*handed_on(talk, done), *lies):
+        if kind := secret(one.text):
+            at, where = _seconds(one.at), _WHERE.get(one.kind, "in an error of")
+            when = time.strftime("%d %b %H:%M %Z", time.localtime(at)) if at else "an unknown time"  # fmt: skip
+            return short, f"{kind}, {where} {when}"
+    return short, ""
+
+
+class Lies(NamedTuple):
+    """What nobody has read of a thread that stands still. `queued` are the turns of those messages of agents that would take it
+    back to its old provider, the oldest first, and `typed` is since when words of its user lie there."""
+
+    queued: tuple[str, ...] = ()
+    typed: float = 0
+
+
+def lies(names: Collection[str]) -> dict[str, Lies]:
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = db.execute(_LIES, (json.dumps([*names]),)).fetchall()
+    found: dict[str, Lies] = {}
+    for thread, run, at, plain, typed, text in rows:
+        its = found.get(thread, Lies())
+        # What looks like a secret is not for another provider.
+        queued = (*its.queued, run) if plain and not secret(text or "") else its.queued
+        found[thread] = Lies(queued, its.typed or (_seconds(at) if typed else 0))
+    return found
 
 
 # ---- Who has room -------------------------------------------------------------------------------------------------------
@@ -569,7 +651,8 @@ def step(
         # Until nothing of it runs in the background T3 refuses another provider, and the calls would fail.
         short, holds = looks(stop) if free and not stop.behind else (False, "-")
         may = [way for way in free if not holds and (short or way.instance != GEMINI)]
-        return waits._replace(why=stop.stays, ways=tuple(may))
+        why = f", and {_HOLDS.format(holds)}" if holds not in ("", "-") else ""
+        return waits._replace(why=stop.stays + why, ways=tuple(may))
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
             return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
@@ -581,7 +664,7 @@ def step(
         return waits._replace(why=f"no other provider has room that may take it{its}")
     short, holds = looks(stop)
     if holds:
-        return waits._replace(why=f"no other provider gets its conversation, because that holds something like a secret ({holds})")  # fmt: skip
+        return waits._replace(why=_HOLDS.format(holds))
     if way := next((way for way in free if short or way.instance != GEMINI), None):
         return Step(SENT, stop.at + LATE_S, way=way)
     return waits._replace(why="only Gemini has room, and its conversation is too long for that")  # fmt: skip
@@ -761,6 +844,31 @@ def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float)
         db.execute(f"UPDATE desk_limits SET {what} = ? WHERE run = ?", (at, stop.run))
 
 
+def _along(state: Path) -> None:
+    """What still waits for the provider that a thread has left because its account was empty goes along to the one it works with
+    now, or T3 would take the thread back with it (`waiting.KEEPS`). It does not matter who let the thread go on. What looks like a
+    secret stays with the old provider."""
+    from harness_core import move_t3
+
+    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER)}  # fmt: skip
+    if not left:
+        return
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()  # fmt: skip
+    found = {run: tuple(its) for run, *its in rows}
+    waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]  # fmt: skip
+
+    def same(one: move_t3.Queued) -> bool:
+        # A new one each time: a reader sees T3 as it was when it was opened.
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+            return db.execute(_STILL, (one.run,)).fetchone() == found[one.run]
+
+    if waits:
+        # If T3 doesn't do it, each thread still reads at its next step what waits for it, and how to do that where it is.
+        with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
+            move_t3.take_along(waits, same)
+
+
 def _lets_go(state: Path) -> None:
     """T3 holds back the messages that waited for a thread when Stop was pressed. Once it goes on they follow, or nobody would
     ever read them."""
@@ -818,6 +926,7 @@ def look(state: Path, world: World, now: float) -> float:
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
     ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
+    _along(state)
     if ours:
         _lets_go(state)
     if not names:
@@ -848,8 +957,9 @@ def look(state: Path, world: World, now: float) -> float:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now, ours)
     if news:
+        # In this order, or T3 begins one of them with the old provider.
+        _along(state)
         _lets_go(state)
-    if news:
         # What the others read of it is said by the next look.
         desk.spread(state, now)
     todo = [(stop, what) for stop, what in todo if what.how != ALONE]
@@ -863,13 +973,15 @@ def look(state: Path, world: World, now: float) -> float:
 
 def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]:
     """What its conversation holds. That takes a moment, and doesn't change as long as it stands still."""
-    if row and row["secret"] is not None:
-        short, _, holds = row["secret"].partition(" ")
+    rule = credential_text.VERSION[:12]
+    # Another rule can find something else. A stop can last for days.
+    if row and (row["secret"] or "").startswith(f"{rule} "):
+        _, short, holds = row["secret"].split(" ", 2)
         return short == "short", holds
-    short, holds = conversation(stop.thread)
+    is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
-        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{'short' if short else 'long'} {holds}", stop.run))  # fmt: skip
-    return short, holds
+        db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
+    return is_short, holds
 
 
 def _readers(state: Path, world: World, now: float) -> set[str]:
@@ -907,8 +1019,9 @@ def said(state: Path) -> dict[str, Said]:
     }
 
 
-def by_hand(thread: Address, ways: Sequence[str], at: float) -> str:
-    """How whoever waits for a reader lets it go on, with both calls as T3 takes them. `at` is when it stopped."""
+def by_hand(thread: Address, ways: Sequence[str], at: float, queued: Sequence[str] = ()) -> str:  # fmt: skip
+    """How whoever waits for a reader lets it go on, with the calls as T3 takes them. `at` is when it stopped, and `queued` are the
+    turns of messages that came for the old provider."""
 
     def model(way: str) -> str:
         what, *options = way.split(" ")
@@ -920,10 +1033,17 @@ def by_hand(thread: Address, ways: Sequence[str], at: float) -> str:
     where = f'threadId="{thread[1]}", environmentId="{thread[0]}"'
     others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
     text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that, and then go on exactly where you stopped."
+    reads = with_ = after = ""
+    if queued:
+        its, them = ("a message", "it") if len(queued) == 1 else (f"{len(queued)} messages", "each of them")  # fmt: skip
+        more = "".join(f', and the same with `"{run}"`' for run in queued[1:])
+        reads = f' In its queue lies {its} for the old provider, and T3 would take it back there with that. First read {them}: `t3_queue(action="read", {where}, queuedRunId="{queued[0]}")`{more}.'  # fmt: skip
+        with_ = " with those words behind it"
+        after = f' Only when that is sent, take {them} out of the queue: the same call with `action="cancel"`.'  # fmt: skip
     return (
-        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}. "
-        f"First `t3_thread_configure({where}, {model(ways[0])})`, which is {names[0]}.{others} "
-        f'Then `t3_thread_send({where}, mode="auto", message={json.dumps(text)})`.'
+        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}.{reads} "
+        f"{'Then' if queued else 'First'} `t3_thread_configure({where}, {model(ways[0])})`, which is {names[0]}.{others} "
+        f'Then `t3_thread_send({where}, mode="auto", message={json.dumps(text)})`{with_}.{after}'
     )
 
 

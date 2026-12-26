@@ -255,8 +255,9 @@ class Ask(NamedTuple):
     at: float
     over: float
     when: float
-    # With what whoever waits for a reader can let it go on.
+    # With what whoever waits for a reader can let it go on, and which messages would take it back to the old provider after that.
     ways: Sequence[str] = ()
+    queued: Sequence[str] = ()
 
 
 class Mark(NamedTuple):
@@ -571,7 +572,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
-        about = row | whose | {"lead": address(row["lead"]), "ways": ()}
+        about = row | whose | {"lead": address(row["lead"]), "ways": (), "queued": ()}
         world.asks.append(Ask(**{name: about[name] for name in Ask._fields}))
     for old, new, when in said.get("heirs", ()):
         world.heirs.append((when + shift, address(old), address(new)))
@@ -614,7 +615,7 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         # Nobody need hear of it before then, because it may go on by itself.
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
-        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ())
+        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ()), row.get("queued", ())  # fmt: skip
         # Whoever gave it its last work waits for it too.
         for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
             world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
@@ -1244,7 +1245,7 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     if ask.kind == LIMIT and ask.ways:
         from harness_core import goes_on
 
-        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. {goes_on.by_hand(ask.sender, ask.ways, ask.at)}"
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. {goes_on.by_hand(ask.sender, ask.ways, ask.at, ask.queued)}"
     if ask.kind == LIMIT and ask.meanwhile == ITSELF:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too."
     if ask.kind == LIMIT:

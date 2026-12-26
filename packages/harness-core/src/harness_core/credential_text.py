@@ -341,6 +341,9 @@ _ADDRESS: Final = re.compile(
 _VERSION: Final = re.compile(r"(?i)[a-z]{2,20}[-_/]?v?\d{1,4}(?:\.\d{1,5}){1,3}")
 """An address and "Python3.15" have the signs and digits of a password. Beside a sign-in word they are what they look
 like. "password: name@place" is a password all the same."""
+_TICKET: Final = re.compile(r"[A-Z][A-Z0-9]+-\d{1,6}")
+"""The number of a ticket is a name too. Only one that a sign gives to the sign-in word can be a password: "login: SUMMER-2026"."""
+_GIVEN_TO: Final = re.compile(rf"{_QUOTE}[ \t]{{0,3}}(?::=|=>|->|[:=→])")
 
 
 def _described(text: str, start: int) -> bool:
@@ -468,6 +471,7 @@ def _near(text: str, low: str) -> Iterator[Found]:
                 and _looks_random(value)
                 and not _ADDRESS.fullmatch(value)
                 and not _VERSION.fullmatch(value)
+                and (_GIVEN_TO.match(text, m.end()) or not _TICKET.fullmatch(value))
                 and not _DESCRIBED.match(text, word.start())
             ):
                 end = _end(text, word.start(), value, word.end())
@@ -617,11 +621,16 @@ _OTHER_CODE: Final = re.compile(
 )
 
 
+_BEFORE_DIGITS: Final = re.compile(r"(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-\Z")
+
+
 def _codes(text: str, low: str) -> Iterator[Found]:
     for at in _places(low, "pin", "otp", "totp", "code"):
         if (
             (m := _CODE.match(text, at))
             and not _OTHER_CODE.search(text, max(0, at - 24), at)
+            # "the code for ABC-1234" names a ticket.
+            and not _BEFORE_DIGITS.search(text, max(0, m.start("v") - 24), m.start("v"))
             and ("\n" not in m[0] or _alone(text, *m.span("v")))
         ):
             yield Found(*m.span("v"), "code", True)

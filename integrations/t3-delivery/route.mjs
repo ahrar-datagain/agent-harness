@@ -198,8 +198,23 @@ export async function deliver(call, input) {
   // A queue receipt alone is not delivery. Re-read before promotion so a
   // concurrent operator promotion never leads to a second submission.
   try {
-    const { thread: current } = await read();
+    const { thread: current, recentRuns } = await call("t3_thread_read", {
+      threadId,
+      limit: 1,
+      maxCharsPerItem: 32,
+      runLimit: 20,
+    });
     if (!live(current)) return result;
+    // T3 can keep an older provider with a queued message, and a promotion
+    // would take the thread back to that one. So it stays queued unless T3
+    // shows that both are the same.
+    const own = recentRuns?.find((run) => run.runId === receipt.runId);
+    if (
+      !own ||
+      own.providerInstanceId !== current.providerInstanceId ||
+      own.model !== current.model
+    )
+      return result;
     // T3 pages queues in send order. Do not lose the last receipt of a long queue.
     let cursor;
     const visited = new Set();

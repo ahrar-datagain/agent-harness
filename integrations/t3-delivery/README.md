@@ -121,7 +121,9 @@ Never log the body or put it in command arguments. The preflight form
 uses `inspect: true` and omits the body and batch. On a send, the client
 uses `mode: steer` and a stable request ID. If the run changes, the client
 rechecks the same thread and project before accepting the new receipt or
-promoting the original queue entry to the current running turn.
+promoting the original queue entry to the current running turn. It stays queued
+if T3 shows another provider or model for it than for its thread: a promotion
+could take the thread back to those.
 
 The JSON response identifies the thread, run and message. A queued
 response remains pending. Save the receipt before any retry and follow

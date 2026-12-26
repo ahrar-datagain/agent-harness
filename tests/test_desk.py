@@ -924,12 +924,14 @@ def test_a_secret_never_goes_to_another_provider_and_its_lead_reads_why(
     lead: Desk, limits: Limits, later: Callable[[float], None]
 ) -> None:
     value = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
-    limits.says("beta", "user_message", {"text": f"Take this token: {value}"})
+    said_ = {"text": f"Take this token: {value}", "startedAt": "2026-12-26T06:35:00Z"}
+    limits.says("beta", "user_message", said_)
     limits.empty("beta", ago=400)
     limits.looks()
     assert not limits.told
     said = lead.reads()
-    assert "something like a secret (generic secret). It goes on by itself in 9 h" in said  # fmt: skip
+    where = f"in the message that came in at {time.strftime('%d %b %H:%M %Z', time.localtime(1798266900))}"  # fmt: skip
+    assert f"something like a secret (generic secret, {where}). It goes on by itself in 9 h" in said  # fmt: skip
     assert value not in said
     # With its own provider the conversation goes to nobody else.
     limits.free = {"claudeAgent"}
