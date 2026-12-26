@@ -243,6 +243,7 @@ def _fail_if_reached() -> None:
 
 
 _settings: dict[str, tuple[int, int] | None] = {}
+_TENDED = "vault-tend.json"
 
 
 def _last_change(path: str) -> tuple[int, int] | None:
@@ -290,8 +291,10 @@ def pytest_configure(config: pytest.Config) -> None:
 
     config.add_cleanup(restore)
     for folder in SETTINGS:
-        for path in map(str, (folder, *folder.rglob("*"))):
-            _settings[path] = _last_change(path)
+        for path in (folder, *folder.rglob("*")):
+            # Every five minutes the timer of the vault writes there what it has looked at, and then its folder is new as well.
+            if path.name != _TENDED and not (path / _TENDED).exists():
+                _settings[str(path)] = _last_change(str(path))
     _leave_the_home_of_this_machine(Path(home.name))
     sys.addaudithook(_keep_out)
     config.addinivalue_line(
