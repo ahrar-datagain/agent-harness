@@ -98,13 +98,13 @@ without following a final link and reads at most 256 KB.
 ## Set up
 
 [Each installation](release-check.md#refresh-installed-hooks) has Claude Code ask [the listener](listener.md) at these moments. If its settings don't say when it
-compacts, the installation also writes `autoCompactWindow` = 700,000 there. A value that is there stays. These commands show
+compacts, the installation also writes `autoCompactWindow` = 300,000 there. A value that is there stays. These commands show
 and change the thresholds:
 
 ```sh
 "$HOME/.local/bin/harness" compact show
 "$HOME/.local/bin/harness" compact add --dry-run
-"$HOME/.local/bin/harness" compact add            # advice from 250,000 tokens, then every 75,000
+"$HOME/.local/bin/harness" compact add            # advice from 200,000 tokens, then every 50,000
 "$HOME/.local/bin/harness" compact add --soft 200000 --step 50000
 "$HOME/.local/bin/harness" compact status
 "$HOME/.local/bin/harness" compact remove --dry-run

@@ -759,7 +759,7 @@ def roots_from(installed: str) -> list[Path]:
     return found
 
 
-SOFT, STRIDE = 250_000, 75_000
+SOFT, STRIDE = 200_000, 50_000
 """From how many tokens on it is said, and after how many more again, where nobody has set it."""
 
 

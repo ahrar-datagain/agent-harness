@@ -18,9 +18,9 @@ from .discovery import agent_home
 
 MARKER = "agent-harness-compact-v1"
 START = "import sys; sys.path.append(sys.argv[1]); from harness_core.compact import hook; hook()"
-DEFAULTS = {"soft": 250_000, "step": 75_000}
+DEFAULTS = {"soft": 200_000, "step": 50_000}
 RESERVE = 33_000
-WINDOW = 700_000
+WINDOW = 300_000
 """When Claude sums up a conversation, where its settings don't say it. A smaller window of a model counts first."""
 
 
