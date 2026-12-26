@@ -221,7 +221,8 @@ def _named(temp: str, proc: Path) -> tuple[set[str], set[str], set[str]]:
                     names.update(form.findall(text))
                 if name == "cmdline":
                     sessions.update(_SESSION.findall(text))
-                    program = text
+                    # The program and its script or module. Further on anybody can name a file that ends in `.py`.
+                    program = " ".join(text.split("\0")[:3])
         if not _mine(status):
             continue
         for name in ("cwd", "exe"):

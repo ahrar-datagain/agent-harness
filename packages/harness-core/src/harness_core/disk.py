@@ -160,7 +160,7 @@ def judge(
     few = [row for row in rows if row[0] >= now - _FEW_S]
     at, top = max(few if len(few) > 1 else rows[-2:], key=lambda row: (row[1], row[0]))
     fast = (top - free) / max(now - at, HOUR)
-    if at_once := left <= fast * _AT_ONCE_S:
+    if at_once := left <= max(pace, fast) * _AT_ONCE_S:
         pace = max(pace, fast)
     # As long as it was as low lately and came back, that is no news. If it was too full then, somebody has cleared it, and that
     # says nothing about a swing.
