@@ -548,10 +548,15 @@ _HASH: Final = re.compile(
 """Also with what stands before it in the address of a thread."""
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
-# A guess takes the stars of a word in bold for the signs of a password.
-_BOLD: Final = re.compile(r"[*_]+[A-Z]?[a-z]+[*_]*")
+# A guess takes the stars of a word in bold for the signs of a password. They close behind it.
+_BOLD: Final = re.compile(r"[*_]+[A-Z]?[a-z]+")
+_CLOSES: Final = re.compile(r"[^*_\n]{0,200}[*_]")
 # "The password is read right before …" says something about it. "The password is sunshine and …" names one, and so does one in quotes.
-_SAYS: Final = re.compile(r"\b(?:is|was|are) [a-z]+ (?!and\b)[a-z]")
+# Behind the first verb: what comes after a second one or a quote can be the middle of a longer password.
+_IS: Final = re.compile(
+    r"(?i)\b(?:pass\w+|pwd)\b(?:(?!\b(?:is|was|are)\b)[^\"'`“”*_:=\n]){1,60} ?\b(?:is|was|are) \Z"
+)
+_GOES: Final = re.compile(r" (?!and\b)[a-z]")
 """What is taken for a secret because of the words beside it. A key or a token is one wherever it stands."""
 
 
@@ -600,27 +605,33 @@ def _machine(value: str) -> bool:
     return any(f"-{name}".endswith(f"-{value}") for name in names)
 
 
+def _says(text: str, one: credential_text.Found, before: str) -> bool:
+    """Whether this place is one word of an ordinary sentence that has such a word in it."""
+    word = text[one.start : one.end]
+    if one.kind == "password":
+        plain = word.isalpha() and word.islower()
+        return plain and bool(_IS.search(before) and _GOES.match(text, one.end))
+    return one.kind.startswith("possible") and bool(
+        _BOLD.fullmatch(word) and _CLOSES.match(text, one.end)
+    )
+
+
 def secret(text: str) -> str:
-    """What in this text could open something. Not a hash, an ID or the name of one of our machines beside such a word, and not the
-    sign-in of a database that a script makes on this machine for itself."""
+    """What in this text could open something. Not a hash, an ID or the name of one of our machines beside such a word, not a word
+    that only says something about it, and not the sign-in of a database that a script makes on this machine for itself."""
     for one in credential_text.find(text):
         value, before = text[one.start : one.end].strip("\"'` "), text[max(0, one.start - 80) : one.start]  # fmt: skip
         if (
             one.sure
             and not (
                 one.kind.startswith("possible")
-                and (
-                    _HASH.fullmatch(value) or _BOLD.fullmatch(value) or _machine(value)
-                )  # fmt: skip
+                and (_HASH.fullmatch(value) or _machine(value))
             )
             and not (
                 one.kind.startswith(_GUESSED)
                 and _HERE.search(before + text[one.start : one.end + 80])
             )  # fmt: skip
-            and not (
-                one.kind == "password"
-                and _SAYS.search(before[-4:] + text[one.start : one.end + 5])
-            )
+            and not _says(text, one, before)
         ):
             return one.kind
     return ""
