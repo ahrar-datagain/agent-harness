@@ -56,7 +56,7 @@ def fresh(config: paths.HarnessPaths, catalog: Catalog, empty: Mapping[str, floa
         if one not in PROVIDERS:
             continue
         at, windows = read_at(catalog, one), (catalog.usage_limits(one) or {}).get("windows", ())  # fmt: skip
-        full = empty is not None and (at <= empty.get(one, 0.0) or any(its["usedPercent"] >= below for its in windows))  # fmt: skip
+        full = empty is not None and (at <= empty.get(one, 0.0) or not windows or any(its["usedPercent"] >= below for its in windows))  # fmt: skip
         if now - at > (AGAIN_S if full else OLD_S):
             old[one] = at
     due = _due(config, old, now) if old else {}
@@ -85,10 +85,14 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float) -> di
         suppress(HarnessError),
         files.exclusive_lock(file.with_suffix(".lock"), timeout_s=0),
     ):
-        # A harness from before kept one time for all.
-        last = files.read_state(file, default={})
-        asked = cast(dict[str, float], last) if isinstance(last, dict) else {}
-        due = {one: at >= asked.get(one, 0.0) for one, at in old.items() if not 0 <= now - asked.get(one, 0.0) < AGAIN_S}  # fmt: skip
+        last: object = {}
+        # Whatever can't be read there says nothing. A harness from before kept one time for all.
+        with suppress(HarnessError):
+            last = files.read_state(file, default={})
+        kept = cast(dict[str, object], last) if isinstance(last, dict) else {}
+        asked = {one: float(at) for one, at in kept.items() if isinstance(at, (int, float))}  # fmt: skip
+        # T3 may write whole seconds, so its number of this moment can look a second older than the question.
+        due = {one: at > asked.get(one, 0.0) - 1 for one, at in old.items() if not 0 <= now - asked.get(one, 0.0) < AGAIN_S}  # fmt: skip
         if due:
             files.atomic_write(file, json.dumps(asked | dict.fromkeys(due, now)).encode())  # fmt: skip
         return due
