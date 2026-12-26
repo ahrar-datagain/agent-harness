@@ -10,6 +10,15 @@ import pytest
 SERVER = "https://git.example/team/shop.git"
 
 
+def skip_copy_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real syncfs would wait for every writer on the test filesystem."""
+
+    def no_sync(_root: Path) -> None:
+        pass
+
+    monkeypatch.setattr("harness_core.copies._on_disk", no_sync)
+
+
 class Repo:
     def __init__(self, at: Path) -> None:
         self.at = at

@@ -11,6 +11,7 @@ from typing import Final
 
 import pytest
 from tests import limits
+from tests.copies_repo import skip_copy_sync
 
 import harness_cli
 
@@ -136,6 +137,8 @@ def test_it_works_from_beginning_to_end(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
+    if command == "copies":
+        skip_copy_sync(monkeypatch)
     for words, code, says in STEPS[command]:
         with open(os.devnull) as nothing:
             monkeypatch.setattr(sys, "stdin", nothing)

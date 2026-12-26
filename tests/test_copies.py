@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tests.copies_repo import SERVER, Repo, change
+from tests.copies_repo import SERVER, Repo, change, skip_copy_sync
 from tests.test_credential_text import BODY, KEY
 
 from harness_cli.copies import run
@@ -54,6 +54,7 @@ def t3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_agent_environment: None
 ) -> T3:
     (tmp_path / "home").mkdir()
+    skip_copy_sync(monkeypatch)
     made = T3()
     monkeypatch.setattr(threads, "look", made.look)
     monkeypatch.setattr(threads, "for_work", made.for_work)
