@@ -71,7 +71,15 @@ Light hosts run only native Ruff. One job runs by default, up to `jobs = 3` with
 `threads` selects writers. Omit it to include everyone. `harness listener` shows hourly queue times,
 new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
 the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.
-The full hand-in check still applies.
+
+Unmerged Git entries pause checks for that checkout. The listener stops the running job, holds the edits
+and checks again once the last conflict clears, even when only the index changed.
+
+A project command can name a hand-in command it fully covers in the optional one-line `equals` field.
+Only send it when the same checks and baseline rules apply. The listener tells the writer to skip that
+command only on a fresh exit 0 with completed tools, nothing unavailable and no new findings.
+If exit 1 reports only existing problems, the writer sees the number of distinct locations and the first one.
+Other hand-in requirements still apply. A manual run always does its own checks.
 
 ## Which commands used the machine
 

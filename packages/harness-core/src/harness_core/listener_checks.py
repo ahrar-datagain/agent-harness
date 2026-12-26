@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from harness_core import calm_git, host, inbox, paths
 from harness_core.errors import HarnessError
@@ -137,7 +137,23 @@ def _versions(repo: Path, names: Iterable[str]) -> Versions:
     return found
 
 
-def _dirty(repo: Path, suffixes: tuple[str, ...]) -> Versions:
+def _index(repo: Path) -> tuple[int, ...] | None:
+    from harness_core import radar
+
+    # Linked worktrees have their own index, even when they share the project settings.
+    try:
+        folder = radar.git_folder(repo) or repo / ".git"
+        return _versions(folder, ["index"])["index"]
+    except OSError:
+        return None
+
+
+def _dirty(
+    repo: Path, suffixes: tuple[str, ...]
+) -> tuple[tuple[int, ...], Versions, set[str]]:
+    index = _index(repo)
+    if index is None:
+        raise OSError("Cannot read the checkout index")
     with repository.within(5):
         raw = calm_git.look(
             repo,
@@ -149,14 +165,26 @@ def _dirty(repo: Path, suffixes: tuple[str, ...]) -> Versions:
             "--no-renames",
             "--ignore-submodules=all",
         )
-    names = (os.fsdecode(x[3:]) for x in raw.split(b"\0") if x)
-    return _versions(repo, (x for x in names if x.endswith(suffixes)))
+    names: set[str] = set()
+    conflicts: set[str] = set()
+    for row in raw.split(b"\0"):
+        if row:
+            name = os.fsdecode(row[3:])
+            if b"U" in row[:2] or row[:2] in (b"AA", b"DD"):
+                conflicts.add(name)
+            if name.endswith(suffixes):
+                names.add(name)
+    return index, _versions(repo, names), conflicts
 
 
-class Report(NamedTuple):
+@dataclass
+class Report:
     tools: list[str]
     findings: list[Row]
     unavailable: list[str]
+    equals: str = ""
+    rejected: bool = False
+    existing: str = ""
 
 
 def _decode(tool: str, code: int, out: bytes) -> Report:
@@ -210,6 +238,11 @@ def _decode(tool: str, code: int, out: bytes) -> Report:
             and not report.findings
         ):
             raise ValueError
+        if report.tools and not report.unavailable:
+            report.rejected = code == 1
+            equals = data.get("equals")
+            if code == 0 and isinstance(equals, str) and equals.isprintable():
+                report.equals = equals.strip()
         return report
     if code not in (0, 1) or code == 1 and not rows:
         raise ValueError
@@ -296,10 +329,10 @@ def _before(repo: Path, dirty: Versions) -> dict[str, set[int]]:
 
 
 def _findings(
-    repo: Path, versions: Versions, rows: list[Row], original: dict[str, set[int]]
+    repo: Path, versions: Versions, report: Report, original: dict[str, set[int]]
 ) -> tuple[Findings, Versions]:
     parsed: list[tuple[str, int, Row]] = []
-    for row in rows:
+    for row in report.findings:
         path = str((repo / row["path"]).resolve().relative_to(repo))
         if (
             not path
@@ -346,7 +379,17 @@ def _findings(
             fix = "Use a name defined in this scope."
         goal = " · " + _one(fix) if fix else ""
         found[key] = f"{_one(path)}:{number}:{row['column']} {rule} — {message}{goal}"
-    return found, _versions(repo, {k[0] for k in found} - versions.keys())
+    related = {k[0] for k in found}
+    if report.rejected and not found:
+        # Existing problems can still fail the gate. Never assign them to this writer as new.
+        total = len({(p, n, r["column"]) for p, n, r in parsed})
+        path, number, row = parsed[0]
+        report.existing = (
+            f"The gate still rejects {total} existing location{'s' if total != 1 else ''}. "
+            f"First at {_one(path)}:{number}:{row['column']} {_one(row['rule'])} — {_one(row['message'])}"
+        )
+        related.update(p for p, _, _ in parsed)
+    return found, _versions(repo, related - versions.keys())
 
 
 @dataclass(eq=False)
@@ -357,11 +400,15 @@ class Work:
     provider: str
     last: float = field(default_factory=time.monotonic)
     dirty: Versions | None = None
+    index: tuple[int, ...] | None = None
+    paused: bool = False
     original: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
     scan: asyncio.Task[None] | None = None
     again: int = 0
     files: Versions = field(default_factory=dict[str, tuple[int, ...]])
     queued: float = 0
+    edited: float = 0
+    started: float = 0
     running: asyncio.Task[None] | None = None
     ready: Report | None = None
     related: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -395,7 +442,7 @@ class Work:
     def take(self) -> str:
         """At the actual reply. A timed-out question consumes nothing and no unversioned text enters the late mailbox."""
         report = self.ready
-        if not report:
+        if not report or self.paused:
             return ""
         bad = set(report.unavailable) - self.warned
         lines = (
@@ -416,11 +463,19 @@ class Work:
             lines.extend(self.brief(new, space, self.files | self.related))
             if tools:
                 lines.append(f"Fix these. I'll recheck automatically ({tools}).")
-        elif not lines and not self.visible and not report.unavailable and tools:
-            lines.append(
-                f"Nothing new found · {tools} · {len(self.files)} file{'s' if len(self.files) != 1 else ''}. "
-                "No need to rerun these tools until hand-in."
-            )
+        elif report.existing:
+            lines.append(report.existing)
+        elif not self.visible and not report.unavailable and tools:
+            if report.equals:
+                lines.append(
+                    f"Clean: {report.equals}, for your files as they are now. "
+                    "Don't start it by hand, also not before the hand-in. Your next edit starts it again."
+                )
+            elif not lines:
+                lines.append(
+                    f"Nothing new found · {tools} · {len(self.files)} file{'s' if len(self.files) != 1 else ''}. "
+                    "No need to rerun these tools until hand-in."
+                )
         self.last_checked.update(self.files)
         self.last_checked.update(self.related)
         self.files.clear()
@@ -462,21 +517,36 @@ class Checks:
             if work.dirty is not None:
                 work.dirty.update(versions)
         seed = request["seed"] and work.dirty is None and work.scan is None
-        if request["scan"] or seed:
-            if work.scan:
-                work.again = work.again or request["since"]
-            else:
-                work.scan = asyncio.create_task(self.scan(work, seed, request["since"]))
+        pending = work.index is None and bool(work.files) and not work.scan
+        if request["scan"] or seed or pending:
+            self.rescan(work, seed, request["since"])
         return work if work.ready or work.handoff else None
 
-    async def scan(self, work: Work, seed: bool, since: int) -> None:
+    def rescan(
+        self, work: Work, seed: bool, since: int, *, verifying: bool = False
+    ) -> asyncio.Task[None]:
+        if work.scan:
+            work.again = work.again or since
+        else:
+            work.scan = asyncio.create_task(self.scan(work, seed, since, verifying))
+        return work.scan
+
+    async def scan(
+        self, work: Work, seed: bool, since: int, verifying: bool = False
+    ) -> None:
         """One outstanding status per checkout and agent. A second shell command while it runs needs just one more."""
         try:
             while True:
                 async with self.scans:
-                    now = await asyncio.to_thread(_dirty, work.repo, work.suffixes)
+                    index, now, conflicts = await asyncio.to_thread(
+                        _dirty, work.repo, work.suffixes
+                    )
                     if seed:
-                        work.original = await asyncio.to_thread(_before, work.repo, now)
+                        work.original = await asyncio.to_thread(
+                            _before,
+                            work.repo,
+                            {p: v for p, v in now.items() if p not in conflicts},
+                        )
                         # An edit may arrive before the first status has even started.
                         for p, stamp in list(now.items()):
                             if (
@@ -486,47 +556,87 @@ class Checks:
                             ):
                                 work.original.pop(p, None)
                                 del now[p]
+                changed = conflicts & now.keys()
                 if not seed:
                     if work.dirty is None:
-                        changed = {p for p, v in now.items() if not v or v[-1] >= since}
+                        changed.update(
+                            p for p, v in now.items() if not v or v[-1] >= since
+                        )
                     else:
-                        changed = {
+                        changed.update(
                             p
                             for p in work.dirty.keys() | now.keys()
                             if work.dirty.get(p) != now.get(p)
-                        }
-                    if changed:
-                        self.edit(
-                            work, await asyncio.to_thread(_versions, work.repo, changed)
                         )
+                # Remember all edits while conflicted, including a resolution written before git add.
+                transition = work.paused != bool(conflicts) or (
+                    work.paused and work.index is None
+                )
+                if transition:
+                    work.more = ""
+                    work.handoff = False
+                    work.removed = ""
+                    changed.update(work.files)
+                if changed:
+                    versions = await asyncio.to_thread(_versions, work.repo, changed)
+                    if verifying and not transition and not work.again:
+                        # Another writer's earlier edits were already present when the command ran.
+                        versions = {
+                            p: v for p, v in versions.items() if not v or v[-1] >= since
+                        }
+                    self.edit(work, versions, force=transition)
+                work.index = index
+                work.paused = bool(conflicts)
                 work.dirty = now
                 if not work.again:
                     break
                 work.again = 0
-                seed = False
+                seed = verifying = False
         except OSError, HarnessError, ValueError:
             self.count("scan_failed")
+            # Keep the inputs for the next hook. A missing checkout must not start Git every 200 ms.
+            work.paused = True
+            work.index = None
+            self.waiting.pop(work, None)
+            self.cancel(work)
         finally:
             work.scan = None
 
-    def edit(self, work: Work, versions: Versions) -> None:
-        if all(
+    def cancel(self, work: Work) -> None:
+        work.ready = None
+        if work.running and not work.running.cancelling() and work.running.cancel():
+            self.count("superseded")
+
+    def edit(self, work: Work, versions: Versions, *, force: bool = False) -> None:
+        if not force and all(
             work.files.get(p, work.last_checked.get(p)) == v
             for p, v in versions.items()
         ):
             return
         work.more = ""
         work.files.update(versions)
-        work.ready = None
-        if work.running and not work.running.cancelling():
-            work.running.cancel()
-            self.count("superseded")
+        self.cancel(work)
         now = time.monotonic()
-        if work not in self.waiting:
+        if not force:
+            work.edited = now
+        if force or work not in self.waiting:
             work.queued = now
         self.waiting[work] = now + _SETTLE
         if not self.driver or self.driver.done():
             self.driver = asyncio.create_task(self.dispatch())
+
+    def indexed(self, work: Work, index: tuple[int, ...] | None) -> bool:
+        """Use a status only for the index it saw. On change start a scan without waiting for Git."""
+        if work.index is None:
+            return False
+        if work.index != index:
+            if not work.scan and not self.closed:
+                self.rescan(work, False, time.time_ns())
+            return False
+        return not work.paused
+
+    async def readable(self, work: Work) -> bool:
+        return self.indexed(work, await asyncio.to_thread(_index, work.repo))
 
     async def answer(self, work: Work) -> str:
         if work.ready:
@@ -548,7 +658,7 @@ class Checks:
             versions = {k[0]: work.last_checked[k[0]] for k in keys}
             with suppress(OSError):
                 now = await asyncio.to_thread(_versions, work.repo, versions)
-                if work.handoff and not work.files:
+                if await self.readable(work) and work.handoff and not work.files:
                     work.handoff = False
                     open_ = {k for k in keys if versions[k[0]] == now[k[0]]}
                     work.reminded.update(open_)
@@ -563,25 +673,45 @@ class Checks:
         report = work.ready
         if not report:
             return False
+        gate = bool(report.equals or report.existing)
+        if gate and work.scan:
+            # Some providers scan at every opportunity to reply. Use only the hook's remaining
+            # deadline. Cancelling the wait must leave the scan and the pending reply intact.
+            await asyncio.wait([work.scan])
+            if work.ready is not report:
+                return False
         files = work.files | work.related
         try:
             now = await asyncio.to_thread(_versions, work.repo, files)
         except OSError:
             return False
-        if work.ready is not report:
+        if not await self.readable(work) or work.ready is not report:
             return False
-        if files == now:
+        fresh = files == now
+        if gate:
+            # A second writer in the same checkout can change a different file.
+            for other in self.by_agent.values():
+                if other.repo != work.repo:
+                    continue
+                if other.scan:
+                    return False
+                if other.edited > work.started:
+                    fresh = False
+        if fresh:
             return True
         self.count("stale")
-        work.files.clear()
-        self.edit(work, {p: now[p] for p in files if p not in work.related})
+        self.edit(work, {p: now[p] for p in work.files}, force=True)
         return False
 
     async def findings(self, token: str) -> list[str]:
         for work in self.by_agent.values():
             if token and token == work.more:
                 now = await asyncio.to_thread(_versions, work.repo, work.shown)
-                if work.more == token and work.shown == now:
+                if (
+                    await self.readable(work)
+                    and work.more == token
+                    and work.shown == now
+                ):
                     return work.details
                 break
         return []
@@ -590,7 +720,21 @@ class Checks:
         from harness_core import room
 
         before = None
-        while self.waiting:
+        while self.waiting or self.active:
+            # Watch only jobs with work outstanding. A merge can start or finish between hooks.
+            watched = {w for w in self.waiting.keys() | self.active if not w.scan}
+            indexes = await asyncio.to_thread(
+                lambda: {repo: _index(repo) for repo in {w.repo for w in watched}}
+            )
+            eligible = {
+                w
+                for w in watched
+                if (w in self.waiting or w in self.active)
+                and self.indexed(w, indexes[w.repo])
+            }
+            if self.waiting.keys().isdisjoint(eligible):
+                await asyncio.sleep(0.2)
+                continue
             slots = 1
             if sys.platform == "linux":
                 with suppress(OSError, ValueError):
@@ -601,7 +745,12 @@ class Checks:
             for work, due in list(self.waiting.items()):
                 if len(self.active) >= slots:
                     break
-                if work.running or time.monotonic() < due:
+                if (
+                    work not in eligible
+                    or work.scan
+                    or work.running
+                    or time.monotonic() < due
+                ):
                     continue
                 same = sum(other.owner == work.owner for other in self.active)
                 if same >= work.entry.get("jobs", 1):
@@ -610,7 +759,7 @@ class Checks:
                 self.active.add(work)
                 work.running = asyncio.create_task(self.run(work))
                 work.running.add_done_callback(lambda _, w=work: self.finished(w))
-            if self.waiting:
+            if self.waiting or self.active:
                 await asyncio.sleep(0.2)
 
     def finished(self, work: Work) -> None:
@@ -644,7 +793,7 @@ class Checks:
             return Report([], [], [tool])
 
     async def run(self, work: Work) -> None:
-        began = time.monotonic()
+        began = work.started = time.monotonic()
         stamp = time.time_ns()
         queued = work.queued
         wait = round((began - queued) * 1000)
@@ -664,18 +813,28 @@ class Checks:
             )
             for tool, cmd in cmds:
                 part = await self.invoke(work, tool, cmd)
-                report.tools.extend(part.tools)
-                report.findings.extend(part.findings)
-                report.unavailable.extend(part.unavailable)
+                if part.equals:
+                    # Verify the checkout in the background, never start Git in the hook reply.
+                    await asyncio.shield(
+                        self.rescan(work, False, stamp, verifying=True)
+                    )
+                elif not await self.readable(work) and work.scan:
+                    # A fast checker may have finished before the queue saw the new index.
+                    await asyncio.shield(work.scan)
+                if "command" in work.entry:
+                    report = part
+                else:
+                    report.tools.extend(part.tools)
+                    report.findings.extend(part.findings)
+                    report.unavailable.extend(part.unavailable)
             found, related = await asyncio.to_thread(
-                _findings, work.repo, files, report.findings, work.original
+                _findings, work.repo, files, report, work.original
             )
             now = await asyncio.to_thread(_versions, work.repo, files)
             if files != now or any(v and v[-1] > stamp for v in related.values()):
                 self.count("stale")
-                work.files.clear()
                 work.running = None
-                self.edit(work, now)
+                self.edit(work, now, force=True)
                 return
             report.findings.clear()
             work.related = related
@@ -725,6 +884,7 @@ class Checks:
         work = self.by_agent.pop(key)
         self.waiting.pop(work, None)
         work.ready = None
+        work.index = None
         for task in (work.scan, work.running):
             if task and not task.cancelling():
                 task.cancel()
