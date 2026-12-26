@@ -847,6 +847,7 @@ class Room:
                     memory - sum(run.size.memory for run in held),
                     disk - sum(run.size.disk for run in held) - reserved,
                 ],
+                "idle": round(min(1.0, idle_cores(before, now) / now.cpus), 2),
                 "can": sorted(self.limits.can),
                 "tools": sorted(cast(dict[str, Any], names))
                 if isinstance(names, dict)

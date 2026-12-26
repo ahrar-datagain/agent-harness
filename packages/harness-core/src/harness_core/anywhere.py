@@ -1,8 +1,10 @@
-"""A run finds its machine by itself: the one with the most room now, or else the first one that gets room.
+"""A run finds its machine by itself: the most idle one that has room now, or else the first one that gets room.
 
 Fresh readings from the listener save a round of questions. Otherwise all eligible machines are asked at once.
-The emptiest one gets the first chance. If none has room, the run stands in line at all of them. Only the first
-that really has room gets the content. The others are let go before anything has reached them.
+The most idle one gets the first chance, and not the one with the most places: the same check took 7 seconds on a small
+machine that was idle and 120 on a big one with more free places, on which others worked. If none has room, the run stands
+in line at all of them. Only the first that really has room gets the content. The others are let go before anything has
+reached them.
 """
 
 import hashlib
@@ -49,11 +51,13 @@ _PASSES: Final = frozenset(
 
 @dataclass(frozen=True)
 class Seen:
-    """What one machine said. `why` is what is in the way of a start now, and `free` how many cores a run could get."""
+    """What one machine said. `why` is what is in the way of a start now, `free` how many cores a run could get, and `idle` how
+    much of the whole machine is idle, from 0 to 1."""
 
     why: str
     free: float = 0
     observer: str = ""
+    idle: float = 0
 
     @property
     def possible(self) -> bool:
@@ -143,7 +147,7 @@ def _estimate(
     observer = hint.get("observer", "")
     if type(observer) is not str:
         raise ValueError
-    return Seen(reason, max(0.0, free), observer)
+    return Seen(reason, max(0.0, free), observer, hint["idle"])
 
 
 def _wanted(path: Path) -> bool:
@@ -234,9 +238,9 @@ def _ask(
         if "ceiling" not in view:
             return Seen(view["obstacle"])
         left = view["ceiling"]["cores"] - view["taken"]["cores"]
-        return Seen(
-            view["obstacle"], max(0.0, min(left, view["machine"]["idle_cores"]))
-        )
+        idle, cores = view["machine"]["idle_cores"], view["machine"]["cores"]
+        free, part = max(0.0, min(left, idle)), min(1.0, idle / cores)
+        return Seen(view["obstacle"], free, idle=part)
     except HarnessError as error:
         return Seen(error.code)
     except trip.Gone as gone:
@@ -268,7 +272,13 @@ def look(
     return dict(
         sorted(
             said.items(),
-            key=lambda row: (bool(row[1].why), -row[1].free, order[row[0]]),
+            # In fifths, because one look sees only a moment. Then the one with more places.
+            key=lambda row: (
+                bool(row[1].why),
+                -round(row[1].idle * 5),
+                -row[1].free,
+                order[row[0]],
+            ),
         )
     )
 

@@ -390,8 +390,10 @@ harness run --on auto --limit 5m -- uv run --no-sync pytest -q tests/test_a.py
 **`--on auto` finds the machine by itself.** Nobody has to know which one is empty, and nobody names one.
 
 1. On Linux with systemd, the listener asks each eligible machine for room every two seconds over one connection
-   while someone has asked for it in the last ten minutes. The run goes straight to the emptiest machine with
-   room among replies at most three seconds old. Missing replies matter only if none of those machines can start.
+   while someone has asked for it in the last ten minutes. The run goes straight to the most idle machine with
+   room among replies at most three seconds old: the one of which the largest part is idle, in fifths, and among equals
+   the one with more places. A big machine on which others work can have more free places and still be ten times slower.
+   Missing replies matter only if none of those machines can start.
    The listener retries a broken connection after ten seconds. With no fresh replies the run asks everyone at once
    and waits at most half a second after the first free reply. Each machine checks its queue and limits before accepting.
    A refusal gives the next machine its turn immediately. The run, its files and its answer have one private connection.

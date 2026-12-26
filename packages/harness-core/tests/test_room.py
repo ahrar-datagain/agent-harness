@@ -561,7 +561,8 @@ def test_one_observer_many_callers_and_an_expired_answer(
             time.sleep(0.01)
         watch.tick()
         for _ in range(1000):
-            assert anywhere.look(machines, ONE)["here"] == anywhere.Seen("", 2)
+            seen = anywhere.look(machines, ONE)["here"]
+            assert seen == anywhere.Seen("", 2, idle=1)
         assert (
             anywhere.look(machines, ONE, can=["missing"])["here"].why == "machine_lacks"
         )
@@ -572,6 +573,12 @@ def test_one_observer_many_callers_and_an_expired_answer(
         both = {"other": trip.Machine(("other",), "", "", ""), **machines}
         choices = anywhere.look(both, ONE)
         assert list(choices) == ["here", "other"] and choices["other"].possible
+        # More free places don't count if others use nearly all of that machine.
+        big = {**hint, "free": [9, 9 * GIB, 9 * GIB], "idle": 0.1}
+        there = path.with_name(anywhere._key(both["other"]))  # pyright: ignore[reportPrivateUsage]
+        for part, first in ((0.1, "here"), (1, "other")):
+            there.write_text(json.dumps([time.time(), {**big, "idle": part}]))
+            assert next(iter(anywhere.look(both, ONE))) == first
         assert opened == direct == bundles == [1]
         os.utime(path.with_suffix(".asked"), (1, 1))
         watch.tick()
