@@ -377,6 +377,9 @@ def _goes_on(state: Path, world: World, now: float) -> float:
     except goes_on.ODD as exc:
         at, cannot = now + EACH_S, f"Threads whose account is empty can't go on by themselves here right now ({type(exc).__name__})."  # fmt: skip
     _blind(state, "limits", cannot, now)
+    # What stays open here costs an account later, and nobody waits for it.
+    with suppress(*goes_on.ODD):
+        goes_on.closes(state, world, now)
     return at
 
 

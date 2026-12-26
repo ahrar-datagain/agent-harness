@@ -1159,6 +1159,32 @@ def _readers(state: Path, world: World, now: float) -> set[str]:
     return {id_ for machine, id_ in (world.now(one.reader) for one in its.readings) if machine == world.here}  # fmt: skip
 
 
+def closes(state: Path, world: World, now: float) -> None:
+    """Close each reader here whose piece has gone to another one because its account was empty. T3 would wake it once there is
+    room, and it would read what somebody else has read long ago. Only as long as it stands still and nobody has written to it
+    since. It stays there to be read, and a message brings it back."""
+    from harness_core import move_t3, readings
+
+    names = {id_ for machine, id_ in readings.known(state, world, now).taken_over() if machine == world.here}  # fmt: skip
+    if not names:
+        return
+    # harness: allow-loop-io a few readers at most, and each of them once
+    for stop in stops(names).values():
+        if stop.alone or stop.begins or not stop.stood or _written(stop):
+            continue
+        with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
+            # First this, or T3 may let it go on all the same.
+            move_t3.order(stop.thread, "thread.stop")
+            move_t3.t3("thread", "settle", stop.thread, seconds=ANSWER_S)
+
+
+def _written(stop: Stop) -> bool:
+    """Whether a message has come since it stands still."""
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = db.execute(_LIES, (json.dumps([stop.thread]),)).fetchall()
+    return any(_seconds(at) > stop.stood for _, at, _, _ in rows)
+
+
 # ---- What whoever waits for it reads ------------------------------------------------------------------------------------
 
 

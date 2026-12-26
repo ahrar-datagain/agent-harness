@@ -262,6 +262,22 @@ class Known:
         ]
         return sorted(its, key=lambda one: one.when)
 
+    def taken_over(self) -> set[Address]:
+        """Readers whose account was empty, and after whom another one has begun on the same piece."""
+        now, last = self.world.now, dict[Address, Reading]()
+        for one in sorted((one for one in self.readings if one.began and one.reader[1]), key=lambda one: one.began):  # fmt: skip
+            last[now(one.reader)] = one
+        return {
+            who
+            for who, one in last.items()
+            if one.state == VOID and one.why == FULL
+            for after in [self.piece(one.writer, now(one.lead), one.unit, one.repo, ())]
+            if any(
+                x.began > one.began and x.reader[1] and now(x.reader) != who
+                for x in after
+            )
+        }
+
 
 # ---- The store ----------------------------------------------------------------------------------------------------------
 
