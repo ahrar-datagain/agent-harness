@@ -134,8 +134,10 @@ full, so together with `cores` it has to leave half a core over. A run counts wi
 its full size from its start to the end of its last process. Of the memory that is
 free right now it only takes away what it doesn't hold yet. A run that needs many
 cores waits at the front of its line until enough
-others are through. A small one behind it does not pass. `--wait` holds for all of
-that together. Everybody in line is told what is in the way, and not only whoever
+others are through. A small one behind it does not pass. **So let `cores` hold the two
+largest runs that are usual there.** With 8, a run of 6 can't start beside one of 4: eight
+others stood behind it for up to eight minutes, most of them for work of seconds.
+`--wait` holds for all of that together. Everybody in line is told what is in the way, and not only whoever
 is first. The first time, a line also says how long it waits at most. An agent
 whose own command may not take that long gives a shorter `--wait`.
 
@@ -153,8 +155,9 @@ refused. Runs that have started keep what they have.
 
 **Which limit to set** when another project shares the machine: a run gives way to
 other work on the processors but not on the disk, so `max_disk_wait` protects
-others best. `keep_idle_cores` keeps room for work that comes in bursts. Load
-counts both at once, and says less about which of the two is short. After a quiet
+others best. `keep_idle_cores` keeps room for work that comes in bursts. Where
+the machine's own weights put runs last anyway, it only makes them wait, so write `"off"`
+there. Load counts both at once, and says less about which of the two is short. After a quiet
 time the first run goes by the load of the last minute, because there is nothing else
 to look at yet. With `only_on_cpus` that says nothing, so there it waits up to a minute. What a run used in that minute and is over by now
 counts as idle, so the next one can have its cores at once.
