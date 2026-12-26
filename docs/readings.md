@@ -31,7 +31,7 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
 2. Send the call that comes back, as it is. The reader is your child, so T3 wakes you when it has finished.
-3. **GO:** nothing more to do. The line of your unit says it.
+3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
 
 **Keep the owner's own sentence at the top of your `PIECE.md`.** The reader holds your piece against it.
@@ -76,8 +76,9 @@ else is FIX, except a piece that isn't what was asked for.
   ```
 - **Words, colours and layout** need no reader. If that is all a piece changes, the reader says so and gives GO.
 - **None of it is lost.** The line with the verdict says how many are due today and how many are older, for the writer and for
-  the lead. The writer puts them into the tickets of their subject with `harness work add`, and gets the finished message for
-  the lead if an older one is CRITICAL, because that one is live.
+  the lead. The writer files them with `harness work add FILE --to ...`, which first shows the tickets that fit, and gets the
+  finished message for the lead if an older one is CRITICAL, because it may be live. One that came with another piece isn't, so
+  it goes to the writer of that piece.
 
 ## The verdict
 

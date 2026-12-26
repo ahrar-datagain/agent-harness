@@ -93,6 +93,37 @@ def opened(project: str) -> list[Piece]:
     return [Piece(row["key"], row["summary"], name.get(row["parent"], ""), lines[row["key"]]) for row in rows if row["type"] not in above]  # fmt: skip
 
 
+def _coded(text: str) -> tuple[list[tuple[int, str, str]], int]:
+    """Each line with its number, and whether it begins a block of code or stands in one. Then where one begins that never ends."""
+    rows: list[tuple[int, str, str]] = []
+    code, since = "", 0
+    for at, line in enumerate(text.expandtabs(4).splitlines(), 1):
+        mark = _CODE.match(line)
+        rows.append((at, line, "in" if code else "begins" if mark else ""))
+        if code:
+            code = "" if mark and mark[1].startswith(code) and not line.strip(" `~") else code  # fmt: skip
+        elif mark:
+            code, since = mark[1], at
+    return rows, since if code else 0
+
+
+def below(text: str, name: str) -> str:
+    """What stands under the headings with this name, for `findings`. A finding on the same level ends none of them."""
+    rows: list[str] = []
+    level = 0
+    for _, line, code in _coded(text)[0]:
+        if not code and (head := _HEAD.match(line)):
+            title = line[head.end() :]
+            if re.match(rf"\W*{name}\b", title, re.I):
+                level = len(head[1])
+                continue
+            if len(head[1]) <= level and not _NEAR.match(title):
+                level = 0
+        if level:
+            rows.append(line)
+    return "\n".join(rows)
+
+
 def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]]]:
     """What a file says, one by one, what is left out of it, and each line of which nobody knows for certain what is meant,
     with its number and the reason.
@@ -100,14 +131,11 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
     Two forms count: a heading that begins with its weight, with all below it up to the next one of the same or a higher level,
     and an entry of a list that isn't indented and begins with its weight."""
     parts: list[tuple[int, int, str, list[str]]] = []
-    code, since, gap = "", 0, True
-    for at, line in enumerate(text.expandtabs(4).splitlines(), 1):
-        inside, mark = bool(code), _CODE.match(line)
-        if inside:
-            code = "" if mark and mark[1].startswith(code) and not line.strip(" `~") else code  # fmt: skip
-        elif mark:
-            code, since = mark[1], at
-        elif not line.strip(" -*_="):
+    gap = True
+    lines_, since = _coded(text)
+    for at, line, code in lines_:
+        inside = code == "in"
+        if not code and not line.strip(" -*_="):
             gap = True
             continue
         if not inside and (head := _HEAD.match(line)):
@@ -119,7 +147,7 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
         else:
             parts.append((at, 7, "text", [line]))
         gap = False
-    wrong = [(since, "```", "begins a block of code that never ends")] if code else []
+    wrong = [(since, "```", "begins a block of code that never ends")] if since else []
     found, rest = list[list[str]](), list[list[str]]()
     # The level of the heading whose finding we are in, whether we are in an entry, and the entries of this list without a weight.
     over, entry, listed, plain = 0, False, False, list[tuple[int, str, str]]()

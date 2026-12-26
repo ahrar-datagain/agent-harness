@@ -55,8 +55,10 @@ WEIGHTS: Final = ("CRITICAL", "HIGH")
 ALL_WEIGHTS: Final = (*WEIGHTS, "MEDIUM", "LOW")
 FOUND: Final = 12
 """So many open findings are kept of a verdict. The others stand in the reader's answer."""
-LIVE: Final = "live already: "
+LIVE: Final = "perhaps live: "
 """What was there before the piece and is critical: so begins the end of `why` of a verdict."""
+_WITH: Final = re.compile(r"\bWith:\s*\S")
+"""So an older finding names the other piece with which it came. That one isn't live yet."""
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS reading_plans(
@@ -102,16 +104,14 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
 _INDEXES: Final = {
     _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id")
 }
-_TAIL: Final = 60_000
-"""So much of the end of an answer is read. The verdict is its last block, and what holds up nothing is counted above it. The
-longest of 32 answers had 29,000 (26 December 2026)."""
-# Only children whose task carries the mark of a reading. Of their answers only the end leaves the store.
+# Only children whose task carries the mark of a reading. Their answers come whole: the verdict is the last block, and what holds
+# up nothing is counted above it.
 _ASKED: Final = f"""
     SELECT c.status, json_extract(c.payload_json, '$.id', '$.providerInstanceId', '$.model', '$.executedModel',
                                   '$.childThreadId', '$.remoteChild.environmentId', '$.remoteChild.threadId',
                                   '$.startedAt', '$.completedAt'),
            substr(json_extract(c.payload_json, '$.prompt'), 1, 400),
-           substr(json_extract(c.payload_json, '$.result'), -{_TAIL})
+           json_extract(c.payload_json, '$.result')
       FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
      WHERE c.thread_id = ? AND c.origin = 'app_owned' AND CASE WHEN json_valid(c.payload_json)
            THEN instr(json_extract(c.payload_json, '$.prompt'), '[reading ') > 0 END
@@ -881,8 +881,8 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     at, hit = hits[-1]
     if hit[3] != tip:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
-    # The brief's own example, copied along, names nothing.
-    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and "<file:line>" not in row]  # fmt: skip
+    # The brief's own example, copied along, names nothing: its place is no place.
+    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and not one[2].startswith("<file:line>")]  # fmt: skip
     open_ = [f"{one[1]} {threads.one_line(one[2], 200)}" for one in found]
     # Whoever names an open one has not said GO, whatever the word before it is.
     return Verdict(
@@ -893,7 +893,7 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
 def _beside(answer: str) -> str:
     """How many findings an answer has that hold up nothing, and which older ones are critical."""
     today, older = _under(answer, SAME_DAY), _under(answer, OLDER)
-    live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0])]  # fmt: skip
+    live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]  # fmt: skip
     said = [
         f"{_counted(today)} due today" if today else "",
         f"{_counted(older)} older" if older else "",
@@ -905,24 +905,9 @@ def _beside(answer: str) -> str:
 def _under(answer: str, name: str) -> list[str]:
     """What stands under one heading of an answer, as `harness work add` reads it. One that is refused there is counted too, with
     the weight that stands in it."""
-    rows: list[str] = []
-    level, code = 0, False
-    for row in answer.splitlines():
-        code ^= row.lstrip().startswith("```")
-        if not code and (head := re.match(r"(#{1,6})[\s*]+(.*)", row)):
-            if head[2].upper().startswith(name):
-                level = len(head[1])
-                continue
-            # Another heading of this level ends it, but not a finding that was written on it.
-            if len(head[1]) <= level and not _WEIGHED.match(head[2]):
-                level = 0
-        if level:
-            rows.append(row)
-    if not rows:
-        return []
     from harness_core import pieces
 
-    found, _, wrong = pieces.findings("\n".join(rows))
+    found, _, wrong = pieces.findings(pieces.below(answer, name))
     said = [*found, *(first for _, first, _ in wrong)]
     return [f"{one[1].upper()} {row[one.end() :].lstrip(' :*·—–-')}" for row in said if (one := _WEIGHED.search(row))]  # fmt: skip
 
@@ -1236,10 +1221,10 @@ def _leaves(its: Known, one: Reading) -> str:
         return ""
     today = " What is due today you repair today." if "due today" in aside else ""
     other = " What came with another piece goes to its writer." if "older" in aside else ""  # fmt: skip
-    said = f" Its answer also has what holds nothing up: {aside}. Save it in a file now: `harness work add FILE` puts each finding into its ticket.{today}{other}"
+    said = f" Its answer also has what holds nothing up: {aside}. Save it in a file now: `harness work add FILE` shows the tickets that fit, and with `--to` each finding is filed.{today}{other}"
     if live := one.why.partition(LIVE)[2]:
         lead = its.world.now(one.lead)
-        text = threads.one_line(f"OLDER THAN {one.unit}, so live already: {live}", desk.LETTERS)  # fmt: skip
+        text = threads.one_line(f"OLDER THAN {one.unit}, so perhaps live: {live}", desk.LETTERS)  # fmt: skip
         said += f" Your lead hears of a CRITICAL one at once: {desk.message(its.world, lead, text)}"
     return said
 
