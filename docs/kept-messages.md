@@ -78,12 +78,13 @@ T3's `clientRequestId` doesn't do it alone: T3 mixes the session of the sender i
 
 **The harness asks the T3 that runs on that machine, not the `t3` in the path** (`move_there.t3_program`, for all that it asks of T3).
 The two can be different, for example if the running one came with an app. An older command refuses a newer store: on 26 December
-2026 no message of ours reached a machine for hours, and nobody could see why. The one in the path counts only where no T3
-runs, or where its program isn't called `t3`, as in the app on a Mac.
+2026 no message of ours reached a machine for hours, and nobody could see why. Where T3 runs as an app, as on a
+Mac, it is the command that the app writes itself, `~/.t3/bin/t3`. The one in the path counts only where no T3 runs, or where nobody
+can say which it is.
 
 - **If T3 says no, its own reason goes back with the message,** in one line. The sender reads it after an hour, or when the day is over.
   What looks like a password or a key is left out, and so is everything about a sign-in.
-- **If the two have different versions,** that machine says it once on the desk of whoever leads the harness, for all who type `t3`
+- **If the two have different versions, or the one in the path doesn't start,** that machine says it once on the desk of whoever leads the harness, for all who type `t3`
   themselves. It doesn't change that by itself: the file belongs to T3's installer or to a person, and T3 clears its old folders away, so
   a link of ours could soon lead nowhere.
 

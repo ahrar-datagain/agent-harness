@@ -335,8 +335,9 @@ def about(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 def running_t3() -> str:
     """The program file of the T3 that runs for this home. Empty if none runs or nobody can say which it is.
 
-    Only a file called `t3` counts. As an app T3 runs in a program that would open another window. The number can belong to
-    something else by now. And if an update has just taken the file away, Linux writes that behind its name."""
+    Only a file called `t3` counts. As an app T3 runs in a program that would open another window, so its command counts, which the
+    app writes anew each time it starts. The number can belong to something else by now. And if an update has just taken the
+    file away, Linux writes that behind its name."""
     try:
         said = json.loads((_t3() / "userdata/server-runtime.json").read_bytes())
         pid = int(said["pid"])
@@ -348,8 +349,9 @@ def running_t3() -> str:
             name = done.stdout.decode(errors="replace").strip()
     except OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError:
         return ""
-    file = Path(name)
-    return name if file.name == "t3" and file.is_absolute() and os.access(file, os.X_OK) else ""  # fmt: skip
+    if Path(name).name != "t3" and name:
+        name = str(_t3() / "bin/t3")
+    return name if os.path.isabs(name) and os.access(name, os.X_OK) else ""
 
 
 def t3_program() -> str:

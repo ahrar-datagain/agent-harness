@@ -63,11 +63,20 @@ class Lost(Exception):
 
 
 _COLOURS: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_HEAD: Final = re.compile(r"(?:\[[\d:.]+\]\s*)?(?:ERROR|FATAL)\b\s*(?:\(#\d+\))?:?\s*")
-_NO_REASON: Final = re.compile(r"ERRORS$|at (?:.*:\d+:\d+\)?$|file://)")
-"""A title of T3, and a line that says where in its code something went wrong."""
-_LONG: Final = re.compile(r"(?=[^\s/]*\d)(?=[^\s/]*[A-Za-z])[^\s/]{32,}")
-"""A word that could be a sign-in, or the number of one. A version of T3 is shorter."""
+_HEAD: Final = re.compile(
+    r"(?:\[[\d:.]+\]\s*)?(?:ERRORS?|FATAL)\b\s*(?:\(#\d+\))?:?\s*"
+)
+"""How T3 begins an error. If it doesn't know a word, this stands on a line of its own, and the reason on the next one."""
+_PLACE: Final = re.compile(r"at (?:.*:\d+:\d+\)?$|file://)")
+"""A line that says where in T3's code something went wrong."""
+_LONG: Final = re.compile(
+    r"""(?<=[?&])[\w-]+=[^\s&]+
+    | (?<![^\s/()"'`,;])(?!(?:t3@|v)?\d+\.\d+\.\d+-)(?=[^\s/]*\d)(?=[^\s/]*[A-Za-z])[^\s/()"'`,;]{32,}
+    | (?<![\w+/=.~-])(?:(?!/)|(?=[\w/-]*[+=]))[\w+/=-]{32,}""",
+    re.X,
+)
+"""What could be a sign-in, or the number of one: whatever an address hands over, and each long word. A version of T3 stays. A path
+stays too, unless it has a letter that only a key has."""
 
 
 def reason(said: str) -> str:
@@ -76,15 +85,16 @@ def reason(said: str) -> str:
     from harness_core import credential_text, threads
 
     text = _COLOURS.sub("", said)
-    lines = [one for line in text.splitlines() if (one := line.strip()) and not _NO_REASON.match(one)]  # fmt: skip
-    if not lines:
+    lines = [one for line in text.splitlines() if (one := line.strip()) and not _PLACE.match(one)]  # fmt: skip
+    # A warning can stand in front of it.
+    first = next((at for at, one in enumerate(lines) if _HEAD.match(one)), 0)
+    said_ = [_HEAD.sub("", one, count=1) for one in lines[first:] + lines[:first]]
+    if not (one := next(filter(None, said_), "")):
         return "it gave no reason"
     # As a whole, before it is cut: half a key would not look like one.
     if credential_text.find(text):
         return "what it said looks like a password, so it stays there"
-    # A warning can stand in front of it.
-    one = next(filter(_HEAD.match, lines), lines[0])
-    return threads.one_line(_LONG.sub("…", _HEAD.sub("", one, count=1)), 200).rstrip(".")  # fmt: skip
+    return threads.one_line(_LONG.sub("…", one), 200).rstrip(".")
 
 
 def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from harness_core import files, inbox, paths
 from harness_core.errors import HarnessError
+from harness_core.move_there import t3_program
 from harness_core.processes import alive, finish_group
 
 from .store import (
@@ -199,7 +200,10 @@ def client(store: Store, project: str) -> Transport:
     version = clean(binding.get("version"))
     target = config.data / "t3-client" / bundle / "deliver.mjs"
     require(hashlib.sha256(inbox.read_source(target)).hexdigest() == bundle, "bundle")
-    require(compatible_version(invoke_client(["t3", "--version"]), version), "version")
+    require(
+        compatible_version(invoke_client([t3_program(), "--version"]), version),
+        "version",
+    )
 
     def send(data: Doc) -> Doc:
         stream = data.get("inspect") is False

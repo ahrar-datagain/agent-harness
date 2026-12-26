@@ -4,6 +4,7 @@ A run that has stopped can't say so. So only its last success counts: two period
 never is. `harness doctor` shows all of it, and `harness_cli.hourly` tells whoever has to act."""
 
 import json
+import os
 import shlex
 import shutil
 import sqlite3
@@ -31,7 +32,6 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError, render
 from harness_core.memory import stores
-from harness_core.move_there import running_t3
 from harness_core.neighbours_list import THREADS, parts
 
 HOUR_S: Final = 3600
@@ -69,19 +69,35 @@ def found(config: paths.HarnessPaths) -> list[Late]:
 
 
 def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
-    """Whether the `t3` in the path is another one than the T3 that runs. The harness asks the right one all the same
-    (`move_there.t3_program`). But a person or an agent who types `t3` gets an error."""
+    """Whether the `t3` in the path is another one than the T3 that runs, or doesn't start. The harness asks the right one all the
+    same (`move_there.t3_program`). But a person or an agent who types `t3` gets an error."""
+    from harness_core.coordination import delivery
     from harness_core.everywhere import search_path
 
-    typed = shutil.which("t3", path=search_path(config))
-    if not typed or not (runs := running_t3()):
+    where = search_path(config)
+    # A link that leads nowhere is no program, and whoever typed it before misses it.
+    links = (Path(one, "t3") for one in where.split(os.pathsep))
+    typed = shutil.which("t3", path=where) or next((str(one) for one in links if one.is_symlink()), "")  # fmt: skip
+    if not typed or not delivery.t3_runs():
         return
-    file = paths.t3_home() / "userdata/server-runtime.json"
-    is_ = str(json.loads(file.read_bytes()).get("serverVersion") or "")
-    done = subprocess.run([typed, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)  # fmt: skip
-    has = threads.one_line(done.stdout.strip().removeprefix("t3 v"), 60)
-    if done.returncode == 0 and is_ and has not in ("", is_):
-        yield Late(T3_COMMAND, f"Whoever types `t3` here gets version {has}, but the T3 that runs is {threads.one_line(is_, 60)}. The harness asks the one that runs.", f"Let {typed} start the same one: {runs}")  # fmt: skip
+    home = paths.t3_home()
+    said = json.loads((home / "userdata/server-runtime.json").read_bytes())
+    if not (is_ := threads.one_line(said.get("serverVersion"), 60)):
+        return
+    try:
+        done = subprocess.run([typed, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)  # fmt: skip
+        has = "" if done.returncode else threads.one_line(done.stdout.strip().removeprefix("t3 v"), 60)  # fmt: skip
+    except subprocess.TimeoutExpired:
+        return
+    except OSError:
+        has = ""
+    if has == is_:
+        return
+    # These two T3 keeps up to date itself. The folder of one version goes with the next update.
+    own = next((str(one) for one in (home / "bin/t3", home / "wsl-runtime/current/t3") if os.access(one, os.X_OK)), "")  # fmt: skip
+    what = f"gets version {has}" if has else "gets an error"
+    step = f"Let {typed} start {own}, which T3 keeps up to date." if own and own != typed else f"T3's installer writes {typed} anew."  # fmt: skip
+    yield Late(T3_COMMAND, f"Whoever types `t3` here {what}, and the T3 that runs is {is_}. The harness asks the one that runs.", step)  # fmt: skip
 
 
 def _timers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:

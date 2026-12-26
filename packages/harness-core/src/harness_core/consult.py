@@ -30,6 +30,7 @@ from harness_core import (
     catalog,
     change_shown,
     leak,
+    move_there,
     paths,
     processes,
     radar,
@@ -186,7 +187,7 @@ def _host_author_model(thread: str) -> t3_runs.ModelAt | None:
         return observation
     try:
         with subprocess.Popen(
-            ["t3", "thread", "configure", thread, "--json"],
+            [move_there.t3_program(), "thread", "configure", thread, "--json"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
