@@ -52,6 +52,8 @@ that for this thread before, here or on its machine. Otherwise it says that nobo
 wait. If the recipient has taken the message in meanwhile, it fails, and nothing is lost by that. In Codex this is an entry of
 its own as well, which has to be trusted.
 
+If the message did not get through to another machine at all, [it is kept](kept-messages.md).
+
 ## What everybody sees
 
 `harness radar` names each thread, on all machines, whose oldest message has waited for longer than 15 minutes. `harness brief` has

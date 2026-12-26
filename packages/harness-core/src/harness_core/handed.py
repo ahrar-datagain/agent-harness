@@ -885,11 +885,18 @@ def tell(state: Path, ids: Collection[str]) -> Row:
     return {"ok": True, "machine": threads.machine(), "now": now, "jobs": rows}
 
 
+def _message(state: Path, ask: Row) -> Row:
+    from harness_core import kept_messages
+
+    return kept_messages.take(state, ask)
+
+
 DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "tell": lambda state, ask: tell(state, ask["ids"]),
     "begin": lambda state, ask: begin(state, ask, time.time()),
     "stop": lambda state, ask: stop(state, checked(ask["id"])),
     "show": lambda state, ask: show(state, checked(ask["id"]), int(ask["lines"])),
+    "message": _message,
 }
 
 
@@ -1324,6 +1331,10 @@ def at_look(state: Path) -> None:
         # Last, so that nobody waits for it. A machine where no command ever runs has a store as well.
         if _tidied(state) <= now - OLD_S:
             _tidy(state, now)
+    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
+        from harness_core import kept_messages
+
+        kept_messages.at_look(state, time.time())
 
 
 def came() -> None:

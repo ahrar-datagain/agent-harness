@@ -77,6 +77,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Our own pull requests that somebody has forgotten: [docs/pull-requests.md](docs/pull-requests.md)
 - The one program that answers all hooks, what a step costs and how a new check goes in: [docs/listener.md](docs/listener.md)
 - Messages that wait in T3's queue, who reads them and when: [docs/waiting-messages.md](docs/waiting-messages.md)
+- A message to another machine that didn't get through, and why it comes once: [docs/kept-messages.md](docs/kept-messages.md)
 - The desk of a lead, and what may interrupt them: [docs/desk.md](docs/desk.md)
 - Who reads what is ready, and how the verdict comes back: [docs/readings.md](docs/readings.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)

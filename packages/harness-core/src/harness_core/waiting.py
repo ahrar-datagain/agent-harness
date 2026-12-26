@@ -449,6 +449,12 @@ def _handed(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return handed.between(state, me, now, begins, room)
 
 
+def _not_sent(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import kept_messages
+
+    return kept_messages.between(state, me, now, begins, room)
+
+
 def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     from harness_core import words
 
@@ -458,6 +464,7 @@ def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
 # What the owner has said comes first.
 BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _words,
+    _not_sent,
     _readings,
     _desk,
     _handed,
@@ -606,7 +613,7 @@ def _started(payload: Mapping[str, Any], state: Path, me: str) -> str:
     """Whether a shell command has just started something that goes on without whoever started it. It is said once."""
     calls: object = payload.get("tool_calls") or [payload]
     for call in cast(list[object], calls) if isinstance(calls, list) else ():
-        _, args = _asked(cast(Row, call)) if isinstance(call, dict) else ("", {})
+        _, args = asked(cast(Row, call)) if isinstance(call, dict) else ("", {})
         command = args.get("command")
         if isinstance(command, list):
             command = " ".join(map(str, cast(list[object], command)))
@@ -643,7 +650,7 @@ def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
 _MODE: Final = 'you have sent it with `mode="queue"`'
 
 
-def _asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
+def asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
     """Which tool was called and what it was given, also through T3's own `tool_call`."""
 
     def row(said: object) -> Row:
@@ -696,7 +703,7 @@ def _apart(args: Row, got: Row) -> str:
 
 
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
-    name, args = _asked(payload)
+    name, args = asked(payload)
     if not name.endswith(SENDS):
         return ""
     got = _answer([payload.get("tool_response"), payload.get("result")])
@@ -844,9 +851,9 @@ def hook() -> None:
     later = text = ""
     if event in ("PostToolBatch", STEP):
         text = at_event(event, payload, state)
-    elif (asked := _asked(payload))[0].endswith(CARD):
+    elif (call := asked(payload))[0].endswith(CARD):
         got = [payload.get("tool_response"), payload.get("result")]
-        later = text = _card(asked[1], got, payload, agent)
+        later = text = _card(call[1], got, payload, agent)
     elif me and neighbours.switched_on():
         later = text = _in_time(lambda: _sent(payload, state, me, time.time()))
     if acp and later and not _helper(payload) and neighbours.switched_on():
