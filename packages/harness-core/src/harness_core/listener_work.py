@@ -85,16 +85,16 @@ def _joined(texts: Iterable[str]) -> str:
 
 
 def _places(ask: Ask) -> str | Row:
-    """Only before a launch or delegation. No answer leaves the call alone."""
+    """Only before a launch or delegation: where it starts, and the lessons that its order lacks. No answer leaves the call alone."""
     from harness_core import paths, places
+    from harness_core.memory import moments
 
     thread = os.environ.get("T3CODE_THREAD_ID")
     if not thread:
         return ""
-    return (
-        places.decide(paths.resolve(), ask.payload, thread, time.time(), ask.deadline)
-        or ""
-    )
+    config = paths.resolve()
+    said = places.decide(config, ask.payload, thread, time.time(), ask.deadline)
+    return moments.order(config, ask.payload, said) or ""
 
 
 def _waiting(ask: Ask) -> str:

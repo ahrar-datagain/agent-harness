@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 import harness_cli
-from harness_core.memory import notes, policy, stores
+from harness_core import paths, places
+from harness_core.memory import moments, notes, policy, stores
 
 NOTE = """---
 name: {name}
@@ -770,3 +771,56 @@ def test_no_way_of_asking_gets_around_a_projects_own_rule(
     assert code == 1 and not out and "key=memory.dir" in err
     own.unlink()
     assert files_of(world.home) == before
+
+
+def test_a_lesson_goes_into_the_order_that_says_nothing_of_it(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    line = "Moment: order. Not for: review, reader. Unless: how others, prior art."
+    path = world.note(
+        "look-first",
+        "Look first",
+        f"{line}\n\nFirst step: look.\n\n**Why:** asked for.",
+    )
+    config = paths.resolve()
+
+    def ordered(key: str, title: str, text: str, said: Any = None) -> Any:
+        call = {"title": title, key: text, "projectId": "p"}
+        payload = {"cwd": str(world.checkout), "tool_input": call}
+        return moments.order(config, payload, said)
+
+    def sent(text: str) -> Any:
+        payload = {"cwd": str(world.checkout), "tool_input": {"message": text}}
+        payload["tool_name"] = f"mcp__t3-code__{places.SEND}"
+        return moments.order(config, payload, None)
+
+    for key in ("message", "task"):
+        said = ordered(key, "A new page", "Build it.")["hookSpecificOutput"]
+        assert said["updatedInput"] == {
+            "title": "A new page",
+            key: "Build it.\n\nFirst step: look.",
+            "projectId": "p",
+        }
+        assert "look-first: Look first" in said["additionalContext"]
+    # What another part has changed in the call stays, and so does what it says.
+    moved = {
+        "updatedInput": {"title": "T", "task": "Build it.", "environmentId": "far"},
+        "additionalContext": "It starts far away.",
+    }
+    said = ordered("task", "T", "Build it.", {"hookSpecificOutput": moved})
+    after = said["hookSpecificOutput"]
+    assert after["updatedInput"]["environmentId"] == "far"
+    assert after["updatedInput"]["task"].endswith("look.")
+    assert after["additionalContext"].startswith("It starts far away.\n")
+    # One that says it already, one it is not for, and one without a text go out as they are.
+    assert ordered("task", "A page", "See How Others do it: x") is None
+    assert ordered("task", "REVIEW of a page", "Read it.") is None
+    assert ordered("task", "Rests", "") is None
+    assert moments.told(config)[0][:3] == ("look-first", 3, 1)
+    assert (
+        "look-first: put into 3 orders that lacked it, 1 had"
+        in run(capsys, "status")[1]
+    )
+    # A retired lesson says nothing any more.
+    assert run(capsys, "retire", str(path))[0] == 0
+    assert ordered("task", "A new page", "Build it.") is None

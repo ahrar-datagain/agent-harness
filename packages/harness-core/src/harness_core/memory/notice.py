@@ -29,11 +29,11 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
     """The one line of a session's start and of a handoff, or nothing. It holds nothing from a note. A policy table that is
     not valid is said here and stops neither of the two."""
     try:
-        given = _given(config, workspace, stores.caller())
+        mine = given(config, workspace, stores.caller())
         # Every session waits for this. It counts names and shows none, so the quick look at them is enough.
         counts = [
             (store.origin, len(_listing(store, notes.credential_word).notes))
-            for store in given
+            for store in mine
         ]
     except HarnessError as exc:
         if exc.code.startswith("workspace_policy"):
@@ -51,7 +51,7 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
     return HINT.format(count=f"{count:,}") + "".join(copied)
 
 
-def _given(
+def given(
     config: paths.HarnessPaths, workspace: Path, provider: str
 ) -> list[stores.Store]:
     """The folders of notes that are there and that this caller gets, the machine-wide ones too."""
@@ -109,7 +109,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
         for store in stores.project_stores(config, workspace)
         if store.unclear and os.path.lexists(store.folder)
     ]
-    given = _given(config, workspace, provider)
+    mine = given(config, workspace, provider)
     count = 0
     problems: list[tuple[str, str]] = [
         (
@@ -126,7 +126,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
         and time.time() - origin.at > _LONG_S
     ):
         problems.append((f"{origin.behind}.", "Run harness memory status."))
-    for store in given:
+    for store in mine:
         seen = _listing(store)
         count += len(seen.notes)
         if seen.unreadable:
@@ -139,7 +139,7 @@ def health(config: paths.HarnessPaths, workspace: Path, provider: str) -> Health
         problems += _index_problem(store)
     if not count and not problems:
         return None
-    said = f"Notes: {count:,} in {len(given)} folder{'s' if len(given) != 1 else ''}."
+    said = f"Notes: {count:,} in {len(mine)} folder{'s' if len(mine) != 1 else ''}."
     return Health(
         not problems,
         " ".join([said, *(message for message, _ in problems)]),

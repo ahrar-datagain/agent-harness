@@ -30,7 +30,9 @@ type Row = dict[str, Any]
 
 LAUNCH: Final = "t3_thread_launch"
 DELEGATE: Final = "delegate_task"
-MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE})$"
+SEND: Final = "t3_thread_send"
+"""Never moved. It is asked for the lessons that a new piece of work lacks (`memory.moments`)."""
+MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE}|{SEND})$"
 PER_AGENT: Final = 0.35
 """The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
 NEAR: Final = 0.1

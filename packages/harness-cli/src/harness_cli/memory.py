@@ -29,6 +29,7 @@ from harness_core import paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import (
     ask,
+    moments,
     notes,
     notice,
     old_archive,
@@ -771,6 +772,7 @@ def _status(args: argparse.Namespace) -> int:
             "copy": copied,
             "reached": dict(reached),
             "policy": described[-1]["policy"],
+            "lessons": moments.told(reach.config),
         }
         print(json.dumps(sharing.values(document), indent=1))
         return 0
@@ -799,6 +801,10 @@ def _status(args: argparse.Namespace) -> int:
         lines.append(f"  asked {copy.origin.name} successfully: {when}")
         lines += [f"  WARNING: {said}"] if (said := _copied(copy.origin)) else []
         described.append(copied)
+    lines += [
+        f"  {name}: put into {added:,} orders that lacked it, {there:,} had it themselves; last {_since(at)} ago"
+        for name, added, there, at in moments.told(reach.config)
+    ]
     total = sum(info["notes"] for info in described)
     if total >= MANY:
         lines.append(

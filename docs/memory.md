@@ -126,6 +126,29 @@ Record with `harness memory add`. Nobody has to add a line here for a note.
 What stands only here is not searched. Move it into a note.
 ```
 
+## A lesson at its moment
+
+A note is read at the start of a session, or when somebody asks. By the time it matters nobody thinks of it. So a note can name
+its moment in the first line of its text:
+
+```
+Moment: order. Not for: review, reader. Unless: how others, others solve.
+
+**First step, before anything is built:** ...
+
+**Why:** ...
+```
+
+- `order` is the moment in which a thread on Claude starts another thread or a helper, or gives a thread its next piece by
+  message ("your next piece", "a new job for you").
+- What stands between the first line and `**Why:**` is added to the order. It is left out if the title has one of the words after
+  `Not for`, or the order one of those after `Unless`. At most two lessons go into one order, the newest first.
+- Whoever orders hears of it. `harness memory status` says how often a lesson had to be put in, and how often it was there
+  already.
+- **If it is nearly always there already, the lesson has been learned:** retire the note. If the mistake comes again although the
+  lesson is put in, text is not enough: build it into the step itself.
+- Orders from a thread on Codex or Gemini go out as they are.
+
 ## On all machines
 
 A machine-wide note is written once, and every one of our machines has it. One machine keeps them for all: the one with
