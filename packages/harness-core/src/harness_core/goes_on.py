@@ -919,7 +919,7 @@ def _starts(
         if way.instance != stop.by:
             # Now, because its turn can end before the others are started, and then T3 begins with what waits.
             _along(state)
-        _holds_none(stop, way)
+        _holds_none(state, stop, way)
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
     except _Later:
         _undone(state, stop, 0.0)
@@ -935,9 +935,11 @@ class _Later(Exception):
     """It can't have another provider now, and it is worth waiting."""
 
 
-def _holds_none(stop: Stop, way: Way) -> None:
-    """Right before anything goes to another provider than the one that has stopped it. Somebody can write to it until then."""
-    if way.instance != stop.by and waits_with(stop.thread):
+def _holds_none(state: Path, stop: Stop, way: Way) -> None:
+    """Right before anything goes to another provider than the one that has stopped it. Until then somebody can write to it, and a
+    command can bring its output, at the latest when T3 ends it. T3 puts that into an item that is there already. So all of it is
+    searched anew, which takes a second at most."""
+    if way.instance != stop.by and _searches(state, stop)[1]:
         raise _Later
 
 
@@ -952,7 +954,7 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
     options = [part for one in way.options for part in ("--option", one)]
 
     def change() -> None:
-        _holds_none(stop, way)
+        _holds_none(state, stop, way)
         move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
 
     try:
@@ -1145,6 +1147,12 @@ def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]
     if row and (row["secret"] or "").startswith(f"{rule} "):
         _, short, holds = row["secret"].split(" ", 2)
         return short == "short", holds or waits_with(stop.thread)
+    return _searches(state, stop)
+
+
+def _searches(state: Path, stop: Stop) -> tuple[bool, str]:
+    """The same anew, for whoever asks next as well."""
+    rule = credential_text.VERSION[:12]
     is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
         db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
