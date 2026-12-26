@@ -22,6 +22,8 @@ from tests.test_waiting import queue as queue
 import harness_cli
 from harness_core import (
     desk,
+    goes_on,
+    move_t3,
     neighbours,
     neighbours_list,
     stays,
@@ -727,3 +729,160 @@ def test_the_shared_picture_is_new_once_somebody_has_been_told(tmp_path: Path) -
         assert [ask(), ask()] == [3, 3]
     with patch.object(desk, "_KEPT_S", 0):
         assert ask() != ask()
+
+
+# ---- A thread whose account is empty ------------------------------------------------------------------------------------
+
+ITEMS: Final = "orchestration_v2_projection_turn_items"
+LIMITS: Final = f"""
+CREATE TABLE {ITEMS}(turn_item_id TEXT PRIMARY KEY, run_id TEXT, thread_id TEXT, ordinal INTEGER, type TEXT, status TEXT,
+ payload_json TEXT);
+CREATE INDEX {ITEMS}_run_ordinal_idx ON {ITEMS}(run_id, ordinal);
+CREATE INDEX {ITEMS}_thread_type_idx ON {ITEMS}(thread_id, type, status);
+CREATE INDEX {ITEMS}_thread_ordinal_idx ON {ITEMS}(thread_id, ordinal, turn_item_id);
+CREATE INDEX {ITEMS}_usage_limit_idx ON {ITEMS}(thread_id) WHERE type = 'error' AND status = 'failed'
+ AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.failure.class') = 'usage_limit' ELSE 0 END;
+"""
+
+
+class Limits:
+    """A T3 whose accounts run empty, and what the harness has told it."""
+
+    def __init__(self, on: Machine, patch_: pytest.MonkeyPatch) -> None:
+        self.on, self.told, self.free, self.n = on, list[tuple[str, ...]](), {"codex"}, 0  # fmt: skip
+        # What T3 does instead of taking the next command, once.
+        self.instead: Callable[[], None] | None = None
+        with closing(sqlite3.connect(on.db)) as db:
+            db.executescript(LIMITS)
+
+        def nothing(*_: object) -> None:
+            """Nobody else looks here."""
+
+        patch_.setattr(goes_on, "room", lambda: self)
+        patch_.setattr(move_t3, "t3", self.t3)
+        patch_.setattr(desk, "spread", nothing)
+        patch_.setattr(stopped, "wakes_at", nothing)
+
+    def has(self, way: goes_on.Way) -> bool:
+        return way.instance in self.free
+
+    def others(self, stop: goes_on.Stop) -> list[goes_on.Way]:
+        names = ("codex", "claudeAgent", "antigravity")
+        return [goes_on.Way(x, f"model-{x}", ("effort=xhigh",)) for x in names if x != stop.now.instance]  # fmt: skip
+
+    def says(self, name: str, kind: str, about: dict[str, Any], run: str = "") -> None:
+        self.n += 1
+        self.on.sql(
+            f"INSERT INTO {ITEMS} VALUES(?, ?, ?, ?, ?, 'failed', ?)",
+            *(f"item{self.n}", run, f"mcp:{name}", self.n, kind, json.dumps(about)),
+        )
+
+    def turn(self, name: str, state: str, by: str, ago: float = 0, **more: Any) -> str:
+        """A turn that ended so long ago, or that has just begun."""
+        self.n += 1
+        id_, at = f"run:{name}:{self.n}", stamp(time.time() - ago)
+        said = {"providerInstanceId": by, "startedAt": at, **more}
+        self.on.sql(
+            "INSERT INTO orchestration_v2_projection_runs VALUES(?, ?, ?, ?, ?, ?, ?)",
+            *(id_, f"mcp:{name}", 100 + self.n, state, at),
+            *(None if state == "running" else at, json.dumps(said)),
+        )
+        return id_
+
+    def about(self, name: str, **more: Any) -> None:
+        for key, value in more.items():
+            self.on.sql(
+                "UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, ?, json(?)) WHERE thread_id = ?",
+                *(f"$.{key}", json.dumps(value), f"mcp:{name}"),
+            )
+
+    def empty(self, name: str, by: str = "claudeAgent", ago: float = 180, left: float = 9 * 3600) -> None:  # fmt: skip
+        """Its account has no room left, and has some again after `left` seconds."""
+        options = [{"id": "effort", "value": "xhigh"}]
+        self.about(name, providerInstanceId=by, modelSelection={"instanceId": by, "model": f"model-{by}", "options": options})  # fmt: skip
+        run = self.turn(name, "failed", by, ago)
+        failure = {"class": "usage_limit", "message": "Full", "resetAt": stamp(time.time() + left)}  # fmt: skip
+        self.says(name, "error", {"failure": failure}, run)
+
+    def t3(self, *args: str, text: str = "", seconds: float = 0) -> str:
+        if self.instead:
+            does, self.instead = self.instead, None
+            does()
+        name = args[2].removeprefix("mcp:")
+        self.told.append((*args[1:], text))
+        if args[1] == "configure":
+            self.about(name, providerInstanceId=args[4], modelSelection={"instanceId": args[4], "model": args[6], "options": {}})  # fmt: skip
+        elif not text.startswith("From the harness, not from your user. You rest"):
+            by = [x[3] for x in self.told if x[:2] == ("configure", args[2])]
+            self.turn(name, "running", by[-1] if by else "claudeAgent")
+        return ""
+
+    def looks(self) -> None:
+        """What a look does here, and the next one, which says what came of it."""
+        for _ in range(2):
+            self.on.look()
+            stopped.tells(self.on.config.state, time.time())
+
+    def sent(self, to: str = "beta") -> list[str]:
+        return [x[-1] for x in self.told if x[:2] == ("send", f"mcp:{to}")]
+
+
+@pytest.fixture
+def limits(one: Machine, writer: Desk, monkeypatch: pytest.MonkeyPatch) -> Limits:
+    return Limits(one, monkeypatch)
+
+
+def test_a_thread_whose_account_is_empty_goes_on_once_and_whoever_waits_reads_it_once(
+    one: Machine, lead: Desk, limits: Limits, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its lead works. Whoever gave it its last work rests, and isn't woken for that."""
+    one.thread("gamma", state="completed", own=False)
+    gets(one, "beta", "gamma", "Also the other list")
+    limits.empty("beta", ago=60)
+    limits.looks()
+    # Somebody else may come first.
+    assert not limits.told and "STUCK" not in lead.reads()
+    one.sql("UPDATE orchestration_v2_projection_runs SET completed_at = ? WHERE ordinal > 100", stamp(time.time() - 180))  # fmt: skip
+    limits.looks()
+    limits.looks()
+    assert [x[0] for x in limits.told] == ["configure", "send"]
+    assert limits.told[0][2:] == ("--provider", "codex", "--model", "model-codex", "--option", "effort=xhigh", "")  # fmt: skip
+    assert "Your task and every earlier instruction still stand." in limits.sent()[0]
+    for who in (lead, Desk(one, "gamma", capsys)):
+        said = who.reads()
+        assert "ORDERS stopped at " in said and "has gone on with Codex since " in said
+        assert "gone on" not in who.reads()
+
+
+def test_a_secret_never_goes_to_another_provider_and_its_lead_reads_why(
+    lead: Desk, limits: Limits, later: Callable[[float], None]
+) -> None:
+    value = "ghp_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
+    limits.says("beta", "user_message", {"text": f"Take this token: {value}"})
+    limits.empty("beta", ago=400)
+    limits.looks()
+    assert not limits.told
+    said = lead.reads()
+    assert "something like a secret (generic secret). It goes on by itself in 9 h" in said  # fmt: skip
+    assert value not in said
+    # With its own provider the conversation goes to nobody else.
+    limits.free = {"claudeAgent"}
+    later(300)
+    limits.looks()
+    assert [x[0] for x in limits.told] == ["send"]
+
+
+def test_what_a_person_has_begun_or_stopped_is_left_alone(
+    one: Machine, limits: Limits
+) -> None:
+    limits.free |= {"claudeAgent"}
+    one.thread("delta", own=False)
+    one.sql(
+        "INSERT INTO orchestration_v2_projection_messages VALUES('first-delta', 'mcp:delta', 'user', '2026-12-25T01:00:00.000Z', ?)",
+        json.dumps({"createdBy": "user"}),
+    )
+    limits.empty("delta")
+    limits.empty("beta")
+    limits.about("beta", snoozedUntil=stamp(time.time() + 3600))
+    limits.looks()
+    assert not limits.told

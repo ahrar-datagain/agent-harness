@@ -10,7 +10,8 @@ owner hears of it. No model is asked for any of it, so it also works while no ac
 Looks come from the hooks of agents that work. When everybody rests there are none, and that is when it matters. So as long as
 something is still to come, one process sleeps on this machine until then (`sleeps`), and starts the next look.
 
-Nothing here lets a thread go on, and nothing touches an account. Whoever looks after the accounts does that."""
+Nothing here touches an account. Whoever looks after the accounts does that. `goes_on` lets a thread go on whose account is
+empty, and only that."""
 
 import json
 import os
@@ -29,6 +30,7 @@ from harness_core import (
     credential_text,
     desk,
     files,
+    goes_on,
     migration_view,
     neighbours,
     stays,
@@ -104,7 +106,6 @@ _WHY: Final = f"""
             WHERE i.run_id = k.value AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1)
       FROM json_each(?) k
 """
-_PROVIDERS: Final = {"claudeAgent": "Claude", "codex": "Codex", "antigravity": "Gemini"}
 _ERROR: Final = "Its last turn ended with an error"
 _LINK: Final = re.compile(r"://|@")
 _SENTENCE: Final = re.compile(r"(?<=[.!?])\s+")
@@ -120,7 +121,7 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
     """The kind, a sentence, and when there is room again."""
     class_, message, again = json.loads(failure or "[null, null, null]")
     if class_ == "usage_limit":
-        whose = _PROVIDERS.get(str(by)) or threads.one_line(by, 40) or "The provider"
+        whose = goes_on.NAMES.get(str(by)) or threads.one_line(by, 40) or "The provider"
         return desk.LIMIT, f"{whose}'s account has no room left", _seconds(again)
     # The words of a provider. An address in them helps nobody here, and what looks like a secret goes nowhere.
     words = _SENTENCE.split(message) if isinstance(message, str) else []
@@ -131,15 +132,22 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
 
 def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
     """The open threads of this machine whose last turn ended with an error, for the desks of their leads."""
+    names = {one.id: one.title for one in found}
     failed = {
         one.id: one
         for one in found
         if one.state == "failed" and one.last > now - desk.KEPT_S
     }
-    if not failed:
+    went = goes_on.gone_on(state, now)
+    if not failed and not went:
         return []
     here = threads.machine()
     world = desk.world(state, here)
+    rows: list[Row] = []
+    for one, stood, whom, since in went:
+        if one in names and one not in failed:
+            about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}  # fmt: skip
+            rows.append(about | {"kind": desk.WENT, "text": whom, "at": since, "resets": stood, "to": _giver(world, one)})  # fmt: skip
     open_ = {
         name: one
         for name, one in failed.items()
@@ -149,7 +157,8 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         != (here, one.parent)
     }
     if not open_:
-        return []
+        return rows
+    told = goes_on.said(state)
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         ended = [
             (thread, json.loads(row), by)
@@ -161,7 +170,6 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
         t3_runs.table_reader(_WHY_COLUMNS, _WHY_INDEXES, functions=_FUNCTIONS) as db,
     ):
         why = dict(db.execute(_WHY, (json.dumps([run for _, row, _ in ended for run, _ in row]),)).fetchall())  # fmt: skip
-    rows: list[Row] = []
     for thread, row, by in ended:
         kind, text, resets = _reason(why.get(row[0][0]), by)
         # The same as long as it stands still for the same reason, so its lead is woken once. A new name changes nothing.
@@ -171,16 +179,30 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             if (other[1], other[2] // 3600) != (text, resets // 3600):
                 break
             first, at = run, when
+        at_ = _seconds(at) or open_[thread].last
+        more: Row = {}
+        if kind == desk.LIMIT:
+            # Before anybody has decided about it, it may still go on by itself.
+            its = told.get(row[0][0]) or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
+            more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
+            more["text"] = f"{text}, and {its.why}" if its.why else text
         rows.append(
             {
+                # Why it waits is no news of its own.
                 "id": desk.key(f"{thread}\n{first}", f"{text}\n{resets // 3600}")[:6],
                 "thread": thread,
                 "unit": desk.unit_of(open_[thread].title),
-                **{"kind": kind, "text": text, "resets": resets},
-                "at": _seconds(at) or open_[thread].last,
+                **{"kind": kind, "text": text, "resets": resets, "at": at_, **more},
             }
         )
     return rows
+
+
+def _giver(world: World, thread: str) -> str:
+    """Whoever wrote to a thread last. Empty if nobody did for a day. Whether they hear it beside its lead is decided where they
+    are."""
+    its = [(when, sender) for (to, sender), when in world.heard.items() if to == thread != sender[1]]  # fmt: skip
+    return "\t".join(max(its)[1]) if its else ""
 
 
 # ---- Who takes no step hears of it --------------------------------------------------------------------------------------
@@ -230,7 +252,12 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     """What is open and has not been read by whoever hears of it now, the oldest first."""
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
-        if world.open(ask) and world.at - ask.when < who_hears.OLD_S:
+        # That a thread has gone on wakes nobody.
+        if (
+            ask.kind != desk.WENT
+            and world.open(ask)
+            and world.at - ask.when < who_hears.OLD_S
+        ):
             hears = world.hears(ask)
             if not hears.whom or not world.read(ask, hears.whom):
                 found.append((ask, hears))
@@ -256,7 +283,7 @@ def _still_holds(world: World) -> None:
     world.asks = [
         ask
         for ask in world.asks
-        if ask.kind in desk.KINDS
+        if ask.kind in (*desk.KINDS, desk.WENT)
         or ask.sender[0] != world.here
         or world.states.get(ask.sender) in still[ask.kind]
     ]
@@ -271,6 +298,8 @@ def tells(state: Path, now: float) -> None:
     cannot = ""
     try:
         world = desk.world(state, here)
+        # First, so that nobody is woken for what goes on by itself.
+        goes = _goes_on(state, world, now)
         due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))  # fmt: skip
         if not due or who_hears.fresh(world):
             _still_holds(world)
@@ -281,6 +310,7 @@ def tells(state: Path, now: float) -> None:
         _blind(state, "look", cannot, now)
         # Whoever has just been told waits for nothing more.
         at = _next(state, desk.world(state, here), now)
+        at = min(filter(None, (at, goes)), default=0)
         if cannot:
             at = min(at or now + EACH_S, now + EACH_S)
         if at:
@@ -294,6 +324,16 @@ def tells(state: Path, now: float) -> None:
             _blind(state, "look", f"Nobody can be woken from here right now ({type(exc).__name__}).", now)  # fmt: skip
         with suppress(OSError, HarnessError):
             wakes_at(state, now + EACH_S)
+
+
+def _goes_on(state: Path, world: World, now: float) -> float:
+    """Let those go on whose account is empty. Whatever goes wrong there takes nothing from the others."""
+    try:
+        at, cannot = goes_on.look(state, world, now), ""
+    except goes_on.ODD as exc:
+        at, cannot = now + EACH_S, f"Threads whose account is empty can't go on by themselves here right now ({type(exc).__name__})."  # fmt: skip
+    _blind(state, "limits", cannot, now)
+    return at
 
 
 def _told(state: Path) -> dict[tuple[str, str], float]:

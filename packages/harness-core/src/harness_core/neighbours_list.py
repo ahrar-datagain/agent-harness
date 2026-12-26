@@ -330,15 +330,18 @@ def _desk(said: Any) -> Row:
         }
 
     def stop(row: Row) -> Row:
-        from harness_core.desk import LIMIT, STOPPED
+        from harness_core.desk import LIMIT, STOPPED, WENT
 
-        if row["kind"] not in (STOPPED, LIMIT):
+        if row["kind"] not in (STOPPED, LIMIT, WENT):
             raise ValueError("no such kind")
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
             "kind": str(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
+            # A machine with an older harness doesn't say these.
+            **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
+            "to": _addresses(row["to"]) if row.get("to") else "",
         }
 
     def mark(both: Any) -> tuple[str, list[Any]]:

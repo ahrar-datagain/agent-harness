@@ -82,7 +82,8 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 | What | When | What it says |
 | --- | --- | --- |
 | The last turn ended with an error | It still stands there after 5 minutes. Many go on by themselves | The reason that T3 has noted, and the address |
-| The account has no room left | The same | When there is room again at the latest, rounded up. No address, because a message only fails too |
+| The account has no room left | Only if the thread doesn't [go on by itself](#an-empty-account) soon | Why it waits, and when it goes on at the latest. No address, because a message only fails too |
+| It has gone on by itself after that | At the next step, once. It wakes nobody | When it stopped, and with which provider it has gone on since when |
 | It rests, and its last line is a report and not `--ready` | After 30 minutes, once for each line. Not if it has asked something that is open, and not if somebody stopped it by hand | The line, and the address |
 
 Each is said once, and stays in `harness desk` until the thread goes on, is settled, or you answer it to put it away. What you
@@ -112,7 +113,43 @@ parts can ask for a look too: `stopped.look_again(state, key, at)`.
 A turn that hangs while it runs is not looked for. In 6,139 turns that ended well no step took longer than 3 minutes to follow
 the one before, and among those that were cut off there was one silence of more than 10.
 
-Nobody lets a thread go on by itself, and nobody switches an account.
+### An empty account
+
+**A thread whose account is empty goes on by itself, in the same thread, with a provider that has room.** On 25 December 2026 a
+helper lay for seven hours because of that, and 41 threads were switched by hand, more than an hour after the first had
+stopped. `harness_core/goes_on.py` decides about each stop on the thread's own machine, two minutes after it.
+
+| What holds | What happens |
+| --- | --- |
+| Its own provider has room again, after a new sign-in | It goes on there |
+| Another one has room and may take it | T3 is told to run the thread with that one, with the model that `harness roster` names first for a writer, and the same effort |
+| None has room | It waits. T3 starts it when the account has room again, and until then it is looked every five minutes whether somebody has |
+| The account has room again in less than 20 minutes | It is left to T3 |
+
+It gets one message: when and why it stopped, with what it goes on, that its task and every earlier instruction still stand, and
+that it goes on where it stopped. **A provider has room** if T3 has read less than 80 % in every window that counts for the
+model, not more than half an hour ago and after an account of it was empty here last. At most three threads begin in a minute
+on one machine, so a very large number at once takes longer than ten minutes.
+
+**These stay with their own provider:** readers, by their title; one whose title says why it is with its provider ("Claude because
+…"); one that Codex's filter has stopped before; one whose beginner nobody knows; and one in whose conversation something looks
+like a password, a key or a code, as far as T3 would hand it on. To Gemini goes only what has fewer than 60 messages and 200,000
+letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
+moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
+
+**Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
+themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.
+
+| Day | What happens |
+| --- | --- |
+| Two look at the same moment, or T3 is restarting | One of them starts it. If T3 shows nothing after three minutes, it is tried again, and only if the stop is still the last thing that has happened |
+| Somebody has written to it meanwhile, or T3 has started it | Nothing. That is asked right before |
+| The next provider is empty after five minutes too | The next one that has room, never the same one twice within an hour |
+| It stops again after each of three starts, and no turn has ended well | Its lead decides, and reads that |
+| An older harness on the lead's machine | It reads the stop as it did before, and nothing of what has gone on |
+| T3's own setting is off | `harness doctor` says it. A thread goes on all the same once its account has room, ten minutes later |
+
+Nobody switches an account or a sign-in.
 
 ## The days it has to hold
 

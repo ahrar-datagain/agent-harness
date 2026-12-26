@@ -54,7 +54,12 @@ LIMIT: Final = "limit"
 """The same, because its account has no room left."""
 RESTS: Final = "rests"
 """It rests, and its last line is a report."""
-OUTSIDE: Final = {STOPPED: "IS STUCK", LIMIT: "IS STUCK", RESTS: "RESTS"}
+WENT: Final = "went"
+"""It had stopped because its account was empty, and has gone on by itself since. It is read once and wakes nobody."""
+OUTSIDE: Final = {
+    **{STOPPED: "IS STUCK", LIMIT: "IS STUCK", RESTS: "RESTS"},
+    WENT: "HAS GONE ON",
+}
 """What nobody has said and is seen from outside."""
 NOBODY: Final[Address] = ("", "")
 """Who leads a thread that a person has begun."""
@@ -364,6 +369,8 @@ class World:
                     newest[name] = line
         lines = [line for line in newest.values() if self.mark(line.key).over < line.at]
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
+        # That something has gone on is over once it was read, and no news for a person at a shell.
+        asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]  # fmt: skip
         lines.sort(key=lambda line: line.when)
         # What came at the same moment stands in the order of `KINDS`.
         kinds = [*KINDS, *OUTSIDE]
@@ -504,6 +511,13 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
 
 AGAIN: Final = "again"
 """In the place of what is done meanwhile, for an account that has room again by now."""
+ITSELF: Final = "itself"
+"""The same for a thread that goes on by itself once there is room."""
+
+
+def clock(at: float) -> str:
+    """With the zone, because our machines don't all have the same one."""
+    return time.strftime("%H:%M %Z", time.localtime(at))
 
 
 def _until(seconds: float) -> str:
@@ -516,12 +530,22 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     for row in said.get("stops", ()):
-        left = row["resets"] + shift - world.at if row["resets"] else 0
-        room = f", room again in {_until(left)} at the latest" if left > 0 else ""
-        again = AGAIN if left < 0 else ""
-        whose = (machine, row["thread"]), row["unit"], NOBODY
-        what = row["kind"], row["text"] + room, again, row["at"], 0, row["at"] + shift
-        world.asks.append(Ask(row["id"], *whose, *what))
+        resets, when = row["resets"] and row["resets"] + shift, row["at"] + shift
+        left = resets - world.at if resets else 0
+        said_, again = row["text"], AGAIN if left < 0 else ""
+        if row["kind"] == WENT:
+            said_, again = f"stopped at {clock(resets)}, its account was empty, and has gone on with {said_} since {clock(when)}", ""  # fmt: skip
+        elif left > 0 and row.get("goes"):
+            said_, again = f"{said_}. It goes on by itself in {_until(left)} at the latest, at {clock(resets)}", ITSELF  # fmt: skip
+        elif left > 0:
+            said_ += f", room again in {_until(left)} at the latest"
+        # Nobody need hear of it before then, because it may go on by itself.
+        if row.get("until"):
+            when = max(when, row["until"] + shift - STOOD_S)
+        what = row["kind"], said_, again, row["at"], 0, when
+        # Whoever gave it its last work waits for it too.
+        for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
+            world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
 
 
 def _rests(world: World) -> None:
@@ -530,7 +554,7 @@ def _rests(world: World) -> None:
     newest: dict[tuple[Address, str], Line] = {}
     for line in sorted(world.lines, key=lambda line: line.when):
         newest[world.now(line.sender), line.unit] = line
-    asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask)}
+    asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask) and ask.kind != WENT}  # fmt: skip
     for (sender, unit), line in newest.items():
         last = world.last.get(sender, world.at)
         when = max(line.when, last)
@@ -688,7 +712,12 @@ def _led_by(world: World) -> None:
     """Whoever leads those of whom something was seen. If nobody knows who gave them their work, whoever hears it is told so."""
     from harness_core import who_hears
 
-    for n, ask in enumerate(world.asks):
+    kept: list[Ask] = []
+    for ask in world.asks:
+        if ask.kind in (LIMIT, WENT) and ask.lead != NOBODY:
+            if who_hears.also(world, ask.lead, ask.sender):
+                kept.append(ask)
+            continue
         if ask.kind in OUTSIDE:
             lead = who_hears.leads(world, ask.sender) or NOBODY
             note = ""
@@ -696,7 +725,9 @@ def _led_by(world: World) -> None:
                 you = who_hears.YOU_LEAD in who_hears.news(world, ask).why
                 there = ", and you lead there" if you else ""
                 note = f" (nobody knows who gave it its work{there})"
-            world.asks[n] = ask._replace(lead=lead, text=ask.text + note)
+            ask = ask._replace(lead=lead, text=ask.text + note)
+        kept.append(ask)
+    world.asks = kept
 
 
 # ---- Who I am, and who my lead is ---------------------------------------------------------------------------------------
@@ -1082,10 +1113,14 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     ago, way = since(now - ask.when), neighbours.send(*ask.sender, state)
     if ask.kind == RESTS:
         return f"{ask.unit} RESTS since {ago}, and its last line is a report, not ready: {ask.text}. If it is to go on: {way}"
+    if ask.kind == WENT:
+        return f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
-        return f"{ask.unit} IS STUCK, {ago} ago: {ask.text}, and there is room again by now. A message wakes it: {way}"
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}, and there is room again by now. A message wakes it: {way}"
+    if ask.kind == LIMIT and ask.meanwhile == ITSELF:
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too."
     if ask.kind == LIMIT:
-        return f"{ask.unit} IS STUCK, {ago} ago: {ask.text}. A message only fails too, until there is room or another account takes over."
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too, until there is room or another account takes over."
     if ask.kind == STOPPED:
         return f"{ask.unit} IS STUCK, {ago} ago: {ask.text}. A message wakes it: {way}"
     until = f" · until then: {ask.meanwhile}" if ask.meanwhile else ""
@@ -1201,7 +1236,7 @@ def _fits(texts: Collection[tuple[str, str]], room: int) -> tuple[list[str], set
 
 
 def _grace(ask: Ask) -> float:
-    return GRACE_S if ask.kind in KINDS else STOOD_S
+    return GRACE_S if ask.kind in KINDS else 0 if ask.kind == WENT else STOOD_S
 
 
 def came(thread: str, wanted: Mapping[str, float]) -> set[str]:

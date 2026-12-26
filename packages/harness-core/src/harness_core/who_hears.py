@@ -322,6 +322,13 @@ def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> 
     return _up(world, lead, me, waited)
 
 
+def also(world: World, giver: Address, x: Address) -> bool:
+    """Whether somebody who has given a thread work hears of it beside its lead. Only they themselves: nobody above them has
+    asked for it. Not if they are the lead, or hear it in the lead's place."""
+    who = whose(world, giver)
+    return hears(world, giver, x=x).whom == who != of(world, x).whom
+
+
 def news(world: World, one: Line | Ask) -> Hears:
     """Who hears of what lies on a desk, and how: whom it names, or else whoever leads the thread."""
     waited = world.at - one.when

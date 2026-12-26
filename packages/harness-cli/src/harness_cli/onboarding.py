@@ -371,6 +371,18 @@ def _vault_checks(config: paths.HarnessPaths) -> list[Check]:
     return [Check("t3", "t3.vault", "ok" if good else "you", message, step)]
 
 
+def _limits_checks() -> list[Check]:
+    """Whether T3 lets a thread go on whose account was empty. Nothing without T3."""
+    from harness_core import goes_on
+
+    if (on := goes_on.resumes()) is None:
+        return []
+    does = "lets" if on else "doesn't let"
+    message = f"T3 {does} a thread go on by itself once its account has room again."
+    step = "" if on else "In T3's settings, switch on: Resume after usage limits."
+    return [Check("t3", "t3.limits", "ok" if on else "you", message, step)]
+
+
 def _disk_checks() -> list[Check]:
     """The hourly run that watches the disk, only where it is set up."""
     from harness_core import disk_night
@@ -1518,6 +1530,7 @@ def run(command: str, argv: Sequence[str]) -> int:
         result.checks.append(run_sync_check())
         result.checks.append(run_names_check())
         result.checks.extend(_vault_checks(cfg))
+        result.checks.extend(_limits_checks())
         if versions := line_versions_check():
             result.checks.append(versions)
         runtime_checks, runtime_changes = review_hooks.inspect_runtime_hooks(

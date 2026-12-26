@@ -57,7 +57,8 @@ read once:
   stands.
 - Whoever has written or said something to its lead is not told on. A message to anybody else, such as whoever checks its
   commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
-  children itself. A thread that has failed lies on [the desk](desk.md) as stuck.
+  children itself. A thread that has failed lies on [the desk](desk.md) as stuck,
+  and one whose account is empty [goes on by itself](desk.md#an-empty-account).
 - **Only whoever leads the thread is told,** once for each of their messages. So two that write to each other never wake each
   other. If that one is settled, was stopped by hand, or has stopped with an error for an hour, it is whoever is above, and the
   line says why. [Who hears of a thread](desk.md#who-hears-of-a-thread) has all of it. Of a thread that a person has begun nobody

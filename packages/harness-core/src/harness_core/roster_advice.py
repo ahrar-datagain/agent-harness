@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from importlib.resources import files
@@ -253,6 +254,9 @@ class _Capacity:
         usage: Report | None,
         now: datetime,
         thresholds: dict[str, float],
+        state_of: Callable[
+            [Report, datetime, datetime, dict[str, float]], str
+        ] = _state,
     ):
         self.driver = driver
         self.limits: dict[str, str] = {}
@@ -282,7 +286,7 @@ class _Capacity:
                 and ids.intersection({"seven_day", "five_hour"})
             ):
                 continue
-            state = _state(window, checked, now, thresholds)
+            state = state_of(window, checked, now, thresholds)
             models: list[str] | None = window.get("modelIds")
             vendors: list[str] | None = window.get("providerIds")
             if models is not None:
@@ -319,6 +323,24 @@ class _Capacity:
             key=_STATES.index,
             default="unknown",
         )
+
+
+def has_room(
+    snapshot: catalog.Catalog, instance: str, model: str, below: float, since: float
+) -> bool:
+    """Whether less than this many percent are used in every window that counts for a model. What nobody knows is no room, and
+    so is what was read before ``since`` or is too old."""
+
+    def state(window: Report, _checked: datetime, now: datetime, _limits: object) -> str:  # fmt: skip
+        over = "resetsAt" in window and datetime.fromisoformat(window["resetsAt"]) <= now  # fmt: skip
+        return "abundant" if over or window["usedPercent"] < below else "exhausted"
+
+    usage = snapshot.usage_limits(instance)
+    checked = usage.get("checked_at") if usage else None
+    if not checked or datetime.fromisoformat(checked).timestamp() <= since:
+        return False
+    driver, age = snapshot.instances.get(instance) or "", {"max_usage_age_minutes": 30.0}  # fmt: skip
+    return _Capacity(driver, usage, snapshot.now, age, state).for_model(model) == "abundant"  # fmt: skip
 
 
 def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
