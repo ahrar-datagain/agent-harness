@@ -25,7 +25,8 @@ package = false
 required-version = ">=0.13.7"
 
 [tool.uv.workspace]
-members = ["packages/*"]
+# By name: a package that is gone leaves its Python caches behind, and uv takes a folder without a project for a broken one.
+members = ["packages/harness-cli", "packages/harness-core", "packages/harness-guardd", "packages/harness-tickets"]
 
 [tool.uv.sources]
 harness-cli = { workspace = true }
