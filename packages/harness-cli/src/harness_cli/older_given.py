@@ -1,0 +1,391 @@
+"""The replies to an older fault and the registration of a mender."""
+
+import argparse
+import json
+import sqlite3
+import sys
+import time
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Protocol
+
+from harness_core import (
+    desk,
+    older,
+    older_given,
+    own_changes,
+    paths,
+    places_trip,
+    threads,
+    who_hears,
+    words,
+)
+from harness_core.errors import HarnessError
+from harness_core.threads import Address
+
+
+def _commit(repo: Path | None, one: older.Fault, name: str) -> str:
+    if not repo:
+        raise ValueError(
+            "This repository is not here. Run the command in the checkout with the repair."
+        )
+    if not older.COMMIT.fullmatch(name) or not (
+        tip := places_trip.resolve_ref(repo, name)
+    ):
+        raise ValueError(
+            "There is no such commit here. Give its number in this repository."
+        )
+    changed = own_changes.ask(
+        repo,
+        "diff-tree",
+        "--root",
+        "-m",
+        "--no-commit-id",
+        "-r",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        tip,
+        "--",
+    )
+    if not {one.path, *(pair[0] for pair in one.names)}.intersection(
+        changed.split("\0")
+    ):
+        raise ValueError(f"That commit did not change {one.path} or its earlier name.")
+    return tip
+
+
+def _until(text: str, now: float) -> float:
+    """A clock without a date means the next occurrence on the owner's clock."""
+    zone = words.zone()
+    then = datetime.fromtimestamp(now, zone)
+    try:
+        if len(text) <= 5:
+            clock = datetime.strptime(text, "%H:%M").time()
+            at = datetime.combine(then.date(), clock, zone)
+            if at <= then:
+                at += timedelta(days=1)
+        elif "-" in text:
+            at = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=zone)
+        else:
+            at = datetime.strptime(f"{then.year} {text}", "%Y %d %b %H:%M").replace(
+                tzinfo=zone
+            )
+            if at.month < then.month:
+                at = at.replace(year=then.year + 1)
+    except ValueError:
+        raise ValueError(
+            "Give the time as HH:MM or YYYY-MM-DD HH:MM on the owner's clock."
+        ) from None
+    if at <= then:
+        raise ValueError("The new time must be in the future.")
+    return at.timestamp()
+
+
+def _register(
+    config: paths.HarnessPaths, world: desk.World, mine: Address, now: float
+) -> str:
+    folder = threads.own_worktree(mine[1])
+    look = threads.look(now)
+    thread = (
+        next((item for item in look.threads if item.id == mine[1]), None)
+        if look and not look.trouble
+        else None
+    )
+    if not folder or not thread or thread.parent:
+        raise ValueError("A mender needs a top level thread in its own worktree.")
+    _, lead = desk.lead_of(config.state, world, mine)
+    if not lead or lead == mine:
+        raise ValueError("No lead found. The subject lead must start the mender.")
+    repos = places_trip.repositories(config, folder[0])
+    if not repos:
+        raise ValueError("No repository found in the mender's worktree.")
+    page = older_given.page(config.state, mine)
+    older.register(config.state, mine, world.now(lead), min(repos), now)
+    return (
+        f"You are the mender. Write on your page `{page}` now everything still in your hands outside these groups. "
+        "Include tickets and dates, branches, who is waiting and what was agreed. "
+        "An automatic group begins with an empty memory and this page is all that stays. "
+        "Work given by hand keeps the conversation. Then end this turn."
+    )
+
+
+def _target(world: desk.World, thread: str, repos: set[str]) -> Address:
+    if not who_hears.fresh(world):
+        raise ValueError("The list of threads cannot be read. Try again.")
+    choices = [
+        who
+        for who in world.states
+        if who[1] == thread
+        and older_given.available(world, who)
+        and repos.issubset(world.repos.get(who, ()))
+    ]
+    if len(choices) != 1:
+        raise ValueError(
+            "Name one reachable thread whose folder has all the repositories for this repair."
+        )
+    return choices[0]
+
+
+def _day(opts: argparse.Namespace, now: float) -> tuple[float, str]:
+    if not opts.until:
+        return older_given.group_day(now, words.zone()), "Given by the lead"
+    if len(opts.until) > 2 or (len(opts.until) == 1 and not opts.to):
+        raise ValueError("Give the new time and a reason.")
+    why = (
+        desk.clean(opts.until[1], "why the day has changed")
+        if len(opts.until) == 2
+        else "Given by the lead"
+    )
+    return _until(opts.until[0], now), why
+
+
+class _Book(Protocol):
+    now: float
+    world: desk.World
+    groups: dict[str, older.Group]
+    faults: dict[str, older.Fault]
+
+
+def _manual(
+    world: desk.World,
+    group: older.Group,
+    rows: list[older.Fault],
+    thread: str,
+    now: float,
+    due: float,
+    reason: str,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    who = _target(world, thread, {f.repo for f in rows})
+    if who in {threads.follow(world.moves, x) for x in group.passed}:
+        raise ValueError("That thread returned this group. Give it to somebody else.")
+    same = group.manual and group.who == who
+    updates = dict(
+        who=who,
+        since=group.since if same else now,
+        due=due,
+        asked=0,
+        why=reason,
+        manual=True,
+    )
+    changes = {
+        f.id: dict(
+            who=who,
+            since=f.since if same and f.who == who else now,
+            due=due,
+            asked=0,
+            told=f.told if same and f.who == who else 0,
+            why="Given with the group",
+        )
+        for f in rows
+        if f.state == older.OPEN and (not f.who or f.who in (group.who, who))
+    }
+    return updates, changes
+
+
+def reserve(book: _Book, key: str, who: str, until: str) -> None:
+    """A named group in a file is assigned in the transaction that takes the file in."""
+    rows = [f for f in book.faults.values() if f.group == key]
+    group = book.groups[key]
+    try:
+        due = (
+            _until(until, book.now)
+            if until
+            else older_given.group_day(book.now, words.zone())
+        )
+        fields, changes = _manual(
+            book.world, group, rows, who, book.now, due, "Given in the file"
+        )
+    except ValueError as exc:
+        raise desk.No("older_bad_assignment", str(exc)) from None
+    book.groups[key] = group._replace(**fields)
+    for id_, change in changes.items():
+        book.faults[id_] = book.faults[id_]._replace(**change)
+
+
+def _group(
+    opts: argparse.Namespace,
+    state: Path,
+    world: desk.World,
+    mine: Address,
+    now: float,
+    group: older.Group,
+    lines: list[older.Fault],
+    crew: dict[Address, older.Mender],
+) -> str:
+    if group.over or not lines:
+        raise ValueError("This group is closed.")
+    first = lines[0]
+    rows = lines
+    # A lead can name the writer of a group awaiting publication. Keep the commit and its author on each repaired line.
+    lines = [f for f in lines if f.state == older.OPEN]
+    previous = threads.follow(world.moves, group.who) if group.who else None
+    if previous and previous not in crew:
+        previous = world.now(previous)
+    updates: dict[str, Any]
+    if opts.verb == "back":
+        urgent = previous is None and mine in crew and any(f.who == mine for f in lines)
+        if previous != mine and not urgent:
+            raise ValueError("Only the person with this group can return it.")
+        reason = desk.clean(opts.reason, "why it belongs elsewhere")
+        updates = dict(
+            who=None,
+            since=0,
+            due=0,
+            asked=0,
+            why=reason,
+            passed=(*group.passed, mine),
+            manual=False,
+        )
+        changes = {
+            f.id: dict(who=None, since=now, due=0, asked=0, told=0, why=reason)
+            for f in lines
+            if f.who == mine or f.who == group.who
+        }
+        text = "Returned. Another mender will take it."
+    elif opts.verb == "give":
+        due, reason = _day(opts, now)
+        if opts.to:
+            if mine != older.owner(state, world, group, first) and (
+                not group.lead or mine != world.now(group.lead)
+            ):
+                raise ValueError("Only a lead of this group can name its writer.")
+            if previous and group.manual and previous[1] == opts.to and not opts.until:
+                return f"Group {group.id} already belongs to this thread."
+            updates, changes = _manual(world, group, rows, opts.to, now, due, reason)
+        else:
+            if previous != mine:
+                raise ValueError("Only the person with this group can change its day.")
+            updates = dict(due=due, why=reason, asked=0)
+            changes = {
+                f.id: dict(due=due, asked=0)
+                for f in lines
+                if f.who == group.who and f.due == group.due
+            }
+        text = f"Due {datetime.fromtimestamp(due, words.zone()):%d %b %H:%M}."
+    else:
+        raise ValueError("Give a fault number for this reply.")
+    older.say_many(state, changes, now, groups={group.id: updates})
+    return f"Group {group.id}. {text}"
+
+
+def _do(opts: argparse.Namespace, now: float) -> str:
+    config, mine = paths.resolve(), desk.me()
+    state = config.state
+    world = desk.world(state, mine[0])
+    if opts.verb == "mender":
+        return _register(config, world, mine, now)
+    all_ = older.known(state, world, now)
+    groups = older.groups(state, world, now)
+    crew = {m.who: m for m in older.menders(state, world)}
+    if opts.verb == "give" and not opts.to and not opts.until:
+        raise ValueError("Name the thread or the new time.")
+    if opts.id in groups and opts.verb in ("give", "back"):
+        lines = [
+            f
+            for f in all_.values()
+            if f.group == opts.id and f.state in (older.OPEN, older.MENDED)
+        ]
+        return _group(opts, state, world, mine, now, groups[opts.id], lines, crew)
+    if not (one := all_.get(opts.id)):
+        raise ValueError("No such fault. See `harness older --all`.")
+    if one.state not in (older.OPEN, older.LIES):
+        raise ValueError(
+            f"That fault is already {one.state}. See `harness older --all`."
+        )
+    group = groups.get(one.group)
+    owner = world.now(one.who) if one.who else None
+    lead = older.owner(state, world, group, one)
+    owns = (
+        owner == mine
+        or one.state == older.LIES
+        and any(who == mine for who, _ in older.at_it(world, one))
+    )
+    if not owns and mine != lead:
+        raise ValueError(
+            "Only the person who has this fault or the subject lead can change it."
+        )
+    changes: dict[str, Any]
+    if opts.verb == "mended":
+        repo = places_trip.repositories(config, Path.cwd()).get(
+            one.repo
+        ) or older.folder(state, one.repo)
+        tip = _commit(repo, one, opts.commit)
+        changes = dict(state=older.MENDED, commit=tip, over=now)
+        text = f"Repair {tip} recorded. The fault closes when the repair is published."
+    elif opts.verb == "no":
+        changes = dict(
+            state=older.NOT, why=desk.clean(opts.reason, "why it is no fault"), over=now
+        )
+        text = "Closed as no fault."
+    elif opts.verb == "back":
+        if one.state == older.LIES:
+            raise ValueError("This stays at its place. Nobody owns it.")
+        if group and group.who == mine:
+            raise ValueError(
+                f"Return this whole group with `harness older back {group.id} REASON`, or move this line with `harness older group ID --to GROUP`."
+            )
+        changes = dict(
+            who=None,
+            since=now,
+            due=0,
+            why=desk.clean(opts.reason, "why it belongs elsewhere"),
+            told=0,
+            asked=0,
+        )
+        text = "Returned to the subject for a mender."
+    elif not opts.to:
+        if not owns or not owner:
+            raise ValueError("Only the person who has it can move its day.")
+        if group and owner == group.who and one.due == group.due:
+            raise ValueError(f"Give the new day for the whole group {group.id}.")
+        due, reason = _day(opts, now)
+        changes = dict(due=due, asked=0, why=reason)
+        text = f"New time {datetime.fromtimestamp(due, words.zone()):%d %b %H:%M}."
+    else:
+        if mine != lead:
+            raise ValueError("Only the subject lead can give it to another thread.")
+        target = _target(world, opts.to, {one.repo})
+        changes = older_given.assigned(all_, one, target, now)
+        if opts.until:
+            due, why = _day(opts, now)
+            changes.update(due=due, why=why)
+        text = "Given to the named thread."
+    older.say(state, one.id, now, **changes)
+    return f"{one.id}. {text}"
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="harness older", allow_abbrev=False)
+    sub = parser.add_subparsers(dest="verb", required=True)
+    for verb in ("mended", "no", "back", "give", "mender"):
+        command = sub.add_parser(verb, allow_abbrev=False)
+        command.add_argument("--json", action="store_true")
+        if verb != "mender":
+            command.add_argument("id", metavar="ID")
+        if verb == "mended":
+            command.add_argument("--commit", required=True)
+        elif verb in ("no", "back"):
+            command.add_argument("reason")
+        elif verb == "give":
+            command.add_argument("--to", metavar="THREAD")
+            command.add_argument("--until", nargs="+", metavar="TIME_OR_REASON")
+    opts = parser.parse_args(argv)
+    try:
+        text = _do(opts, time.time())
+    except (ValueError, OSError, sqlite3.Error, HarnessError) as exc:
+        message = (
+            exc.said
+            if isinstance(exc, desk.No)
+            else str(exc)
+            if isinstance(exc, ValueError)
+            else f"The change could not be recorded ({type(exc).__name__}). Try again."
+        )
+        if opts.json:
+            print(json.dumps({"ok": False, "error": message}))
+        else:
+            print(f"harness older: {message}", file=sys.stderr)
+        return 3
+    print(json.dumps({"ok": True, "text": text}) if opts.json else text)
+    return 0

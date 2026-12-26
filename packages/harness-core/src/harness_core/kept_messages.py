@@ -676,7 +676,7 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     return _TURN
 
 
-def _direct(here: str, thread: str, start: float) -> list[tuple[float, str, Address]]:
+def direct(here: str, thread: str, start: float) -> list[tuple[float, str, Address]]:
     """What came to a thread of this machine since then, when and from whom."""
     columns = {_MESSAGES: ("message_id", "thread_id", "role", "updated_at", "payload_json")}  # fmt: skip
     index = {_MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
@@ -698,7 +698,7 @@ def _letters(text: str) -> int:
 def _new(here: str, thread: str, rows: Collection[_One]) -> tuple[str, list[_One], dict[str, list[str]]]:  # fmt: skip
     """What this thread doesn't have yet, as one message, and how those stand that it has or can't get. Clocks may differ by some
     seconds."""
-    came = _direct(here, thread, min(row.wrote for row in rows) - 60)
+    came = direct(here, thread, min(row.wrote for row in rows) - 60)
     has = {(who, _digest(text)): at for at, text, who in came}
     ours = "\n".join(text for _, text, _ in came if text.startswith((AGENT, OURS)))
     new, known, parts, size = list[_One](), dict[str, list[str]](), list[str](), _letters(AGENT)  # fmt: skip
@@ -736,7 +736,7 @@ def _twice(state: Path, here: str, thread: str, now: float, room: int) -> str:
         rows = db.execute(ask, (thread, now - HOUR_S)).fetchall() if db else []
     if not rows:
         return ""
-    came = _direct(here, thread, min(row[3] for row in rows))
+    came = direct(here, thread, min(row[3] for row in rows))
     has = {("\t".join(who), _digest(text)): at for at, text, who in came}
     same = [(id_, given) for id_, senders, digest, given in rows if any(has.get((one, digest), 0) > given for one in senders.split("\n"))]  # fmt: skip
     said = "\n".join(

@@ -1258,13 +1258,11 @@ def _leaves(its: Known, one: Reading) -> str:
     """What stands in an answer and holds up nothing. After a GO nobody else would look there."""
     if not (aside := one.aside()):
         return ""
-    today = " What is due today you repair today." if "due today" in aside else ""
-    other = " What came with another piece goes to its writer." if "older" in aside else ""  # fmt: skip
-    said = f" Its answer also has what holds nothing up: {aside}. Save it in a file now: `harness work add FILE` shows the tickets that fit, and with `--to` each finding is filed.{today}{other}"
-    if live := one.why.partition(LIVE)[2]:
-        lead = its.world.now(one.lead)
-        text = threads.one_line(f"OLDER THAN {one.unit}, so perhaps live: {live}", desk.LETTERS)  # fmt: skip
-        said += f" Your lead hears of a CRITICAL one at once: {desk.message(its.world, lead, text)}"
+    said = f" Its answer also has what holds nothing up: {aside}."
+    if "due today" in aside:
+        said += " Save what is due today in a file now. `harness work add FILE` shows the tickets that fit, and with `--to` each finding is filed. What is due today you repair today."
+    if "older" in aside:
+        said += " The harness assigns older faults automatically. See `harness older`."
     return said
 
 

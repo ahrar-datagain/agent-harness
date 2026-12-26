@@ -478,7 +478,7 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     ]
 
 
-def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = _HEAD) -> bool:  # fmt: skip
+def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now: float, head: str = _HEAD, *, fresh_context: bool = False) -> bool:  # fmt: skip
     """Send somebody who rests one message with these lines, each under a key of its own. True if they have all of them.
 
     Each key goes once to each person, so whoever takes over gets it as well. T3 is asked right before whether they still rest.
@@ -504,7 +504,8 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
     # Several can have one text for all of them.
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     with suppress(move_t3.Changed):
-        move_t3.t3("thread", "send", whom[1], "-", text=text, seconds=ANSWER_S)
+        flags = ("--fresh",) if fresh_context else ()
+        move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
         claimed(state, whom[1], "woke", new, now)
         desk.note(state, [_woke(key, whom) for key in new], now)
         # They may move at any moment, and the other machine must not wake them again.

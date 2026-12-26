@@ -149,6 +149,76 @@ With `--explains` the other open faults leave this group. The answer says where 
 Without it they stay. The ticket belongs to the group. Without a key the ticket command suggests open tickets.
 Giving a key puts the fault on that ticket and remembers the choice for its group.
 
+### Who gets a repair
+
+If an unpublished piece caused the fault, its writer hears which piece must wait. Otherwise the first choice is
+the person editing that function now, then the person who wrote those lines in the last seven days. Each can have
+three open faults. A thread that has stopped or a child that has finished gets no new work.
+
+The rest go to the project's menders, one group at a time. A mender's worktree must have all the repositories in
+the group. A critical fault goes first, even in the middle of another repair. Then come groups with the most high
+faults, oldest first. Medium and low faults included in a group stay with the group. Otherwise they wait
+at their place. Whoever edits it next sees them once.
+
+The lead can give a fault or a whole group to a particular writer. Work given by hand and the rest of the
+project always stay in the current conversation. Only a registered mender starts an automatically assigned
+group with an empty memory. That waits until the mender's hand assignments have no open lines left.
+
+```sh
+harness older give 91fce024 --to THREAD --until "30 Dec 14:00"
+harness older give 91fce024 --until "5 Jan 16:00" "The change it needs goes out that morning"
+harness older back 91fce024 "This belongs to a different mender"
+```
+
+Only the person who has the work can move the day, with a reason. A time alone means the next such time on
+the owner's clock. A returned group goes to another mender and remembers who returned it. A lead's hand
+assignment stays in force while that writer is reachable, even when the deadline passes.
+
+### When it is due
+
+Start a critical repair now for the next release. Its first check is due in two hours. A high fault is due at
+22:00 today, or noon tomorrow if it came after 18:00. A group begun before noon is due at 22:00 today.
+One begun later is due at 18:00 tomorrow. Until somebody takes it the group only has a waiting time.
+
+Twenty minutes before the deadline the writer gets one reminder. A late individual repair goes to a mender.
+For a late group the lead gets one line. If there is no mender, the lead receives the call to start one in a
+worktree. A critical fault or half an hour of waiting wakes a resting lead. Another mender is needed when a
+critical fault has waited over an hour or more than 24 lines have no writer.
+
+At 21:00 the lead sees yesterday's open count, new faults, repairs, dismissals, the current open count and how
+many menders are working. Two days of growth in a row call for another mender.
+
+### At the end of a repair
+
+The first command in a mender's own thread is `harness older mender`. Before ending the turn, write down
+outstanding tickets, dates, branches, agreements and who is waiting on the page it names. Keep that page
+current and within 40 lines. Read it first. Check all the lines in the published version.
+Before coding, name the shared place, rule out another explanation and list the paths around the repair.
+With several files or at least three faults, send those three lines to the lead first. Start after an answer
+or 30 minutes. Move unrelated lines out. Repair the cause once and check each line again.
+
+Hand in after five faults or about 400 changed lines, whichever comes first. For one shared cause, start with
+the repair and two or three callers. Continue with the other callers while the first change is read.
+Ask the reader whether the repair worked and what it broke.
+
+The rest of the project waits together for sorting. A nearby group is only a hint. Move a line into a group
+when its cause explains it. Put two or more with their own cause into a new group. Mend what stands alone
+by itself. New lines here wait for a break in other work or an hour, except for a critical one.
+
+Put `Mends: 3fa1b2c4 77b0c1d2` on a line of its own in the commit message, naming only the faults it ends.
+If only your checkout has the change, record the commit by hand. It must change the file or an earlier name of it.
+
+```sh
+harness older mended 3fa1b2c4 --commit COMMIT
+harness older no 77b0c1d2 "The cancelled order already drops out before the count"
+harness older back 3fa1b2c4 "A different writer owns that change"
+```
+
+A repair closes when it is published. A dismissal closes at once. A second reader disputing it brings both
+accounts to the lead. When more than 15 percent of at least 20 findings from a model were dismissed, the lead
+hears that once. A mender gets the next group after the last repair has a GO, is published or has waited an hour
+without a reader holding it. A reminder about unfinished work keeps the current conversation.
+
 ### Bring in an earlier reading
 
 Run `harness older add FILE` in the repository. A file can hold the findings alone, or one group as below.
