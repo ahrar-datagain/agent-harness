@@ -1,0 +1,104 @@
+# Finished means live, seen running
+
+What is finished goes live by itself, counts only once it has been seen there, and goes back by itself if it is worse. A project says how
+in its `.harness.toml`. Without that table nothing happens.
+
+```sh
+harness live                  # five lines: live, ready, on its way, what went back, what waits and why
+harness live go               # put out what is ready now
+harness live yes [LIVE-ID]    # the person's yes, or the lead's
+harness live no LIVE-ID WHY
+```
+
+## Say how your project goes live
+
+```toml
+[live]
+put    = "make deploy"                              # $COMMIT is what goes out, $LIVE what was there before, $PLACE only if it is for one place
+seen   = "curl -fsS https://example.org/version"    # prints the commit that is live, or a line NAME COMMIT for each place
+back   = "make rollback"                            # to $LIVE, in $PLACE only if that is set
+look   = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
+quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
+yes    = "nobody"                                   # who says yes: nobody, the lead or a person. Without it: the lead
+read   = "each"                                     # each commit needs its reader's yes. "landed": what a lead lands is read
+on     = "servername"                               # the machine that does it. Without it: the one with the commits of all
+line   = "main"                                     # the main line. Without it: the one that the repository names
+limit  = "30m"                                      # for `put`
+aside  = ["docs/", "tests/"]                        # what nobody meets. A version of nothing else isn't put anywhere
+```
+
+`put` and `seen` are needed. Everything runs in the project's main checkout, only `quick` in a folder with just the files of the new version. If the project's own pipeline puts out each merge, `put` can
+wait for it, and `seen` still says whether it has arrived.
+
+## What happens then
+
+1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
+   `aside` need none. Where only a lead lands work, and only what they have read, `read = "landed"` says so; a reader's no
+   stops it there too. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
+   goes with the next one, all together.
+2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
+   in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.
+3. **[The main ways](ways.md)** of the old and the new version, side by side. A way that fails now and didn't before stops it before anybody meets it.
+4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
+   of what failed.
+5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
+   is still there ten seconds later.
+6. **If it is worse, `back` runs by itself,** `seen` says whether that has worked, the lead gets one line and the writer gets the piece back. If only one
+   place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back.
+
+**It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
+Then the lead is asked at once. The same if nobody can say whether it is worse.
+
+**A person's yes** is asked for once, in one sentence, about everything that is ready then. The answer counts wherever it is given: in the thread, on the desk
+or in the ticket. What is ready later waits for the next question.
+
+**A line of `look` can be a step** that only a person can do: `NAME: STEP approve the new entry`. Then the version stays, and the lead gets that line once.
+
+**A place that is switched off** is no fault: `seen` prints `NAME away: why`. If `put` knows `$PLACE`, it is asked every ten minutes whether it answers again, and then gets what is
+live, or gives back what went back meanwhile. Otherwise it gets the next version.
+
+**After a reader's second no** for one piece, the lead hears which of its commits could go out now: those that no finding is about and that share no file with
+the others. A third round is then only for the rest.
+
+## The harness itself
+
+The harness is brought out by the same command. This is its table:
+
+```toml
+[live]
+put   = "harness release put $COMMIT $PLACE"
+seen  = "harness release seen"
+back  = "harness release back --to $LIVE $PLACE"
+look  = "harness release look"
+quick = "python3 -B tests/check_release_step.py limits"
+yes   = "nobody"
+read  = "landed"
+line  = "main"
+limit = "40m"
+aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONTRIBUTING.md", "limits.toml", ".harness.toml", "ways/"]
+```
+
+`harness release put` checks the commit, opens a pull request for it, moves the published `main` forward to it, and sends one package to all machines of `host.toml` at the same time.
+
+- **The pull request** has the titles and texts of the commits, and a branch of its own that goes again once `main` is there. If it can't be opened, the version goes out all the same,
+  and the lead hears why. If `main` itself can't move forward, nothing is sent.
+
+- **The check** is the [release check](release-check.md), a trial in an empty home, the rules and all tests in 60 parts on every machine that takes runs. Red is
+  red, and a run without a result is never green. A red test counts as unsteady only if nothing near it has changed, at most three are red, and it then passes
+  three times alone and once more among those it ran with.
+- **Each machine decides for itself** (`version_there.py`). It builds the new program out of a copy of its own and the package, with the checksums of the lock. Then it asks the old
+  and the new one the same 13 questions at the same moment, on a copy of its stores: does each end, answer, and take no more than half as long again? What is worse there isn't taken. Three
+  of them are the way back itself: `harness live`, `release seen` and `release back`. A version that can't do these is taken nowhere, whatever the old one could.
+- **After the change it looks again:** `harness doctor` in full, the hooks, the skills, and in the hours after it whether the hourly look still runs and whether conversations are
+  summed up far more often than the day before. Then it goes back by itself, also if whoever sent it is gone. That takes about four seconds, because the old program still
+  lies beside it. The last five do.
+- **By hand, if the command itself is broken:** `ls -d ~/.local/share/agent-harness/runtime-before-*` shows the versions of before, each with eight letters of its commit. With these, here
+  `1a2b3c4d`, any Python goes back, because this file needs nothing else:
+  `python3 -I ~/.local/share/agent-harness/runtime-before-1a2b3c4d/*/lib/python3*/site-packages/harness_core/version_there.py back 1a2b3c4d`
+- **If more machines refuse it than take it,** the version is wrong and not a machine, so it goes back everywhere.
+- **A new entry that Codex wants approved is a step.** Nothing approves it by itself.
+- **A checkout of the harness on that machine** moves forward as well, if it is on `main` and nobody has open changes in it.
+- **What the release check holds back,** such as a new author, the lead can take as it is: `harness release accept COMMIT DIGEST`. The refusal says both.
+
+What it doesn't see: a fault that shows only in what agents get to read, in a command that is none of the 13, or on a day of the week. Of 13 versions that had broken something in the
+seven days before, four would have gone back or been said within a minute and one after half an hour, two more probably, and six not. Of twelve harmless ones none would have gone back.

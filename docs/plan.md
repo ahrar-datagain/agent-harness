@@ -347,22 +347,29 @@ the folder in which it really worked. On another machine it doesn't happen yet.
 
 ### 7. Finished means live
 
-**For what:** a wish of the person is in use hours earlier. Finished work waited longer than it took to make.
+**For what:** a wish of the person is in use hours earlier, and a version that breaks something is gone before they meet it. Finished work
+waited longer than it took to make.
 
 **What gets built:** each project says in [its settings file](#the-file-of-a-project) how it goes live, how one sees what is live, how to go
-back, and who has to say yes: nobody, the lead or the person. As soon as a piece has the reader's yes and its checks, the harness
-calls that command with whatever is ready. If one release is running, the next one follows it. There are no fixed hours and no
-collecting. Where a person has to decide, they get one question, once. The harness builds no release tool of its own: it calls the
-project's, and if that already does all this, it only watches.
+back, and who has to say yes: nobody, the lead or the person. As soon as a piece has the reader's yes and its checks, the harness calls
+that command with whatever is ready. "Out" is only what is seen running, and what is worse goes back by itself, except over stored data. [How it
+works](live.md). There are no fixed hours and no collecting. Where a person has to decide, they get one question, once. The harness builds no
+release tool of its own: it calls the project's.
 
-After the second "no" for a piece the harness proposes the cut: the smallest useful part goes live, the rest becomes a new piece.
-After the yes nothing is added to a piece.
+After the second "no" for a piece the lead hears which commits could go live as they are: those that no finding is about and that share no
+file with the others. The rest becomes a new piece. After the yes nothing is added to a piece.
 
-**Where:** our own versions already go out like this: checked, then on all machines within minutes. `readings.py` knows each yes and each
-"no".
+**What others do:** [Google](https://sre.google/workbook/canarying-releases/) compares old and new at the same time, by few signs and one version at a
+time. In [Spinnaker](https://spinnaker.io/docs/guides/user/canary/judge/) one critical sign decides alone. [Argo Rollouts](https://argo-rollouts.readthedocs.io/en/stable/features/analysis/)
+takes back what failed and leaves what nobody can judge to a person. With [deploy-rs](https://github.com/serokell/deploy-rs) the machine goes back by itself,
+also if the sender is gone. We took these four. Left out: a share of the visitors for the new version, scores and statistics, because they need thousands of
+requests, and any new service.
+
+**Tried:** of 13 versions of the harness that had broken something in seven days, four would have gone back or been said within a minute, one after half an
+hour, two more probably, and six not. Of twelve harmless ones none. Going back takes four seconds. A version nobody would notice (documents, tests) is installed nowhere.
 
 **How we see that it helps:** hours between the yes and live fall below 1. In the six pieces that were followed to the end it was 9 on
-average.
+average. And how many versions that broke something were met by an agent or a person.
 
 **When it goes:** if a project's own pipeline does it.
 
@@ -554,8 +561,15 @@ The newest first. One or two lines each: what happened, and what follows for the
   19 places that start something in the background had the same fault. Follows: what goes on after a command is tried from an agent's own shell, and looked at once more afterwards.
 - **27 Dec, 04:45.** Four helpers were told a dozen times to settle with each other that they change the same place: it was this list, to which each of them adds a line. Follows: a notice about a clash
   knows the places where everybody only adds (`[neighbours] ignore`, now also one part of a file).
+- **27 Dec, 05:20.** "It loads forty modules late, so it will mix old and new" was read from the code. Measured on a copy of the real stores, the way after `put` loaded none. But two other places did mix: the
+  way back read its own code again from the new files, and a second version in the same run loaded the main ways only then. Follows: a danger found by reading is measured first, and then all places are looked
+  at that have the same cause. And a test for it has to fail once without the repair: the first one here didn't.
+- **27 Dec, 04:40.** The quick looks of the way out were right for the harness and would have stopped two of the first five other projects for nothing: for lint faults that were live already, and by
+  the rules for a public repository. Tried on 23 projects now, all pass. Follows: what stops something compares with what is live first, and is tried on every project that is there.
 - **27 Dec, 04:38.** A version was on its way although the check of the types had just said no: both stood in one line, and nobody read the answer in between. Follows: the step that sends
   looks itself at everything that can be known within a minute.
+- **27 Dec, 04:25.** Of the last 42 changes to the code of the harness 8 had a reader's yes on record, because its lead reads what is handed in and lands it anew. In the project with the most readers it
+  was half. By the rule "every commit needs a yes" hardly anything would have gone out by itself. Follows: a project says whether landing is the yes.
 - **27 Dec, 04:20.** The reader that looks at finished work by itself had never begun in most projects. The check before it measured every project by the rules of this public
   repository, where an e-mail address in a commit is a leak: of 17 other projects it would have refused all 17. Nobody noticed, because "refused" went to the desk as one line among many.
   Found only when a finished piece had waited 14 hours. Follows: a part counts as done when it has worked once in a second project that isn't like ours.
@@ -567,6 +581,10 @@ The newest first. One or two lines each: what happened, and what follows for the
   little worse with each commit, and one branch waited 85 seconds for each answer. No test would have failed. Follows for whatever keeps something: compare it once with
   something that knows, compare "went on" with "made anew", try the largest project, and read one real answer whole.
 - **27 Dec, 04:15.** Our texts have 2.7 letters to a token, not 4. Follows: a limit in tokens is measured with a model once.
+- **27 Dec, 04:15.** 13 versions that had broken something were gone through one by one. Seven had left a sign that a program can ask for, some of them signs that nobody had thought of before
+  going through them. Six had left none: a wrong sentence, a command that few call. Follows for piece 7: the look catches what stands still or gets slow. What agents read is for the bench.
+- **27 Dec, 04:15.** Processor time as a sign was dropped after measuring it: from one hour to the next it changes by two or three times without any new version. Follows: a sign is held against
+  harmless days first, and only then against bad ones.
 - **27 Dec, 04:05.** A person had paused all agents. An older program for accounts saw free room and told 33 of them to go on: it didn't know that somebody had pressed Stop. Follows: a pause
   is one state in one place, not a row of single stops, and every program that starts or wakes agents asks there first.
 - **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most
@@ -711,6 +729,7 @@ be missing: then the harness does nothing there.
 put  = "make deploy"                              # puts live what is on the main line
 seen = "curl -fsS https://example.org/version"    # prints the commit that is live
 back = "make rollback"
+look = "make look"                                # says what is wrong there. The others: docs/live.md
 yes  = "nobody"                                   # or "lead" or "person"
 
 [ways]                                            # three to ten. $OUT is an empty folder, $AT the running program

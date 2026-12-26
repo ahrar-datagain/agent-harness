@@ -3,7 +3,9 @@
 It has the code with which it began. After an update it does not know what the new version says, and tells nobody of it. So
 whoever stays asks here at each turn, and ends. Whoever comes next begins with the new version."""
 
+import pkgutil
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Final
 
@@ -13,6 +15,15 @@ LOOKS_S: Final = 1
 """How often somebody who waits looks. It is one question to the disk."""
 OVER_S: Final = 30
 """An update is over long before that. If it isn't, the files are gone, and nobody can begin with them."""
+
+
+def load(*packages: str) -> None:
+    """Everything of ours, once. A new version takes the place of these files, and a process that has to outlive that would have half
+    of each: what it has loaded, and what it loads only when it needs it. What a module reads from a file beside it, it reads here too."""
+    for name in packages or ("harness_core",):
+        for one in pkgutil.walk_packages(import_module(name).__path__, f"{name}."):
+            if not any(part.startswith("_") for part in one.name.split(".")):
+                import_module(one.name)
 
 
 def _which() -> tuple[int, int, int, float] | None:

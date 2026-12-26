@@ -31,6 +31,7 @@ _UTILITY_COMMANDS = {
     "consult": ("harness_cli.workflow", "run_consult"),
     "roster": ("harness_cli.roster", "run"),
     "run": ("harness_cli.room", "run"),
+    "live": ("harness_cli.live", "run"),
     "machines": ("harness_cli.room", "machines"),
     "disk": ("harness_cli.disk", "run"),
     "move": ("harness_cli.move", "run"),
@@ -68,7 +69,7 @@ _COMPAT_COMMANDS = {
     "team": ("harness_cli.team", "run"),
     "tk": ("harness_tickets.cli", "run"),
     "project": ("harness_cli.project", "run"),
-    "release": ("harness_cli.release_check", "run"),
+    "release": ("harness_cli.version_out", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "compact": ("harness_cli.compact", "run"),
 }
@@ -108,6 +109,7 @@ def _usage() -> str:
         f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
+        f"  live        What of this project is live, what is ready, what is on its way, and what went back and why (go, yes, no)\n"
         f"  machines    Who has room on this machine, who waits, and what is idle\n"
         f"  disk        Who has taken the disk of this machine, and in how many days it is full (look, hourly)\n"
         f"  move        Take a thread or a project to another machine, or see what stands where and what is on its way\n"

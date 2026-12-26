@@ -6,10 +6,8 @@ the parts needs to know nothing of the listener. From one question to the next i
 
 import functools
 import gc
-import importlib
 import json
 import os
-import pkgutil
 import re
 import resource
 import signal
@@ -544,14 +542,10 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
 
 def load() -> None:
     """Everything of ours, once. A new release writes over these files, and nothing may be read from them after that."""
-    import harness_core
-
-    for one in pkgutil.iter_modules(harness_core.__path__):
-        if not one.name.startswith("_"):
-            importlib.import_module(f"harness_core.{one.name}")
-    from harness_core import paths
+    from harness_core import paths, stays
     from harness_core.memory import moments
 
+    stays.load()
     moments.warm(paths.resolve())
 
 

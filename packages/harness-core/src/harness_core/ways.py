@@ -57,7 +57,6 @@ _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
 _TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
-_FOUND_S: Final = 60
 _WORKER: Final = Path(__file__).with_name("_ways_worker.py")
 
 _SLOWER, _SLOWER_S = 1.5, 1.0
@@ -169,25 +168,10 @@ def _commit(root: Path, name: str) -> str:
 
 def live(root: Path) -> tuple[str, str]:
     """The commit that is live, and how that is known. Where the project says how to see it, nothing else counts."""
-    seen = workspace_policy.load_section(root, "live").get("seen")
-    if seen:
-        try:
-            done = subprocess.run(
-                ["/bin/sh", "-c", str(seen)],
-                cwd=root,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=_FOUND_S,
-                check=True,
-            )
-        except subprocess.SubprocessError, OSError:
-            raise HarnessError("ways_live_not_seen") from None
-        text = done.stdout.decode(errors="replace").strip()
-        words = [text] if text and len(text.split()) == 1 else []
-        for one in [*words, *_COMMIT.findall(text)]:
-            if commit := _commit(root, one):
-                return commit, "live"
-        raise HarnessError("ways_live_unknown")
+    from harness_core import live as live_
+
+    if workspace_policy.load_section(root, "live").get("seen"):
+        return live_.seen(root), "live"
     for name in ("HEAD", "main", "master"):
         if commit := _commit(root, f"refs/remotes/origin/{name}"):
             return commit, "main line at origin"

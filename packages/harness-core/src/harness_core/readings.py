@@ -1217,6 +1217,9 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
                 lead = its.world.now(one.lead)
                 # harness: allow-loop-io as above
                 desk.say(state, mine, lead, one.unit, now, asks={desk.STUCK: (said, "")}, wait=wait)  # fmt: skip
+            elif not said and (cut := _cut(state, one)):
+                # harness: allow-loop-io as above
+                desk.say(state, mine, its.world.now(one.lead), one.unit, now, asks={desk.WORD: (cut, "the writer repairs all of it")}, wait=wait)  # fmt: skip
     for id_ in ended:
         # harness: allow-private-unlink The call in our own private state, whose reader has ended.
         (calls(state) / f"{id_}.json").unlink(missing_ok=True)
@@ -1235,6 +1238,19 @@ def look_all(state: Path, now: float) -> None:
     for thread in waits:
         # harness: allow-loop-io the threads that wait for a reader right now, of which there is a handful
         look(state, (here, thread), now, spreads=False)
+
+
+def _cut(state: Path, one: Reading) -> str:
+    """The proposal after the second no, before a third round is spent on all of it."""
+    from harness_core import live, older
+
+    if one.state != FIX or one.round != ROUNDS - 1:
+        return ""
+    with suppress(HarnessError, OSError):
+        if root := older.folder(state, one.repo):
+            said = live.cut(root, one.base, one.tip, one.found)
+            return threads.one_line(said, desk.LETTERS) if said else ""
+    return ""
 
 
 def given_up(its: Known, one: Reading) -> str:

@@ -229,7 +229,8 @@ def lacks(all_: Iterable[One], out: Iterable[list[Any]], place: str, now: float)
     found: dict[str, Lack] = {}
     for one in awake:
         if later := [when for where, when in count if where > at(one)]:
-            had_time = now - max(later[0], one.awake, one.back) > _LATE_S
+            # Some are only asked once an hour. What has come out since then says nothing about them.
+            had_time = one.heard - max(later[0], one.awake, one.back) > _LATE_S
             found[one.key] = Lack(later[0], had_time)
     return found
 

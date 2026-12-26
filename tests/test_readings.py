@@ -1,11 +1,14 @@
 """From "ready" to the reader and back. The threads, the machines, the readers and what they say are invented."""
 
 import json
+import re
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from tests.test_desk import Desk, launched
@@ -18,9 +21,12 @@ from tests.test_waiting import ME, Queue
 from tests.test_waiting import queue as queue
 
 import harness_cli
+import harness_core
 from harness_cli import readings as command
 from harness_core import (
+    desk,
     halves,
+    live,
     move_t3,
     packet,
     pieces,
@@ -342,6 +348,10 @@ def test_one_commit_has_one_reader_whoever_asks(
 def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_decides(
     lead: Desk, named: Writer, later: Callable[[float], None]
 ) -> None:
+    (named.folder / "prices.py").write_text("PRICE = 2\n")
+    named.on.git("add", "prices.py", at=named.folder)
+    named.on.git("commit", "-qm", "Say the price in one place", at=named.folder)
+    apart = named.on.git("rev-parse", "HEAD", at=named.folder)
     first = named.commits()
     named.is_read(first, "FIX", HIGH)
     said = named.hears()
@@ -357,8 +367,11 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
     text = call["arguments"]["message"]
     assert f"git diff {first} {second}" in text and f"You have read {first}" in text
     assert "Is this still so: " in text and HIGH not in text and "FIX to" not in text
+    named.on.look()
     named.ends(named.starts(reading), verdict(reading["id"], "FIX", second, HIGH))
     assert "round 2 of 3" in named.hears()
+    said = lead.run()
+    assert f"1 of 3 commits could go out now: {apart[:9]}. No finding is about" in said
     later(1)
     # Another name changes nothing, because the commit builds on one that was read.
     third = named.commits()
@@ -506,3 +519,204 @@ def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeyp
     assert all(found in text for _, text in sent)
     told(helper, "And the colours?", {"createdBy": "user", "creationSource": "web"})
     assert not ends(verdict(id_, "FIX", tip, found)) and len(sent) == takes
+
+
+# ---- What a lead hears of a version that goes live ---------------------------------------------------------------------
+
+LIVE: Final = """[live]
+put = "for one in ${{PLACE:-$(ls {site} | grep -v worse)}}; do echo $COMMIT > {site}/$one; done; cp worse {site}/ 2>/dev/null; true"
+seen = "cd {site} && for one in east west north; do test -e $one && echo $one $(cat $one) || echo $one away: it is switched off; done"
+back = 'for one in ${{PLACE:-$(ls {site} | grep -v worse)}}; do echo $LIVE > {site}/$one; done; sed -i "/^${{PLACE:-.*}}:/d" {site}/worse'
+look = "! grep . {site}/worse || exit 1"
+quick = "! grep -r FIXME --include=*.py ."
+yes = "{yes}"
+line = "main"
+aside = ["docs/"]
+"""
+
+
+class Shop:
+    """A project that runs in two places, which are two files. What is in `worse` is what its look finds there."""
+
+    def __init__(self, on: Machine, yes: str) -> None:
+        self.on, self.site = on, on.home / "site"
+        self.site.mkdir()
+        (on.root / ".harness.toml").write_text(LIVE.format(site=self.site, yes=yes))
+        first = self.commit("Say how it goes live")
+        for place in ("east", "west"):
+            (self.site / place).write_text(first)
+
+    def commit(self, text: str, **files: str) -> str:
+        for name, said in files.items():
+            at = self.on.root / name.replace("__", "/")
+            at.parent.mkdir(parents=True, exist_ok=True)
+            at.write_text(said)
+        self.on.git("add", "-A")
+        self.on.git("commit", "-qm", text)
+        return self.on.git("rev-parse", "HEAD")
+
+    def runs(self) -> list[str]:
+        return [(self.site / at).read_text().strip() for at in ("east", "west")]
+
+    def go(self, *, by_hand: bool = True) -> live.Run:
+        self.on.look()
+        self.on.here()
+        run = live.Go(self.on.root, "alpha", by_hand=by_hand)
+        # Minutes go by without anybody waiting for them.
+        clock = [0.0]
+        run.sleep, run.clock = lambda s: clock.append(s), lambda: sum(clock)
+        run.all()
+        return live.runs(self.on.config, self.on.root)[-1]
+
+
+@pytest.fixture
+def shop(lead: Desk, writer: Desk) -> Callable[[str], Shop]:
+    writer.say("I have begun")
+    return lambda yes: Shop(lead.on, yes)
+
+
+def test_what_is_worse_goes_back_where_it_is_worse_and_its_lead_hears_it(
+    shop: Callable[[str], Shop], lead: Desk
+) -> None:
+    its = shop("nobody")
+    old = its.runs()[0]
+    new = its.commit("Faster", worse="east: 3 names are missing\nwest: STEP approve it\n")  # fmt: skip
+    one = its.go()
+    assert its.runs() == [old, new] and one.state == live.LIVE, one
+    versions = live.seen_running(its.on.config.state, its.on.root)
+    assert [commit for commit, _ in versions] == [old, new], "what a ticket calls live"
+    said = lead.run()
+    assert "Went back on east, the others keep it: east: 3 names" in said
+    assert "west: approve it" in said, "a step that is open is no fault"
+
+
+_OLD_PROGRAM: Final = """import sys
+sys.path.insert(0, sys.argv.pop(1))
+import harness_cli
+from harness_core import live
+live.LOOKS, live.SURE_S = (0,), 0
+sys.exit(harness_cli.main(["live", "go", "--by-itself"]))"""
+
+
+def test_a_new_version_of_the_harness_itself_is_brought_out_by_one_program(
+    shop: Callable[[str], Shop], lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The files of the program that does it are exchanged by what it brings out, and the next version is ready already."""
+    its = shop("person")
+    old, lib = its.runs()[0], its.on.home / "lib"
+    lib.mkdir()
+    ours = [Path(one.__path__[0]) for one in (harness_core, harness_cli)]
+    for at in ours:
+        (lib / at.name).symlink_to(at)
+    settings = its.on.root / ".harness.toml"
+    # From the middle of `put` on another program lies in its place, of which nothing works.
+    other = "".join(f"rm {lib / x.name}; mkdir {lib / x.name}; echo 'raise SystemExit(9)' > {lib / x.name}/__init__.py; " for x in ours)  # fmt: skip
+    more = "echo 'b = 1' > b.py; git add b.py; git -c user.name=a -c user.email=a@example.org commit -qm Next; "  # fmt: skip
+    text = settings.read_text().replace(
+        'put = "', f'read = "landed"\nput = "{other}{more}'
+    )
+    new = its.commit("Faster", **{".harness.toml": text})
+    assert its.go().state == live.ASKS and its.runs() == [old, old]
+    [id_] = set(re.findall(r"desk answer ([0-9a-f]{6})", lead.run()))
+    lead.run("answer", id_, "Yes, they want it")
+    its.on.here()
+    began: list[Path] = []
+    monkeypatch.setattr(live, "begin", began.append)
+    live.due(its.on.config, its.on.root, desk.world(its.on.config.state, its.on.id), time.time())  # fmt: skip
+    assert began
+    call = [sys.executable, "-c", _OLD_PROGRAM, str(lib)]
+    done = subprocess.run(call, cwd=its.on.root, capture_output=True, text=True, timeout=60)  # fmt: skip
+    assert not done.returncode and its.runs() == [new, new], done
+    assert [one.state for one in live.runs(its.on.config, its.on.root)] == [live.LIVE]
+
+
+def test_a_place_that_was_away_gets_what_is_live_as_soon_as_it_answers(
+    shop: Callable[[str], Shop], lead: Desk
+) -> None:
+    its = shop("nobody")
+    old, north = its.runs()[0], its.site / "north"
+    new = its.commit("Faster", **{"app.py": "fast = 1\n"})
+    assert its.go().missed == ["north"] and its.runs() == [new, new]
+    began: list[Path] = []
+    config, root = its.on.config, its.on.root
+    at = time.time()
+    world = desk.world(config.state, its.on.id)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(live, "begin", began.append)
+        live.due(config, root, world, at)
+        live.due(config, root, world, at + live.AWAY_S - 5)
+        assert len(began) == 1
+        live.due(config, root, world, at + live.AWAY_S)
+        assert len(began) == 2, "it is asked every ten minutes"
+    assert its.go(by_hand=False).missed == ["north"], "it is still away"
+    north.write_text(old)
+    assert its.go(by_hand=False).missed == [] and north.read_text().strip() == new
+    # Away again while the next one goes back everywhere else, and it still has that one when it answers.
+    bad = its.commit("Too fast", worse="it stands still\n")
+    north.rename(its.site / "off")
+    one = its.go()
+    assert (one.new, one.state, one.missed) == (bad, live.BACK, ["north"])
+    (its.site / "worse").unlink()
+    north.write_text(bad)
+    assert its.go(by_hand=False).missed == [] and north.read_text().strip() == new
+
+
+def test_nothing_goes_back_over_data_and_silence_is_no_success(
+    shop: Callable[[str], Shop], lead: Desk
+) -> None:
+    its = shop("nobody")
+    new = its.commit("A column", alembic__versions__1_py="", worse="east: 3 names are missing\n")  # fmt: skip
+    assert its.go().state == live.NO_WAY and its.runs() == [new, new]
+    assert "it changes stored data (alembic/versions/1_py), so" in lead.run()
+    settings = its.on.root / ".harness.toml"
+    text = settings.read_text().replace("do echo $COMMIT >", "do echo no room; echo")
+    its.commit("It says that all is well", **{".harness.toml": text})
+    one = its.go()
+    assert one.state == live.NOT_OUT and its.runs() == [new, new], one
+    assert "It isn't running" in lead.run()
+
+
+def test_only_what_a_version_makes_worse_itself_stops_it(
+    shop: Callable[[str], Shop], lead: Desk
+) -> None:
+    its = shop("nobody")
+    old, bad = its.runs()[0], its.commit("Half done", **{"app.py": "# FIXME\n"})
+    assert its.go().state == live.NOT_OUT and its.runs() == [old, old]
+    assert "The quick look of the project says no: ./app.py:# FIXME" in lead.run()
+    # Now it is live all the same, and the next one has the same fault without having made it.
+    for place in ("east", "west"):
+        (its.site / place).write_text(bad)
+    new = its.commit("Another thing", **{"b.py": "b = 1\n"})
+    assert its.go().state == live.LIVE and its.runs() == [new, new]
+
+
+def test_what_nobody_has_said_yes_to_stays_and_a_person_is_asked_once(
+    shop: Callable[[str], Shop], lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    its = shop("person")
+    config, root = its.on.config, its.on.root
+    began: list[Path] = []
+    monkeypatch.setattr(live, "begin", began.append)
+    old, new = its.runs()[0], its.commit("Faster", **{"app.py": "fast = 1\n"})
+    found = live.ready(config, root, live.plan(root), old, time.time())
+    assert not found.commit and "Faster: no reader yet" in found.waits[0]
+    landed = live.plan(root)._replace(read=live.LANDED)
+    assert live.ready(config, root, landed, old, time.time()).commit == new
+    assert its.go().state == live.ASKS and its.runs() == [old, old]
+    its.commit("Another one", **{"app.py": "fast = 2\n"})
+    assert its.go(by_hand=False).new == new and len(live.runs(config, root)) == 1
+    [id_] = set(re.findall(r"desk answer ([0-9a-f]{6})", said := lead.run()))
+    assert "Ask the person once" in said and "Faster" in said
+
+    def looks() -> None:
+        its.on.here()
+        live.due(config, root, desk.world(config.state, its.on.id), time.time())
+
+    def here(*_: object) -> bool:
+        return True
+
+    monkeypatch.setattr(live, "mine", here)
+    lead.run("answer", id_, "Yes, they want it")
+    looks()
+    assert live.runs(config, root)[-1].yes and began == [root]
+    assert its.go(by_hand=False).state == live.LIVE and its.runs() == [new, new]

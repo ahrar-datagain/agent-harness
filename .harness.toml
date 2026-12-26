@@ -64,6 +64,7 @@ cores = 3
   "tests/test_harness_v3.py",
 ]
 "packages/harness-cli/src/harness_cli/radar.py" = ["tests/test_cleanup_links.py", "tests/test_parity.py"]
+"packages/harness-cli/src/harness_cli/live.py" = ["tests/test_readings.py"]
 "packages/harness-cli/src/harness_cli/readings.py" = ["tests/test_readings.py"]
 "packages/harness-cli/src/harness_cli/release_check.py" = ["packages/harness-cli/tests/test_release_check.py"]
 "packages/harness-cli/src/harness_cli/review_hooks.py" = ["packages/harness-cli/tests/test_runtime_hooks.py", "tests/test_provider_hook_contracts.py"]
@@ -76,6 +77,8 @@ cores = 3
   "packages/harness-cli/tests/test_skills_kept.py",
 ]
 "packages/harness-cli/src/harness_cli/vault.py" = ["packages/harness-core/tests/test_vault.py"]
+"packages/harness-cli/src/harness_cli/version_check.py" = ["packages/harness-cli/tests/test_release_check.py"]
+"packages/harness-cli/src/harness_cli/version_out.py" = ["packages/harness-cli/tests/test_release_check.py"]
 "packages/harness-cli/src/harness_cli/words.py" = ["tests/test_words.py"]
 "packages/harness-cli/src/harness_cli/workflow.py" = ["tests/test_harness_v3.py"]
 "packages/harness-core/src/harness_core/_directories.py" = ["packages/harness-core/tests/test_files.py", "tests/test_owned_cleanup.py"]
@@ -152,6 +155,7 @@ cores = 3
 "packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py"]
 "packages/harness-core/src/harness_core/open_file.py" = ["tests/test_copies.py"]
 "packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_damaged_names.py", "tests/test_neighbours.py"]
+"packages/harness-core/src/harness_core/live.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/packet.py" = ["tests/test_readings.py"]
 "packages/harness-core/src/harness_core/parity.py" = ["tests/test_only_the_parents_decide.py", "tests/test_parity.py"]
 "packages/harness-core/src/harness_core/proof_plan.py" = ["tests/test_damaged_names.py"]
@@ -218,6 +222,8 @@ cores = 3
 "packages/harness-core/src/harness_core/numbers/lines.py" = ["tests/test_every_command.py"]
 "packages/harness-core/src/harness_core/numbers/night.py" = ["tests/test_every_command.py"]
 "packages/harness-core/src/harness_core/numbers/table.py" = ["tests/test_every_command.py", "tests/test_neighbours.py"]
+"packages/harness-core/src/harness_core/stays.py" = ["tests/test_readings.py"]
+"packages/harness-core/src/harness_core/version_there.py" = ["packages/harness-cli/tests/test_release_check.py"]
 "packages/harness-core/src/harness_core/ways.py" = ["tests/test_every_command.py"]
 "packages/harness-core/src/harness_core/ways_compare.py" = ["tests/test_every_command.py"]
 "packages/harness-core/src/harness_core/ways_read.py" = ["tests/test_every_command.py"]

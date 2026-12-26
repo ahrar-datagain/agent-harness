@@ -41,17 +41,17 @@ Exit 3 means fix the listed holds. Exit 1 means the check could not finish.
 Exit 0 means the checks passed or the commits were identical and there was
 nothing to release. The command never pushes.
 
-Then run the full set of checks on that exact commit on one of our own machines.
-[The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
+The rest of the way out, from the full set of checks to all machines and back, is one command: [`harness live go`](live.md#the-harness-itself). This check is a
+part of it.
+
+The full set runs on our own machines. [The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
 skills, every test and the mapped Node tests with Node 22, 24 and 26. A test that needs a T3 takes its tables from `tests/t3_tables.py`. Nothing compares them with the real T3 any
 more, so write them anew with `uv run python -m tests.t3_tables` after a T3 that builds them in another way.
 GitHub starts none of this by itself. The workflow is only there to be started
 by hand, and that uses paid minutes, so ask the owner first.
 
 A run that stopped early, or that reports fewer tests than it collected, is no
-result. After a fix, run the full set again on the new commit.
-When all of it is green, fast-forward `main` to the same commit.
-Install only that verified commit.
+result. Only a commit that is green as a whole is published and installed.
 
 ## At most 100 test files
 

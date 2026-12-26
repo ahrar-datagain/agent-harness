@@ -1,15 +1,20 @@
 """Public preflight, independent case selection and the contents that leave the checkout."""
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from harness_cli import main
+from harness_cli import main, version_check, version_out
 from harness_cli.release_check import build
-from harness_core import leak, skills
+from harness_core import leak, paths, skills, version_there
 
 from .test_leak_cli import Repo
 
@@ -120,7 +125,6 @@ def test_worker_environment_does_not_inherit_the_caller(
 ) -> None:
     import os
     import sys
-    from collections.abc import Sequence
 
     from harness_cli import release_check
     from harness_cli.release_check import execute, observe
@@ -267,7 +271,6 @@ def test_a_candidate_on_top_of_main_lacks_nothing_of_it(
 def test_human_findings_have_a_complete_json_view(
     size: int, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from typing import Any
 
     from harness_cli import release_check
 
@@ -647,3 +650,116 @@ def test_worker_failure_reports_screened_stderr(
         result = json.loads(out)
         assert result["verdict"] == "unchecked" and result["diagnostic"]
         assert not result["findings"]
+
+
+@pytest.fixture
+def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A repository with a new commit, a remote and three machines, of which each says what stands under its name."""
+    repo = Repo(tmp_path)
+
+    def commit(text: str) -> str:
+        repo.add("a.py", text)
+        repo.commit()
+        return repo.git("rev-parse", "HEAD")
+
+    live = commit("1\n")
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote")], check=True)  # fmt: skip
+    repo.git("remote", "add", "origin", str(tmp_path / "remote"))
+    repo.git("push", "-q", "origin", "HEAD:refs/heads/main")
+    repo.git("fetch", "-q", "origin")
+    new = commit("2\n")
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    monkeypatch.delenv("LIVE", raising=False)
+    it: dict[str, Any] = {"repo": repo, "live": live, "new": new, "asked": [], "check": version_check.GREEN, "said": {}}  # fmt: skip
+
+    def everywhere(_: object) -> list[version_out.Place]:
+        return [version_out.Place(name, (), "", "") for name in ("one", "two", "three")]
+
+    def ask(one: version_out.Place, words: Sequence[str], *_: object) -> version_out.Said:  # fmt: skip
+        it["asked"].append((one.name, *words))
+        if words[0] != "take":
+            return version_out.Said(" ".join(words), it["live"])
+        word = it["said"].get(one.name, "live")
+        return version_out.Said(word, it["new"] if word == "live" else live, () if word == "live" else ("it is slow",))  # fmt: skip
+
+    def verdict(_: object) -> version_check.Verdict:
+        return version_check.Verdict(it["check"], ("one test says no",))
+
+    def nothing(*_: object) -> None:
+        return None
+
+    def package(*_: object) -> bytes:
+        return b"package"
+
+    def has(_: object) -> str:
+        return live
+
+    monkeypatch.setattr(version_out, "everywhere", everywhere)
+    monkeypatch.setattr(version_out, "ask", ask)
+    monkeypatch.setattr(version_check.Check, "verdict", verdict)
+    for name in ("tree", "_released", "tried"):
+        monkeypatch.setattr(version_out, name, nothing)
+    monkeypatch.setattr(version_out, "pack", package)
+    monkeypatch.setattr(version_there, "has", has)
+    return it
+
+
+def test_what_is_not_green_goes_nowhere(out: dict[str, Any]) -> None:
+    for word in (version_check.RED, version_check.NONE):
+        out["check"] = word
+        assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == 1
+    assert not out["asked"]
+    assert out["repo"].git("ls-remote", "origin", "main").split()[0] == out["live"]
+
+
+def test_it_goes_back_by_its_own_code_when_its_files_are_exchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new = tmp_path / "version_there.py"
+    new.write_text("raise SystemExit('the new one is broken')")
+    monkeypatch.setattr(version_there, "__file__", str(new))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    here = version_out.Place("here", (), "", sys.executable)
+    assert version_out.ask(here, ["has"], 30) == version_out.Said("has")
+
+
+def test_each_version_has_a_pull_request_before_main_and_goes_out_without_one(
+    out: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An invented `gh` writes down where `main` was when it was called, and with which words."""
+    repo, bin_, said = out["repo"], tmp_path / "bin", tmp_path / "said"
+    bin_.mkdir()
+    gh = bin_ / "gh"
+    gh.write_text(f"""#!/bin/sh
+[ "$2" = view ] && {{ echo MERGED; exit; }}
+printf '%s\\n' "$@" "main was $(git ls-remote origin main | cut -c1-40)" "$(git ls-remote origin 'version/*')" >> {said}
+""")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    assert version_out.put(paths.resolve(), repo.root, out["new"]) == 0
+    text = said.read_text()
+    assert f"main was {out['live']}" in text and "--title\nexample\n" in text
+    assert f"{out['new']}\trefs/heads/version/{out['new'][:12]}" in text
+    assert "refs/heads/version" not in repo.git("ls-remote", "origin")
+    gh.write_text("#!/bin/sh\necho the page does not answer >&2; exit 1\n")
+    repo.add("a.py", "3\n")
+    repo.commit("Three at once")
+    third = out["new"] = repo.git("rev-parse", "HEAD")
+    assert version_out.put(paths.resolve(), repo.root, third) == 0
+    assert repo.git("ls-remote", "origin", "main").split()[0] == third
+    assert version_out.look(paths.resolve()) == 0
+    assert "It has no pull request: the page does not answer" in capsys.readouterr().out
+
+
+def test_what_most_machines_refuse_goes_back_where_it_is(out: dict[str, Any]) -> None:
+    out["said"] = {"one": "went back", "two": "went back"}
+    assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == 1
+    assert ("three", "back", out["live"]) in out["asked"]
+    out["asked"].clear()
+    out["said"] = {"one": "went back", "two": "away"}
+    assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == 0
+    assert {asked[1] for asked in out["asked"]} == {"take"}, "one machine is no reason"

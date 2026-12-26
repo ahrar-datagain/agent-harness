@@ -118,6 +118,10 @@ def target(config: paths.HarnessPaths, name: str) -> tuple[Machine, bool]:
     return machines.reach(known[name]), known[name].get(machines.CLICK) is True
 
 
+_THERE: Final = Path(__file__).with_name("move_there.py").read_bytes()
+"""What runs over there. Read together with this module, so that both are always of one version."""
+
+
 def here(config: paths.HarnessPaths) -> str:
     """What people call this machine, for whoever arrives from it."""
     name = ""
@@ -137,7 +141,7 @@ def ask(
     stop: threading.Event | None = None,
 ) -> dict[str, Any]:
     """One job for the other machine, with our own code for it. It answers with a result or a sentence."""
-    code = Path(__file__).with_name("move_there.py").read_bytes()
+    code = _THERE
     command = "exec " + shlex.join([machine.python, "-I", "-c", _START])
     process = subprocess.Popen(
         [*machine.reach, machine.shell or command],

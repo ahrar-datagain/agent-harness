@@ -17,6 +17,7 @@ from typing import Any, Final
 from harness_core import (
     desk,
     goes_on,
+    live,
     migration_map,
     neighbours,
     neighbours_list,
@@ -95,7 +96,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         for key, some in told.get("pages", {}).items():
             pages[key] |= {link: at + shift for link, at in some}
     found: dict[str, Facts] = {}
-    live = _Lines(state)
+    versions = _Lines(state)
     for key, its in on.items():
         who: list[Who] = []
         said: list[desk.Line] = []
@@ -122,7 +123,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         if handed:
             # What somebody shows to say how it was tried has come out of this work as well.
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}  # fmt: skip
-        at, version = live.of(world, handed, memory) if handed else (0.0, "")
+        at, version = versions.of(world, handed, memory) if handed else (0.0, "")
         found[key] = Facts(
             key=key,
             who=who,
@@ -169,8 +170,8 @@ class _Lines:
         return self.tips.get(repo)
 
     def of(self, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
-        """Since when a hand-in is live and as which version. This is the one place that says so for a ticket. Until the harness has seen
-        a version run, it counts as live as soon as it stands on the live line of its repository."""
+        """Since when a hand-in is live and as which version. This is the one place that says so for a ticket. Where a project says
+        how to see what runs, only a version that was seen counts. Elsewhere it is live as soon as it stands on the live line."""
         if memory.get("live") and memory.get("handed", {}).get("tip") == handed.tip:
             return memory["live"][0], memory["live"][1]
         mark = world.mark(handed.key)
@@ -184,10 +185,24 @@ class _Lines:
         for repo in repos:
             with suppress(HarnessError, OSError, ValueError):
                 if (there := self.tip(repo)) and there[1]:
-                    at, version = _since(*there, handed.tip)
+                    seen = live.seen_running(self.state, there[0])
+                    # What was there before the first version that was seen has only the line to say so.
+                    at, version = _seen(there[0], seen, handed.tip) or _since(*there, handed.tip)  # fmt: skip
                     if at:
                         return at, version[:9]
         return 0.0, ""
+
+
+@lru_cache(maxsize=1024)
+def _seen(repo: Path, versions: Sequence[tuple[str, float]], tip: str) -> tuple[float, str] | None:  # fmt: skip
+    """The first version seen running that has this work. None if nobody has seen any, or if it was live before the first."""
+    if not versions:
+        return None
+    [full] = who_has.commits_of(repo, [tip])
+    if not full or not _in(repo, full, versions[-1][0]):
+        return 0.0, ""
+    first = bisect_left(versions, True, key=lambda one: _in(repo, full, one[0]))
+    return (versions[first][1], versions[first][0]) if first else None
 
 
 @lru_cache(maxsize=1024)

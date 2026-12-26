@@ -412,7 +412,8 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   taken off. The objective, the reason, the title and the comments are never touched.
 - **Nothing twice, nothing lost.** What is about to go out is noted first, so after a break the program finds there what has arrived. What Colophon doesn't take is tried again, after an
   hour at the latest, and whoever leads the project hears of it once.
-- **Live** means here: the commit is on the live line of its repository, or, if a lead has put the piece together anew, nine tenths of the lines it added are.
+- **Live** means here: a version that has the commit [was seen running](live.md). Where the project doesn't say how to see that, the commit is on the live line of its repository. It
+  counts as well if a lead has put the piece together anew and nine tenths of the lines it added are there.
 
 **What a person writes there reaches the agent.** A comment, an answer to a question, a changed text or a step comes into the conversation of whoever works on the ticket, as a word of that person with the
 link. If it is the person whose account the machine uses, it counts like a word in the conversation itself, and that of anybody else as a colleague's. It took 7.5 seconds in the trial. If nobody works on it, or it hasn't arrived after ten minutes, it lies on the desk of whoever leads the project. If a person sets a ticket to start and nobody has it,

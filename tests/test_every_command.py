@@ -116,6 +116,10 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "tk": [("projects", 3, "tickets_unconfigured")],
     "project": [("nothing", 2, "usage: harness project add")],
     "release": [("--help", 0, HELP)],
+    "live": [
+        ("", 0, "doesn't say how it goes live"),
+        ("go", 2, "doesn't say how it goes live"),
+    ],
     "hooks": [("status", 3, "No approved workspace hooks found.")],
     "compact": [
         ("status", 3, "Claude Code"),

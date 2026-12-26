@@ -88,6 +88,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Who reads what is ready, how the verdict comes back, and older faults: [docs/readings.md](docs/readings.md)
 - Who reads the end of a turn in the person's place, and what an agent hears then: [docs/reader.md](docs/reader.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
+- How finished work goes live by itself, and back if it is worse: [docs/live.md](docs/live.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
 - The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
 - Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
@@ -105,5 +106,5 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 2. `uv run harness land-check <touched paths>`
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
-5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it.
+5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it. `harness live go` does this step and the next one, and [takes back what is worse](docs/live.md#the-harness-itself).
 6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
