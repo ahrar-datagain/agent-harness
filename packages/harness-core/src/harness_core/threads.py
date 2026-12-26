@@ -1,4 +1,4 @@
-"""The open threads of this machine as T3 has them, where the moved ones went, and who has written to whom.
+"""The threads of this machine as T3 has them, their edits, where the moved ones went, and who has written to whom.
 
 It only reads, and one statement answers for all threads."""
 
@@ -371,3 +371,73 @@ def about(thread: str) -> tuple[str, dict[str, Any]]:
                 model, dict
             ) else {}
     return "", {}
+
+
+def own_worktree(thread: str) -> tuple[Path, int] | None:
+    """The worktree bound to just this open thread, and the first second of its life. A project root never counts."""
+    names = ("thread_id", "payload_json", "created_at", "archived_at", "deleted_at")
+    columns: dict[str, Mapping[str, str]] = {_THREADS: dict.fromkeys(names, "TEXT")}
+    # Use T3's worktree_path_key_idx. Check the owner and all its neighbours together, including idle threads.
+    key = r"""CASE WHEN json_valid(payload_json)
+                THEN lower(rtrim(replace(trim(json_extract(payload_json, '$.worktreePath')), '\', '/'), '/')) END"""
+    query = f"""
+        SELECT t.thread_id, {_json("t", "worktreePath")}, t.created_at
+          FROM {_THREADS} t
+         WHERE {key} = (SELECT {key} FROM {_THREADS} WHERE thread_id = ?)
+           AND t.archived_at IS NULL AND t.deleted_at IS NULL
+           AND {_json("t", "settledAt")} IS NULL AND {_json("t", "settledOverride")} IS NOT 'settled'
+           AND {_json("t", "handoff.state")} IS NOT 'departed'
+         LIMIT 2
+    """
+    functions = ("json_valid", "json_extract", "lower", "rtrim", "replace", "trim")
+    with t3_runs.table_reader(columns, {}, functions=functions) as db:
+        rows = db.execute(query, (thread,)).fetchall()
+    if len(rows) != 1 or rows[0][0] != thread:
+        return None
+    _, folder, created = rows[0]
+    if not isinstance(folder, str) or not os.path.isabs(folder):
+        return None
+    return Path(folder).resolve(), int(_seconds(created))
+
+
+def edited(thread: str) -> list[str]:
+    """Paths of this thread's own successful edits, most recent first. A tool of a native helper has another parent.
+
+    Claude names one file. Codex can name several, and both names of a move. Leave the patch itself in T3.
+    """
+    items = "orchestration_v2_projection_turn_items"
+    nodes = "orchestration_v2_projection_nodes"
+    columns: dict[str, Mapping[str, str]] = {
+        items: {
+            **dict.fromkeys(
+                ("thread_id", "type", "status", "node_id", "payload_json"), "TEXT"
+            ),
+            "ordinal": "INTEGER",
+        },
+        nodes: dict.fromkeys(
+            ("thread_id", "node_id", "parent_node_id", "root_node_id"), "TEXT"
+        ),
+    }
+    index = items + "_thread_type_idx"
+    indexes = {index: ("thread_id", "type", "status")}
+    query = f"""
+        SELECT {_json("i", "fileName", "changes", "toolNonExecutionKind")}
+          FROM {items} i INDEXED BY {index}
+          JOIN {nodes} n ON n.node_id = i.node_id AND n.thread_id = i.thread_id
+         WHERE i.thread_id = ? AND i.type = 'file_change' AND i.status = 'completed'
+           AND n.parent_node_id = n.root_node_id
+         ORDER BY i.ordinal DESC
+    """
+    found: dict[str, None] = {}
+    with t3_runs.table_reader(
+        columns, indexes, functions=("json_valid", "json_extract")
+    ) as db:
+        for (raw,) in db.execute(query, (thread,)):
+            name, changes, skipped = json.loads(raw or "[null,null,null]")
+            if skipped:
+                continue
+            for change in _tables(changes or {"path": name}):
+                for path in (change.get("path"), change.get("oldPath")):
+                    if isinstance(path, str) and path and "\0" not in path:
+                        found.setdefault(path)
+    return list(found)

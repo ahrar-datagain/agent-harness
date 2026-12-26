@@ -1,4 +1,33 @@
-# Compaction checkpoints and logical-point advice
+# After a conversation is compacted
+
+## After compaction in T3
+
+Claude Code and Codex get the thread title, thread ID, environment ID and lead at the next step.
+[The listener](listener.md) lists files by checkout in this order.
+
+1. **Uncommitted files first.** If this is the only open thread bound to a T3 worktree, Git supplies
+   the open files in each repository there. This includes new files, staged changes and shell writes.
+2. **Files this thread committed.** Each checkout's own HEAD log names its direct commits since the
+   thread began. A rebase or cherry-pick does not add the files it brought in. A file still open
+   appears only in the first list.
+3. **Edits elsewhere.** In a shared checkout or outside the worktree only completed edits recorded
+   by T3 for this thread count. These include both paths of a move. Shell writes can be missing,
+   and T3 may have deleted older edit records.
+   Claims and another writer's changes cannot add a path to this list.
+
+`*` means Git sees uncommitted changes at that path now. In a shared checkout another writer
+may have changed the same file since. Check the diff before committing. `?` means status unknown.
+
+As space allows, the listener names up to 60 open files in the thread's own worktree and 20 other
+paths in all. It gives the number left in each list. Run `harness compact files` in the same thread
+for all of them.
+
+Both providers send `SessionStart` with source `compact`. Codex 0.180
+[queues that event](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/mod.rs#L5541-L5545)
+when it installs the compacted history and [runs it before continuing](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L875-L903).
+Ordinary steps do no extra bookkeeping. The existing listener registration covers this event.
+
+## Claude Code checkpoints and advice
 
 Claude Code compacts a conversation when its context reaches a fixed
 threshold, often in the middle of a task. `harness compact` makes every
@@ -50,8 +79,8 @@ report if more of its assignment remains.
 ## Data it keeps
 
 The checkpoint holds the kind and time of the last logical point and the last
-commit id. It holds no commit subjects, commands,
-paths or tool output, and hook output holds none either. Files live in the
+commit id. It holds no commit subjects, commands, paths or tool output.
+The list of files above is read on demand. Checkpoints live in the
 harness state directory under `compact/sessions/`, named by a hash. Inside
 T3 Code the checkpoint follows the T3 thread, so a prepared compaction copy
 with a new native session finds it. Advice bookkeeping follows the native
@@ -88,9 +117,9 @@ per model and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`) and warns when Claude would
 compact (window minus about 33,000 tokens) at or before the advice point. It
 cannot see per-launch flags or provider overrides.
 
-Only Claude Code is supported. Install once into the settings file that all
+These advice settings apply only to Claude Code. Install once into the settings file that all
 your Claude homes load. A file named `disabled` in
-`<state>/compact/` turns every hook into a no-op. While it exists, `status`
+`<state>/compact/` disables the advice and checkpoint hooks. While it exists, `status`
 reports disabled and exits 3. Re-registering keeps the switch in place.
 If an install or removal is interrupted, preview the original command with
 `--dry-run` and retry it. The installer recovers only its own staged write.
@@ -110,4 +139,4 @@ agent's checkpoint.
   shared edit count.
 - Task tools are off by default on some models. Without `TodoWrite` or task
   tools, only commits are logical points.
-- Codex and Antigravity manage their own compaction and are not covered.
+- Codex gets the thread and file list only. Antigravity has no compaction hook here.

@@ -1,8 +1,7 @@
-"""Compaction checkpoints and boundary advice for Claude Code.
+"""After compaction, the thread and its own files. For Claude Code also a checkpoint and boundary advice.
 
 Never ends a turn, never blocks a compaction and sends nothing anywhere, but for the numbers that a new ticket's command has
-printed: Colophon is asked which of them is new. Output holds only fixed text,
-counts, a commit id, a time and the number of a ticket: no payload text and no paths."""
+printed: Colophon is asked which of them is new. The checkpoint keeps no paths or conversation."""
 
 import hashlib
 import json
@@ -13,6 +12,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -376,6 +376,197 @@ def describe(point: dict[str, Any]) -> str:
     if all(c is not None for c in counts):
         bits.append("todos: {} done, {} in progress, {} open".format(*counts))
     return "; ".join(bits)
+
+
+def _identity(state: Path, here: str, thread: str) -> str:
+    from harness_core import desk, neighbours, threads
+
+    title, leader = "", "unknown"
+    try:
+        world = desk.glimpse(state, here)
+        title, lead = desk.lead_of(state, world, (here, thread))
+        if lead == desk.NOBODY:
+            leader = "the owner"
+        elif lead:
+            lead = world.now(lead)
+            called = threads.one_line(world.titles.get(lead, ("", 0))[0])
+            leader = f"thread {lead[1]}, environment {lead[0]}"
+            if called:
+                leader = f'"{called}" ({leader})'
+    except neighbours.broken():
+        leader = "unknown (desk unavailable)"
+    return f'You are "{title or "unknown"}" in T3.\nThread {thread}, environment {here or "unknown"}.\nLead: {leader}.'
+
+
+def _committed(repo: Path, since: int) -> list[str]:
+    """Direct commits in this checkout since the thread began. Its HEAD log excludes work on other branches elsewhere."""
+    from harness_core import calm_git, seams
+
+    if not since:
+        raise ValueError("Thread start unknown")
+    log = calm_git.look(
+        repo,
+        "reflog",
+        "show",
+        "--date=unix",
+        "--format=%H %gd %gs",
+        f"--since=@{since}",
+        "HEAD",
+    )
+    made = [
+        row[1]
+        for line in os.fsdecode(log).split("\n")
+        if (row := LOGGED.fullmatch(line)) and int(row[2]) >= since
+    ]
+    changed = seams._files(repo, made)  # pyright: ignore[reportPrivateUsage]
+    return list(dict.fromkeys(path for names in changed.values() for path in names))
+
+
+type _Paths = dict[Path | None, dict[str, None]]
+"""Distinct paths by checkout in the order they should be shown."""
+
+
+def _paths(thread: str, full: bool) -> list[str]:
+    """In a worktree of one's own Git sees shell writes too. Elsewhere only a recorded edit can name a file."""
+    from harness_core import neighbours, parity, radar, threads, workspace_policy
+
+    opened: _Paths = {}
+    committed: _Paths = {}
+    recorded: _Paths = {}
+    notes: list[str] = []
+    try:
+        own = threads.own_worktree(thread)
+    except neighbours.broken():
+        own = None
+        notes.append("Could not establish who uses this worktree.")
+    if own:
+        folder, since = own
+        repos = radar.discover_repos(folder)
+        # Ask every checkout about open files before spending any of the hook's time on history.
+        dirty, failed = parity.apart(repos, parity.dirty_entries)
+        past, missing = parity.apart(repos, lambda repo: _committed(repo, since))
+        for repo, rows in dirty.items():
+            opened[repo] = dict.fromkeys(name for name, _ in rows)
+        for repo, names in past.items():
+            current = opened.get(repo, {})
+            committed[repo] = dict.fromkeys(
+                name for name in names if name not in current
+            )
+        if not repos:
+            notes.append("No Git checkout found in the thread's worktree.")
+        elif not failed and not any(opened.values()):
+            notes.append("No uncommitted files in your worktree.")
+        notes.extend(f"Open files unknown in {str(repo)!r}." for repo in failed)
+        notes.extend(
+            f"Commit history unavailable in {str(repo)!r}." for repo in missing
+        )
+
+    @cache
+    def checkout(folder: Path) -> Path | None:
+        try:
+            return workspace_policy._repository(folder)  # pyright: ignore[reportPrivateUsage]
+        except OSError:
+            return None
+
+    try:
+        for name in threads.edited(thread):
+            path = Path(name)
+            repo = checkout(path.parent) if path.is_absolute() else None
+            if repo in opened and repo in committed:
+                continue
+            rel = str(path.relative_to(repo)) if repo else name
+            if rel not in opened.get(repo, {}) and rel not in committed.get(repo, {}):
+                recorded.setdefault(repo, {}).setdefault(rel)
+    except neighbours.broken():
+        notes.append("T3 edit records unavailable. Other files are unknown.")
+    if not own and not recorded:
+        notes.append(
+            "No recorded edits to show. T3 may have deleted older edit records. Shell writes in shared checkouts are unknown."
+        )
+    return _show(opened, committed, recorded, full) + notes
+
+
+def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> list[str]:
+    """Open files have first use of the room and their own allowance. The other two sections share one."""
+    from harness_core import parity, waiting
+
+    lines: list[str] = []
+    room, more = waiting.ROOM[""], False
+
+    def section(label: str, group: _Paths, left: int, mark: str | None) -> int:
+        nonlocal room, more
+        total = sum(map(len, group.values()))
+        if not total:
+            return left
+        lines.append(f"{label} ({total})")
+        shown = 0
+        for repo, names in group.items():
+            if not names:
+                continue
+            if not full and (left <= 0 or room <= 0):
+                break
+            heading = repr(str(repo)) if repo else "Checkout unknown"
+            dirty = None
+            if mark is None and repo:
+                try:
+                    dirty = dict(parity.dirty_entries(repo, ignored=True))
+                except HarnessError:
+                    dirty = None
+            for path in names:
+                sign = mark or "?"
+                if dirty is not None:
+                    changed = path in dirty or any(
+                        f"{p}/" in dirty for p in Path(path).parents
+                    )
+                    sign = "*" if changed else " "
+                line = f"  {sign} {path!r}"
+                if not full and (left <= 0 or len(heading) + len(line) + 2 > room):
+                    break
+                room -= len(heading) + len(line) + 2
+                if heading:
+                    lines.append(heading)
+                    heading = ""
+                lines.append(line)
+                shown += 1
+                left -= 1
+        if shown < total:
+            lines.append(f"  {total - shown} more")
+            more = True
+        return left
+
+    section("Uncommitted in your worktree", opened, 60, "*")
+    left = section("Committed by this thread", committed, 20, " ")
+    section(
+        "Edits recorded by T3 (shell writes unknown here, * uncommitted by any writer, ? status unknown)",
+        recorded,
+        left,
+        None,
+    )
+    if more:
+        lines.append("See all with `harness compact files`.")
+    return lines
+
+
+def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
+    """For SessionStart after a summary and for the command that shows the rest."""
+    from harness_core import actor, neighbours, t3_runs, threads
+    from harness_core.leak import repository
+
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    if agent or actor.is_native_child():
+        return "Native helper. The parent thread's edits cannot be attributed to you."
+    if full and not thread and (session := os.environ.get("CODEX_THREAD_ID")):
+        # The listener already looks this up for a shared Codex process. A command runs outside it.
+        try:
+            thread = t3_runs.thread_of("codex", session)
+        except neighbours.broken():
+            return "T3 is unavailable. Your own files are unknown."
+    if not thread:
+        return "No T3 thread identified. Your own files are unknown."
+    lines = [_identity(state, threads.machine(), thread)]
+    with repository.within(repository.GIT_S if full else 1):
+        lines.extend(_paths(thread, full))
+    return "\n".join(lines)
 
 
 def _update(path: Path, fn: Callable[[files.JSON], files.JSON]) -> None:

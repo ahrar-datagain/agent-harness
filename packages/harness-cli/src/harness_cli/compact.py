@@ -1,4 +1,4 @@
-"""Manage compaction checkpoints and logical-point advice for Claude Code."""
+"""Show the thread's edits and manage Claude Code's compaction advice."""
 
 import argparse
 import json
@@ -204,6 +204,7 @@ def _said(root: Path, path: Path, action: str, conf: dict[str, int]) -> bool:
 def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
     modes = cli.add_subparsers(dest="action", required=True)
+    modes.add_parser("files", help="Show all files this thread edited, by checkout.")
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)
         sub.add_argument("--agent", choices=("claude",))
@@ -214,6 +215,9 @@ def run(argv: Sequence[str]) -> int:
             sub.add_argument("--step", type=int)
     opts = cli.parse_args(argv)
     config = paths.resolve()
+    if opts.action == "files":
+        print(compact.own_work(config.state, full=True))
+        return 0
     root = config.state / "compact"
     try:
         conf = load(root)

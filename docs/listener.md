@@ -8,7 +8,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 | Provider | Event | Work |
 | --- | --- | --- |
-| All | `SessionStart` | Brief, migrations and other threads. Claude also restores its checkpoint after compaction |
+| All | `SessionStart` | Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds and add the [lessons its order lacks](memory.md#a-lesson-at-its-moment). Discard late decisions |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, conflicts, scale and the local clock |

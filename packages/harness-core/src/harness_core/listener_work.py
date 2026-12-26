@@ -249,7 +249,13 @@ def _begins(ask: Ask) -> str:
     with repository.within(radar.START_S / 2):
         if ask.provider == "antigravity":
             return radar.acp_context(ask.event, ask.payload, ask.state / "radar")
-        return radar.context(ask.event, ask.payload, ask.state / "radar")
+        brief = radar.context(ask.event, ask.payload, ask.state / "radar")
+        if ask.payload.get("source") != "compact":
+            return brief
+        from harness_core import compact
+
+        own = compact.own_work(ask.state, agent=ask.payload.get("agent_id"))
+        return _joined((own, brief))
 
 
 def _summary(ask: Ask) -> str | Row:
