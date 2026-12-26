@@ -423,6 +423,10 @@ _CHECK: Final = re.compile(
 _BODY: Final = re.compile(
     r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?(?:^\s*\2\s*$|\Z)", re.S | re.M
 )
+_SHELL: Final = re.compile(
+    r"\s*(?:$|Shell cwd was reset|Session cwd remains|\[This command modified)"
+)
+"""What the program of a provider adds to an answer. It says nothing of the check."""
 _COMMAND: Final = re.compile(r"""(?:'[^']*'|"(?:\\.|[^"\\])*"|>&\d|[^;|&\n'"])+""")
 """One of the commands in a line. What stands in quotes is not cut."""
 _GOES: Final = re.compile(r"(?:^|&&|;)\s*cd\s+(\"[^\"]+\"|'[^']+'|\S+)")
@@ -508,14 +512,8 @@ def _worked(db: sqlite3.Connection, who: Helper) -> _Work:
             kinds = {str(next(filter(None, hit.groups()), "")) for _, hit in hits}
             if kinds - seen and len(checks) < 4:
                 seen |= kinds
-                last = next(
-                    (
-                        x.strip()
-                        for x in reversed((output or "").splitlines())
-                        if x.strip()
-                    ),
-                    "",
-                )
+                said = reversed((output or "").splitlines())
+                last = next((x.strip() for x in said if not _SHELL.match(x)), "")
                 ended = "" if code is None else f" · exit {code}"
                 where = f" in `{went[-1]}`" if went else ""
                 checks.append(f"- `{line[:400]}`{where}{ended} · {_clock(at or '')} · {threads.one_line(last, 140)}")  # fmt: skip
@@ -613,19 +611,23 @@ def _near(diff: str, line: int) -> str:
     return "".join(parts).strip()
 
 
+def _record(folder: Path | None) -> Path | None:
+    at = (folder / ".lane/PIECE.md", folder / "PIECE.md") if folder else ()
+    return next((one for one in at if one.is_file()), None)
+
+
 def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: Row, most: int) -> str:  # fmt: skip
     """What a person has said about this piece, on whichever machine, the newest first. The helper keeps their own sentence at the top of
     its record."""
     from harness_core import shared_words
 
     said: list[str] = []
-    for at in (folder / ".lane/PIECE.md", folder / "PIECE.md") if folder else ():
+    if at := _record(folder):
         with suppress(OSError):
             top = at.read_text(errors="replace")[:4_000].splitlines()
             quoted = [one.strip("> ").strip() for one in top if one.startswith(">")]
             said += [f"- {_cut(one, 80)}" for one in quoted[:4] if one]
             said += [f"- Your own record of this piece: `{at}`"]
-            break
     if asked := str(line.get("asked") or ""):
         said.append(f"- As you quoted it at the hand-in: {_cut(asked, 120)}")
     if _TICKET.fullmatch(piece):
@@ -708,7 +710,9 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
         checks.append(f"- When it is repaired: commit, and {again}. The same reader then gets the difference.")  # fmt: skip
     add(shown, "\n".join(checks), 300)
     add(checkout, stands, 250)
-    add(person, _person(config, work.folder, piece.name, line, 260), 260)
+    # At a new piece the record and the hand-in are those of the one before.
+    same = which == FOUND
+    add(person, _person(config, work.folder if same else None, piece.name, line if same else {}, 260), 260)  # fmt: skip
     add(places, _places(work.folder, base if which == FOUND else "", text, min(800, left // 2)), 800)  # fmt: skip
     if which == FOUND:
         add(decided, _said(db, who, lead, piece.since, (_plain(text), order), min(700, left // 2)), 700)  # fmt: skip
@@ -723,7 +727,9 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
             if line
             else threads.one_line(who.title, 90)
         )
-        add(before, done, 80)
+        if record := _record(work.folder):
+            done += f"\nYour own record of it: `{record}`. Begin a new one."
+        add(before, done, 90)
         add(whole, order, 500)
     names = (person, places, decided, handed, before, whole, checkout, shown)
     packet = "\n\n".join(f"## {name}\n{parts[name]}" for name in names if name in parts)
