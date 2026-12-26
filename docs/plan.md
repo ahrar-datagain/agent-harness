@@ -104,6 +104,29 @@ From the harness itself and the providers' records:
   steps read more than 300,000. A conversation grows by 4,400 tokens a step: about half is what tools return, 30 % what the agent
   itself writes and thinks, a tenth comes from us.
 
+## What the person asked for, and where it is
+
+Every wish that is still open has a line here. A new one gets its line in the same hour. If it fits no piece, that is said to the
+person, with the reason.
+
+| Asked for | Said on | Where |
+| --- | --- | --- |
+| Somebody notices before I do that an agent waits, asks or goes wrong | 26, 27 Dec | 2 |
+| Show the main ways, from import to export and settings, instead of a pile of tests | 26 Dec | 8 |
+| It fits any project, and uses what one project taught for all | 27 Dec | the five questions, 5, 7 |
+| It looks after itself without eating the tokens | 26 Dec | 3, 4, 6, 9 |
+| Maps and graphs that draw themselves, for each repository, for agents and for people | 21, 22, 23, 26 Dec | 10 |
+| Better code reading than searching everywhere. A few searches read whole disks | 26 Dec | 10 |
+| Every rule and every version on all machines, not on some | 24, 26 Dec | 5; versions go out like that already |
+| What is finished is on, for everybody, without a switch | 24, 25 Dec | 7 |
+| Tickets, documents and board slimmer and connected | 25, 26 Dec | 6 hands them over, 7 closes them, LEAN takes out what nobody uses (4) |
+| Every problem in one list, each with an honest answer, and it gets shorter by itself | 26 Dec | 3 counts them, 9 works on the largest group |
+| Whoever researches hands over the sources, not a summary of summaries | 26 Dec | 6: the packet names them |
+| How long a screen takes to answer, measured on the way | 26 Dec | 8: each way notes its seconds, old beside new |
+| Old faults in groups, one agent for each group, from the board | 26 Dec | works, stays |
+| One vault for all machines and providers | 25 Dec | works, stays |
+| Stopped means stopped | 26 Dec | works, stays |
+
 ## The pieces
 
 Order: 4 is being built. 1, 2 and 6 come next, side by side: 1 and 2 for being understood, 6 for the tokens. 3, 5, 7 and 8 don't depend on
@@ -306,6 +329,7 @@ gets the difference and the words of the wish, and says whether it was meant. Wh
 model is asked.
 
 - *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
+- *It sees what got slower:* each way notes its seconds. More than half as long again, and more than a second, counts as a difference.
 - *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
 - *The harness proposes the first ways:* from the commands that agents ran most often as proof. An agent of the project makes them.
 
@@ -372,7 +396,11 @@ Otherwise the numbers go in here and the part for agents is dropped.
 **Where:** `harness_core/reach.py` already reads every place of a program in Python, TypeScript and JavaScript and what it uses. The map is a search
 over that. Other languages come when a project needs them.
 
-**How we see that it helps:** fewer tokens until the first edit, measured on every second thread.
+- *For what was said and decided:* an agent that searches all recorded conversations with its own tools reads up to 22 GB for one question. The
+  quick way (`harness history find`) is named to it at that moment, once.
+
+**How we see that it helps:** fewer tokens until the first edit, measured on every second thread. And the gigabytes read by searches, 298 in five
+hours on three machines on 26 December.
 
 **When it goes:** if a provider brings one that does as well on the same 24 changes, or if agents don't ask it.
 
