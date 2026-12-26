@@ -4,7 +4,9 @@
 import argparse
 import json
 import os
+import re
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -13,6 +15,7 @@ from harness_core import (
     consult,
     desk,
     files,
+    goes_on,
     neighbours,
     own_changes,
     parity,
@@ -211,6 +214,40 @@ def _refused(repo: Path, policy: consult.ReviewPolicy, target: Row, names: Seque
     return ""
 
 
+_SIGNED: Final = {"anthropic.com": "claudeAgent", "openai.com": "codex", "google.com": "antigravity"}  # fmt: skip
+_UNSIGNED: Final = "codex"
+"""Only Codex mostly signs nothing."""
+
+
+def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[str]:
+    """The providers that have written this piece. Empty if that can't be said for sure: all that have ever worked in this thread
+    count, all its helpers, and each name under a commit."""
+    ran = t3_runs.models_since(mine[1], 0)
+    # What it did on another machine nobody can read here.
+    if not ran or None in ran or mine in {world.now(old) for old in world.moved}:
+        return set()
+    said = parity.read(repo, "log", "--format=%x00%(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
+    signed = [re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", one) for one in said.decode(errors="replace").split("\0")[1:]]  # fmt: skip
+    names = {_SIGNED[at] for one in signed for at in one if at in _SIGNED}
+    names |= {_UNSIGNED for one in signed if not {*one} & _SIGNED.keys()}
+    return names | {one.instance for one in ran if one} | readings.helped(mine)
+
+
+def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target: Row) -> Row:  # fmt: skip
+    """Who reads it if the account of the reader that the lead has named is empty. Nobody if anything of it can't be read."""
+    with suppress(*readings.broken()), workspace_policy.command_scope():
+        new = goes_on.reads_instead(target, _wrote(repo, piece, mine, world), mine[0])
+        names = _changed(repo, piece.base, piece.tip)
+        if new and not _refused(repo, consult.load_policy(repo), new, names):
+            return new
+    return {}
+
+
+def _changed(repo: Path, start: str, tip: str) -> list[str]:
+    raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, tip)
+    return [os.fsdecode(one) for one in raw.split(b"\0") if one]
+
+
 def _around(repo: Path, piece: Piece, step: Step) -> Piece:
     """The same piece with what the reader should look at besides. Before that it is made sure that nothing secret goes out,
     and that this repository allows this reader.
@@ -219,8 +256,7 @@ def _around(repo: Path, piece: Piece, step: Step) -> Piece:
     for it. So only what lies around the files goes along."""
     last = readings.since_when(piece, step)
     start = last.tip if last and last.tip in piece.older else piece.base
-    raw = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", start, piece.tip)  # fmt: skip
-    names = [os.fsdecode(one) for one in raw.split(b"\0") if one]
+    names = _changed(repo, start, piece.tip)
     there = [name for name in names if (repo / name).exists()]
     scan = WorkspaceScan()
     with workspace_policy.command_scope():
@@ -290,8 +326,11 @@ def ready(
     piece = Piece(repo, own_changes.identity(repo), line["tip"], base, frozenset(older), line["text"], line["unchecked"], line["file"])  # fmt: skip
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
-    step = readings.next_step(its, mine, lead, unit, piece, by, now)
+    step = readings.next_step(its, mine, lead, unit, piece, by, now, lambda target: _instead(repo, piece, mine, its.world, target))  # fmt: skip
     readings.waits(state, mine, unit, line["tip"] if step.unnamed else "", now)
+    if step.stuck and not any(x.text == step.why and its.world.open(x) for x in its.world.said_by(mine)[1]):  # fmt: skip
+        desk.say(state, mine, lead, unit, now, asks={desk.STUCK: (step.why, "")})
+        desk.spread(state, now)
     if step.why:
         about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
         return about or {"why": step.why}, [step.why]
@@ -318,6 +357,9 @@ def ready(
     desk.spread(state, now)
     out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
     out.append("The verdict comes to you, and nobody has to pass it on.")
+    plan = its.plan(lead, unit)
+    if plan and not step.before and step.target != plan.target:
+        out.insert(0, f"The account of {_who(plan.target)} is empty. So {_who(step.target)} reads it, whose provider has written none of it.")  # fmt: skip
     if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
     return {"id": id_, "round": step.round, "call": call}, out

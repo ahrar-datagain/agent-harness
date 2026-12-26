@@ -23,7 +23,7 @@ import sqlite3
 import time
 import zlib
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -245,6 +245,8 @@ class Ask(NamedTuple):
     at: float
     over: float
     when: float
+    # With what whoever waits for a reader can let it go on.
+    ways: Sequence[str] = ()
 
 
 class Mark(NamedTuple):
@@ -505,7 +507,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
         whose = {"sender": (machine, row["thread"]), "when": row["at"] + shift}
-        about = row | whose | {"lead": address(row["lead"])}
+        about = row | whose | {"lead": address(row["lead"]), "ways": ()}
         world.asks.append(Ask(**{name: about[name] for name in Ask._fields}))
     for old, new, when in said.get("heirs", ()):
         world.heirs.append((when + shift, address(old), address(new)))
@@ -548,7 +550,7 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
         # Nobody need hear of it before then, because it may go on by itself.
         if row.get("until"):
             when = max(when, row["until"] + shift - STOOD_S)
-        what = row["kind"], said_, again, row["at"], 0, when
+        what = row["kind"], said_, again, row["at"], 0, when, row.get("ways", ())
         # Whoever gave it its last work waits for it too.
         for lead in (NOBODY, *([neighbours.address(row["to"])] if row.get("to") else ())):  # fmt: skip
             world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
@@ -1123,6 +1125,10 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
         return f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}, and there is room again by now. A message wakes it: {way}"
+    if ask.kind == LIMIT and ask.ways:
+        from harness_core import goes_on
+
+        return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. {goes_on.by_hand(ask.sender, ask.ways, ask.at)}"
     if ask.kind == LIMIT and ask.meanwhile == ITSELF:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too."
     if ask.kind == LIMIT:

@@ -135,7 +135,7 @@ stopped. `harness_core/goes_on.py` decides about each stop on the thread's own m
 | The account has room again in less than 20 minutes | It is left to T3 |
 
 It gets one message: when and why it stopped, with whom it worked until then and with whom it works from now on, because its
-title goes on naming the old model. Its task and every earlier instruction still stand, and it goes on where it stopped. **Each
+title goes on naming the old model, and that it signs its commits with the new one from now on. Its task and every earlier instruction still stand, and it goes on where it stopped. **Each
 message to a thread that stands still begins a turn that ends at once, so nobody has read it.** If any came in, the message
 says how many since when, and to read them first and answer what asks something. It quotes none of them.
 
@@ -148,6 +148,13 @@ at once takes longer than ten minutes.
 T3 would hand it on. **A provider whose own filter has stopped a thread before** doesn't get it, and every other one may. To
 Gemini goes only what has fewer than 60 messages and 200,000 letters. **These are left alone altogether:** what a person has begun, stopped, snoozed or closed, what waits for an answer or is
 moving, readers that the harness has started, and T3's own children, because T3 has told their parent at once.
+
+**A reader goes on once whoever waits for it says with whom.** Only they know who wrote what it reads, and it must not run on that
+provider. The name under a commit doesn't say it for sure: a thread that has changed its provider often goes on signing as before.
+So their line has the finished way: which other provider has room now, and both calls to type, `t3_thread_configure` and
+`t3_thread_send`, with the thread, its machine, the model and the effort. If nobody has room, if its conversation holds something
+like a secret, or if something of it still runs in the background, the line only says until when it waits. For readings that
+the harness has started itself, [the writer gets the call for another reader](readings.md#the-days-it-has-to-hold).
 
 **Who hears of it:** the lead, and whoever has written to the thread last if that is somebody else and they can hear it
 themselves. If it has to wait for more than an hour, both hear that at once and are woken if they rest.

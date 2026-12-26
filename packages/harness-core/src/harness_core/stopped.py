@@ -186,6 +186,7 @@ def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row
             its = told.get(row[0][0]) or goes_on.Said(_seconds(row[0][1]) + goes_on.LATE_S, "", True)  # fmt: skip
             more = {"until": its.until, "goes": its.goes, "to": _giver(world, thread)}
             more["text"] = f"{text}, and {its.why}" if its.why else text
+            more["ways"] = [*its.ways]
         rows.append(
             {
                 # Why it waits is no news of its own.

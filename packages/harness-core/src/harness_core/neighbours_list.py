@@ -60,6 +60,7 @@ SETTINGS: Final = "the settings of "
 """How such a line begins, and no other one. A long line is cut at its end."""
 _REF: Final = re.compile(r"\w[\w./+@#=-]{0,199}")
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
+_WAY: Final = re.compile(r"[\w.-]+/[\w.:/-]+(?: [\w-]+=[\w.-]+)*", re.ASCII)
 _PULL: Final = re.compile(
     r"https://github\.com/[\w.-]{1,100}/[\w.-]{1,100}/pull/\d{1,9}", re.ASCII
 )
@@ -304,6 +305,13 @@ def _waits(said: Any) -> Row:
     return {}
 
 
+def _way(said: Any) -> str:
+    """A provider with its model and options. It comes to stand in a call that an agent sends."""
+    if len(said) > 200 or not _WAY.fullmatch(said):
+        raise ValueError("no provider")
+    return said
+
+
 def _desk(said: Any) -> Row:
     """What agents have said to their leads, and what the leads have done with it. See `desk`."""
 
@@ -341,6 +349,7 @@ def _desk(said: Any) -> Row:
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             # A machine with an older harness doesn't say these.
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
+            "ways": _those(row.get("ways", []), _way),
             "to": _addresses(row["to"]) if row.get("to") else "",
         }
 

@@ -29,6 +29,7 @@ from harness_core import (
 )
 from harness_core.desk import World
 from harness_core.errors import HarnessError
+from harness_core.threads import Address
 
 if TYPE_CHECKING:
     from harness_core.catalog import Catalog
@@ -87,7 +88,7 @@ CREATE TABLE IF NOT EXISTS desk_limits(
 ) STRICT, WITHOUT ROWID;
 """
 """One row for each turn that an empty account has ended. `until` is until when nobody need hear of it, `goes` with which provider
-the thread was started again, and `at` when that was tried last. `secret` is what its conversation holds, and NULL as long as nobody has looked.
+the thread was started again, and `at` when that was tried last. Behind `why` stand the ways of a reader, each after a tab. `secret` is what its conversation holds, and NULL as long as nobody has looked.
 `busy` is when T3 has refused another provider because something still ran in the background, and `pressed` when Stop was pressed for
 that, until the messages that it holds back are let go."""
 
@@ -274,6 +275,8 @@ class Step(NamedTuple):
     until: float = 0
     why: str = ""
     way: Way | None = None
+    # With what whoever waits for it can let it go on, because only they know who wrote what it reads.
+    ways: tuple[Way, ...] = ()
 
 
 def _seconds(said: object) -> float:
@@ -298,9 +301,17 @@ _PINNED: Final = re.compile(
 )
 
 
+_READER: Final = "it is a reader, which must not run on the provider of whoever wrote what it reads"  # fmt: skip
+
+
+def reads(title: str) -> bool:
+    """Whether a thread with this title only reads what others have written."""
+    return bool(_READS.search(title))
+
+
 def _stays(title: str) -> str:
-    if _READS.search(title):
-        return "it is a reader, which must not run on the provider of whoever wrote what it reads"  # fmt: skip
+    if reads(title):
+        return _READER
     if _PINNED.search(title):
         return "its title says why it is with this provider"
     return ""
@@ -334,9 +345,8 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
             ),
             "",
         )
-        effort = next((x.partition("=")[2] for x in now.options if x.partition("=")[0] in EFFORTS), "")  # fmt: skip
         found[id_] = Stop(
-            *(id_, run, str(title or ""), str(by), now, effort),
+            *(id_, run, str(title or ""), str(by), now, _effort(now)),
             *(_seconds(ended), _seconds(again), alone),
             *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
             *(count := json.loads(unread))[:1],
@@ -369,6 +379,10 @@ def _way(said_: object, instance: str) -> Way:
         rows = cast(list[dict[str, Any]], options if isinstance(options, list) else [])
         pairs = [(str(one["id"]), one["value"]) for one in rows]
     return Way(instance, str(model.get("model") or ""), tuple(f"{name}={value}" for name, value in pairs))  # fmt: skip
+
+
+def _effort(way: Way) -> str:
+    return next((x.partition("=")[2] for x in way.options if x.partition("=")[0] in EFFORTS), "")  # fmt: skip
 
 
 # ---- What the next provider would get -----------------------------------------------------------------------------------
@@ -465,13 +479,16 @@ class Room:
         return way.instance in self.catalog.ready() and roster_advice.has_room(self.catalog, way.instance, way.model, ROOM, since)  # fmt: skip
 
     def others(self, stop: Stop) -> list[Way]:
+        return self.beside(stop.now.instance, stop.effort)
+
+    def beside(self, own: str, effort: str) -> list[Way]:
         """The other providers in the order of the roster, each with the model of its line. The effort stays."""
         found: dict[str, Way] = {}
         for selector in self.lines:
             instance, _, line = selector.partition("/")
-            if instance == stop.now.instance or instance in found:
+            if instance == own or instance in found:
                 continue
-            said = self.catalog.resolve(instance, line, stop.effort or None)
+            said = self.catalog.resolve(instance, line, effort or None)
             if said["ok"]:
                 its = said["target"]
                 options = tuple(f"{k}={v}" for k, v in its.get("options", {}).items())
@@ -488,6 +505,21 @@ def room() -> Room:
     catalog = Catalog()
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
+
+
+def reads_instead(target: Mapping[str, Any], wrote: Collection[str], here: str) -> dict[str, Any]:  # fmt: skip
+    """Who reads a commit if the account of this reader is empty: the same one if it has room again, or else one on this machine
+    whose provider is neither its own nor has written any of it. Nothing if there is none."""
+    options = tuple(f"{name}={value}" for name, value in target.get("options", {}).items())  # fmt: skip
+    its, has = Way(target["providerInstanceId"], target["model"], options), room()
+    if target.get("environmentId", here) == here and has.has(its):
+        return {**target}
+    ways = has.beside(its.instance, _effort(its)) if wrote else []
+    way = next((way for way in ways if way.instance not in wrote and has.has(way)), None)  # fmt: skip
+    if not way:
+        return {}
+    chosen = dict(one.split("=", 1) for one in way.options)
+    return {"providerInstanceId": way.instance, "model": way.model, "options": chosen}
 
 
 # ---- What to do ---------------------------------------------------------------------------------------------------------
@@ -515,9 +547,14 @@ def step(
     lately = {instance for instance, at in before if at > now - AGAIN_S}
     if stop.now.instance not in lately and has(stop.now):
         return Step(SENT, stop.at + LATE_S, way=stop.now)
-    if stop.stays:
+    if stop.stays and stop.stays != _READER:
         return waits._replace(why=stop.stays)
     free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
+    if stop.stays:
+        # Until nothing of it runs in the background T3 refuses another provider, and the calls would fail.
+        short, holds = looks(stop) if free and not stop.behind else (False, "-")
+        may = [way for way in free if not holds and (short or way.instance != GEMINI)]
+        return waits._replace(why=stop.stays, ways=tuple(may))
     if free and stop.busy:
         if 0 < stop.resets - now <= SOON_S:
             return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
@@ -549,6 +586,11 @@ def _rows(state: Path) -> list[sqlite3.Row]:
         return db.execute("SELECT * FROM desk_limits").fetchall()
 
 
+def _why(step_: Step) -> str:
+    """Why it waits, and behind that each way that is open to whoever waits for it."""
+    return "\t".join((step_.why, *(" ".join((f"{x.instance}/{x.model}", *x.options)) for x in step_.ways)))  # fmt: skip
+
+
 def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[Stop, Step]], now: float) -> bool:  # fmt: skip
     """Write down what is new. True if whoever waits for one of them is to hear something else than before."""
     new = [
@@ -559,7 +601,7 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
         if old is None
         or old["how"] != SENT
         and (old["how"], old["until"], old["why"])
-        != (step_.how, step_.until, step_.why)  # fmt: skip
+        != (step_.how, step_.until, _why(step_))  # fmt: skip
     ]
     if new:
         with desk.writing(state, also=_DDL) as db:
@@ -575,7 +617,7 @@ def _note(state: Path, kept: Mapping[str, sqlite3.Row], found: Collection[tuple[
                         s.resets,
                         SOON if x.how == SENT else x.how,
                         x.until,
-                        x.why,
+                        _why(x),
                     )
                     for s, x in new
                 ],  # fmt: skip
@@ -603,7 +645,8 @@ def words(stop: Stop, way: Way, ended: bool = False) -> str:
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
         # Its title goes on naming the old one.
-        with_ = f"Until then you worked with {whose}, and from now on you work with {NAMES.get(way.instance, way.instance)} ({way.model}), whatever your title says."  # fmt: skip
+        its = NAMES.get(way.instance, way.instance)
+        with_ = f"Until then you worked with {whose}, and from now on you work with {its} ({way.model}), whatever your title says. If you sign a commit, sign it as {its} from now on and no longer as {whose}, because a reader is chosen by that."  # fmt: skip
     said_ = "Go on exactly where you stopped."
     if stop.came:
         one = "One message has" if stop.came == 1 else f"{stop.came} messages have"
@@ -823,11 +866,38 @@ class Said(NamedTuple):
     until: float
     why: str
     goes: bool
+    ways: Sequence[str] = ()
 
 
 def said(state: Path) -> dict[str, Said]:
-    """Of each stop that is still open, until when nobody need hear of it, why it waits, and whether it goes on by itself."""
-    return {row["run"]: Said(row["until"], row["why"], row["how"] != ALONE) for row in _rows(state) if row["how"] != OVER}  # fmt: skip
+    """Of each stop that is still open, until when nobody need hear of it, why it waits, whether it goes on by itself, and with
+    what a reader could."""
+    return {
+        row["run"]: Said(row["until"], why, row["how"] != ALONE, ways)
+        for row in _rows(state)
+        if row["how"] != OVER
+        for why, *ways in [row["why"].split("\t")]
+    }
+
+
+def by_hand(thread: Address, ways: Sequence[str], at: float) -> str:
+    """How whoever waits for a reader lets it go on, with both calls as T3 takes them. `at` is when it stopped."""
+
+    def model(way: str) -> str:
+        what, *options = way.split(" ")
+        instance, _, name = what.partition("/")
+        said_ = {"instanceId": instance, "model": name, "options": dict(x.split("=", 1) for x in options)}  # fmt: skip
+        return f"modelSelection={json.dumps(said_)}"
+
+    names = [NAMES.get(way.partition("/")[0], way.partition("/")[0]) for way in ways]
+    where = f'threadId="{thread[1]}", environmentId="{thread[0]}"'
+    others = "".join(f" For {name} it is `{model(way)}`." for name, way in zip(names[1:], ways[1:], strict=True))  # fmt: skip
+    text = f"Your account was empty, and from now on you work with another provider, whatever your title says. Your task and every earlier instruction still stand. Read first what has come in since {desk.clock(at)}, because nobody has read that, and then go on exactly where you stopped."
+    return (
+        f"You know who wrote it, so you can let it go on now. Take a provider that has not written what it reads. There is room with {' and '.join(names)}. "
+        f"First `t3_thread_configure({where}, {model(ways[0])})`, which is {names[0]}.{others} "
+        f'Then `t3_thread_send({where}, mode="auto", message={json.dumps(text)})`.'
+    )
 
 
 def gone_on(state: Path, now: float) -> list[tuple[str, float, str, float]]:

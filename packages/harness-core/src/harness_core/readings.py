@@ -16,7 +16,7 @@ import re
 import shlex
 import sqlite3
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -112,6 +112,11 @@ _ASKED: Final = f"""
      WHERE c.thread_id = ? AND c.origin = 'app_owned' AND CASE WHEN json_valid(c.payload_json)
            THEN instr(json_extract(c.payload_json, '$.prompt'), '[reading ') > 0 END
      ORDER BY c.started_at
+"""
+_HELPED: Final = f"""
+    SELECT CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.title') END,
+           CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.providerInstanceId') END
+      FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ? AND c.origin = 'app_owned'
 """
 UNNAMED: Final = "unnamed "
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
@@ -433,6 +438,8 @@ class Step(NamedTuple):
     attempt: int = 1
     # No reader is known to be named. That can still come from the machine of the lead.
     unnamed: bool = False
+    # It gets no further by itself, and only its lead can change that.
+    stuck: bool = False
 
 
 def unnamed(its: Known, lead: Address) -> str:
@@ -470,8 +477,9 @@ def another(author: str, model: str, target_: Row) -> str:
     return f"{who} can't be shown to be of another provider than the writer, {author}/{model or 'model not known'}"
 
 
-def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], at: float) -> Step:  # fmt: skip
-    """Whether a reader may have this commit now, and which one. It only reads."""
+def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], at: float, instead: Callable[[Row], Row] = lambda _: {}) -> Step:  # fmt: skip
+    """Whether a reader may have this commit now, and which one. It only reads. `instead` says who reads if the account of the
+    one that the lead has named is empty, and nothing if it isn't sure that they have written none of it."""
     now = its.world.now
     if stop := its.stopped(now(lead), unit):
         whose = "Your lead has" if stop.who[1] else "Somebody at a shell has"
@@ -500,22 +508,26 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
     if runs := next((one for one in open_ if one.began or one.writer != mine), None):
         return Step(f"Its reader is still at {runs.tip[:12]}, and a piece has one at a time. Say it once more when that verdict is there: then only the difference is read.")  # fmt: skip
     ended = next((one for one in reversed(fresh) if one.state != OPEN), None)
-    if ended and ended.why == FULL and not ended.until and ended.when > plan.when:
-        return Step("The account of its reader is empty, and nobody knows when there is room again. Your lead decides: `harness desk plan` names another reader, `harness desk go-on` tries this one again.")  # fmt: skip
     if (tries := tried(ended)) >= TRIES:
         return Step(f"{TRIES} readers one after the other have ended without a verdict. Your lead decides: `harness desk go-on` gives it new ones.")  # fmt: skip
     if (round_ := rounds(ended)) >= ROUNDS:
         return Step(f"It has come back {ROUNDS} times with FIX, so your lead decides first. `harness desk go-on` gives it new rounds.")  # fmt: skip
-    if empty := _empty(its, plan.target, at):
-        return Step(empty)
+    unknown = ended and ended.why == FULL and not ended.until and ended.when > plan.when
+    empty = _unknown(plan.target) if unknown else _empty(its, plan.target, at)
+    target_ = instead(plan.target) if empty else plan.target
+    if not target_:
+        return Step(empty, stuck=bool(unknown))
     verdicts = [one for one in before if one.state in (GO, FIX)]
     # Whoever has read a part of it goes on, unless the lead has named another reader since. T3 brings the answer only to the
     # thread that has begun the reader, so after a move, or for another writer, a new one takes over.
     had = [one for one in before if one.writer == mine and one.reader[1]]
     had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why == NOTHING)]  # fmt: skip
+    if target_ != plan.target:
+        # The one that has read before is the one whose account is empty, or it has read in its place already.
+        had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
     goes_on = had[-1] if had and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
     return Step(
-        *("", None, plan.target, goes_on),
+        *("", None, target_, goes_on),
         last=verdicts[-1] if verdicts else None,
         drops=tuple(one.id for one in open_),
         gives_up=tuple(
@@ -529,14 +541,19 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
 
 
 def _empty(its: Known, target_: Row, at: float) -> str:
-    """Whether this reader's account is known to be empty. Nobody takes another one by themselves."""
+    """Until when this reader's account is empty, if that is known."""
     by, place = target_["providerInstanceId"], target_.get("environmentId", its.world.here)  # fmt: skip
     full = [one for one in its.readings if one.until > at and one.reader[0] == place]
     full = [one for one in full if one.model.partition("/")[0] == by]
     if not full:
         return ""
     until = max(one.until for one in full)
-    return f"The account of the reader {by} is empty. There is room again in {since(until - at)}, on {_clock(until)}. No reader begins before, and nothing takes another account or model by itself. Say it once more then, or your lead names another reader."
+    return f"The account of the reader {by} is empty. There is room again in {since(until - at)}, on {_clock(until)}. No reader begins before, because no other provider has room that has surely written none of it. Say it once more then, or your lead names another reader."
+
+
+def _unknown(target_: Row) -> str:
+    who = f"{target_['providerInstanceId']}/{target_['model']}"
+    return f"{STOOD[2]} is empty, {who}. Nobody knows when there is room again, and no other provider has room that has surely written none of it. `harness desk plan` names another reader, `harness desk go-on` tries this one again."[: desk.LETTERS]  # fmt: skip
 
 
 def _clock(at: float) -> str:
@@ -797,6 +814,15 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
+def helped(mine: Address) -> set[str]:
+    """The providers of all helpers that this thread has begun and that don't only read."""
+    from harness_core import goes_on
+
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
+        rows = db.execute(_HELPED, (mine[1],)).fetchall()
+    return {str(by) for title, by in rows if not goes_on.reads(str(title or ""))}
+
+
 def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip
     """What came of a reader. `by` are all models that have worked on it. Nothing as long as it runs."""
     if why := _FAILED.get(child.status):
@@ -1014,8 +1040,6 @@ def given_up(its: Known, one: Reading) -> str:
     """What the lead is told if a piece does not get further by itself. Empty if it does."""
     lead = its.world.now(one.lead)
     since_ = its.renewed(lead, one.unit)
-    if one.state == VOID and one.why == FULL and not one.until and one.when > since_:
-        return f"{STOOD[2]} is empty, and nobody knows when there is room again: {one.model}. `harness desk plan` names another reader, `harness desk go-on` tries this one again."[: desk.LETTERS]  # fmt: skip
     if one.state == VOID:
         if tried(one) < TRIES or one.when <= since_:
             return ""
@@ -1055,7 +1079,7 @@ def _heard(its: Known, one: Reading) -> str:
         )
     again = '`harness desk say "..." --ready` once more'
     if one.state == VOID and one.until:
-        return f"{one.unit}, {commit}, counts as not read: {one.why}, with room again on {_clock(one.until)}. Nothing takes another account or model by itself. Say {again} then, or ask your lead for another reader."
+        return f"{one.unit}, {commit}, counts as not read: {one.why}, with room again on {_clock(one.until)}. Say {again}: if another provider has room and has surely written none of it, you get the call for that one."
     if one.state == VOID:
         return f"{one.unit}, {commit}, counts as not read: {one.why}. Say {again} for the next call."
     # The whole answer comes with T3's own message. This has to fit into one step.
