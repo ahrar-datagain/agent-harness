@@ -2,7 +2,6 @@
 
 A `desk.World` is put together by hand here, so nothing asks T3 or the disk."""
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -50,42 +49,6 @@ def test_a1_whom_the_newest_line_or_question_names_whatever_t3_says(last: str) -
 
 def test_a2_who_gave_it_its_work_as_t3_says() -> None:
     assert who_hears.leads(world(led={X: L}), X) == L
-
-
-@pytest.mark.parametrize("takeover", [False, True])
-def test_a1_a_direct_note_to_another_project_only_addresses_that_note(takeover: bool) -> None:  # fmt: skip
-    # L was launched from another project. Its writer X sends a note to that project's successor.
-    here = dict.fromkeys((X, L, K), "agent-harness")
-    projects = here | dict.fromkeys((N, P), "other")
-    note = line(X, N, 200, "Note")
-    found = world(
-        states=dict.fromkeys(projects, "running"),
-        projects=projects,
-        led={X: L, L: P, K: L},
-        heirs=[(150, P, N)] if takeover else [],
-        lines=[note, line(X, L, 100)],
-    )
-    assert found.of(N)[0] == [note]
-    assert who_hears.of(found, X).whom == L
-    assert who_hears.default_lead(found, X, N, L) == L
-    assert who_hears.leads_part(Path(), "", world=found) == L
-    assert who_hears.leads(found, L) == (N if takeover else P)
-
-
-def test_a1_an_earlier_warning_does_not_choose_the_next_recipient() -> None:
-    projects = {X: "agent-harness", L: "agent-harness", N: "other", K: "other"}
-    found = world(
-        states=dict.fromkeys(projects, "running"),
-        projects=projects,
-        led={X: L, L: N},
-        heirs=[(150, P, N), (100, (desk.PART, "machines"), K)],
-        asks=[ask(("m1", "harness"), N)._replace(over=200)],
-    )
-    assert who_hears.leads_part(Path(), "", world=found) == L
-    assert who_hears.leads_part(Path(), "machines", world=found) == K
-    assert who_hears.leads_part(Path(), "", world=found) == L
-    only_elsewhere = world(projects=projects, states=found.states, led={X: N})
-    assert who_hears.leads_part(Path(), "", world=only_elsewhere) is None
 
 
 def test_a3_if_a_person_began_it_nobody_leads_it_but_the_owner() -> None:

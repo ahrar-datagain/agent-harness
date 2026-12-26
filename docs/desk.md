@@ -367,7 +367,7 @@ The first that is known counts.
 
 | No. | What is known | Who leads |
 | --- | --- | --- |
-| A1 | X has said something on a desk itself, at whichever address | the newest named lead, preferring X's own project when both are known. A note to another project still reaches its addressee. What was only seen of X names nobody |
+| A1 | X has said something on a desk itself, at whichever address | the newest named lead, preferring X's own project, and whoever gave X its work, when both are known. A note to another project still reaches its addressee. What was only seen of X names nobody |
 | A2 | T3 says who gave X its work | that one. Each machine notes it as long as X is there: after a move T3 keeps nothing of it |
 | A3 | T3 says that a person began X | the owner |
 | A4 | none of these, as with a thread that has moved and was never noted | not known. See C13 |
