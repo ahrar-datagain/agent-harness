@@ -335,6 +335,11 @@ def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
     return found
 
 
+def _known(state: str) -> str:
+    """A newer harness can have a state that nobody knows here. It is open then."""
+    return state if state in _CALLED else HEARD
+
+
 def _matters(
     db: sqlite3.Connection, ids: Collection[int] | None = None
 ) -> list[Matter]:
@@ -352,7 +357,7 @@ def _matters(
     ).fetchall():
         words[matter].append((thread, at))
     return [
-        Matter(id_, title, thread, project, state, said, at, words[id_], seen)
+        Matter(id_, title, thread, project, _known(state), said, at, words[id_], seen)
         for id_, title, thread, project, state, said, at, seen in rows
     ]
 
@@ -1245,11 +1250,8 @@ def _project(where: Mapping[str, Place], folder: Path) -> str:
     return max(fits, default=(0, ""))[1]
 
 
-_PICTURE: Final = re.compile(
-    r"(?:^~?/.*?|(?<![^\s(])(?!\w+://)[^\s(]+)\.(?:png|jpe?g|webp|gif|mp4|webm)\b"
-)
-"""One that lies on a machine, also if there are spaces in its name. That says nothing to the owner, and an address they
-can open."""
+_PICTURE: Final = re.compile(r"~?/\S+\.(?:png|jpe?g|webp|gif|mp4|webm)", re.IGNORECASE)
+"""One that lies on a machine. Its name says nothing to the owner."""
 
 
 def _end(text: str) -> str:
@@ -1292,7 +1294,8 @@ def render(found: Row, full: bool = False) -> list[str]:
             line += f" {_CALLED[UNSEEN]}." if one.state == UNSEEN else ""
             line += f" {_end(one.said)}" if one.said else ""
             if one.seen:
-                line += f" Seen: {_end(one.seen if full else _PICTURE.sub('[picture]', one.seen))}"
+                lies = not full and _PICTURE.fullmatch(one.seen)
+                line += f" Seen: {'[picture].' if lies else _end(one.seen)}"
             out.append(f"{line} ({_clock(one.at, now, at)})")
             if full:
                 out += map(said, one.words)
@@ -1556,10 +1559,9 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
                 _own(str(one["title"]), TITLE),
                 [here(word) for word in one["words"]],
                 [
-                    # A newer harness can have a state that nobody knows here. It is open then.
                     (
                         float(at),
-                        to if to in _CALLED else HEARD,
+                        _known(to),
                         _own(str(what), SAID),
                         new,
                         _own(str(seen), SAID),
