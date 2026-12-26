@@ -290,14 +290,15 @@ def _value(file: Path, keys: Iterable[str]) -> Any:
 def _reads(file: Path, row: Row) -> tuple[str, str]:
     if "file" in row:
         text = file.read_text("utf-8") if "is" in row or "holds" in row else ""
+        wants = str(row.get("is")).strip()
         if lacks := [one for one in row.get("holds", ()) if one not in text]:
             return MISSING, ", ".join(lacks)
         value: Any = text.strip()
     else:
-        value = _value(file, row["key"])
+        value, wants = _value(file, row["key"]), row.get("is")
         if value is _NOTHING:
             return MISSING, ""
-    if "is" in row and value != row["is"]:
+    if "is" in row and value != wants:
         return OTHER, _said(value)
     return "", ""
 
@@ -401,8 +402,12 @@ def _ended(log: Path, code: int) -> str:
 def _adds(config: paths.HarnessPaths, row: Row, lock: int) -> str:
     if row["add"] is not True:
         return _run(config, row["id"], row["add"], lock)
-    folder = config.state / "everywhere"
-    settings.fill_in(host.place(config, row["setting"]), folder, row["key"][0], row["is"])  # fmt: skip
+    file = host.place(config, row["setting"])
+    # On a new machine even the folder of a provider can be missing.
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings.fill_in(file, config.state / "everywhere", row["key"][0], row["is"])
+    # As a command says it. Else it would come once more if this breaks off now and somebody takes it away.
+    os.pwrite(lock, b"=0", 0)
     return ""
 
 
