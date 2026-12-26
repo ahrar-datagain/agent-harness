@@ -77,7 +77,7 @@ def _list(book: Book, full: bool) -> Answer:
     out = [
         f"{len(opened)} open, {critical} critical, oldest {neighbours.since(oldest)}, {overdue} past their day."
     ]
-    if notes.get(""):
+    if groups and notes.get(""):
         out.append(notes[""])
     members = defaultdict[str, list[Fault]](list)
     judged = defaultdict[str, Counter[str]](Counter)

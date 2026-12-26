@@ -44,6 +44,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "doctor": [("", 3, "checkout")],
     "desk": [("", 3, "The desk belongs to threads of T3")],
     "handed": [("", 3, "The desk belongs to threads of T3")],
+    "older": [("", 0, "0 open, 0 critical")],
     "ui": [
         ("status", 0, "none recorded yet"),
         ("routes src/shop.py", 0, "0 affected route(s)"),
