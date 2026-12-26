@@ -354,6 +354,7 @@ class Work:
     repo: Path
     owner: Path
     entry: Row
+    provider: str
     last: float = field(default_factory=time.monotonic)
     dirty: Versions | None = None
     original: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
@@ -408,12 +409,17 @@ class Work:
             self.removed = ""
         new = [text for k, text in self.visible.items() if k not in self.told]
         self.told.update(self.visible)
+        tools = _one(", ".join(report.tools))
         if new:
             lines.append("Local checks")
-            lines.extend(self.brief(new, 5 - len(lines), self.files | self.related))
-        elif not lines and not self.visible and not report.unavailable and report.tools:
+            space = 5 - len(lines) - bool(tools)
+            lines.extend(self.brief(new, space, self.files | self.related))
+            if tools:
+                lines.append(f"Fix these. I'll recheck automatically ({tools}).")
+        elif not lines and not self.visible and not report.unavailable and tools:
             lines.append(
-                f"Nothing new found · {_one(', '.join(report.tools))} · {len(self.files)} file{'s' if len(self.files) != 1 else ''}."
+                f"Nothing new found · {tools} · {len(self.files)} file{'s' if len(self.files) != 1 else ''}. "
+                "No need to rerun these tools until hand-in."
             )
         self.last_checked.update(self.files)
         self.last_checked.update(self.related)
@@ -444,7 +450,10 @@ class Checks:
         if old and old.entry != request["entry"]:
             self.drop(key)
         work = self.by_agent.setdefault(
-            key, Work(Path(request["repo"]), Path(request["owner"]), request["entry"])
+            key,
+            Work(
+                Path(request["repo"]), Path(request["owner"]), request["entry"], key[0]
+            ),
         )
         work.last = time.monotonic()
         work.handoff |= request["handoff"] and bool(work.told - work.reminded)
@@ -522,7 +531,18 @@ class Checks:
     async def answer(self, work: Work) -> str:
         if work.ready:
             if await self.valid(work):
-                return work.take()
+                text = work.take()
+                if text:
+                    # Count the first reply, never the reminder at hand-in. It may be a later hour than the edit.
+                    ms = round((time.monotonic() - work.queued) * 1000)
+                    checks = self.costs.hour().setdefault("checks", {})
+                    sent = checks.setdefault("delivery", {}).setdefault(
+                        work.provider, [0, 0, 0]
+                    )
+                    sent[0] += 1
+                    sent[1] += ms
+                    sent[2] = max(sent[2], ms)
+                return text
         elif work.handoff and not work.files:
             keys = work.told - work.reminded
             versions = {k[0]: work.last_checked[k[0]] for k in keys}

@@ -69,7 +69,9 @@ optional `unavailable`. Exit 0 means clean, 1 findings and 2 incomplete. Each ch
 with `memory_mib = 2048` and `seconds = 90` by default. `harness listener --findings ID` shows overflow until the next edit.
 Light hosts run only native Ruff. One job runs by default, up to `jobs = 3` with over ten idle cores. Optional
 `threads` selects writers. Omit it to include everyone. `harness listener` shows hourly queue times,
-new findings and findings gone at recheck. The full hand-in check still applies.
+new findings and findings gone at recheck. It counts replies by provider in the hour sent, timing each from
+the queued edit through the next hook that returns the result. Silent checks and hand-in reminders do not count.
+The full hand-in check still applies.
 
 ## Which commands used the machine
 

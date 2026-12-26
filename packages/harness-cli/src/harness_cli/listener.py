@@ -245,6 +245,13 @@ def _show(config: paths.HarnessPaths) -> int:
                 f"wait {wait:.0f} ms mean / {counts.get('max_wait_ms', 0)} max, "
                 f"{counts.get('over_minute', 0)} over a minute."
             )
+            for provider, (n, total, longest) in sorted(
+                counts.get("delivery", {}).items()
+            ):
+                print(
+                    f"    {provider} · {n:,} message{'s' if n != 1 else ''} · edit to reply "
+                    f"{total / n / 1000:.1f} s mean / {longest / 1000:.1f} s max"
+                )
     if sys.platform == "linux":
         print("Heaviest threads in the last hour. " + listener_cpu.COVERAGE)
         biggest = listener_cpu.top(config.state, time.time())
