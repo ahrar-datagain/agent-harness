@@ -24,7 +24,9 @@ import os
 import re
 import select
 import shlex
+import socket
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -41,7 +43,17 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from harness_core import content, disk_said, fs, parts, paths, results, tools, workplace
+from harness_core import (
+    content,
+    disk_said,
+    files,
+    fs,
+    parts,
+    paths,
+    results,
+    tools,
+    workplace,
+)
 from harness_core._room_worker import Steps
 from harness_core.errors import HarnessError
 from harness_core.processes import finish_group
@@ -76,6 +88,7 @@ _ASKED_S: Final = (
     60.0  # Until a place knows which part it is for. After that somebody else gets it.
 )
 _REPLY_S: Final = 60.0
+IDLE_S: Final = 600.0
 _LEAVE_S: Final = 5.0  # For the clean-up after a look, whose answer is there already.
 _LARGEST: Final = 1 << 26
 _ANSWER: Final = {
@@ -241,6 +254,7 @@ def _understood() -> Generator[None]:
 class Line:
     def __init__(self, source: int, sink: int, stop: Stop) -> None:
         self.source, self.sink, self.stop = source, sink, stop
+        self.handed = False
         self.silence, self.until = SILENCE_S, math.inf
         self.lock, self.over = threading.Lock(), threading.Event()
         self.thread = threading.Thread(target=self._live, daemon=True)
@@ -316,6 +330,11 @@ class Line:
                 raise Gone("closed")
             data += block
         return bytes(data)
+
+    def pulse(self, until: float) -> None:
+        """Nothing but a heartbeat can arrive on an unused line."""
+        if self._take(5, until) != b"." + bytes(4):
+            raise Gone("closed")
 
     def receive(self, within: float = math.inf) -> tuple[bytes, bytes]:
         """The next message that is more than a sign of life. Half a message is none.
@@ -418,8 +437,181 @@ def _connected(
         yield line
     finally:
         line.close()
-        finish_group(process)
         process.stdout.close()
+        if line.handed:
+            # Only the caller has the pipes now. Reap our child when that caller has finished.
+            threading.Thread(target=process.wait, daemon=True).start()
+        else:
+            finish_group(process)
+
+
+def _address(machine: Machine) -> str:
+    """Linux abstract socket. A changed destination or a different build cannot use this spare."""
+    fields = (*machine.reach, machine.python, machine.uv, machine.folder, machine.shell)
+    key = hashlib.sha256(json.dumps(fields).encode())
+    key.update(machine.bundle)
+    return f"\0harness-{os.getuid()}-{key.hexdigest()}"
+
+
+def _ours(sock: socket.socket) -> bool:
+    credentials = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    return struct.unpack("iII", credentials)[1] == os.getuid()
+
+
+def _offer_once(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> None:
+    """No job, service or checkout until one caller takes all three streams."""
+    until = time.monotonic() + IDLE_S
+    read, write = socket.socketpair()
+    with read, write, _connected(machine, stop, write.fileno()) as line:
+        write.close()
+        line.send(b"i")
+        if line.receive(_REPLY_S) != (b"i", b""):
+            raise Gone("not_understood")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+            server.bind(_address(machine))
+            server.listen(1)
+            server.setblocking(False)
+            heard = time.monotonic()
+            while not stop.is_set() and wanted():
+                now = time.monotonic()
+                if now >= until:
+                    break
+                if now - heard > 2 * BEAT_S:
+                    raise Gone("silent")
+                ready = select.select(
+                    [server.fileno(), line.source], [], [], min(1.0, until - now)
+                )[0]
+                if line.source in ready:
+                    line.pulse(until)
+                    heard = time.monotonic()
+                if server.fileno() not in ready:
+                    continue
+                with server.accept()[0] as caller:
+                    if not _ours(caller):
+                        continue
+                    if stop.is_set() or time.monotonic() >= until or not wanted():
+                        break
+                    # A job must still have time to arrive before the helper's idle deadline.
+                    if until - time.monotonic() < min(_LEAVE_S, IDLE_S / 10):
+                        break
+                    # Stop the writer before handing off. Even a heartbeat could split a job frame.
+                    with line.lock:
+                        sink = os.dup(line.sink)
+                    try:
+                        line.close()
+                        socket.send_fds(
+                            caller, [b"i"], [line.source, sink, read.fileno()]
+                        )
+                        line.handed = True
+                        return
+                    finally:
+                        os.close(sink)
+        with suppress(Gone):
+            line.send(b"k")
+            line.receive(_LEAVE_S)
+
+
+def stand_by(machine: Machine, stop: Stop, wanted: Callable[[], bool]) -> None:
+    """An idle line is spent by one run. Start its replacement as soon as the handoff completes."""
+    while not stop.is_set() and wanted():
+        try:
+            _offer_once(machine, stop, wanted)
+        except (OSError, Gone, HarnessError) as error:
+            if not stop.is_set():
+                print(
+                    f"harness run: spare connection unavailable ({error})",
+                    file=sys.stderr,
+                )
+                stop.wait(10.0)
+
+
+def _claim(machine: Machine) -> tuple[int, int, int] | None:
+    """Concurrent callers that missed the spare open their own connections straight away."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(0.15)
+        client.connect(_address(machine))
+        if _ours(client):
+            tag, fds, flags, _ = socket.recv_fds(client, 1, 3)
+            with ExitStack() as received:
+                for fd in fds:
+                    received.callback(os.close, fd)
+                if tag == b"i" and len(fds) == 3 and not flags & socket.MSG_CTRUNC:
+                    # The helper acknowledged startup and keeps sending heartbeats. Detect a
+                    # closed pipe here without another network round trip before every job.
+                    closed = select.poll()
+                    closed.register(fds[0], 0)
+                    closed.register(fds[1], 0)
+                    if closed.poll(0):
+                        return None
+                    # Python's recv_fds does not forward its flags argument to recvmsg.
+                    for fd in fds:
+                        os.set_inheritable(fd, False)
+                    received.pop_all()
+                    return fds[0], fds[1], fds[2]
+    return None
+
+
+def _print_output(output: socket.socket) -> None:
+    """Go on reading when whoever reads us has left, as after `| head`. Else the command there would wait for ever."""
+    read = True
+    with suppress(OSError):
+        while block := output.recv(1 << 16):
+            try:
+                if read:
+                    files.write_all(1, block)
+            except OSError:
+                read = False
+
+
+@contextmanager
+def _forward(output: socket.socket, stop: Stop) -> Generator[None]:
+    """Keep reading the command stream until SSH exits, even if the caller's pipe closes."""
+    with output:
+        forwarding = threading.Thread(target=_print_output, args=(output,), daemon=True)
+        forwarding.start()
+        try:
+            yield
+        finally:
+            forwarding.join(_LEAVE_S if not stop.is_set() else 0.1)
+            if forwarding.is_alive():
+                with suppress(OSError):
+                    output.shutdown(socket.SHUT_RD)
+
+
+@contextmanager
+def _private(machine: Machine, stop: Stop, check: bool) -> Generator[Line]:
+    """Only fall back before sending the job. Afterwards a lost line means a lost run."""
+    streams = None
+    if (
+        check
+        and machine.bundle
+        and machine.reach != ("sh", "-c")
+        and sys.platform == "linux"
+    ):
+        with suppress(OSError):
+            streams = _claim(machine)
+    if streams:
+        source, sink, stderr = streams
+        with _forward(socket.socket(fileno=stderr), stop):
+            line = Line(source, sink, stop)
+            line.silence = machine.silence or line.silence
+            try:
+                yield line
+                return
+            finally:
+                line.close()
+                os.close(source)
+    if stop.is_set():
+        raise Gone("cancelled")
+    # Giving SSH the caller's stdout directly lets a closed pipe stall the whole channel,
+    # including the result. Keep its command output separate from the protocol stream.
+    read, write = socket.socketpair()
+    with (
+        _forward(read, stop),
+        write,
+        _connected(machine, stop, prints=write.fileno()) as fresh,
+    ):
+        yield fresh
 
 
 def look(
@@ -627,7 +819,7 @@ def travel(
     if not agreed():
         return Arrival(nothing("not_started", _CHANGED))
     try:
-        with _connected(machine, stop, prints=1) as line:
+        with _private(machine, stop, purpose == "check") as line:
             line.send(b"j", json.dumps(job).encode())
             if shared:
                 shared.queue.more.append(partial(_hint, line, b"m"))
@@ -985,7 +1177,16 @@ def serve(folder: str, hold: int) -> int:
 def _answer(
     line: Line, own: Path, kept: threading.Event, cleanup: Cleanup
 ) -> dict[str, Any]:
-    job = json.loads(line.receive()[1])
+    kind, data = line.receive()
+    if kind == b"i":
+        line.send(b"i")
+        kind, data = line.receive(IDLE_S)
+        if kind == b"k":
+            kept.set()
+            return {}
+    if kind != b"j":
+        raise Gone("not_understood")
+    job = json.loads(data)
     line.silence = job["silence"]
     if job.get("watch"):
         kept.set()

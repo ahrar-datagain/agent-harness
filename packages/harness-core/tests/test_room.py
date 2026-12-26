@@ -586,6 +586,11 @@ def test_one_observer_many_callers_and_an_expired_answer(
     assert len(direct) == 3
 
 
+def _as_written(_folder: Path, _files: object) -> bool:
+    # Exercise this checkout, including when verification runs before the commit.
+    return True
+
+
 def test_a_private_line_reuses_only_matching_bytes_and_survives_observer_exit(
     config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -593,11 +598,7 @@ def test_a_private_line_reuses_only_matching_bytes_and_survives_observer_exit(
 
     settings(config, "[machines]\n")
 
-    # Exercise this checkout, including when verification runs before the commit.
-    def as_written(_folder: Path, _files: object) -> bool:
-        return True
-
-    monkeypatch.setattr(content, "committed", as_written)
+    monkeypatch.setattr(content, "committed", _as_written)
     top = config.home / "trips"
     machine = trip.Machine(("sh", "-c"), sys.executable, "", str(top))
     sent: list[bytes] = []
@@ -622,6 +623,69 @@ def test_a_private_line_reuses_only_matching_bytes_and_survives_observer_exit(
     sent.clear()
     assert trip.look(warm)["obstacle"] == "room_not_set"
     assert sent == [b"q", b"h"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="The listener offers spare connections on Linux"
+)
+def test_only_one_caller_can_take_the_spare(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import content
+
+    monkeypatch.setattr(content, "committed", _as_written)
+    machine = trip.Machine(
+        ("env", "sh", "-c"), sys.executable, "", str(config.home / "trips")
+    )
+    machine = trip.together({"test": machine})["test"]
+    stop = Stop()
+    address = trip._address(machine)[1:]  # pyright: ignore[reportPrivateUsage]
+    give = threading.Thread(target=trip._offer_once, args=(machine, stop, lambda: True))  # pyright: ignore[reportPrivateUsage]
+    give.start()
+    try:
+        wait_for(lambda: address in Path("/proc/net/unix").read_text())
+        with pytest.raises(OSError):
+            trip._claim(replace(machine, bundle=b"different"))  # pyright: ignore[reportPrivateUsage]
+        with trip._private(machine, Stop(), True) as line:  # pyright: ignore[reportPrivateUsage]
+            give.join(5)
+            assert not give.is_alive()
+            stop.set()
+            with pytest.raises(OSError):
+                trip._claim(machine)  # pyright: ignore[reportPrivateUsage]
+            line.send(b"j", b'{"watch":true,"silence":10}')
+            line.send(b"k")
+            assert line.receive(5) == (b"r", b"{}")
+            assert line.receive(5)[0] == b"d"
+    finally:
+        stop.set()
+        give.join(5)
+    assert not list((config.home / "trips").glob("trip-*"))
+
+
+def test_an_ordinary_trip_still_gets_the_result_after_the_reader_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness_core import files
+
+    writes: list[int] = []
+
+    def gone(fd: int, _data: bytes) -> None:
+        writes.append(fd)
+        raise BrokenPipeError
+
+    monkeypatch.setattr(files, "write_all", gone)
+    # SSH can only deliver its last message once its command output has drained.
+    emit = """
+import os, sys
+sys.stdin.buffer.read(6)
+sys.stderr.buffer.write(b'x' * (4 << 20))
+sys.stderr.buffer.flush()
+os.write(1, b'r' + bytes(4))
+"""
+    machine = trip.Machine((sys.executable, "-I", "-c", emit), "", "", "", bundle=b"x")
+    with trip._private(machine, Stop(), False) as line:  # pyright: ignore[reportPrivateUsage]
+        assert line.receive(5) == (b"r", b"")
+    assert writes == [1]
 
 
 def test_one_git_lookup_for_all_destinations_and_fresh_permission_before_sending(

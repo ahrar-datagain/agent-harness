@@ -646,8 +646,9 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
         (folder / "end.sh").write_text(_last_line(folder))
         group = () if ask.get("full_speed") else (f"--slice={GIVES_WAY}",)
         if group:
-            # Each time, because it is gone after a restart. Where it can't be set the job begins all the same.
-            _systemd("systemctl", "--user", "set-property", "--runtime", GIVES_WAY, *WEIGHTS)  # fmt: skip
+            # Each time, because it is gone after a restart. Where it can't be set, or not in time, the job begins all the same.
+            with suppress(Unknown):
+                _systemd("systemctl", "--user", "set-property", "--runtime", GIVES_WAY, *WEIGHTS, seconds=5)  # fmt: skip
         started = _systemd(
             *("systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}"),
             *group,

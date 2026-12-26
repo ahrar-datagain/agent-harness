@@ -64,7 +64,7 @@ _MANAGER: Final = Path("/run/systemd/system")
 # Only the listener opens a long-lived line. The two files per destination contain no command or checkout.
 _POLL_S: Final = 2.0
 _FRESH_S: Final = 3.0
-_ACTIVE_S: Final = 600.0
+_ACTIVE_S: Final = trip.IDLE_S
 
 
 def _key(machine: Machine) -> str:
@@ -157,6 +157,7 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
     """A single reader for this destination, including during listener replacement. Never hold the room gate."""
     try:
         with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
+            spare, finish = None, Stop()
             try:
                 with trip.watching(replace(machine, silence=ANSWER_S), stop) as ask:
                     while not stop.is_set() and _wanted(path):
@@ -166,6 +167,14 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
                         files.atomic_write(
                             path, json.dumps([at, hint]).encode(), durable=False
                         )
+                        if spare is None and machine.reach != ("sh", "-c"):
+                            remote = replace(machine, observer=hint.get("observer", ""))
+                            spare = threading.Thread(
+                                target=trip.stand_by,
+                                args=(remote, finish, partial(_wanted, path)),
+                                daemon=True,
+                            )
+                            spare.start()
                         stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
             except trip.Gone:
                 # A failed connection backs off with the observer. It never counts as a fresh answer.
@@ -174,6 +183,10 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
                         path, json.dumps([time.time(), None]).encode(), durable=False
                     )
                 raise
+            finally:
+                finish.set()
+                if spare is not None:
+                    spare.join()
     except OSError, HarnessError, trip.Gone:
         stop.wait(ANSWER_S)
 
