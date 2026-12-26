@@ -568,6 +568,10 @@ def test_one_observer_many_callers_and_an_expired_answer(
         assert anywhere.look(machines, ONE, ["missing"])["here"].why == "tool_unknown"
         assert not anywhere.look(machines, Size(5, GIB, 0))["here"].possible
         assert anywhere.look(machines, Size(3, GIB, 0))["here"].why == "cores_in_use"
+        # If the fresh winner refuses, the unobserved destination must still be able to take the run.
+        both = {"other": trip.Machine(("other",), "", "", ""), **machines}
+        choices = anywhere.look(both, ONE)
+        assert list(choices) == ["here", "other"] and choices["other"].possible
         assert opened == direct == bundles == [1]
         os.utime(path.with_suffix(".asked"), (1, 1))
         watch.tick()

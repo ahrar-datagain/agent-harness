@@ -85,29 +85,33 @@ def _recent(
     needs: Sequence[str],
     can: Sequence[str],
 ) -> dict[str, Seen] | None:
-    """Signal demand even on a miss. A partial or stale set falls back to the direct questions."""
+    """Keep each fresh answer. Missing destinations get a turn only if the fresh choices cannot start."""
     if not _MANAGER.is_dir():
         return None
     try:
         config = paths.resolve()
         folder = config.ensure_state_dir(_folder(config))
-        files_by_name = {
-            name: folder / _key(machine) for name, machine in machines.items()
-        }
-        now = time.time()
-        for path in files_by_name.values():
+    except OSError, HarnessError:
+        return None
+    now = time.time()
+    said: dict[str, Seen] = {}
+    fresh = False
+    for name, machine in machines.items():
+        path = folder / _key(machine)
+        try:
             marker = path.with_suffix(".asked")
             if not marker.exists() or not 0 <= now - marker.stat().st_mtime < _POLL_S:
                 marker.touch(mode=0o600)
-        said: dict[str, Seen] = {}
-        for name, path in files_by_name.items():
             at, hint = json.loads(path.read_bytes())
-            if not 0 <= time.time() - at <= _FRESH_S:
-                return None
-            said[name] = _estimate(hint, size, needs, can)
-        return said
-    except OSError, HarnessError, ValueError, TypeError, LookupError, OverflowError:
-        return None
+            age = time.time() - at
+            if hint is None and 0 <= age < ANSWER_S:
+                said[name] = Seen("connection_closed")
+            elif hint is not None and 0 <= age <= _FRESH_S:
+                said[name] = _estimate(hint, size, needs, can)
+                fresh = True
+        except OSError, ValueError, TypeError, LookupError, OverflowError:
+            continue
+    return said if fresh else None
 
 
 def _estimate(
@@ -153,17 +157,24 @@ def _observe(path: Path, machine: Machine, stop: Stop) -> None:
     """A single reader for this destination, including during listener replacement. Never hold the room gate."""
     try:
         with files.exclusive_lock(path.with_suffix(".lock"), timeout_s=0):
-            with trip.watching(replace(machine, silence=ANSWER_S), stop) as ask:
-                while not stop.is_set() and _wanted(path):
-                    started = time.monotonic()
-                    at = time.time()
-                    hint = ask()
+            try:
+                with trip.watching(replace(machine, silence=ANSWER_S), stop) as ask:
+                    while not stop.is_set() and _wanted(path):
+                        started = time.monotonic()
+                        at = time.time()
+                        hint = ask()
+                        files.atomic_write(
+                            path, json.dumps([at, hint]).encode(), durable=False
+                        )
+                        stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
+            except trip.Gone:
+                # A failed connection backs off with the observer. It never counts as a fresh answer.
+                if not stop.is_set():
                     files.atomic_write(
-                        path, json.dumps([at, hint]).encode(), durable=False
+                        path, json.dumps([time.time(), None]).encode(), durable=False
                     )
-                    stop.wait(max(0.0, started + _POLL_S - time.monotonic()))
+                raise
     except OSError, HarnessError, trip.Gone:
-        # A broken probe leaves no lasting refusal. Direct queries take over as its answer ages out.
         stop.wait(ANSWER_S)
 
 
@@ -231,6 +242,15 @@ def look(
     said = _recent(machines, size, needs, can)
     if said is None:
         said = _direct(machines, size, needs, can)
+    elif len(said) < len(machines):
+        missing = {
+            name: machine for name, machine in machines.items() if name not in said
+        }
+        if all(one.why for one in said.values()):
+            said |= _direct(missing, size, needs, can)
+        else:
+            # Keep a fallback if the fresh choices refuse under their gates.
+            said |= {name: Seen("in_line") for name in missing}
     order = {name: i for i, name in enumerate(machines)}
     return dict(
         sorted(
