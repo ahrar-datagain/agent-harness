@@ -112,6 +112,14 @@ is 240 by default. A machine with a `line` counts as one that people work on, wh
 at idle CPU weight, no more than `jobs` at once, and wait while the starts are held. So don't give one to a busy machine
 for agents without changing that first.
 
+A writer often works in a worktree that is not their own folder. The look follows them there if one command names the
+worktree by a whole path, also through `~` or a variable, names the file too, and the file was written while it ran. An edit
+tool names its file anyway. Others may be at work in the same worktree. So a visitor hears only about files that they have
+changed themselves and nobody else there has, each time with the name of the worktree. "Clean" still means the whole
+checkout: if something is wrong in another's file, the visitor hears nothing. Whoever lives there isn't told what a visitor
+has written. What a command changes without naming it, such as a cherry-pick, stays unseen. If both have changed one file
+and the listener has seen only the visitor do it, lines of the other count as theirs.
+
 In every list what breaks when the program runs stands before what is only untidy, such as an unused import.
 
 `harness listener` shows hourly queue times,

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,6 +69,48 @@ def _handing_in(command: str, cwd: Path) -> bool:
     return False
 
 
+_A_PATH = re.compile(r"(?<![\w.$}])/[\w.@+/-]+")
+_A_NAME = re.compile(r"[\w.@\[\]-]+")
+_A_VALUE = re.compile(r"\b([A-Za-z_]\w*)=[\"']?([^\s\"';&|()`]{1,300})")
+
+
+def _suffixes(entry: Row) -> tuple[str, ...]:
+    return tuple(entry.get("suffixes", [".py", ".pyi"]))
+
+
+def _visited(command: str, owners: Iterable[Path], home: Path) -> dict[Path, Path]:
+    """The checkouts that a command names by a whole path, each with its project. Nothing is run, and no folder is listed."""
+    from harness_core import migration_view
+
+    values = dict(_A_VALUE.findall(command)) | {"HOME": str(home)}
+    text = re.sub(r"(?<![\w/])~(?=/)", "$HOME", command)
+    for _ in range(3):
+        text = re.sub(
+            r"\$(?:(\w+)|\{(\w+)\})", lambda m: values.get(m[1] or m[2], m[0]), text
+        )
+    found: dict[Path, Path] = {}
+    # Many paths of a command share their folders. Each folder is asked once.
+    known: dict[str, str] = {}
+    for at in dict.fromkeys(_A_PATH.findall(text)[:100]):
+        folder, climbed = at.rstrip("/"), list[str]()
+        while folder.strip("/") and folder not in known:
+            if os.path.lexists(folder + "/.git"):
+                known[folder] = folder
+                break
+            climbed.append(folder)
+            folder = os.path.dirname(folder)
+        root = known.get(folder, "")
+        known.update(dict.fromkeys(climbed, root))
+        # The folder of a task holds one checkout of each project.
+        held = [f"{at.rstrip('/')}/{o.name}" for o in owners] if climbed else []
+        for one in [root] if root else held:
+            if (root or os.path.lexists(one + "/.git")) and Path(one) not in found:
+                for repo, git in migration_view.checkouts(Path(one).resolve()):
+                    if git.parent in owners:
+                        found[repo] = git.parent
+    return found
+
+
 def requests(ask: Ask, settings: Row) -> list[Row]:
     from harness_core import listener_work, migration_view, radar
 
@@ -98,27 +140,43 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
         for repo, git in migration_view.checkouts(cwd)
         if git.parent in entries
     ]
-    if not matches:
-        return []
     scan = ask.event == "PreInvocation"
     handing_in = False
     touched: set[Path] = set()
+    # Where a writer works outside their own folder, what they have named there, and whether they hand it in.
+    visits: dict[Path, tuple[Path, set[str], bool]] = {}
+    own = {repo for repo, _ in matches}
+    kinds = tuple({s for e in entries.values() for s in _suffixes(e)})
     calls = listener_work.calls(ask)
     if ask.provider == "antigravity" and data.get("toolCall"):
         calls = iter([inbox.guard_input(data, True, cwd)])
     for call in calls:
         if command := radar._shell_command_text(call):  # pyright: ignore[reportPrivateUsage]
-            scan |= not ticket_tools.read_command(command)
-            handing_in |= _handing_in(command, cwd)
+            commits = _handing_in(command, cwd)
+            handing_in |= commits
+            if ticket_tools.read_command(command):
+                continue
+            scan = True
+            names = {n for n in _A_NAME.findall(command) if n.endswith(kinds)}
+            if not names and not commits:
+                continue
+            for repo, owner in _visited(command, entries, config.home).items():
+                if repo not in own:
+                    _, named, before = visits.get(repo, (owner, set[str](), False))
+                    visits[repo] = owner, named | names, commits or before
         elif not radar.tool_failed(call) and not str(
             call.get("tool_response")
         ).startswith("<tool_use_error>"):
             for path in radar.edited_paths(call):
-                touched.add((cwd / path).resolve())
+                at = (cwd / path).resolve()
+                touched.add(at)
+                if not any(at.is_relative_to(repo) for repo in own):
+                    for repo, owner in _visited(str(at), entries, config.home).items():
+                        visits.setdefault(repo, (owner, set[str](), False))
         if call.get("tool_name") in ("apply_patch", "write_stdin"):
             scan = True
     result: list[Row] = []
-    for repo, owner in matches:
+    for repo, owner in [*matches, *((r, v[0]) for r, v in visits.items())]:
         entry: Row = entries[owner].copy()
         if settings.get("light"):
             entry.pop("command", None)
@@ -131,7 +189,12 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
                 entry[name] = [str(host.place(config, program)), *args]
         entry.pop("threads", None)
         names = (str(p.relative_to(repo)) for p in touched if p.is_relative_to(repo))
-        suffixes = tuple(entry.get("suffixes", [".py", ".pyi"]))
+        suffixes = _suffixes(entry)
+        more: Row = {}
+        if repo not in own:
+            _, named, commits = visits[repo]
+            named = {n for n in named if n.endswith(suffixes)}
+            more = dict(visit=sorted(named), scan=bool(named), handoff=commits, now=commits)  # fmt: skip
         result.append(
             dict(
                 repo=str(repo),
@@ -145,6 +208,7 @@ def requests(ask: Ask, settings: Row) -> list[Row]:
                 since=time.time_ns() - ask.spent * 1_000_000,
                 versions=_versions(repo, (p for p in names if p.endswith(suffixes))),
             )
+            | more
         )
     return result
 
@@ -360,9 +424,14 @@ def _before(repo: Path, dirty: Versions) -> dict[str, set[int]]:
 
 
 def _findings(
-    repo: Path, versions: Versions, report: Report, original: dict[str, set[int]]
+    repo: Path,
+    versions: Versions,
+    report: Report,
+    original: dict[str, set[int]],
+    others: Callable[[str], bool],
 ) -> tuple[Findings, Versions]:
     parsed: list[tuple[str, int, Row]] = []
+    hidden = False
     for row in report.findings:
         path = str((repo / row["path"]).resolve().relative_to(repo))
         if (
@@ -373,7 +442,10 @@ def _findings(
             or row["column"] < 1
         ):
             raise ValueError
-        parsed.append((path, row["line"], row))
+        if others(path):
+            hidden = True
+        else:
+            parsed.append((path, row["line"], row))
     lines = _changed(
         repo, {p for p, _, row in parsed if p in versions and "new" not in row}
     )
@@ -411,7 +483,10 @@ def _findings(
         goal = " · " + _one(fix) if fix else ""
         found[key] = f"{_one(path)}:{number}:{row['column']} {rule} — {message}{goal}"
     related = {k[0] for k in found}
-    if report.rejected and not found:
+    if hidden and not found:
+        # Something is wrong in a file that somebody else has changed in here. It is theirs to hear, and nobody is told "clean".
+        report.tools.clear()
+    elif report.rejected and not found:
         # Existing problems can still fail the gate. Never assign them to this writer as new.
         total = len({(p, n, r["column"]) for p, n, r in parsed})
         path, number, row = parsed[0]
@@ -438,6 +513,8 @@ def told(counts: Row) -> list[str]:
             + (f" · {get['failed']} times no answer" if get["failed"] else "")
             + (f", {get['given_up']} given up" if get["given_up"] else "")
         )
+    if visits := counts.get("visits"):
+        lines.append(f"{visits} edits in a worktree that isn't the writer's own folder")
     if passed := counts.get("passed_by"):
         lines.append(f"{passed} steps went by while a finished answer lay there")
     if same := counts.get("compared"):
@@ -503,6 +580,9 @@ class Work:
     warned: set[str] = field(default_factory=set[str])
     reminded: set[Key] = field(default_factory=set[Key])
     handoff: bool = False
+    # Somebody at work in a worktree that isn't their own folder, and the file names their commands had there.
+    visits: bool = False
+    named: set[str] = field(default_factory=set[str])
     removed: str = ""
     more: str = ""
     shown: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -510,7 +590,7 @@ class Work:
 
     @property
     def suffixes(self) -> tuple[str, ...]:
-        return tuple(self.entry.get("suffixes", [".py", ".pyi"]))
+        return _suffixes(self.entry)
 
     @property
     def whole(self) -> bool:
@@ -665,17 +745,23 @@ class Checks:
         if self.closed:
             return None
         key = (*request["agent"], request["repo"])
+        old = self.by_agent.get(key)
+        visit: list[str] | None = request.get("visit")
+        if visit is not None and not (visit or request["versions"] or old):
+            return None
         if who[0]:
             self.asker.setdefault(who, set()).add(key)
-        old = self.by_agent.get(key)
         if old and old.entry != request["entry"]:
             self.drop(key)
+            old = None
         work = self.by_agent.setdefault(
             key,
             Work(
                 Path(request["repo"]), Path(request["owner"]), request["entry"], key[0]
             ),
         )
+        work.visits = visit is not None and (work.visits or not old)
+        work.named.update(visit or ())
         work.last = time.monotonic()
         work.handoff |= request["handoff"] and bool(work.told - work.reminded)
         versions = {p: tuple(v) for p, v in request["versions"].items()}
@@ -694,6 +780,49 @@ class Checks:
             self.rescan(work, seed, request["since"])
         return work if work.ready or work.quick.ready or work.handoff else None
 
+    def visited(self, who: tuple[str, str], ends: bool) -> list[Work]:
+        """What has an answer in a worktree that is not the asker's own folder. No later step has to name it again."""
+        found = [self.by_agent.get(key) for key in self.asker.get(who, ())]
+        works = [w for w in found if w and w.visits]
+        for work in works:
+            work.last = time.monotonic()
+            if ends:
+                work.at_once = True
+                if work in self.waiting:
+                    self.waiting[work] = min(self.waiting[work], time.monotonic())
+        return [w for w in works if w.ready or w.quick.ready]
+
+    def others(self, work: Work, files: Versions) -> Callable[[str], bool]:
+        """Which places are not this writer's to hear of. In a worktree that isn't their own folder that is all but what they
+        have changed, and in their own what a visitor has changed."""
+        if work.visits:
+            return lambda path: path not in files
+        theirs = {
+            p
+            for o in self.by_agent.values()
+            if o.visits and o.repo == work.repo
+            for p in o.files.keys() | o.last_checked.keys()
+        }
+        return lambda path: path in theirs and path not in files
+
+    def visitors(
+        self, work: Work, now: Versions, named: set[str], since: int
+    ) -> Versions:
+        """What a visitor's command has named, and written in its own time. Somebody else at work there has their own files."""
+        theirs = {
+            p
+            for o in self.by_agent.values()
+            if o is not work and o.repo == work.repo
+            for p in o.files.keys() | o.last_checked.keys()
+        }
+        return {
+            p: v
+            for p, v in now.items()
+            if (not v or v[-1] >= since)
+            and os.path.basename(p) in named
+            and p not in theirs
+        }
+
     def rescan(
         self, work: Work, seed: bool, since: int, *, verifying: bool = False
     ) -> asyncio.Task[None]:
@@ -709,6 +838,7 @@ class Checks:
         """One outstanding status per checkout and agent. A second shell command while it runs needs just one more."""
         try:
             while True:
+                named, work.named = work.named, set[str]()
                 async with self.scans:
                     index, now, conflicts = await asyncio.to_thread(
                         _dirty, work.repo, work.suffixes
@@ -749,8 +879,27 @@ class Checks:
                     work.handoff = False
                     work.removed = ""
                     changed.update(work.files)
-                if changed:
+                if work.visits:
+                    mine = self.visitors(work, now, named, since)
+                    kept = await asyncio.to_thread(_versions, work.repo, work.files)
+                    if any(
+                        v != work.files.get(p) for p, v in kept.items() if p not in mine
+                    ):
+                        self.leave(work)
+                    if mine:
+                        self.count("visits")
+                        self.edit(work, mine)
+                    elif transition and work.files:
+                        self.edit(work, work.files.copy(), force=True)
+                elif changed:
                     versions = await asyncio.to_thread(_versions, work.repo, changed)
+                    for other in self.by_agent.values():
+                        # A visitor hears of what they have written here themselves.
+                        if other.visits and other.repo == work.repo:
+                            seen = other.last_checked | other.files
+                            versions = {
+                                p: v for p, v in versions.items() if seen.get(p) != v
+                            }
                     if verifying and not transition and not work.again:
                         # Another writer's earlier edits were already present when the command ran.
                         versions = {
@@ -762,7 +911,7 @@ class Checks:
                 work.dirty = now
                 if not work.again:
                     break
-                work.again = 0
+                since, work.again = work.again, 0
                 seed = verifying = False
         except OSError, HarnessError, ValueError:
             self.count("scan_failed")
@@ -785,7 +934,21 @@ class Checks:
         if quick.running and not quick.running.cancelling() and quick.running.cancel():
             self.look("quick", stopped=1)
 
+    def leave(self, work: Work) -> None:
+        """Somebody else has written in a visitor's file since. What is wrong in it now may be theirs."""
+        work.files.clear()
+        self.waiting.pop(work, None)
+        self.quick_waiting.pop(work, None)
+        self.cancel(work)
+
     def edit(self, work: Work, versions: Versions, *, force: bool = False) -> None:
+        if (
+            force
+            and work.visits
+            and any(work.files.get(p) != v for p, v in versions.items())
+        ):
+            self.leave(work)
+            return
         if not force and all(
             work.files.get(p, work.last_checked.get(p)) == v
             for p, v in versions.items()
@@ -853,7 +1016,8 @@ class Checks:
             async with asyncio.timeout(deadline - time.monotonic()):
                 for work in works:
                     if text := await self.answer(work):
-                        replies.append(text)
+                        at = f"In {work.repo.parent.name}/{work.repo.name}:\n"
+                        replies.append(at + text if work.visits else text)
         return "\n\n".join(replies)
 
     async def answer(self, work: Work) -> str:
@@ -1049,7 +1213,12 @@ class Checks:
                 work, "quick look", [*work.entry["quick"], *names], quick=True
             )
             found, related = await asyncio.to_thread(
-                _findings, work.repo, files, report, work.original
+                _findings,
+                work.repo,
+                files,
+                report,
+                work.original,
+                self.others(work, files),
             )
             now = await asyncio.to_thread(_versions, work.repo, files)
             if files != now or any(v and v[-1] > stamp for v in related.values()):
@@ -1209,7 +1378,12 @@ class Checks:
                     report.findings.extend(part.findings)
                     report.unavailable.extend(part.unavailable)
             found, related = await asyncio.to_thread(
-                _findings, work.repo, files, report, work.original
+                _findings,
+                work.repo,
+                files,
+                report,
+                work.original,
+                self.others(work, files),
             )
             now = await asyncio.to_thread(_versions, work.repo, files)
             if files != now or any(v and v[-1] > stamp for v in related.values()):

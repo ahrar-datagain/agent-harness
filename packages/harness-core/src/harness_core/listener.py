@@ -281,6 +281,14 @@ class Front:
                         except OSError, TypeError, ValueError:
                             self.checks.count("scan_failed")
                     if "checks" in row:
+                        ends = asked.event in ("Stop", "StopFailure")
+                        for work in self.checks.visited(asked.who, ends):
+                            if (
+                                asked.limit.says
+                                and not asked.answered
+                                and work not in asked.checked
+                            ):
+                                asked.checked.append(work)
                         asked.looked.set()
                     if "said" not in row:
                         continue
