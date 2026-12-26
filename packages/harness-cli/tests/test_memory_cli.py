@@ -790,8 +790,9 @@ def test_a_lesson_goes_into_the_order_that_says_nothing_of_it(
         return moments.order(config, payload, said)
 
     def sent(text: str) -> Any:
-        payload = {"cwd": str(world.checkout), "tool_input": {"message": text}}
-        payload["tool_name"] = f"mcp__t3-code__{places.SEND}"
+        name = f"mcp__t3-code__{places.SEND}"
+        call = {"threadId": "t", "message": text}
+        payload = {"cwd": str(world.checkout), "tool_name": name, "tool_input": call}
         return moments.order(config, payload, None)
 
     for key in ("message", "task"):
@@ -816,9 +817,12 @@ def test_a_lesson_goes_into_the_order_that_says_nothing_of_it(
     assert ordered("task", "A page", "See How Others do it: x") is None
     assert ordered("task", "REVIEW of a page", "Read it.") is None
     assert ordered("task", "Rests", "") is None
-    assert moments.told(config)[0][:3] == ("look-first", 3, 1)
+    # A message gives something new only if it says so.
+    assert sent("Thanks. A new piece for you: a page.") and sent("Your next unit: X")
+    assert sent("My next piece is done, yours can start.") is None
+    assert moments.told(config)[0][:3] == ("look-first", 5, 1)
     assert (
-        "look-first: put into 3 orders that lacked it, 1 had"
+        "look-first: put into 5 orders that lacked it, 1 had"
         in run(capsys, "status")[1]
     )
     # A retired lesson says nothing any more.
