@@ -21,6 +21,7 @@ from harness_core import (
     migration_view,
     neighbours,
     neighbours_list,
+    readings,
     threads,
     who_hears,
     words,
@@ -543,6 +544,9 @@ def _combine(all_: Row, kind: str, left_out: dict[str, str]) -> dict[str, Row]:
             # As every place is written since the exchange and this machine agree on it.
             row["place"] = threads.one_line(row["place"])
             row["names"] = [[path, threads.one_line(at)] for path, at in row["names"]]
+            if row["weight"] not in readings.ALL_WEIGHTS:
+                # A newer version can have more of them. One that nobody here knows is grave until somebody has looked.
+                row["weight"] = readings.WEIGHTS[-1]
         result[key] = row
     left_out |= {key: machine for key, machine in half if key not in homes}
     return result
