@@ -9,7 +9,6 @@ dependencies = [
     "harness-cli",
     "harness-core",
     "harness-guardd",
-    "harness-host",
     "harness-tickets",
 ]
 
@@ -32,7 +31,6 @@ members = ["packages/*"]
 harness-cli = { workspace = true }
 harness-core = { workspace = true }
 harness-guardd = { workspace = true }
-harness-host = { workspace = true }
 harness-tickets = { workspace = true }
 harness-tests-home = { path = "tests/own_home" }
 

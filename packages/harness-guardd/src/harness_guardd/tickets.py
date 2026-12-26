@@ -16,9 +16,6 @@ from urllib.parse import urlsplit
 
 from harness_core import leak, paths, project
 from harness_core.errors import HarnessError
-from harness_host.accounts.proc import http_request
-from harness_host.accounts.sources.usage_cache import read_key
-from harness_host.accounts.sources.usage_doc import MAX_DOCUMENT_BYTES
 from harness_tickets.cli import ISSUE, PAGES, unique
 from harness_tickets.contract import (
     PAGE_BYTES,
@@ -31,6 +28,7 @@ from harness_tickets.contract import (
 )
 
 from .ticket_files import TicketFiles
+from .ticket_http import MAX_DOCUMENT_BYTES, http_request, read_key
 
 HINTS = {
     "request_pending": "Another worker is handling this request. Wait for its result before retrying with the same ID.",
