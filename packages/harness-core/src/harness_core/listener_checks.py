@@ -203,7 +203,8 @@ def _decode(tool: str, code: int, out: bytes) -> Report:
             report.unavailable.append(tool)
         if (
             code not in (0, 1, 2)
-            or not report.tools
+            or report.findings
+            and not report.tools
             and not report.unavailable
             or code == 1
             and not report.findings
