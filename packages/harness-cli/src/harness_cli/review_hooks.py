@@ -858,7 +858,10 @@ def active_homes(config: paths.HarnessPaths) -> list[hooks.Destination]:
 
 
 def inspect_runtime_hooks(
-    config: paths.HarnessPaths, *, repair: bool = False
+    config: paths.HarnessPaths,
+    *,
+    repair: bool = False,
+    probe: Callable[[Path], CodexHooks] | None = None,
 ) -> tuple[list[Check], list[str]]:
     """Inspect opted-in homes only. Registration verification does not grant provider trust.
 
@@ -879,7 +882,7 @@ def inspect_runtime_hooks(
             )
         ], []
     # Asked at most once for each home, and only if something of ours stands there.
-    ask = cache(partial(ask_codex, config))
+    ask = cache(probe or partial(ask_codex, config))
     for target in homes:
         if not os.path.lexists(target.path):
             continue

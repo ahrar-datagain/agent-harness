@@ -136,8 +136,8 @@ def enter(
     config: paths.HarnessPaths,
     home: hooks.Destination,
     approval: Approval | None = None,
-) -> str:
-    """Have this agent ask the listener, and take out what started a program for the same. Returns what is wrong, if anything."""
+) -> str | None:
+    """Register the listener and retire its predecessors. None means Codex hasn't answered yet."""
     if not listener.address(config.state):
         return "the listener has no address yet"
     wanted = _wanted(config, home.provider)
@@ -153,9 +153,13 @@ def enter(
         says = (
             approval() if approval else review_hooks.ask_codex(config, home.path.parent)
         )
+        if says.why:
+            return "Codex cannot read its hooks file"
+        if says.off:
+            return "all hooks are switched off in Codex"
         waits = _not_approved(config, home.path, wanted, says)
         if waits is None:
-            return "it doesn't say which hooks are approved"
+            return None
         if waits:
             return ""
     for feature, event in GONE[home.provider]:
@@ -164,18 +168,29 @@ def enter(
     return ""
 
 
-def put(config: paths.HarnessPaths) -> Iterator[str]:
+def register(config: paths.HarnessPaths, home: hooks.Destination, approval: Approval | None = None) -> str | None:  # fmt: skip
+    """Keep one home's error separate from an unanswered approval check."""
+    try:
+        why = enter(config, home, approval)
+    except PROBLEMS as exc:
+        why = review_hooks.why(exc)
+    return f"hooks of {home.name}, listener: {why}" if why else why
+
+
+def put(config: paths.HarnessPaths, pending: list[hooks.Destination] | None = None) -> Iterator[str]:  # fmt: skip
     """Start the listener, and once it answers enter it in the settings of each agent here. Says what could not be done."""
     listener_service.apply()
     for home in review_hooks.active_homes(config):
         if home.provider == "claude" and review_hooks.shut_off(home.path):
             continue
-        try:
-            why = enter(config, home)
-        except PROBLEMS as exc:
-            why = review_hooks.why(exc)
-        if why:
-            yield f"hooks of {home.name}, listener: {why}"
+        why = register(config, home)
+        if why is None:
+            if pending is None:
+                yield f"{home.name} did not say which listener hooks are approved"
+            else:
+                pending.append(home)
+        elif why:
+            yield why
 
 
 def check(
