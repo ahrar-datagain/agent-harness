@@ -7,6 +7,7 @@ starts it again when the account has room (`autoResumeLimitedThreads`). Whoever 
 T3 is asked right before whether that stop is still the last thing that has happened. Two that look at the same moment are
 kept apart by the store. Nothing here touches an account or a sign-in: it only names another provider and sends a message."""
 
+import hashlib
 import json
 import platform
 import re
@@ -16,6 +17,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cache
 from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
@@ -548,6 +550,8 @@ _HASH: Final = re.compile(
 """Also with what stands before it in the address of a thread."""
 _HERE: Final = re.compile(r"localhost|127\.0\.0\.1|\[::1\]|/run/|//x:x@")
 _GUESSED: Final = ("possible", "password", "dsn")
+# "report.py:520-560" behind such a word is a place in a file.
+_PLACE: Final = re.compile(r"[\w./-]+\.[A-Za-z]{1,5}:\d+(?:[-–:,]\d+)*")
 # A guess takes the stars of a word in bold for the signs of a password. They close behind it.
 _BOLD: Final = re.compile(r"(\*+|_+)[A-Za-z]+(?:-[A-Za-z]+)*")
 # "The password is read right before …" says something about it. "The password is sunshine and …" names one, and so does one in quotes.
@@ -624,7 +628,9 @@ def secret(text: str) -> str:
             one.sure
             and not (
                 one.kind.startswith("possible")
-                and (_HASH.fullmatch(value) or _machine(value))
+                and (
+                    _HASH.fullmatch(value) or _PLACE.fullmatch(value) or _machine(value)
+                )
             )
             and not (
                 one.kind.startswith(_GUESSED)
@@ -1223,9 +1229,15 @@ def look(state: Path, world: World, now: float) -> float:
     return min((*due, now + EACH_S))
 
 
+@cache
+def _rule() -> str:
+    """By which rule somebody was looked at: that of the text, and what this file lets through."""
+    return hashlib.sha256(Path(__file__).read_bytes() + credential_text.VERSION.encode()).hexdigest()[:12]  # fmt: skip
+
+
 def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]:
     """What its conversation holds. That takes a moment, and doesn't change as long as it stands still. What waits for it does."""
-    rule = credential_text.VERSION[:12]
+    rule = _rule()
     # Another rule can find something else. A stop can last for days.
     if row and (row["secret"] or "").startswith(f"{rule} "):
         _, short, holds = row["secret"].split(" ", 2)
@@ -1235,7 +1247,7 @@ def _looks(state: Path, row: sqlite3.Row | None, stop: Stop) -> tuple[bool, str]
 
 def _searches(state: Path, stop: Stop) -> tuple[bool, str]:
     """The same anew, for whoever asks next as well."""
-    rule = credential_text.VERSION[:12]
+    rule = _rule()
     is_short, holds = conversation(stop.thread)
     with desk.writing(state, also=_DDL) as db:
         db.execute("UPDATE desk_limits SET secret = ? WHERE run = ?", (f"{rule} {'short' if is_short else 'long'} {holds}", stop.run))  # fmt: skip
