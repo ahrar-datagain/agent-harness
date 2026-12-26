@@ -935,7 +935,9 @@ def _starts(
             return False
         if way.instance != stop.by:
             # Now, because its turn can end before the others are started, and then T3 begins with what waits.
+            _holds_none(state, stop, way)
             _along(state)
+        # Once more, because that can take seconds.
         _holds_none(state, stop, way)
         move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)  # fmt: skip
     except _Later:
@@ -1007,8 +1009,9 @@ def _along(state: Path) -> set[str]:
     secret stays with the old provider. Returns the threads for which that has failed now."""
     from harness_core import move_t3
 
-    # Also of one whose start has failed or got no answer. Who still has the old provider is left out by the question itself.
-    left = {(row["thread"], row["by"]) for row in _rows(state)}
+    # Whoever goes on or is being started, also if the answer to that got lost. Of nobody else: a person may have set the provider
+    # of a thread that stays where it is.
+    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}  # fmt: skip
     if not left:
         return set()
 
