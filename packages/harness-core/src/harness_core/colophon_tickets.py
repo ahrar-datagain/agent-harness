@@ -850,6 +850,18 @@ def _name_tokens(text: str) -> set[str]:
     return parts
 
 
+def project_named(names: Sequence[str], projects: Sequence[Mapping[str, str]]) -> str:
+    """The one project whose key or name has a word of these names. Empty for none, and for several."""
+    tokens = {token for name in names for token in _name_tokens(name)}
+    matches: list[str] = []
+    for proj in projects:
+        key = str(proj.get("key", "")).strip().upper()
+        name = str(proj.get("name", "")).strip()
+        if key and tokens & (_name_tokens(key) | _name_tokens(name)):
+            matches.append(key)
+    return matches[0] if len(matches) == 1 else ""
+
+
 def discover_project(
     workspace: Path,
     *,
@@ -870,18 +882,8 @@ def discover_project(
     if projects:
         ws = workspace.resolve()
         canon = radar.canonical_workspace(ws)
-        ws_tokens = _name_tokens(ws.name) | _name_tokens(canon.name)
-        matches: list[str] = []
-        for proj in projects:
-            pkey = str(proj.get("key", "")).strip().upper()
-            pname = str(proj.get("name", "")).strip()
-            if not pkey:
-                continue
-            ptokens = _name_tokens(pkey) | _name_tokens(pname)
-            if ws_tokens & ptokens:
-                matches.append(pkey)
-        if len(matches) == 1:
-            return matches[0], "auto_matched"
+        if found := project_named((ws.name, canon.name), projects):
+            return found, "auto_matched"
     return "", "unconfigured"
 
 

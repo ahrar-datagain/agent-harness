@@ -77,7 +77,8 @@ From: the first reading, line 19
 ## On the board
 
 Each group has one ticket at Colophon. It says what the faults have in common, which agent has them and until when. Its lines are
-the CRITICAL and HIGH faults, the critical ones first. **A line is ticked when its repair is live, or when there was no fault**, and
+the faults of the group, the heaviest first, and within a weight as they came. The title of a line is what goes wrong. Its note
+has the place, the day on which it happens and where it was found. **A line is ticked when its repair is live, or when there was no fault**, and
 its note says which. The ticket closes with its last line and opens again when a fault comes back. Nobody writes there by hand, and
 nothing has to be switched on. A change is on the board within ten minutes.
 
@@ -91,9 +92,12 @@ nothing has to be switched on. A change is on the board within ten minutes.
 - **A ticket that a person has closed or moved stays there.** One that an agent has moved to another open step goes on as usual.
 - **A line with a private name or a key in it** stands there as "a line that may not be shown" with its ID. `harness older` says
   which rule it has met.
-- **Outcomes that the project gives to every ticket** are ticked when the ticket closes, with a note that nobody has looked at them
-  one by one. If one asks for a proof or for a person's yes, the ticket stays open, and the list says so.
+- **Outcomes that the project gives to every ticket** are ticked when the ticket closes. The note names the readers who said GO to
+  the repairs, and says of how many lines no reading was found. If an outcome asks for a proof or for a person's yes, the ticket
+  stays open, and the list says so.
 - A repository without a project at Colophon has no tickets. The list says so, and nothing else changes.
 
-Only the machine that has taken a group in writes its ticket. If Colophon doesn't answer, it tries again later, at least once an
+**One machine writes all tickets, and only one that has the list of private names,** because a reader's sentence can have the name
+of a client in it. It writes them for the groups of all machines, and each list shows what it has to say. If no machine that has
+been heard from has that list, nobody writes, and the list says so at its top. If Colophon doesn't answer, it tries again later, at least once an
 hour, and the list says since when. After an hour the one who leads the harness hears of it, once.
