@@ -69,11 +69,14 @@ cannot turn a partial match into a usable result.
   Its icon can load later. If the picture itself is the cue or the goal,
   select its exact `img`. It must finish loading with positive intrinsic
   width. Verify it is the right picture.
-- For an action on a row, select the enabled button or link as `ready`.
-  Selecting the entire row or gallery makes its visible pictures part
-  of the result. Even a broken thumbnail can then withhold the usable
-  time. Hidden and offscreen thumbnails do not count.
-  A frame, canvas or embedded viewer cannot establish when its contents
+- For an action on a row, select the smallest enabled control that proves
+  the result. Pictures inside `ready` count even inside a button or link.
+  A broken icon can therefore withhold the usable time. The helper skips
+  pictures hidden by display, visibility or opacity and those outside
+  the window. A thumbnail inside the window but clipped by a scrolling
+  or collapsed parent can still count. Avoid including unrelated pictures
+  in the result. If that is impossible, note the limitation.
+- A frame, canvas or embedded viewer cannot establish when its contents
   appeared. Name a separate visible cue such as the selected button.
   Report its first response, leave the usable time unknown and verify the
   contents separately. Do not substitute an adjacent toolbar.

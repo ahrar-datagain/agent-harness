@@ -20,7 +20,11 @@
         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
       })) return null;
       const r = el.getBoundingClientRect();
-      return r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight ? r : null;
+      // A pending image can start at the top or left edge with no size.
+      // The target itself still needs a positive visible area below.
+      const across = r.left < innerWidth && (r.right > 0 || r.left === 0);
+      const down = r.top < innerHeight && (r.bottom > 0 || r.top === 0);
+      return across && down ? r : null;
     }
 
     function visible(el, usable) {
