@@ -111,21 +111,32 @@ def _register(
     )
 
 
-def _target(world: desk.World, thread: str, repos: set[str]) -> Address:
-    if not who_hears.fresh(world):
-        raise ValueError("The list of threads cannot be read. Try again.")
-    choices = [
-        who
-        for who in world.states
-        if who[1] == thread
-        and older_given.available(world, who)
-        and repos.issubset(world.repos.get(who, ()))
-    ]
-    if len(choices) != 1:
+def _target(
+    world: desk.World, thread: str, repos: set[str], machine: str = ""
+) -> Address:
+    """A settled helper may be absent from the open list. Its lead can still name it explicitly."""
+    if machine:
+        who = desk.address(machine, thread)
+        if who[0] != world.here and who[0] not in world.machines:
+            raise ValueError("Unknown machine. Give its environment ID.")
+        who = threads.follow(world.moves, who)
+    else:
+        who_hears.fresh(world)
+        choices = [who for who in world.states if who[1] == thread]
+        if len(choices) != 1:
+            raise ValueError(
+                "Name the machine with --at MACHINE or write Who: THREAD on MACHINE in the file."
+            )
+        who = choices[0]
+    if (
+        who in world.states
+        and who in world.repos
+        and not repos.issubset(world.repos[who])
+    ):
         raise ValueError(
-            "Name one reachable thread whose folder has all the repositories for this repair."
+            "The thread's folder needs all the repositories for this repair."
         )
-    return choices[0]
+    return who
 
 
 def _day(opts: argparse.Namespace, now: float) -> tuple[float, str]:
@@ -156,8 +167,9 @@ def _manual(
     now: float,
     due: float,
     reason: str,
+    machine: str = "",
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    who = _target(world, thread, {f.repo for f in rows})
+    who = _target(world, thread, {f.repo for f in rows}, machine)
     if who in {threads.follow(world.moves, x) for x in group.passed}:
         raise ValueError("That thread returned this group. Give it to somebody else.")
     same = group.manual and group.who == who
@@ -168,6 +180,7 @@ def _manual(
         asked=0,
         why=reason,
         manual=True,
+        unheard=group.unheard if same else 0,
     )
     changes = {
         f.id: dict(
@@ -177,6 +190,8 @@ def _manual(
             asked=0,
             told=f.told if same and f.who == who else 0,
             why=older_given.GIVEN,
+            manual=False,
+            unheard=0,
         )
         for f in rows
         if f.state == older.OPEN and (not f.who or f.who in (group.who, who))
@@ -194,8 +209,9 @@ def reserve(book: _Book, key: str, who: str, until: str) -> None:
             if until
             else older_given.group_day(book.now, words.zone())
         )
+        thread, _, machine = who.partition(" on ")
         fields, changes = _manual(
-            book.world, group, rows, who, book.now, due, "Given in the file"
+            book.world, group, rows, thread, book.now, due, "Given in the file", machine
         )
     except ValueError as exc:
         raise desk.No("older_bad_assignment", str(exc)) from None
@@ -221,7 +237,7 @@ def _group(
     # A lead can name the writer of a group awaiting publication. Keep the commit and its author on each repaired line.
     lines = [f for f in lines if f.state == older.OPEN]
     previous = threads.follow(world.moves, group.who) if group.who else None
-    if previous and previous not in crew:
+    if previous and previous not in crew and not group.manual:
         previous = world.now(previous)
     updates: dict[str, Any]
     if opts.verb == "back":
@@ -237,9 +253,19 @@ def _group(
             why=reason,
             passed=(*group.passed, mine),
             manual=False,
+            unheard=0,
         )
         changes = {
-            f.id: dict(who=None, since=now, due=0, asked=0, told=0, why=reason)
+            f.id: dict(
+                who=None,
+                since=now,
+                due=0,
+                asked=0,
+                told=0,
+                why=reason,
+                unheard=0,
+                manual=False,
+            )
             for f in lines
             if f.who == mine or f.who == group.who
         }
@@ -251,9 +277,17 @@ def _group(
                 not group.lead or mine != world.now(group.lead)
             ):
                 raise ValueError("Only a lead of this group can name its writer.")
-            if previous and group.manual and previous[1] == opts.to and not opts.until:
+            if (
+                previous
+                and group.manual
+                and previous[1] == opts.to
+                and (not opts.at or opts.at == previous[0])
+                and not opts.until
+            ):
                 return f"Group {group.id} already belongs to this thread."
-            updates, changes = _manual(world, group, rows, opts.to, now, due, reason)
+            updates, changes = _manual(
+                world, group, rows, opts.to, now, due, reason, opts.at
+            )
         else:
             if previous != mine:
                 raise ValueError("Only the person with this group can change its day.")
@@ -279,8 +313,11 @@ def _do(opts: argparse.Namespace, now: float) -> str:
     all_ = older.known(state, world, now)
     groups = older.groups(state, world, now)
     crew = {m.who: m for m in older.menders(state, world)}
-    if opts.verb == "give" and not opts.to and not opts.until:
-        raise ValueError("Name the thread or the new time.")
+    if opts.verb == "give" and not opts.to:
+        if opts.at:
+            raise ValueError("--at needs --to THREAD.")
+        if not opts.until:
+            raise ValueError("Name the thread or the new time.")
     if opts.id in groups and opts.verb in ("give", "back"):
         lines = [
             f
@@ -295,7 +332,10 @@ def _do(opts: argparse.Namespace, now: float) -> str:
             f"That fault is already {one.state}. See `harness older --all`."
         )
     group = groups.get(one.group)
-    owner = world.now(one.who) if one.who else None
+    owner = None
+    if one.who:
+        named = one.manual or group and group.manual and group.who == one.who
+        owner = threads.follow(world.moves, one.who) if named else world.now(one.who)
     lead = older.owner(state, world, group, one)
     owns = (
         owner == mine
@@ -333,6 +373,8 @@ def _do(opts: argparse.Namespace, now: float) -> str:
             why=desk.clean(opts.reason, "why it belongs elsewhere"),
             told=0,
             asked=0,
+            manual=False,
+            unheard=0,
         )
         text = "Returned to the subject for a mender."
     elif not opts.to:
@@ -346,7 +388,7 @@ def _do(opts: argparse.Namespace, now: float) -> str:
     else:
         if mine != lead:
             raise ValueError("Only the subject lead can give it to another thread.")
-        target = _target(world, opts.to, {one.repo})
+        target = _target(world, opts.to, {one.repo}, opts.at)
         changes = older_given.assigned(all_, one, target, now)
         if opts.until:
             due, why = _day(opts, now)
@@ -370,6 +412,12 @@ def run(argv: Sequence[str]) -> int:
             command.add_argument("reason")
         elif verb == "give":
             command.add_argument("--to", metavar="THREAD")
+            command.add_argument(
+                "--at",
+                default="",
+                metavar="MACHINE",
+                help="Environment ID for a thread missing from the open list.",
+            )
             command.add_argument("--until", nargs="+", metavar="TIME_OR_REASON")
     opts = parser.parse_args(argv)
     try:

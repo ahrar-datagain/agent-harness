@@ -19,6 +19,7 @@ from harness_core import (
     migration_view,
     older,
     readings,
+    t3_runs,
     threads,
     who_hears,
     words,
@@ -303,6 +304,8 @@ def assigned(
         since=now,
         due=_due(one.weight, now, words.zone()),
         why="Given by the lead",
+        manual=True,
+        unheard=0,
         told=0,
         asked=0,
     )
@@ -345,6 +348,8 @@ class _Round:
     faults: dict[str, Fault]
     groups: dict[str, Group]
     crew: dict[Address, Mender]
+    limited: dict[Address, float] = field(default_factory=dict[Address, float])
+    archived: set[Address] = field(default_factory=set[Address])
     busy: set[Address] = field(default_factory=set[Address])
     picks: list[str] = field(default_factory=list[str])
     unstaffed: set[str] = field(default_factory=set[str])
@@ -372,7 +377,62 @@ class _Round:
         return older.owner(self.state, self.world, group, one)
 
     def can(self, who: Address) -> bool:
-        return who not in self.crew and available(self.world, who)
+        return who not in self.crew and self.ready(who)
+
+    def ready(self, who: Address) -> bool:
+        return who not in self.limited and available(self.world, who)
+
+    def keep(self, item: Fault | Group, who: Address, manual: bool) -> bool:
+        """One failed look cannot end an assignment. A silent machine is no evidence about its threads."""
+        if manual and who in self.archived:
+            return False
+        if self.world.machines.get(who[0], "unknown") and not manual:
+            return True
+        if self.ready(who):
+            if item.unheard:
+                self.change(item, unheard=0)
+            return True
+        failed = self.world.states.get(who) in ("failed", "cancelled")
+        last = self.world.last.get(who) if failed else None
+        since = item.unheard or self.limited.get(who) or last or self.now
+        since = max(item.since, since)
+        if since != item.unheard:
+            self.change(item, unheard=since)
+        return manual or self.now - since < _HOUR
+
+
+def _archived(r: _Round) -> set[Address]:
+    """Only the thread's own machine can distinguish an archived thread from a settled one."""
+    world = r.world
+    names = {
+        who[1]
+        for item in (*r.groups.values(), *r.faults.values())
+        if item.manual
+        and item.who
+        and not item.over
+        and (who := threads.follow(world.moves, item.who))[0] == world.here
+        and who not in world.states
+    }
+    if not names or world.machines.get(world.here):
+        return set()
+    table = "orchestration_v2_projection_threads"
+    columns: dict[str, dict[str, str]] = {
+        table: dict.fromkeys(
+            ("thread_id", "archived_at", "deleted_at", "payload_json"), "TEXT"
+        )
+    }
+    with t3_runs.table_reader(
+        columns, {}, functions=("json_extract", "json_valid")
+    ) as db:
+        rows = db.execute(
+            f"""SELECT t.thread_id FROM json_each(?) k CROSS JOIN {table} t ON t.thread_id = k.value
+                WHERE t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL
+                OR CASE WHEN json_valid(t.payload_json) THEN
+                    json_extract(t.payload_json, '$.archivedAt') IS NOT NULL
+                    OR json_extract(t.payload_json, '$.deletedAt') IS NOT NULL END""",
+            (json.dumps(sorted(names)),),
+        )
+        return {(world.here, name) for (name,) in rows}
 
 
 def _writers(r: _Round) -> None:
@@ -382,31 +442,44 @@ def _writers(r: _Round) -> None:
         world.now(f.who) for f in r.faults.values() if f.who and f.state == older.OPEN
     )
     for one in sorted(r.faults.values(), key=_priority):
-        if one.home != world.here or one.state != older.OPEN:
+        if one.state != older.OPEN:
             continue
         group = r.groups.get(one.group)
+        belongs = bool(group and group.who and group.who == one.who)
+        manual = one.manual or bool(belongs and group and group.manual)
+        if one.home != world.here and not (
+            manual and one.who and threads.follow(world.moves, one.who) in r.archived
+        ):
+            continue
         if one.weight not in _HEAVY and not one.group:
             r.change(one, state=older.LIES, who=None, due=0)
             continue
         if one.who:
             moved = threads.follow(world.moves, one.who)
             mender = moved in r.crew
-            who = moved if mender else world.now(one.who)
-            if world.machines.get(who[0], "unknown"):
-                continue
-            belongs = group and group.who == one.who
-            if (
-                not available(world, who)
-                or not (mender or belongs)
+            who = moved if mender or manual else world.now(one.who)
+            if not r.keep(one, who, manual) or (
+                not (manual or mender or belongs)
+                and r.ready(who)
                 and one.due
                 and one.due <= now
             ):
                 why = (
                     "The writer is no longer available"
-                    if not available(world, who)
+                    if not r.ready(who)
                     else "The writer's time has passed"
                 )
-                r.change(one, who=None, since=now, due=0, why=why, told=0, asked=0)
+                r.change(
+                    one,
+                    who=None,
+                    since=now,
+                    due=0,
+                    why=why,
+                    told=0,
+                    asked=0,
+                    manual=False,
+                    unheard=0,
+                )
                 load[who] -= 1
             elif not one.due:
                 due = _due(one.weight, now, r.zone) or (group.due if group else 0)
@@ -492,21 +565,21 @@ def _groups(r: _Round) -> None:
             continue
         if group.who:
             moved = threads.follow(world.moves, group.who)
-            who = moved if moved in r.crew else world.now(group.who)
-            if world.machines.get(who[0], "unknown"):
-                continue
-            if available(world, who):
+            who = moved if moved in r.crew or group.manual else world.now(group.who)
+            elsewhere = group.home != world.here and not (
+                group.manual and who in r.archived
+            )
+            if elsewhere or r.keep(group, who, group.manual):
                 if any(not f.who or f.who == group.who for f in batch):
                     active.add(who)
                 if group.home == world.here and group.who != who:
                     r.change(group, who=who, since=group.since if moved == who else now)
                 continue
-            if group.home == world.here:
-                r.change(group, who=None, since=0, due=0, asked=0, manual=False)
+            r.change(group, who=None, since=0, due=0, asked=0, manual=False, unheard=0)
         if any(not f.who and f.since for f in batch):
             waiting.append(batch)
 
-    crew = [m for m in r.crew.values() if available(world, m.who)]
+    crew = [m for m in r.crew.values() if r.ready(m.who)]
     for batch in sorted(waiting, key=_rank):
         group = r.groups[batch[0].group]
         repos = {one.repo for one in batch}
@@ -534,6 +607,7 @@ def _groups(r: _Round) -> None:
                     due=group_day(now, r.zone),
                     asked=0,
                     manual=False,
+                    unheard=0,
                 )
         else:
             # A critical fault can interrupt a busy mender. It never displaces that mender's current group.
@@ -549,11 +623,20 @@ def _groups(r: _Round) -> None:
                     )
     for key, batch in work.items():
         group = r.groups[key]
-        if group.who and available(world, group.who) and not group.over:
+        if group.who and (group.manual or r.ready(group.who)) and not group.over:
             for one in batch:
                 if one.home == world.here and not r.faults[one.id].who:
                     due = now + 2 * _HOUR if one.weight == "CRITICAL" else group.due
-                    r.change(one, who=group.who, since=now, due=due, told=0, asked=0)
+                    r.change(
+                        one,
+                        who=group.who,
+                        since=now,
+                        due=due,
+                        told=0,
+                        asked=0,
+                        unheard=0,
+                        manual=False,
+                    )
 
 
 class _Notice(NamedTuple):
@@ -561,6 +644,7 @@ class _Notice(NamedTuple):
     text: str
     fresh: bool = False
     ring: bool = False
+    step_only: bool = False
 
 
 type Mail = dict[Address, list[_Notice]]
@@ -659,20 +743,26 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
             work[one.group].append(one)
             if one.who:
                 who = threads.follow(world.moves, one.who)
-                if who not in r.crew:
+                group = r.groups.get(one.group)
+                if (
+                    who not in r.crew
+                    and not one.manual
+                    and not (group and group.manual and one.who == group.who)
+                ):
                     who = world.now(who)
                 if who[0] == world.here and (not at_step or at_step == who):
                     assigned_here[who].append(one)
 
     selected = _selected(r, work)
     for who, lines in assigned_here.items():
-        if not at_step and not available(world, who):
-            continue
         instructions = ""
         lines.sort(key=_priority)
         for one in lines:
             group = r.groups.get(one.group)
             mends = group and group.who == who
+            hand = one.manual or bool(group and mends and group.manual)
+            if not at_step and not hand and not r.ready(who):
+                continue
             if group and mends:
                 sent = world.mark(_key(group, "start")).seen
                 if not one.told and one.since <= sent and one.due:
@@ -707,6 +797,7 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     _Notice(
                         _key(one, "tell"),
                         f"{urgency}A reader of {one.unit} found this where you work. {_detail(r, group, one)}{with_}",
+                        step_only=hand,
                     )
                 )
             elif one.gone:
@@ -716,6 +807,7 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                         _Notice(
                             key,
                             f"{one.id}. {_place(one)} is gone. Is the fault gone too?",
+                            step_only=hand,
                         )
                     )
             if (
@@ -729,6 +821,7 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     _Notice(
                         _key(one, "ask"),
                         f"{one.id} is due {_clock(one.due, r.zone)}. Does that hold? If it has changed, give the new time and a reason with `harness older give {one.id} --until TIME REASON`.",
+                        step_only=hand,
                     )
                 )
         if instructions:
@@ -739,7 +832,9 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
         who = group.who
         if not who or who[0] != world.here or group.over:
             continue
-        if (at_step and at_step != who) or (not at_step and not available(world, who)):
+        if (at_step and at_step != who) or (
+            not at_step and not group.manual and not r.ready(who)
+        ):
             continue
         batch = sorted(work[group.id], key=_priority)
         if not any(one.who == who for one in batch):
@@ -754,6 +849,7 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                 _Notice(
                     _key(group, "ask"),
                     f"Group {group.id} is due {_clock(group.due, r.zone)}. Does that hold? If it has changed, say why with `harness older give {group.id} --until TIME REASON`.",
+                    step_only=group.manual,
                 )
             )
         if who in r.crew and selected.get(who) != group.id:
@@ -774,6 +870,11 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                 and not world.mark(pick := _key(group, "pick")).seen
             ):
                 r.picks.append(pick)
+            # A step takes a new snapshot. Leave just its key until the named
+            # writer is actually there to read the brief.
+            if group.manual and not at_step:
+                mail[who].append(_Notice(key, "", step_only=True))
+                continue
             paths = {(one.repo, one.path) for one in batch}
             also = [one for path in sorted(paths) for one in beside[path]]
             mail[who].append(
@@ -781,11 +882,13 @@ def _messages(r: _Round, at_step: Address | None = None) -> Mail:
                     key,
                     _start(r, who, group, batch + mended[group.id], also),
                     fresh=fresh,
+                    step_only=group.manual,
                 )
             )
             continue
         if (
-            who in r.crew
+            not group.manual
+            and who in r.crew
             and world.last.get(who, 0) > sent
             and who_hears.reach(world, who).how == who_hears.WAKE
         ):
@@ -843,7 +946,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         return ""
     world = desk.glimpse(state, threads.machine())
     mine = world.here, thread
-    if world.now(mine) != mine:
+    if threads.follow(world.moves, mine) != mine:
         return ""
     wanted = {key for key in json.loads(data) if not world.mark(key).seen}
     if not wanted or room <= len(_HEAD):
@@ -907,7 +1010,7 @@ def _still_fresh(state: Path, world: World, who: Address, key: str, now: float) 
         for f in current.faults.values()
         if f.who == who and f.state == older.OPEN
     }
-    if who not in current.crew or who in _busy(current):
+    if who not in current.crew or who in current.limited or who in _busy(current):
         return False
     if any(g.manual for g in current.groups.values() if g.id in mine):
         return False
@@ -931,7 +1034,12 @@ def _wake(r: _Round, mail: Mail) -> None:
     for who, notices in mail.items():
         if time.monotonic() - started > 12:
             break
-        if not notices or who_hears.reach(world, who).how != who_hears.WAKE:
+        notices = [n for n in notices if not n.step_only]
+        if (
+            not notices
+            or who in r.limited
+            or who_hears.reach(world, who).how != who_hears.WAKE
+        ):
             continue
         fresh = next((note for note in notices if note.fresh), None)
         items = [fresh] if fresh else notices
@@ -979,7 +1087,7 @@ def _reports(r: _Round, mail: Mail) -> None:
     criticals: dict[Address, list[Fault]] = defaultdict(list)
     returned: dict[Address, list[Fault]] = defaultdict(list)
     judged: dict[tuple[Address, str], Counter[str]] = defaultdict(Counter)
-    crew = Counter(m.lead for m in r.crew.values() if available(world, m.who))
+    crew = Counter(m.lead for m in r.crew.values() if r.ready(m.who))
     old = {
         (line.lead, line.unit): line.at
         for line in world.lines
@@ -1097,7 +1205,22 @@ def _reports(r: _Round, mail: Mail) -> None:
         lines[lead][unit] = text, first
         if severe or now >= first + _HOUR / 2:
             _ring(world, mail, lead, unit, text, first)
-    for lead, day in older.daily(r.state, world, now, leads=leads).items():
+    days = older.daily(r.state, world, now, leads=leads)
+    missing: dict[Address, Counter[Address]] = defaultdict(Counter)
+    for key in open_groups:
+        group = r.groups.get(key)
+        recipient = group_leads.get(key)
+        if (
+            group
+            and group.manual
+            and group.unheard
+            and group.who
+            and recipient
+            and recipient in days
+        ):
+            if group.unheard + 86400 <= days[recipient].at:
+                missing[recipient][group.who] += 1
+    for lead, day in days.items():
         if lead[0] == world.here and lead in open_ and day.open:
             count = crew[lead]
             more = (
@@ -1106,6 +1229,12 @@ def _reports(r: _Round, mail: Mail) -> None:
                 else ""
             )
             text = f"Yesterday {day.yesterday} open. New {day.new}. Mended {day.mended}. No fault {day.none}. Now {day.open} open. {count} menders working.{more}"
+            if absent := missing.get(lead):
+                names = ", ".join(
+                    f"{world.titles.get(who, (who[1], 0))[0]} ({number})"
+                    for who, number in sorted(absent.items())
+                )
+                text += f" Unreachable for a day. Groups held: {absent.total()}. {names}. See `harness older`."
             lines[lead]["Older faults at 21:00"] = text, day.at
     _write_reports(r, lines)
 
@@ -1140,8 +1269,15 @@ def _snapshot(state: Path, world: World, now: float) -> _Round:
     facts = older.known(state, world, now)
     groups = older.groups(state, world, now) if facts else {}
     crew = {m.who: m for m in older.menders(state, world)}
+    limited = {
+        threads.follow(world.moves, ask.sender): ask.at
+        for ask in world.asks
+        if ask.kind == desk.LIMIT
+        and world.states.get(ask.sender) in ("failed", "completed")
+        and ask.meanwhile != desk.AGAIN
+    }
     return _Round(
-        state, world, now, words.zone() if facts else None, facts, groups, crew
+        state, world, now, words.zone() if facts else None, facts, groups, crew, limited
     )
 
 
@@ -1159,8 +1295,17 @@ def _alarm(r: _Round, mail: Mail) -> None:
     if tonight.timestamp() <= now:
         tonight += timedelta(days=1)
     waits = [tonight.timestamp()]
-    if any(messages for who, messages in mail.items() if available(r.world, who)):
+    if any(
+        any(not n.step_only for n in messages)
+        for who, messages in mail.items()
+        if r.ready(who)
+    ):
         waits.append(now + 60)
+    waits.extend(
+        item.unheard + _HOUR
+        for item in (*live, *r.groups.values())
+        if item.unheard and not item.manual
+    )
     for one in live:
         if one.state == older.MENDED:
             waits.append(one.over + _HOUR)
@@ -1189,6 +1334,7 @@ def look(state: Path, world: World, now: float) -> None:
     if not r.faults:
         return
     _recover(r)
+    r.archived = _archived(r)
     _writers(r)
     _groups(r)
     mail = _messages(r)

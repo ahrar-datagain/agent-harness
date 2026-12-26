@@ -164,7 +164,9 @@ the group. A critical fault goes first, even in the middle of another repair. Th
 faults, oldest first. Medium and low faults included in a group stay with the group. Otherwise they wait
 at their place. Whoever edits it next sees them once.
 
-The lead can give a fault or a whole group to a particular writer. Work given by hand and the rest of the
+The lead can give a fault or a whole group to a particular writer. An assignment by hand waits for that
+writer's next step and wakes nobody. If the thread is missing from the open list, add `--at MACHINE` with its
+environment ID, or write `Who: THREAD on MACHINE` in the file. Work given by hand and the rest of the
 project always stay in the current conversation. Only a registered mender starts an automatically assigned
 group with an empty memory. That waits until the mender's hand assignments have no open lines left.
 
@@ -175,8 +177,11 @@ harness older back 91fce024 "This belongs to a different mender"
 ```
 
 Only the person who has the work can move the day, with a reason. A time alone means the next such time on
-the owner's clock. A returned group goes to another mender and remembers who returned it. A lead's hand
-assignment stays in force while that writer is reachable, even when the deadline passes.
+the owner's clock. A returned group goes to another mender and remembers who returned it. The person
+named by hand keeps the group even after the deadline. Only a return, reassignment, archive or deletion
+ends that assignment. If the person is unreachable for a day, the evening line names them and counts their
+groups. An automatic assignment moves on after a full hour of unavailability. A silent machine alone gives
+no reason to change writers.
 The lead has already seen the lines in a hand assignment. A critical line that joins later alerts the lead
 even if the report was written before the assignment.
 

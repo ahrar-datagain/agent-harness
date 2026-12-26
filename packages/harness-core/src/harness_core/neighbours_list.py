@@ -645,7 +645,16 @@ def _older(said: Row) -> Row:
                 value = [[_time(at), _id(m), _id(t)] for at, m, t in value]
             elif name == "names":
                 value = [[_texts(400)(p), _texts(80)(f)] for p, f in value]
-            elif name in ("at", "since", "due", "over", "asked", "told", "reopened"):
+            elif name in (
+                "at",
+                "since",
+                "due",
+                "over",
+                "asked",
+                "told",
+                "reopened",
+                "unheard",
+            ):
                 value = _time(value)
             elif name == "line":
                 value = _number(value)

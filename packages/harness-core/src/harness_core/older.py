@@ -72,6 +72,8 @@ class Fault(NamedTuple):
     source: str = ""
     also: str = ""
     repair: str = ""
+    unheard: float = 0
+    manual: bool = False
 
 
 class Group(NamedTuple):
@@ -94,6 +96,7 @@ class Group(NamedTuple):
     why: str = ""
     passed: tuple[Address, ...] = ()
     manual: bool = False
+    unheard: float = 0
 
 
 class Mender(NamedTuple):
