@@ -128,8 +128,13 @@ def _known(world: World) -> _Known:
     said = [*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)]
     for one in said:
         now = _now(world, one.sender)
-        if one.lead != NOBODY and one.when >= named.get(now, one.when):
-            named[now], found.leads[now] = one.when, one.lead
+        # A note to another project still goes there, but cannot displace our own lead.
+        if one.lead != NOBODY:
+            previous = found.leads.get(now, NOBODY)
+            if _prefers(
+                world, now, previous, one.lead, one.when >= named.get(now, one.when)
+            ):
+                named[now], found.leads[now] = one.when, one.lead
         there(one.lead, one.when)
     for what, mark in world.marks.items():
         name, _, by = what.partition(".")
@@ -140,6 +145,32 @@ def _known(world: World) -> _Known:
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
     world.known = found
     return found
+
+
+def _outside(world: World, sender: Address, to: Address) -> bool:
+    """Only a known different project counts. Project titles may differ across machines."""
+    to = _now(world, to)
+    if world.repos.get(sender) and world.repos.get(to):
+        return not _shares(world, sender, to)
+    a, b = world.projects.get(sender), world.projects.get(to)
+    return bool(a and b and a != b)
+
+
+def _prefers(world: World, sender: Address, previous: Address, to: Address, newer: bool) -> bool:  # fmt: skip
+    if previous == NOBODY or previous == to:
+        return newer
+    outside = _outside(world, sender, to)
+    return newer if outside == _outside(world, sender, previous) else not outside
+
+
+def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
+    """The next hand-in uses the same lead as the desk, even after a direct note to another project."""
+    mine = _now(world, mine)
+    lead = began or NOBODY
+    for to in (_known(world).leads.get(mine), last):
+        if to and to != NOBODY and _prefers(world, mine, lead, to, True):
+            lead = to
+    return lead if lead != NOBODY else None
 
 
 def may_lead(world: World, mine: Address) -> bool:
@@ -237,14 +268,14 @@ def _shares(world: World, a: Address, b: Address) -> bool:
     return bool(project) and world.projects.get(b) == project
 
 
-def _leads_there(world: World, x: Address, not_: Collection[Address]) -> Address | None:  # fmt: skip
+def _leads_there(world: World, x: Address, not_: Collection[Address], *, within: bool = False) -> Address | None:  # fmt: skip
     """Whoever leads now where this thread works: the last one who has taken over a desk and has open units there, or else
     whoever has the most, or else the last one who has taken over and works there, or else whoever leads most of those who
     work there: a desk is empty as soon as all of it is read. A lead may work somewhere else itself."""
 
     def fits(one: Address) -> bool:
         # Whoever is settled or was stopped by hand leads nothing.
-        return one not in not_ and _stands(world, one)[0] != ""
+        return one not in not_ and (not within or _shares(world, x, one)) and _stands(world, one)[0] != ""  # fmt: skip
 
     newest: dict[tuple[Address, str], Line] = {}
     for line in sorted(world.lines, key=lambda line: line.when):
@@ -529,15 +560,17 @@ def _of_part(world: World, mine: Address, about: str, repos: Collection[str] = (
     some repositories, whoever leads there comes first."""
     if repos:
         world.repos[mine] = repos
-        if whom := of(world, mine).whom:
+        if whom := _leads_there(world, mine, {mine}):
             return whom
         del world.repos[mine]
     # Nobody has given this matter its work, and it belongs to this project.
     world.projects[mine] = "agent-harness"
     if about and whose(world, part := (desk.PART, about)) != part:
-        _known(world).leads[mine] = part
-        return of(world, mine).whom
-    whom, seen = of(world, mine).whom, set[Address]()
+        return hears(world, part, x=mine).whom
+    # A previous warning names its recipient, not a permanent lead. Even the first
+    # candidate must work here, including a successor with one open note from here.
+    whom = _leads_there(world, mine, {mine}, within=True)
+    seen = set[Address]()
     # Whoever was found by the units on their desk may lead only one part. The whole is led by whoever leads them.
     while whom and whom not in seen and (up := leads(world, whom)):
         if not _shares(world, mine, up) or not _stands(world, up)[0]:
@@ -567,13 +600,15 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     now, mine = time.time(), (here, part)
     world = desk.world(state, here)
     old = [one for one in world.asks if one.sender == mine and not one.over]
-    if [one.text for one in old] == [why] * bool(why):
+    if not why and not old:
         return True
     # In the home folder lie all projects, so that says nothing.
     repos = desk.works_in(folder) if why and folder and folder != Path.home() else ()
     whom = _of_part(world, mine, about, repos) if why else None
     if why and not whom:
         return False
+    if len(old) == 1 and old[0].text == why and world.now(old[0].lead) == whom:
+        return True
     with desk.writing(state) as db:
         db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
     if whom:
