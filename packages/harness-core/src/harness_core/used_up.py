@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import Any, Final, Required, TypedDict, cast
 
 from harness_core import disk, files, neighbours, own_changes, paths, shared, threads
 from harness_core.late import HOUR_S, WEEK_S, Late, day, said
@@ -27,14 +27,28 @@ and a half before. 80 percent alone came too late, because a whole week can go i
 _ITSELF_S: Final = 5 * HOUR_S
 """What begins again so soon needs nobody: a thread waits, or goes on with another provider."""
 _LOOK_S: Final = 50 * 60
+_SAME_S: Final = 15 * 60
+_FELL: Final = 5
 _NAMES: Final = {"claudeAgent": "Claude", "codex": "Codex", "antigravity": "Gemini"}
 _ALL_MODELS: Final = ("seven_day", "primary", "secondary", "gemini-weekly")
 _READS: Final = {"Codex": 32 << 10, "Gemini": 24_000}
 """How many bytes of an AGENTS.md they read. They leave out the rest and tell nobody."""
 
 
+class _Week(TypedDict, total=False):
+    until: Required[float]
+    # What each machine said last, in percent, and the readings of the last hour.
+    of: dict[str, float]
+    was: list[list[float]]
+    # How often it was said, and what the last one says.
+    lines: int
+    ends: float
+    text: str
+
+
 def _kept(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
-    return cast(dict[str, Any], files.read_state(config.state / name, default={}))
+    said_ = files.read_state(config.state / name, default={})
+    return cast(dict[str, Any], said_) if isinstance(said_, dict) else {}
 
 
 def _keep(config: paths.HarnessPaths, name: str, new: dict[str, Any]) -> None:
@@ -45,9 +59,17 @@ def _keep(config: paths.HarnessPaths, name: str, new: dict[str, Any]) -> None:
 
 
 def accounts(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """By what every machine says of its accounts. Two use the same one if its week begins again at the same moment."""
-    all_, used = said(config), defaultdict[str, dict[str, float]](dict)
-    begins: dict[str, float] = {}
+    """By what every machine says of its accounts. Two use the same one if its week begins again at the same moment.
+
+    What nobody speaks of just now stays as it was, because a machine can be silent, and T3 has no numbers right after a start.
+    It is over when the week is, or when a machine that had the account says another week and no other one says this one."""
+    weeks: dict[str, _Week] = {}
+    for key, one in _kept(config, "accounts_used.json").items():
+        week = cast(_Week, {"until": int(key.rpartition("/")[2]) * 1000.0, **one})
+        if week["until"] > now:
+            weeks[key] = week
+    all_, spoken = said(config), defaultdict[str, dict[str, float]](dict)
+    left = set[str]()
     with neighbours.opened(config.state) as db:
         ask = "SELECT id, name FROM machines WHERE heard > ? OR id = ? ORDER BY name"
         here = (now - HOUR_S, threads.machine())
@@ -56,21 +78,48 @@ def accounts(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         offer = all_.get(id_, {}).get("offer", {})
         for provider, windows in offer.get("used", {}).items():
             for window, (percent, until) in windows.items():
-                if until - now > _ITSELF_S:
-                    # Some read it a second apart. It becomes an ID on a desk, so no space.
-                    key = f"{provider}/{window}/{round(until / 1000)}"
-                    used[key][name], begins[key] = percent, until
-    kept, new = _kept(config, "accounts_used.json"), dict[str, Any]()
-    for key, of in used.items():
-        one = new[key] = _account(key, of, begins[key], kept.get(key, {"was": []}), now)
+                if until <= now:
+                    continue
+                kind, key = f"{provider}/{window}/", ""
+                for other in [one for one in weeks if one.startswith(kind)]:
+                    # Some read it a few seconds apart.
+                    if abs(weeks[other]["until"] - until) < _SAME_S:
+                        key = other
+                    elif name in weeks[other].get("of", {}):
+                        left.add(other)
+                if not key and until - now > _ITSELF_S:
+                    # It becomes an ID on a desk, so no space.
+                    key = f"{kind}{round(until / 1000)}"
+                    weeks[key] = {"until": until}
+                if key:
+                    spoken[key][name] = percent
+    new: dict[str, _Week] = {}
+    for key, one in weeks.items():
+        says, of = spoken[key], one.get("of", {})
+        if key in left:
+            # Somebody has switched. Then it is still in use only where that is said now, and not where a machine sleeps.
+            of = {name: n for name, n in of.items() if name in says}
+        if of or says:
+            new[key] = _account(key, {**one, "of": of}, says, now)
+    for key, one in new.items():
         if "text" in one:
             yield Late(ACCOUNT + key, one["text"], _PLAN)
     _keep(config, "accounts_used.json", new)
 
 
-def _account(key: str, of: dict[str, float], until: float, kept: dict[str, Any], now: float) -> dict[str, Any]:  # fmt: skip
-    """Its readings, and what is said of it if somebody has to hear it."""
-    percent, was = max(of.values()), cast(list[list[float]], kept["was"])
+def _account(key: str, kept: _Week, says: dict[str, float], now: float) -> _Week:
+    """Its readings, and what is said of it if somebody has to hear it. At most two lines for a week."""
+    before, until = kept.get("of", {}), kept["until"]
+    top = max(before.values(), default=0)
+    kept = {**kept, "of": before | says}
+    # On a machine where nobody works T3 can have an old number. So those count that had the highest one.
+    if not says or before and all(before.get(name, -1) < top - _FELL for name in says):
+        return kept
+    percent = max(says.values())
+    if percent < top - _FELL:
+        # Another account with the same week, or it began again before its time.
+        kept = {"until": until, "of": {**says}}
+    was = [*kept.get("was", [])]
     if not was or now - was[-1][0] > HOUR_S / 4:
         was.append([now, percent])
     # The pace of the last hour, so from the youngest reading that is as old as that.
@@ -82,21 +131,29 @@ def _account(key: str, of: dict[str, float], until: float, kept: dict[str, Any],
         ends = now
     elif ago >= _LOOK_S and more > 0:
         ends = now + (100 - percent) * ago / more
-    soon = ends < until and (percent >= _MUCH or ends - now <= _SOON_S)
-    # Said once for this week, also if the pace changes. It is over early only if it was wrong and much is left.
-    if "text" in kept and (soon or percent >= _MUCH or now < kept["ends"]):
-        if not soon or ends > kept["ends"] - HOUR_S:
-            return {**kept, "was": was}
-    if not soon:
-        return {"was": was}
+    kept = {**kept, "was": was}
+    near, soon = ends - now <= _SOON_S, ends < until
+    # It was wrong, and much is left.
+    if (
+        "ends" in kept
+        and percent < _MUCH
+        and not (near and soon)
+        and now >= kept["ends"]
+    ):
+        del kept["ends"], kept["text"]
+    lines = kept.get("lines", int("text" in kept))
+    # The second one if it comes much earlier than was said. An hour with more work than the last is no news.
+    again = lines == 1 and near and kept.get("ends", until) - now > _SOON_S
+    if not soon or not (lines == 0 and (near or percent >= _MUCH) or again):
+        return kept
     provider, window = key.rpartition("/")[0].split("/", 1)
-    whose, names = _NAMES.get(provider, provider), sorted(of)
+    whose, names = _NAMES.get(provider, provider), sorted(kept["of"])
     whose += "" if window in _ALL_MODELS else f" ({window})"
     # A line on a desk has 300 letters, and the longest one still has to say when it begins again.
     where = ", ".join(names[:2]) + f" and {len(names) - 2} more" * (len(names) > 2)
     pace = f" at about {datetime.fromtimestamp(ends).astimezone():%-d %b %H:%M} at this pace ({percent:.0f} % at {datetime.fromtimestamp(now):%H:%M})"  # fmt: skip
     text = f"The {whose} account of {where} is used up{pace if percent < _ALL else ''}. It begins again on {day(until)}."  # fmt: skip
-    return {"was": was, "ends": ends, "text": text}
+    return {**kept, "ends": ends, "text": text, "lines": lines + 1}
 
 
 def disks(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
@@ -131,8 +188,10 @@ def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
 
 
 def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
-    """An AGENTS.md that is read only in part. Of the machines that have it the one says so on which an agent worked on it last."""
+    """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so."""
     here, all_ = threads.machine(), said(config)
+    with neighbours.opened(config.state) as db:
+        names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())  # fmt: skip
     for main in shared.repositories(config).values():
         file = main / "AGENTS.md"
         size = file.stat().st_size if file.is_file() else 0
@@ -142,6 +201,6 @@ def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         if not lack:
             continue
         id_ = own_changes.identity(main)
-        last = {machine: max((one["last"] for one in row.get("threads", {}).values() if id_ in one["repos"]), default=0) for machine, row in all_.items()}  # fmt: skip
-        if last and now - max(last.values()) < WEEK_S and max(last, key=last.__getitem__) == here:  # fmt: skip
+        lately = [machine for machine, row in all_.items() if any(id_ in one["repos"] and now - one["last"] < WEEK_S for one in row.get("threads", {}).values())]  # fmt: skip
+        if min(lately, key=lambda one: names.get(one, one), default="") == here:
             yield Late(f"late.instructions.{id_}", f"The AGENTS.md of {main.name} is too long: {', '.join(lack)}. No agent is told that something is missing.", "Shorten it to the rules that hold now.")  # fmt: skip

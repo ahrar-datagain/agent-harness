@@ -54,7 +54,8 @@ def found(config: paths.HarnessPaths) -> list[Late]:
     for part in (_timers, _cleaners, _exchange, _silent, used_up.accounts, used_up.disks, used_up.watchers, used_up.instructions):  # fmt: skip
         try:
             out += part(config, time.time())
-        except (HarnessError, OSError, ValueError, LookupError, sqlite3.Error) as exc:
+        # A file of ours can have anything in it. That costs only its own line.
+        except (HarnessError, OSError, ValueError, LookupError, TypeError, AttributeError, sqlite3.Error) as exc:  # fmt: skip
             out.append(Late(f"late.{part.__name__}", f"Nobody can say what is late here ({part.__name__}): {render(exc)}.", "See: harness doctor"))  # fmt: skip
     return out
 
