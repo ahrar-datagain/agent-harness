@@ -1360,6 +1360,10 @@ def _run(
         "PYTHONDONTWRITEBYTECODE": "1",
         "HARNESS_COLOPHON_BIN": "/nonexistent",
     }
+    if job["purpose"] == "check":
+        # A CPU quota still exposes the host's processors to pnpm. Both setup and
+        # the command can install packages. Give each the run's actual allocation.
+        env["PNPM_MAX_WORKERS"] = str(job["size"][0])
     if job["back"]:
         (own / "out").mkdir(mode=0o700)
         env[OUT] = str(own / "out")

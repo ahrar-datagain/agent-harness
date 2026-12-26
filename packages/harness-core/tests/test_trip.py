@@ -285,8 +285,9 @@ def test_a_whole_trip(
     names = {row.split("=")[0] for row in out.splitlines()[2:]}
     assert names - {"PWD", "OLDPWD", "SHLVL", "_"} == {
         "HARNESS_COLOPHON_BIN", "HOME", "LANG", "PATH", "PYTHONDONTWRITEBYTECODE", "TMPDIR", "UV_CACHE_DIR",
-        "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "UV_PYTHON_DOWNLOADS", "XDG_RUNTIME_DIR",
+        "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "UV_PYTHON_DOWNLOADS", "XDG_RUNTIME_DIR", "PNPM_MAX_WORKERS",
     }  # fmt: skip
+    assert "PNPM_MAX_WORKERS=1" in out.splitlines()
     assert f"HOME={world.there}/trip-" in out
     assert world.nothing_left()
     # A test that opens a socket below it needs the room that is left of 107 characters.
