@@ -550,11 +550,15 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again.
+        # First those of questions, which are six letters. An answer that is missing elsewhere opens its question again. And
+        # with which provider a stopped thread goes on, because its own machine waits for that.
         "marks": dict(
             sorted(
                 said["marks"].items(),
-                key=lambda one: (len(one[0].partition(".")[0]) != 6, -one[1][3]),
+                key=lambda one: (
+                    len(one[0].partition(".")[0]) != 6 and not one[0].startswith(GOES),
+                    -one[1][3],
+                ),
             )[: 4 * MOST]
         ),
         "heirs": sorted(said["heirs"], key=lambda row: -row[2])[:MOST],
@@ -1271,9 +1275,12 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
     return f"{ask.unit} {KINDS[ask.kind]}, {since(now - ask.when)} ago: {ask.text}{until}{way}"
 
 
+GOES: Final = "goes:"
+
+
 def goes(id_: str) -> str:
     """The mark with which a lead has said how a stopped thread goes on."""
-    return f"goes:{id_}"
+    return f"{GOES}{id_}"
 
 
 def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], instance: str, now: float) -> list[Ask]:  # fmt: skip
@@ -1459,16 +1466,30 @@ HEAD: Final = (
 
 
 def _fits(texts: Collection[tuple[str, str]], room: int) -> tuple[list[str], set[str]]:
-    """As many texts from the front as there is room for, and whose they are."""
+    """Those for which there is room, from the front, and whose they are. One that is too long keeps none of the others away."""
     out: list[str] = []
     names: set[str] = set()
     for name, text in texts:
         if len(text) >= room:
-            break
+            continue
         room -= len(text) + 1
         out.append(text)
         names.add(name)
     return out, names
+
+
+_REST: Final = "There is more: `harness desk`."
+_ENOUGH: Final = 1500
+"""With less room than this a long text rather waits for the next step than being cut."""
+
+
+def _cut(text: str, room: int) -> str:
+    """One text for many threads can be longer than all the room there is, and then nobody would hear of them. So it ends after the
+    last line that fits, and says where the rest stands."""
+    if len(text) < room or room < _ENOUGH:
+        return text
+    kept = text[: room - len(_REST) - 2]
+    return f"{kept.rpartition(chr(10))[0] or kept}\n{_REST}"
 
 
 def _grace(ask: Ask) -> float:
@@ -1574,7 +1595,8 @@ def _for_lead(
     of = {id_: whose[text] for id_, text in all_.items()}
     notes = _notes(state, found, fresh[:SHOWN], now)
     texts += [(x.key, shown(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
-    out, names = _fits(texts, room - len(HEAD) - 80)
+    space = room - len(HEAD) - 80
+    out, names = _fits([(id_, _cut(text, space)) for id_, text in texts], space)
     if not out:
         if not begins or late:
             return []

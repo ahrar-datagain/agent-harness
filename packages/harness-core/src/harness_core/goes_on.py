@@ -390,7 +390,8 @@ def never(thread: str, root: str) -> str:
     """Why this thread goes to no other provider and to no other machine, as the main folder of its project says. Empty if it may.
     What has gone somewhere can't be taken back from there, so it stays as well if that can't be read."""
     try:
-        with workspace_policy.only_shows():
+        # Whatever is in doubt there counts as not read. A command that only shows something would go on without it.
+        with workspace_policy.reader_scope():
             said_ = validate(workspace_policy.load_section(Path(root), SECTION)) if root else ()  # fmt: skip
     except OSError, ValueError, HarnessError:
         return _UNREAD_RULE
