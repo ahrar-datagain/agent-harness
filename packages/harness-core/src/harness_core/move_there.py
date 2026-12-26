@@ -363,10 +363,10 @@ def running_t3() -> str:
             name = done.stdout.decode(errors="replace").strip()
         if not name or name.endswith(" (deleted)"):
             return ""
+        # Even another home's t3 can inherit a stopped server's process number.
+        if not t3_owns_store(data):
+            return ""
         if Path(name).name != "t3":
-            # A leftover launcher and a reused process number alone say nothing about this home.
-            if not t3_owns_store(data):
-                return ""
             name = str(home / "bin/t3")
     except OSError, ValueError, sqlite3.Error, subprocess.SubprocessError:
         return ""

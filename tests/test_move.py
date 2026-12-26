@@ -77,12 +77,18 @@ def test_an_update_does_not_turn_a_service_into_a_desktop_app(world: World) -> N
 
     world.patch.setattr(sys, "platform", "linux")
     world.patch.setattr(os, "readlink", executable)
+    # A different home can have a live service with the same file name and our old PID.
+    typed = world.base / "tools/t3"
+    assert move_there.t3_program() == str(typed)
     with closing(sqlite3.connect(data / "server-owner.sqlite")) as owner:
         owner.execute("BEGIN EXCLUSIVE")
         assert move_there.t3_program() == str(service)
+        owner.rollback()
+        assert move_there.t3_program() == str(typed)
+        owner.execute("BEGIN EXCLUSIVE")
         # Linux keeps the old name with this suffix even after a new file takes its place.
         name = f"{service} (deleted)"
-        assert move_there.t3_program() == str(world.base / "tools/t3")
+        assert move_there.t3_program() == str(typed)
 
 
 def test_a_thread_arrives_with_all_its_work_and_leaves_its_folder_as_it_was(
