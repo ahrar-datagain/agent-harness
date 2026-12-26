@@ -549,6 +549,11 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 04:20.** The reader that looks at finished work by itself had never begun in most projects. The check before it measured every project by the rules of this public
+  repository, where an e-mail address in a commit is a leak: of 17 other projects it would have refused all 17. Nobody noticed, because "refused" went to the desk as one line among many.
+  Found only when a finished piece had waited 14 hours. Follows: a part counts as done when it has worked once in a second project that isn't like ours.
+- **27 Dec, 04:05.** A person had paused all agents. An older program for accounts saw free room and told 33 of them to go on: it didn't know that somebody had pressed Stop. Follows: a pause
+  is one state in one place, not a row of single stops, and every program that starts or wakes agents asks there first.
 - **27 Dec, 04:05.** `harness work handoff --check` had been called 1,400 times in five days, in 136 conversations, and had said yes 8 times. It looked like one of the most
   used parts. But our own reminder had asked for it: when that went, the calls fell from 150 an hour to 3, with as much work going on. The one lead who really handed over wrote a page and ran
   `harness desk take-over`. Follows for piece 9: a call is no use yet. Look first who asked for it, and what somebody did with the answer.

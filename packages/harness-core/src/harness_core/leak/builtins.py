@@ -109,6 +109,12 @@ PRODUCT: Final = frozenset(
 files in their known locations, local stores, binaries and the deny-list. Not: email addresses, RFC 1918 or public
 addresses, or generic file names, which product code holds for ordinary reasons."""
 
+AGENTS: Final = frozenset(
+    (*TOKEN_CLASSES, "file.env", "file.credential_location", DENYLIST_CLASS)
+)
+"""What only our own agents read, on machines of ours, such as the call of a reader: secrets, the files that hold them and the
+deny-list. A home path, a thread or an address of ours is what they work with."""
+
 PROFILES: Final = {"strict": STRICT, "product": PRODUCT}
 
 FIX_HINTS: Final = {
@@ -1266,6 +1272,7 @@ def _digest() -> str:
         SQLITE_MAGIC,
         STRICT,
         PRODUCT,
+        AGENTS,
     ):
         h.update(b"\0" + _canonical(part).encode())
     return h.hexdigest()

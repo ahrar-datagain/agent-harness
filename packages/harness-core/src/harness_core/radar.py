@@ -2691,7 +2691,7 @@ def build_review_packet(
     wherever it stands and whoever has put it there, or if nobody could look for that."""
     from harness_core import change_shown
 
-    leaks = [*report.get("leak_hits", ()), *report.get("leaks_now", ())]
+    leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]  # fmt: skip
     leaks += [{"path": name, "line": 0, "col": 0, "pattern": "scan.not_done"} for name in report.get("unscanned", ())]  # fmt: skip
     if leaks:
         raise change_shown.Held([one for n, one in enumerate(leaks) if one not in leaks[:n]])  # fmt: skip

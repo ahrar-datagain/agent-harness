@@ -2012,7 +2012,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
         )
     extra_context = "\n\n".join(p for p in extra_context_parts if p)
 
-    ruleset = scan.ruleset(ws)
+    ruleset = scan.for_agents(ws)
     try:
         packet = consult.build_consult_packet(
             config,

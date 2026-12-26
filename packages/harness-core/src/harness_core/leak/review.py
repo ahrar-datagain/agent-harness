@@ -12,7 +12,7 @@ from harness_core.errors import HarnessError
 
 from . import registration
 from .allow import AllowBinary
-from .builtins import PRODUCT, STRICT
+from .builtins import AGENTS, PRODUCT, STRICT
 from .cache import ScanCache
 from .denylist import Denylist
 from .git import Identity, object_batch, scan_git
@@ -266,6 +266,11 @@ class WorkspaceScan:
             classes=classes,
             on_allowed_literal=self._count if allow else None,
         )
+
+    def for_agents(self, workspace: Path) -> Ruleset:
+        """For what only our own agents read, such as the call of a reader: secrets and private names, in every project. By the strict
+        rules, which are for what is published, a reader was refused wherever an e-mail address or a thread stood in a commit."""
+        return self.ruleset(workspace, classes=AGENTS)
 
     def review(self, repo: Repository) -> Review:
         """Validate explicit scans even if Git protection forbids all exceptions."""

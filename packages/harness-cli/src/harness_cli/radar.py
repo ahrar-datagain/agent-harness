@@ -699,7 +699,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             print("".join(f"  {screen.line(one)}\n" for one in report["comparison_errors"]), end="")  # fmt: skip
             return 3
         try:
-            print(radar.build_review_packet(ws, report, rules=scan.ruleset(ws)))
+            print(radar.build_review_packet(ws, report, rules=scan.for_agents(ws)))
         except change_shown.Held as exc:
             print("Refusing to emit review packet while leak hits are present. Fix leaks first:")  # fmt: skip
             for hit in exc.hits[:10]:

@@ -23,6 +23,7 @@ from typing import Final, Literal, Self, final
 from .ac import Automaton
 from .allow import AllowBinary
 from .builtins import (
+    AGENTS,
     ALL_CLASSES,
     BUILTIN_DIGEST,
     DENYLIST_CLASS,
@@ -75,6 +76,7 @@ class Ruleset:
         "_local_profiles",
         "_logins",
         "_local_lengths",
+        "_ordinary",
         "_q",
         "_regexes",
         "_rules",
@@ -111,6 +113,8 @@ class Ruleset:
             sealed is not None and salt is not None
         )
         self.classes = classes
+        # In ordinary code a name counts as a whole word, and a dev's own login and home are told apart from examples.
+        self._ordinary = classes in (PRODUCT, AGENTS)
         self._allow = allow_binary if allow_binary is not None else AllowBinary.empty()
         self._rules: tuple[tuple[int, ValueRule], ...] = tuple(
             (n, rule)
@@ -135,7 +139,7 @@ class Ruleset:
             "allow=" + self._allow.canonical(),
         ]
         self._logins: frozenset[str] | None = None
-        if classes == PRODUCT:
+        if self._ordinary:
             # Cache entries are only valid for the same home names. Include
             # the OS identity as well as environment overrides in containers.
             names = {
@@ -253,12 +257,15 @@ class Ruleset:
 
     # --- what the scanners ask ---------------------------------------------------------------------------------------
 
+    def looks_for(self, pattern_id: str) -> bool:
+        """Whether a hit that was found by wider rules counts by these too. What could not be read always counts."""
+        kind = pattern_id.partition(":")[0]
+        return kind in self.classes or kind.startswith("scan.")
+
     def path_hits(self, path: str) -> list[str]:
         """The active path classes ``path`` falls in."""
         return [
-            c
-            for c in path_classes(path, product=self.classes == PRODUCT)
-            if c in self.classes
+            c for c in path_classes(path, product=self._ordinary) if c in self.classes
         ]
 
     def binary_allowed(self, path: str) -> bool:
@@ -289,7 +296,7 @@ class Ruleset:
                 deny += self._local_literals(text)
             if self._q:
                 deny += self._sealed(text, substring)
-            if self.classes == PRODUCT and (cut_start or cut_end):
+            if self._ordinary and (cut_start or cut_end):
                 # A cut through a long line or binary string is not a word
                 # boundary. Its overlapping window has the missing context.
                 deny = [
@@ -325,8 +332,8 @@ class Ruleset:
     ) -> str | None:
         # Keep the ordinary path constant-time. All exceptions must belong
         # to one spelling, even if several profiles have the same letters.
-        left = self.classes == PRODUCT and a not in line.starts
-        right = self.classes == PRODUCT and b not in line.ends
+        left = self._ordinary and a not in line.starts
+        right = self._ordinary and b not in line.ends
         if not left and not right and line.bad[b - 1] == line.bad[a]:
             return profiles[0][0]
         if not any(profile for _, profile in profiles):
@@ -366,7 +373,7 @@ class Ruleset:
             if line is None:
                 gs, ge = _line_bounds(g_newlines, k, len(data))
                 ts, te = _line_bounds(t_newlines, k, len(text))
-                line = GluedLine.build(text[ts:te], product=self.classes == PRODUCT)
+                line = GluedLine.build(text[ts:te], product=self._ordinary)
                 if line.text.encode("utf-8", "surrogatepass") != data[gs:ge]:
                     raise LeakError("leak_internal_glue_mismatch", rule="G.1")
                 ascii_line = line.text.isascii()
@@ -421,7 +428,7 @@ class Ruleset:
             if entry is None:
                 gs, ge = _line_bounds(g_newlines, k, len(glued))
                 ts, te = _line_bounds(t_newlines, k, len(text))
-                line = GluedLine.build(text[ts:te], product=self.classes == PRODUCT)
+                line = GluedLine.build(text[ts:te], product=self._ordinary)
                 if line.text != glued[gs:ge]:
                     raise LeakError("leak_internal_glue_mismatch", rule="G.1")
                 entry = (line, ts, gs)
@@ -430,9 +437,7 @@ class Ruleset:
             a = p - gs
             for length in lengths:
                 b = a + length
-                if not line.token_bounds(
-                    a, b, substring=substring or self.classes == PRODUCT
-                ):
+                if not line.token_bounds(a, b, substring=substring or self._ordinary):
                     continue
                 piece = glued[p : p + length]
                 if piece in macs:

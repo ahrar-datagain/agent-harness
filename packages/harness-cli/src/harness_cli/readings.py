@@ -335,8 +335,9 @@ def _around(repo: Path, piece: Piece, step: Step) -> Piece:
         policy = consult.load_policy(repo)
         if why := _refused(repo, policy, step.target, names):
             raise desk.No("reading_not_allowed", f"No reader begins: {why}")
-        rules = scan.ruleset(repo)
-        if hits := scan.range_hits(Repository.at(repo), f"{start}..{piece.tip}", ruleset=rules):  # fmt: skip
+        rules = scan.for_agents(repo)
+        # By this repository's own rules, as the command below says it: fonts and pictures are no secret in a product.
+        if hits := scan.range_hits(Repository.at(repo), f"{start}..{piece.tip}"):
             places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
             raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {start[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
         found = consult.gather_review_context(repo, there, ruleset=rules, max_doc_chars=0)  # fmt: skip
