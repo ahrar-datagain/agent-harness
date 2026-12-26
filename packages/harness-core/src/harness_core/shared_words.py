@@ -570,11 +570,12 @@ def _visit(
 # --- the search ---------------------------------------------------------------------------------------------------------
 
 
-def everywhere(config: paths.HarnessPaths) -> Found:
-    """All that the owner has typed, as far as it is known here, and how old the part of each machine is."""
+def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
+    """All that the owner has typed, as far as it is known here, and how old the part of each machine is. Without `visits` nobody
+    else is asked first, for whoever can't wait."""
     place = shared.place(config)
     me = neighbours.name_here(config.state) or "this machine"
-    if place and not place.here:
+    if place and not place.here and visits:
         if not 0 <= time.time() - _seen(config).get("at", 0) < FRESH_S:
             with suppress(No, HarnessError, OSError):
                 visit(config, place)

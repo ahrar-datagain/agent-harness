@@ -29,6 +29,39 @@ Both providers send `SessionStart` with source `compact`. Codex 0.180
 when it installs the compacted history and [runs it before continuing](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/core/src/session/turn.rs#L875-L903).
 Ordinary steps do no extra bookkeeping. The existing listener registration covers this event.
 
+## A piece begins with a small conversation
+
+A helper that has handed in begins the next piece, or the repair, in a new conversation. It stays the same thread, and T3 keeps
+everything that was said before. Nobody orders it, and no rule mentions it. It happens at two moments and at no other:
+
+| Moment | How it is known | How the message gets there |
+| --- | --- | --- |
+| Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit"), and the helper has [handed in](desk.md#as-an-agent) | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
+| A reader's findings come back after the hand-in, whatever its length | The same, or the answer of [its own reader](readings.md) says `FIX` | From the lead as above. From its own reader at the reader's last hook, because T3 waits for that before it reports the end |
+
+**With the order it gets a packet of at most 3,000 words** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A
+program puts it together, never a model: the person's own words with their times, the files and lines with what the helper has changed
+there, what the lead and the helper have written to each other, the checkout with everything that isn't committed, and the last checks
+word for word. Its first line names the thread for `t3_thread_read` and says "Check it, don't believe it".
+
+**It never happens** in a thread in which a person has ever written or answered something, or that came from another machine, because
+T3 no longer says whose words those are. Nor while the helper works, waits, asks something, has a command in the background or a helper of
+its own at work. Then the message goes as it was. It is only ever added to: nothing is held back and nothing is sent twice. If T3
+doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, T3's own report can still come after
+them as a short turn, and the message says so.
+
+**It is on for every second piece,** chosen by the piece's name (`halves.with_it`). `harness compact packets` says what both halves cost
+and which provider could not begin anew. Each time is a row in `packets/packets.sqlite3` in the state folder, without a word of what
+anybody has said. `packet_pieces` there adds them up for each piece: tokens, steps and how often it came back.
+
+| | Begins anew | A lead there sends the packet along |
+| --- | --- | --- |
+| Claude | yes | yes |
+| Antigravity | yes | yes. T3's tools have one name there, so its hook sees every call of them |
+| Codex | yes | once a person has approved the entry `PreToolUse`. Its last hook has 5 seconds in all, so on a busy machine a reader's findings can come as always |
+
+What it doesn't reach: a helper on another machine than its lead, or a reader on another machine than its writer.
+
 ## Claude Code checkpoints and advice
 
 Claude Code compacts a conversation when its context reaches a fixed

@@ -1,15 +1,16 @@
-"""Show the thread's edits and manage Claude Code's compaction advice."""
+"""Show the thread's edits, what small conversations cost, and manage Claude Code's compaction advice."""
 
 import argparse
 import json
 import os
 import shlex
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import compact, files, fs, paths
+from harness_core import compact, files, fs, packet, paths
 from harness_core.guard import settings
 from harness_core.guard.settings import PROBLEMS, recovery_order
 
@@ -206,6 +207,7 @@ def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
     modes = cli.add_subparsers(dest="action", required=True)
     modes.add_parser("files", help="Show all files this thread edited, by checkout.")
+    modes.add_parser("packets", help="What the pieces cost that began with a small conversation, and those that did not.")  # fmt: skip
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)
         sub.add_argument("--agent", choices=("claude",))
@@ -218,6 +220,13 @@ def run(argv: Sequence[str]) -> int:
     config = paths.resolve()
     if opts.action == "files":
         print(compact.own_work(config.state, full=True))
+        return 0
+    if opts.action == "packets":
+        now = time.time()
+        waits = packet.count(config.state, now)
+        for line in packet.summary(packet.on_board(config.state, now), packet.missed(config.state, now)):  # fmt: skip
+            print(line)
+        print(f"{waits} moments are still open. See docs/compact.md, and harness bench for the comparison.")  # fmt: skip
         return 0
     root = config.state / "compact"
     try:

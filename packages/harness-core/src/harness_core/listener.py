@@ -29,6 +29,7 @@ from harness_core import (
     inbox,
     leftovers,
     listener_checks,
+    packet,
     paths,
     places,
     said_once,
@@ -78,11 +79,18 @@ class Limit(NamedTuple):
 
 
 LIMITS: Final[Mapping[str, Limit]] = {
-    "PreToolUse": Limit(soon=14, waits=15, hard=20, tools=places.MATCHER, says=True),
+    "PreToolUse": Limit(
+        soon=14,
+        waits=15,
+        hard=20,
+        tools=f"{places.MATCHER}|^mcp__t3-code__{packet.SEND}$",
+        says=True,
+    ),
     STEP: Limit(says=True, late=True),
     "UserPromptSubmit": Limit(soon=0.02, waits=1, says=True),
     # The last words are kept after the answer. Whoever waits for them hears of them a moment later.
-    # Only in a thread in which a person has written the end is read, and the agent may go on because of it (`reader`).
+    # Only in a thread in which a person has written the end is read, and the agent may go on because of it (`reader`). A reader that
+    # ends with findings is held until its writer has them (`packet.at_end`): T3 says that it has ended once this is answered.
     "Stop": Limit(waits=22, hard=60, holds=20),
     "StopFailure": Limit(waits=4),
     # Nobody waits for these. They are done after the answer.
@@ -100,8 +108,15 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PostToolUse": Limit(waits=5, says=True, late=True),
         "UserPromptSubmit": Limit(soon=0.02, waits=5, says=True),
         "SessionStart": _START,
-        # Nobody waits here. What a reader has to say comes as a message.
-        "Stop": Limit(waits=5, hard=90),
+        # What a reader has to say comes as a message. Only what a reader has found for its writer is waited for.
+        "Stop": Limit(waits=5, hard=90, holds=4),
+        "PreToolUse": Limit(
+            soon=14,
+            waits=15,
+            hard=20,
+            tools=f"^mcp__t3-code__{packet.SEND}$",
+            says=True,
+        ),
         # Codex gives it one second at most.
         "SessionEnd": Limit(soon=0, waits=1),
     },
@@ -109,7 +124,11 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
         "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
         "SessionStart": _START,
-        "Stop": Limit(waits=5, hard=90),
+        "Stop": Limit(waits=14, hard=90, holds=12),
+        # All tools of T3 have this name there. Which one it is stands in the call.
+        "PreToolUse": Limit(
+            soon=14, waits=15, hard=20, tools="^mcp_t3-code_tool_call$", says=True
+        ),
     },
 }
 """What is asked through a small program (`listener_ask.sh`), because the provider knows nothing else at this event. In Codex a
@@ -379,10 +398,10 @@ class Front:
             env=env,
             n=len(body),
             since=since,
+            goes_on=who in self.told.of,
             # A part that asks for more time does so a moment before nobody waits for it any more.
             deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
             reads=self.reading < READ_AT_ONCE,
-            goes_on=who in self.told.of,
         )
         if self.waiting < CROWD:
             head["counts"], self.counts = self.counts, []
@@ -466,7 +485,8 @@ class Front:
         if asked.provider == "antigravity":
             # What was checked stands in a step of its own.
             apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]  # fmt: skip
-            out: Row = {}
+            # Before a call there is nothing to say, but it may go out otherwise than it came.
+            out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}  # fmt: skip
             for said in filter(None, map("\n\n".join, apart)):
                 out.setdefault("injectSteps", []).extend(inbox.context(asked.event, True, said)["injectSteps"])  # fmt: skip
             return json.dumps(out).encode()

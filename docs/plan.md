@@ -332,6 +332,10 @@ conversation. The limits for summing up stay as the person has set them.
 one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both
 ways one needed more. So it's on for every second piece first, 20 with it and 20 without, in at least three projects.
 
+**Since 27 December 2026** it is built as [compact.md](compact.md#a-piece-begins-with-a-small-conversation) says. Three packets made by
+hand from real pieces had shown what was missing: the helper's own half of the exchange, open changes, the last checks word for word, and
+the folder in which it really worked. On another machine it doesn't happen yet.
+
 **When it goes:** if pieces come back more often, or the tokens for a finished piece don't fall.
 
 ### 7. Finished means live

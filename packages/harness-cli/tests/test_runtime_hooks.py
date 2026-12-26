@@ -359,8 +359,8 @@ def test_session_hooks_replace_older_commands_only_in_managed_profiles(
     entries = json.loads(profile.read_text())
     for event, limit in listener.ASKS["antigravity"].items():
         (group,) = entries[f"{listener.MARK}-{event}"][event]
-        if event == "PostToolUse":
-            assert group["matcher"] == "^(write_file|edit_file)$"
+        if limit.tools:
+            assert group["matcher"] == limit.tools
             (group,) = group["hooks"]
         assert group["command"].endswith(f" antigravity {event}")
         assert group["timeout"] == limit.waits

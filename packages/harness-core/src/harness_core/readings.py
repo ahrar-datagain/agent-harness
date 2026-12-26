@@ -135,6 +135,12 @@ def mark(id_: str) -> str:
     return f"[reading {id_}]"
 
 
+def marked(text: str) -> str:
+    """Which reading an order is about, or nothing."""
+    found = _MARK.search(text)
+    return found[1] if found else ""
+
+
 _VERDICT: Final = re.compile(r"VERDICT ([0-9a-f]{8}) (GO|FIX) ([0-9a-f]{40,64})")
 _FINDING: Final = re.compile(rf"({'|'.join(WEIGHTS)})\b[\s:·-]*(.+)")
 _WEIGHED: Final = re.compile(rf"\b({'|'.join(ALL_WEIGHTS)})\b", re.IGNORECASE)

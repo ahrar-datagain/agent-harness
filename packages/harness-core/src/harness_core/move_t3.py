@@ -1,5 +1,6 @@
 """What the harness asks of T3's inner interface: move this thread, clear the notice of a move that failed, press Stop on a
-thread that rests, and let go of the messages that a Stop holds back. T3's own command has none of the four.
+thread that rests, and let go of the messages that a Stop holds back. T3's own command has none of the four. It has the fifth, a
+message with which a thread begins anew, but needs 4 to 6 seconds for it. This way takes 2, and T3 waits only so long for a hook.
 
 T3 promises nothing about this interface, so each use first asks the same of a thread that does not exist. Only the
 answer we know shows that the request is still understood as we mean it. Anything else is `Changed`, and then a person
@@ -39,7 +40,7 @@ _ORDER: Final = "orchestration.dispatchCommand"
 _BUSY: Final = "still running background agents or commands"
 
 type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "server.refreshProviders"]  # fmt: skip
-type Order = Literal["thread.stop", "queue.resume", "queued-run.edit"]
+type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "message.dispatch"]  # fmt: skip
 
 
 class Changed(Exception):
@@ -343,6 +344,22 @@ def _orders(what: Order, more: Mapping[str, object]) -> Generator[Callable[[str,
         else:
             raise Changed("T3 does not understand the request as it did")
         yield give
+
+
+@contextmanager
+def begins_anew() -> Generator[Callable[[str, str], None]]:
+    """Give threads a message with which each begins a new conversation. One that works gets it as its next turn. T3 writes a person's
+    name on whatever comes this way, so the source says that it came from a program, as with its own command (`words.TYPED`)."""
+    more: dict[str, object] = {
+        **{"createdBy": "agent", "creationSource": "mcp", "attachments": [], "text": "", "messageId": _NOBODY},
+        **{"freshContext": True, "dispatchMode": {"type": "queue_after_active"}},
+    }  # fmt: skip
+    with _orders("message.dispatch", more) as give:
+
+        def send(thread: str, text: str) -> None:
+            give(thread, {"text": text, "messageId": f"harness:{secrets.token_hex(12)}"})  # fmt: skip
+
+        yield send
 
 
 class Queued(NamedTuple):

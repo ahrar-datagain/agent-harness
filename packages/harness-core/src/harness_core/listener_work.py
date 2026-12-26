@@ -102,6 +102,44 @@ def _places(ask: Ask) -> str | Row:
     return places.decide(config, ask.payload, thread, time.time(), ask.deadline) or ""
 
 
+def _begins_anew(ask: Ask) -> str | Row:
+    """Before a message to a helper: whether it begins a new conversation, with what in its hands. No answer leaves the call alone."""
+    from harness_core import packet, paths
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    call: object = ask.payload.get("tool_input")
+    acp = ask.provider == "antigravity"
+    if acp:
+        outer = cast(Row, cast(Row, ask.payload.get("toolCall") or {}).get("args") or {})  # fmt: skip
+        call = outer.get("arguments") if outer.get("name") == packet.SEND else None
+    elif not str(ask.payload.get("tool_name", "")).endswith(f"__{packet.SEND}"):
+        return ""
+    if not me or not isinstance(call, dict):
+        return ""
+    more = packet.before_send(paths.resolve(), cast(Row, call), me, time.time())
+    if not more:
+        return ""
+    whole = {**cast(Row, call), **more}
+    if acp:
+        return {"decision": "allow", "overwrite": {"arguments": whole}}
+    # Codex only takes a changed call together with this word. Claude would ask nobody any more with it.
+    may = {"permissionDecision": "allow"} if ask.provider == "codex" else {}
+    return {"hookSpecificOutput": {"hookEventName": ask.event, "updatedInput": whole, **may}}  # fmt: skip
+
+
+def _brings(ask: Ask) -> str:
+    """At the end of a reader: its findings go to the writer in a new conversation, before T3 brings them into the old one."""
+    from harness_core import packet, paths, waiting
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if me and not waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        packet.at_end(paths.resolve(), ask.provider, ask.payload, me, time.time(), ask.deadline, ask.holds)  # fmt: skip
+    if ask.provider != "claude":
+        # There nobody else asks for time. Claude waits until the part that reads an end has said so.
+        ask.ready()
+    return ""
+
+
 def _lessons(ask: Ask) -> str:
     """What our notes say to whoever has just got an order from another agent, or something to read."""
     from harness_core import paths, waiting
@@ -373,6 +411,16 @@ def _known(ask: Ask) -> str:
 
 _WHERE: Final = ("session_id", "conversationId", "cwd")
 """What of a question says where its text belongs, in the record of what conversations are filled with."""
+
+
+def _counted(ask: Ask) -> str:
+    """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
+    from harness_core import packet
+
+    packet.count(ask.state, time.time())
+    return ""
+
+
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
@@ -397,11 +445,13 @@ _BEGIN: Final = (
     ("others", _others),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
-# Claude may go on because of the reader, and then its turn has not ended. For the others the reader writes a message afterwards.
-_STOP: Final = (_END[0], ("reader", _read), _END[1])
+# T3 waits for this answer before it says that somebody has ended, so nothing stands before the packet. Claude may go on because of the
+# reader, and then its turn has not ended. For the others the reader writes a message afterwards.
+_STOP: Final = (("packet", _brings), _END[0], ("reader", _read), _END[1])
+_LAST: Final = (("packet", _brings), *_END, ("reader", _read))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
-        "PreToolUse": (("places", _places),),
+        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
         "PostToolBatch": (
             *_NEXT,
             ("commands", _commands),
@@ -425,7 +475,8 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostToolUse": (*_NEXT, ("sent", _sent), *_CHANGES, ("notices", _notices)),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
-        "Stop": (*_END, ("reader", _read)),
+        "Stop": _LAST,
+        "PreToolUse": (("packet", _begins_anew),),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
@@ -438,9 +489,17 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "PostToolUse": (("checks", _checks), *_CHANGES),
         "SessionStart": _BEGIN,
-        "Stop": (*_END, ("reader", _read)),
+        "Stop": _LAST,
+        "PreToolUse": (("packet", _begins_anew),),
     },
-    "": {"Hour": (("dear", _dear), ("unheard", _unheard), ("known", _known))},
+    "": {
+        "Hour": (
+            ("dear", _dear),
+            ("unheard", _unheard),
+            ("known", _known),
+            ("packet", _counted),
+        )
+    },
 }
 """What is said at each event, the most important first. A new part goes in here and nowhere else."""
 

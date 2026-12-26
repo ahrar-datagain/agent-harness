@@ -2,7 +2,8 @@
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,9 @@ from tests.test_waiting import queue as queue
 import harness_cli
 from harness_cli import readings as command
 from harness_core import (
+    halves,
+    move_t3,
+    packet,
     pieces,
     readings,
 )
@@ -376,3 +380,126 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
 
 
 # ---- A hook waits for nobody --------------------------------------------------------------------------------------------
+
+
+# ---- A helper begins anew -----------------------------------------------------------------------------------------------
+
+P = "orchestration_v2_projection_"
+MORE = f"""
+ALTER TABLE {P}threads ADD COLUMN created_at TEXT;
+ALTER TABLE {P}threads ADD COLUMN archived_at TEXT;
+ALTER TABLE {P}threads ADD COLUMN deleted_at TEXT;
+ALTER TABLE {P}messages ADD COLUMN created_at TEXT;
+CREATE INDEX {P}messages_thread_created_idx ON {P}messages(thread_id, created_at, message_id);
+CREATE TABLE {P}provider_threads(thread_id TEXT, driver TEXT, updated_at TEXT, payload_json TEXT);
+CREATE TABLE {P}provider_turns(thread_id TEXT, started_at TEXT, payload_json TEXT);
+CREATE TABLE {P}nodes(thread_id TEXT, node_id TEXT, parent_node_id TEXT, root_node_id TEXT);
+CREATE TABLE {P}turn_items(thread_id TEXT, run_id TEXT, node_id TEXT, ordinal INTEGER, type TEXT, status TEXT, payload_json TEXT);
+CREATE INDEX {P}turn_items_run_ordinal_idx ON {P}turn_items(run_id, ordinal);
+CREATE INDEX {P}turn_items_thread_type_idx ON {P}turn_items(thread_id, type, status);
+CREATE TABLE {P}subagents(subagent_id TEXT, thread_id TEXT, child_thread_id TEXT, origin TEXT, status TEXT, started_at TEXT, payload_json TEXT);
+CREATE INDEX {P}subagents_thread_idx ON {P}subagents(thread_id, started_at, subagent_id)
+"""
+TICKET = next(f"PLAN-{n}" for n in range(99) if halves.with_it("packet", f"PLAN-{n}"))
+LEAD = {"createdBy": "agent", "creationSource": "mcp", "senderThreadId": "mcp:lead"}
+
+
+@pytest.fixture
+def helper(one: Machine) -> Machine:
+    """A lead, and its helper that has handed in and has a long conversation."""
+    one.here()
+    for part in MORE.split(";"):
+        one.sql(part)
+    was, now = stamp(time.time() - 900), stamp(time.time() - 60)
+    about = {"lineage": {"parentThreadId": "mcp:lead", "relationshipToParent": "subagent"}}  # fmt: skip
+    one.sql(f"INSERT INTO {P}threads VALUES('mcp:helper', 'project', 'WORDS', ?, ?, NULL, NULL)", json.dumps(about), was)  # fmt: skip
+    one.sql(f"INSERT INTO {P}runs VALUES('run:1', 'mcp:helper', 1, 'completed', ?, ?, '{{}}')", was, now)  # fmt: skip
+    long: dict[str, Any] = {
+        "contextUsage": {"usedTokens": 250_000},
+        "pendingBackgroundTasks": [],
+    }
+    one.sql(f"INSERT INTO {P}provider_threads VALUES('mcp:helper', 'codex', ?, ?)", now, json.dumps(long))  # fmt: skip
+    told(one, "The first order", LEAD)
+    return one
+
+
+def told(on: Machine, text: str, how: dict[str, Any], to: str = "helper") -> None:
+    add = f"INSERT INTO {P}messages VALUES(?, ?, 'user', ?, ?, ?)"
+    at = stamp(time.time() - 800)
+    on.sql(add, f"m{time.time_ns()}", f"mcp:{to}", at, json.dumps({"text": text, **how}), at)  # fmt: skip
+
+
+def goes_out(on: Machine, text: str, sender: str = "mcp:lead", **more: Any) -> Any:
+    call = {"threadId": "mcp:helper", "message": text, **more}
+    return packet.before_send(on.config, call, sender, time.time())
+
+
+def test_a_new_piece_begins_anew_and_the_order_is_in_it_word_for_word(helper: Machine) -> None:  # fmt: skip
+    order = f"Your next unit: {TICKET}. " + "word " * 5_000
+    said = goes_out(helper, order)
+    assert said["freshContext"] is True and order in said["message"]
+    assert "mcp:helper" in said["message"].partition("\n")[0]
+    # Everything else goes out as it was: another message, one that only adds something, and one that says itself how it goes.
+    assert not goes_out(helper, "Thanks, that is right.")
+    assert not goes_out(helper, f"Your present unit comes first. Your next unit: {TICKET}.")  # fmt: skip
+    assert not goes_out(helper, order, sender="mcp:somebody")
+    assert not goes_out(helper, order, mode="steer")
+
+
+TALK = f"UPDATE {P}provider_threads SET payload_json = json_set(payload_json, "
+# What somebody has written into its thread, or what T3 knows of it.
+NEEDED: dict[str, dict[str, Any] | str] = {
+    "typed": {"createdBy": "user", "creationSource": "web"},
+    # An answer on a card, and what came with the thread from another machine: nobody can say that no person wrote it.
+    "answered": {"creationSource": "mobile"},
+    "moved": {"createdBy": "user", "creationSource": "server"},
+    "works": f"INSERT INTO {P}runs VALUES('run:2', 'mcp:helper', 2, 'running', '2099', NULL, '{{}}')",
+    "waits": f"INSERT INTO {P}runs VALUES('run:2', 'mcp:helper', 2, 'queued', '2099', NULL, '{{}}')",
+    "background": TALK + "'$.pendingBackgroundTasks', json('[1]'))",
+    "its helper": f"INSERT INTO {P}subagents VALUES('s', 'mcp:helper', 'mcp:own', 'app_owned', 'running', '2026', '{{}}')",
+    "short": TALK + "'$.contextUsage.usedTokens', 9000)",
+    "asks": f"INSERT INTO {P}runtime_requests VALUES('q', 'mcp:helper', 'n', 't', 'user_input', 'pending', '2026', NULL, '{{}}')",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("why", NEEDED)
+def test_a_conversation_that_somebody_needs_goes_on(helper: Machine, why: str) -> None:  # fmt: skip
+    what = NEEDED[why]
+    if isinstance(what, str):
+        helper.sql(what)
+    else:
+        told(helper, "And the colours?", what)
+    assert goes_out(helper, f"Your next unit: {TICKET}.") is None
+
+
+@pytest.mark.parametrize("takes", [True, False])
+def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeypatch: pytest.MonkeyPatch, takes: bool) -> None:  # fmt: skip
+    """If T3 doesn't take ours in time, nothing of it is left behind, and T3 brings the answer itself."""
+    tip, id_, sent = "a" * 40, "ab12cd34", list[tuple[str, str]]()
+    helper.sql(f"UPDATE {P}threads SET title = '{TICKET} words' WHERE thread_id = 'mcp:helper'")  # fmt: skip
+    about = {"lineage": {"parentThreadId": "mcp:helper", "relationshipToParent": "subagent"}}  # fmt: skip
+    helper.sql(f"INSERT INTO {P}threads VALUES('mcp:reader', 'project', 'reads', ?, '2026', NULL, NULL)", json.dumps(about))  # fmt: skip
+    told(helper, f"{readings.mark(id_)} Read this", LEAD, "reader")
+    with readings.writing(helper.config.state) as db:
+        db.execute("INSERT INTO readings(id, thread, unit, lead, repo, base, tip, round, target, own, at, state) VALUES(?, 'mcp:helper', 'WORDS', 'one	mcp:lead', 'r', 'b', ?, 1, '{}', 'codex/x', 1, 'open')", (id_, tip))  # fmt: skip
+
+    @contextmanager
+    def begins_anew() -> Generator[Callable[[str, str], None]]:
+        if not takes:
+            raise move_t3.Changed("T3 cannot be asked")
+        yield lambda thread, text: sent.append((thread, text))
+
+    monkeypatch.setattr(move_t3, "begins_anew", begins_anew)
+
+    def ends(answer: str) -> bool:
+        now = time.monotonic() + 9
+        said = {"last_assistant_message": answer}
+        return packet.at_end(helper.config, "claude", said, "mcp:reader", time.time(), now, lambda: True)  # fmt: skip
+
+    assert not ends(verdict(id_, "GO", tip)) and not sent
+    found = "HIGH orders.py:12 · the sum is wrong · every order"
+    assert ends(verdict(id_, "FIX", tip, found)) is takes
+    assert [thread for thread, _ in sent] == ["mcp:helper"] * takes
+    assert all(found in text for _, text in sent)
+    told(helper, "And the colours?", {"createdBy": "user", "creationSource": "web"})
+    assert not ends(verdict(id_, "FIX", tip, found)) and len(sent) == takes

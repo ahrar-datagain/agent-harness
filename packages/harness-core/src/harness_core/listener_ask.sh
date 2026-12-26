@@ -7,7 +7,8 @@ nothing() {
     exit 0
 }
 case $event in
-    SessionStart) wait=15 ;;
+    SessionStart | PreToolUse) wait=15 ;;
+    Stop) [ "$provider" = antigravity ] && wait=12.5 || wait=4.5 ;;
     PreCompact) wait=3 ;;
     *) (( BASH_VERSINFO[0] >= 4 )) && wait=0.25 ;;
 esac

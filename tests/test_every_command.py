@@ -97,7 +97,10 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "project": [("nothing", 2, "usage: harness project add")],
     "release": [("--help", 0, HELP)],
     "hooks": [("status", 3, "No approved workspace hooks found.")],
-    "compact": [("status", 3, "Claude Code")],
+    "compact": [
+        ("status", 3, "Claude Code"),
+        ("packets", 0, "with a packet: 0 pieces"),
+    ],
     "neighbours": [("", 0, "")],
     "handed-there": [("", 0, '"code": "handed_failed"')],
 }

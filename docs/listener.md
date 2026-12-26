@@ -10,13 +10,14 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
+| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
 | T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations |
-| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md) |
+| All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). A reader that ends with `FIX` is held until its writer [has the findings](compact.md#a-piece-begins-with-a-small-conversation), mostly 2 to 3 seconds |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
@@ -34,9 +35,9 @@ half hours everything looks late, so that look says and changes nothing, and the
 Once an hour the last finished step of each running thread is compared with our last look at it (`waiting.unheard`). If that is
 more than a quarter of an hour behind, the lead of the harness gets one line, until the steps reach us again.
 
-In Codex review the five `agent-harness-listener-v1-` commands under `/hooks`. Each calls
-`/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, one for
-SessionEnd and five for the rest. Releases keep these entries stable. Until all five are approved the old
+In Codex review the six `agent-harness-listener-v1-` commands under `/hooks`. Each calls
+`/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, 15 for PreToolUse, one for
+SessionEnd and five for the rest. Releases keep these entries stable. Until all six are approved the old
 commands remain. The next install or `harness doctor --fix` clears their slots without shifting other approvals.
 Start a fresh Codex session.
 
