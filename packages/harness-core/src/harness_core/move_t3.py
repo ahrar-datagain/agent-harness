@@ -1,8 +1,9 @@
-"""The one thing the harness asks of T3's inner interface: move this thread, or clear the notice of a move that failed.
+"""What the harness asks of T3's inner interface: move this thread, clear the notice of a move that failed, press Stop on a
+thread that rests, and let go of the messages that a Stop holds back. T3's own command has none of the four.
 
-T3 promises nothing about this interface, so each use first asks for a move of a thread that does not exist. Only the
-answer we know, "not found", shows that the request is still understood as we mean it. Anything else is `Changed`, and
-then a person moves the thread with T3's own card. A card is never answered here, and no other request is ever sent.
+T3 promises nothing about this interface, so each use first asks the same of a thread that does not exist. Only the
+answer we know shows that the request is still understood as we mean it. Anything else is `Changed`, and then a person
+does it in T3. A card is never answered here, and no other request is ever sent.
 
 The sign-in is T3's own for programs without a screen: two rights, ten minutes, and it is ended after each use.
 """
@@ -11,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import struct
@@ -31,11 +33,19 @@ _LARGEST: Final = 1 << 26
 _GUID: Final = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _NOBODY: Final = "harness:no-such-thread"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel"]
+_ORDER: Final = "orchestration.dispatchCommand"
+_BUSY: Final = "still running background agents or commands"
+
+type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand"]  # fmt: skip
+type Order = Literal["thread.stop", "queue.resume"]
 
 
 class Changed(Exception):
     """T3 does not understand us as it did, or cannot be asked. Nothing has been moved."""
+
+
+class Busy(Changed):
+    """T3 leaves a thread as it is, because something that it has started still runs in the background, as far as T3 knows."""
 
 
 class Refused(Exception):
@@ -64,6 +74,8 @@ def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
     except OSError, subprocess.SubprocessError:
         raise Changed(f"`t3 {args[0]}` does not answer") from None
     if done.returncode:
+        if _BUSY in done.stdout + done.stderr:
+            raise Busy(f"`t3 {' '.join(args[:2])}` would end something")
         raise Changed(f"`t3 {' '.join(args[:3])}` failed")
     return done.stdout
 
@@ -162,7 +174,7 @@ class _Session:
     def __init__(self, line: _Line) -> None:
         self.line, self.count = line, 0
 
-    def ask(self, what: Ask, about: Mapping[str, str], seconds: float) -> Any:
+    def ask(self, what: Ask, about: Mapping[str, object], seconds: float) -> Any:
         self.count += 1
         number, until = str(self.count), time.monotonic() + seconds
         message = {"_tag": "Request", "id": number, "tag": what}
@@ -185,6 +197,8 @@ def _value(end: Mapping[str, Any]) -> Any:
     for one in end["cause"]:
         if one["_tag"] == "Fail" and one["error"].get("_tag") == "ThreadHandoffError":
             raise Refused(one["error"]["reason"], one["error"]["message"])
+        if one["_tag"] == "Fail" and "commandType" in one["error"]:
+            raise Refused(one["error"]["commandType"], one["error"]["message"])
     raise Changed("T3 does not understand the request")
 
 
@@ -255,6 +269,25 @@ def clear(thread: str, move: str) -> None:
     with _signed_in() as asked, suppress(Refused, Lost):
         about = {"threadId": thread, "handoffId": move}
         asked.ask("threadHandoff.cancel", about, _ANSWER_S)
+
+
+def order(thread: str, what: Order) -> None:
+    """Press Stop, which ends what a thread still runs in the background and holds back the messages that wait for it, or let
+    go of those messages. What it has delegated goes on in threads of its own."""
+
+    def about(whom: str) -> dict[str, object]:
+        said: dict[str, object] = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
+        return said | ({"stopDelegatedTasks": False} if what == "thread.stop" else {})
+
+    with _signed_in() as asked:
+        try:
+            asked.ask(_ORDER, about(_NOBODY), _ANSWER_S)
+        except Refused as no:
+            if no.args[0] != what:
+                raise Changed("T3 does not understand the request as it did") from None
+        else:
+            raise Changed("T3 does not understand the request as it did")
+        asked.ask(_ORDER, about(thread), _ANSWER_S)
 
 
 def environments() -> list[dict[str, Any]]:

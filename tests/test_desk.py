@@ -760,6 +760,9 @@ class Limits:
 
         patch_.setattr(goes_on, "room", lambda: self)
         patch_.setattr(move_t3, "t3", self.t3)
+        patch_.setattr(move_t3, "order", self.order)
+        # What T3 still knows in the background, and the messages that wait in its queue.
+        self.behind, self.held = False, list[str]()
         patch_.setattr(desk, "spread", nothing)
         patch_.setattr(stopped, "wakes_at", nothing)
 
@@ -777,11 +780,16 @@ class Limits:
             *(f"item{self.n}", run, f"mcp:{name}", self.n, kind, json.dumps(about)),
         )
 
-    def turn(self, name: str, state: str, by: str, ago: float = 0, **more: Any) -> str:
-        """A turn that ended so long ago, or that has just begun."""
+    def turn(self, name: str, state: str, by: str, ago: float = 0, text: str = "", **more: Any) -> str:  # fmt: skip
+        """A turn that ended so long ago, or that has just begun, and the message that began it."""
         self.n += 1
         id_, at = f"run:{name}:{self.n}", stamp(time.time() - ago)
-        said = {"providerInstanceId": by, "startedAt": at, **more}
+        said = {"providerInstanceId": by, "startedAt": at, "userMessageId": f"m:{id_}", **more}  # fmt: skip
+        if text:
+            self.on.sql(
+                "INSERT INTO orchestration_v2_projection_messages VALUES(?, ?, 'user', ?, ?)",
+                *(f"m:{id_}", f"mcp:{name}", at, json.dumps({"text": text})),
+            )
         self.on.sql(
             "INSERT INTO orchestration_v2_projection_runs VALUES(?, ?, ?, ?, ?, ?, ?)",
             *(id_, f"mcp:{name}", 100 + self.n, state, at),
@@ -796,25 +804,44 @@ class Limits:
                 *(f"$.{key}", json.dumps(value), f"mcp:{name}"),
             )
 
-    def empty(self, name: str, by: str = "claudeAgent", ago: float = 180, left: float = 9 * 3600) -> None:  # fmt: skip
+    def empty(self, name: str, by: str = "claudeAgent", ago: float = 180, left: float = 9 * 3600, text: str = "", works: bool = True) -> str:  # fmt: skip
         """Its account has no room left, and has some again after `left` seconds."""
         options = [{"id": "effort", "value": "xhigh"}]
         self.about(name, providerInstanceId=by, modelSelection={"instanceId": by, "model": f"model-{by}", "options": options})  # fmt: skip
-        run = self.turn(name, "failed", by, ago)
+        run = self.turn(name, "failed", by, ago, text)
+        if works:
+            self.says(name, "reasoning", {}, run)
         failure = {"class": "usage_limit", "message": "Full", "resetAt": stamp(time.time() + left)}  # fmt: skip
         self.says(name, "error", {"failure": failure}, run)
+        return run
+
+    def order(self, thread: str, what: str) -> None:
+        self.told.append((what, thread))
+        if what == "queue.resume":
+            self.on.sql("UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.queueHeld', json('false')) WHERE status = 'queued'")  # fmt: skip
+            return
+        # As T3 does it: the note is gone, what waits is held back, and T3 itself won't let the thread go on any more.
+        self.behind, name = False, thread.removeprefix("mcp:")
+        self.on.sql("UPDATE orchestration_v2_projection_runs SET payload_json = json_set(payload_json, '$.queueHeld', json('true')) WHERE status = 'queued'")  # fmt: skip
+        with closing(sqlite3.connect(self.on.db)) as db:
+            ask = "SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ? AND status = 'failed' ORDER BY ordinal DESC"
+            run = db.execute(ask, (thread,)).fetchone()[0]
+        self.about(name, limitRecovery={"runId": run, "autoResume": False, "snooze": False})  # fmt: skip
 
     def t3(self, *args: str, text: str = "", seconds: float = 0) -> str:
         if self.instead:
             does, self.instead = self.instead, None
             does()
         name = args[2].removeprefix("mcp:")
+        if self.behind and args[1] == "configure":
+            self.told.append(("refused",))
+            raise move_t3.Busy("something runs")
         self.told.append((*args[1:], text))
         if args[1] == "configure":
             self.about(name, providerInstanceId=args[4], modelSelection={"instanceId": args[4], "model": args[6], "options": {}})  # fmt: skip
         elif not text.startswith("From the harness, not from your user. You rest"):
             by = [x[3] for x in self.told if x[:2] == ("configure", args[2])]
-            self.turn(name, "running", by[-1] if by else "claudeAgent")
+            self.turn(name, "running", by[-1] if by else "claudeAgent", text=text)
         return ""
 
     def looks(self) -> None:
@@ -870,6 +897,29 @@ def test_a_secret_never_goes_to_another_provider_and_its_lead_reads_why(
     later(300)
     limits.looks()
     assert [x[0] for x in limits.told] == ["send"]
+
+
+def test_what_came_in_meanwhile_is_neither_lost_nor_passed_over(
+    one: Machine, limits: Limits
+) -> None:
+    """T3 lets it change its provider only after a Stop, and holds back what waits for it then."""
+    limits.turn("beta", "completed", "claudeAgent", ago=9000)
+    limits.empty("beta", ago=7200, text="Build the list")
+    for ago in (3000, 2000, 1000):
+        limits.empty("beta", ago=ago, text="May I take this file?", works=False)
+    one.sql(
+        "INSERT INTO orchestration_v2_projection_runs VALUES('waits', 'mcp:beta', 900, 'queued', ?, NULL, '{}')",
+        stamp(time.time() - 5000),
+    )
+    limits.behind = True
+    limits.looks()
+    assert [x[0] for x in limits.told] == ["refused", "thread.stop", "configure", "send", "queue.resume"]  # fmt: skip
+    said = limits.sent()[0]
+    assert "3 messages have come in since " in said and "answer what asks something" in said  # fmt: skip
+    assert "What you still had running in the background was ended" in said
+    assert "this file" not in said
+    limits.looks()
+    assert len(limits.told) == 5
 
 
 def test_what_a_person_has_begun_or_stopped_is_left_alone(

@@ -16,7 +16,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, cast
 
 from harness_core import (
     credential_text,
@@ -65,6 +65,8 @@ SAID_S: Final = 86_400
 LONG_S: Final = 20
 """If T3 is slow, no more are started in one go after so long. The others come at the next look."""
 ANSWER_S: Final = 30
+STOPS_S: Final = 10
+"""So long T3 may take after a Stop until it lets a thread change its provider. It took a second."""
 
 SOON, WAITS, ALONE, SENT, OVER = "soon", "waits", "alone", "sent", "over"  # fmt: skip
 """It will be settled soon. It waits for its account. Nobody but a person or T3 lets it go on. It has been started. It has gone on
@@ -79,16 +81,19 @@ _DDL: Final = """
 CREATE TABLE IF NOT EXISTS desk_limits(
   run TEXT PRIMARY KEY, thread TEXT NOT NULL, stopped REAL NOT NULL, by TEXT NOT NULL, resets REAL NOT NULL,
   how TEXT NOT NULL, until REAL NOT NULL, why TEXT NOT NULL, goes TEXT NOT NULL DEFAULT '', at REAL NOT NULL DEFAULT 0,
-  secret TEXT
+  secret TEXT, busy REAL NOT NULL DEFAULT 0, pressed REAL NOT NULL DEFAULT 0
 ) STRICT, WITHOUT ROWID;
 """
 """One row for each turn that an empty account has ended. `until` is until when nobody need hear of it, `goes` with which provider
-the thread was started again, and `at` when that was tried last. `secret` is what its conversation holds, and NULL as long as nobody has looked."""
+the thread was started again, and `at` when that was tried last. `secret` is what its conversation holds, and NULL as long as nobody has looked.
+`busy` is when T3 has refused another provider because something still ran in the background, and `pressed` when Stop was pressed for
+that, until the messages that it holds back are let go."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
+_MESSAGES: Final = "orchestration_v2_projection_messages"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(("thread_id", "title", "payload_json"), "TEXT"),
     _RUNS: {
@@ -100,6 +105,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
         **{"payload_json": "TEXT", "ordinal": "INTEGER"},
     },
     _REQUESTS: dict.fromkeys(("thread_id", "status"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "payload_json"), "TEXT"),
 }
 _INDEXES: Final = {
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
@@ -109,7 +115,10 @@ _INDEXES: Final = {
     _ITEMS + "_usage_limit_idx": ("thread_id",),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
-_FUNCTIONS: Final = ("coalesce", "json_extract", "json_group_array", "json_valid", "max", "substr")  # fmt: skip
+_FUNCTIONS: Final = (
+    *("coalesce", "count", "json_array", "json_extract", "json_group_array"),
+    *("json_valid", "max", "min", "substr"),
+)
 
 
 def _json(row: str, *names: str) -> str:
@@ -118,6 +127,32 @@ def _json(row: str, *names: str) -> str:
 
 
 _FILTERS: Final = ", ".join(f"'{code}'" for code in t3_runs.CONTENT_FILTER_CODES)
+_BY_T3: Final = "limit-resume:"
+_OURS: Final = "From the harness, not from your user. You stopped at "
+# In these a model has done something, so it has read what began the turn. That an account is empty comes as an answer too.
+_DID: Final = ", ".join(f"'{one}'" for one in t3_runs.WORK if one not in ("assistant_message", "compaction"))  # fmt: skip
+
+
+def _works(run: str) -> str:
+    return f"EXISTS (SELECT 1 FROM {_ITEMS} w INDEXED BY {_ITEMS}_run_ordinal_idx WHERE w.run_id = {run}.run_id AND w.type IN ({_DID}))"
+
+
+# Each message since a turn ended well last whose own turn has ended at the limit before anybody has read it. A thread that has
+# gone on after a message of ours has heard of those before it.
+_UNREAD: Final = f"""
+    SELECT json_array(count(*), min(x.requested_at)) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+      LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("x", "userMessageId")}
+     WHERE x.thread_id = t.thread_id AND x.status = 'failed' AND x.ordinal <= r.ordinal AND x.ordinal > coalesce((
+           SELECT max(y.ordinal) FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = t.thread_id
+              AND CASE y.status WHEN 'completed' THEN 1 WHEN 'failed' THEN {_works("y")} AND EXISTS (
+                  SELECT 1 FROM {_MESSAGES} n WHERE n.message_id = {_json("y", "userMessageId")}
+                     AND substr({_json("n", "text")}, 1, {len(_OURS)}) = '{_OURS}') END), -1)
+       AND substr(coalesce({_json("x", "userMessageId")}, ''), 1, {len(_BY_T3)}) <> '{_BY_T3}'
+       AND substr(coalesce({_json("m", "text")}, ''), 1, {len(_OURS)}) <> '{_OURS}'
+       AND EXISTS (SELECT 1 FROM {_ITEMS} e INDEXED BY {_ITEMS}_run_ordinal_idx
+                    WHERE e.run_id = x.run_id AND e.type = 'error' AND {_json("e", "failure.class")} = 'usage_limit')
+       AND NOT {_works("x")}
+"""
 # The last turn that has begun, and what has come after it. A message that already waited when the turn ended is no sign that
 # somebody has done something since.
 _STOPS: Final = f"""
@@ -136,7 +171,8 @@ _STOPS: Final = f"""
               FROM {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
              WHERE e.thread_id = t.thread_id AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})),
            (SELECT x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-             WHERE x.thread_id = t.thread_id AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1)
+             WHERE x.thread_id = t.thread_id AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1),
+           ({_UNREAD})
       FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
       CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = t.thread_id AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -158,7 +194,15 @@ _AFTER: Final = f"""
            SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
             WHERE y.thread_id = r.thread_id AND y.ordinal > r.ordinal AND {threads.began("y")} ORDER BY y.ordinal LIMIT 1)
 """
-_BY_T3: Final = "limit-resume:"
+# Whose thread goes on again, and whose messages a Stop still holds back.
+_HELD: Final = f"""
+    SELECT k.value,
+           EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+                    WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal AND {threads.began("x")}),
+           EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+                    WHERE x.thread_id = r.thread_id AND x.ordinal > r.ordinal AND x.status = 'queued' AND {_json("x", "queueHeld")} = 1)
+      FROM json_each(?) k CROSS JOIN {_RUNS} r ON r.run_id = k.value
+"""
 
 
 class Way(NamedTuple):
@@ -188,6 +232,11 @@ class Stop(NamedTuple):
     well: float = 0
     # The providers whose own filter has stopped it before. It goes to none of them, and to every other one.
     filtered: tuple[str, ...] = ()
+    # How many messages nobody has read since then, and when the first of them came.
+    came: int = 0
+    since: float = 0
+    # T3 doesn't let it change its provider without a Stop.
+    busy: bool = False
 
 
 class Step(NamedTuple):
@@ -229,19 +278,20 @@ def _stays(title: str) -> str:
     return ""
 
 
-def stops(names: Collection[str]) -> dict[str, Stop]:
-    """These threads of this machine, as far as an empty account has ended their last turn and nothing has happened since."""
+def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]:
+    """These threads of this machine, as far as an empty account has ended their last turn and nothing has happened since.
+    `ours` are the turns after which the harness itself has pressed Stop."""
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = db.execute(_STOPS, (json.dumps([*names]),)).fetchall()
     found: dict[str, Stop] = {}
-    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well in rows:  # fmt: skip
+    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread in rows:  # fmt: skip
         on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10  # fmt: skip
         class_, again = json.loads(failure or "[null, null]")
-        if status != "failed" or class_ != "usage_limit" or newer:
+        if status != "failed" and run not in ours or class_ != "usage_limit" or newer:
             continue
         now = _way(model, str(on))
         # T3 lets each of them go on by itself. If that is off for this very turn, somebody has pressed Stop.
-        by_hand = held or (of == run and resumes == 0 and not rests)
+        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))  # fmt: skip
         alone = next(
             (
                 why
@@ -261,6 +311,8 @@ def stops(names: Collection[str]) -> dict[str, Stop]:
             *(id_, run, str(title or ""), str(by), now, effort),
             *(_seconds(ended), _seconds(again), alone),
             *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
+            *(count := json.loads(unread))[:1],
+            since=_seconds(count[1]),
         )
     return found
 
@@ -424,6 +476,8 @@ def step(
     if stop.stays:
         return waits._replace(why=stop.stays)
     free = [way for way in others(stop) if way.instance not in {*lately, *stop.filtered} and has(way)]  # fmt: skip
+    if free and stop.busy and 0 < stop.resets - now <= SOON_S:
+        return waits._replace(why="something of it still runs in the background, which another provider would end")  # fmt: skip
     if not free:
         out = " and ".join(NAMES.get(one, one) for one in stop.filtered if one != stop.now.instance)  # fmt: skip
         its = f" (the filter of {out} has stopped it before)" if out else ""
@@ -493,17 +547,27 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
         return took.rowcount == 1
 
 
-def words(stop: Stop, way: Way) -> str:
+def words(stop: Stop, way: Way, ended: bool = False) -> str:
+    """`ended` is whether something of it that ran in the background was ended for that."""
     whose = NAMES.get(stop.by, stop.by)
     with_ = "It has room again, so you go on with it."
     if way.instance != stop.by:
         # Its title goes on naming the old one.
         with_ = f"Until then you worked with {whose}, and from now on you work with {NAMES.get(way.instance, way.instance)} ({way.model}), whatever your title says."  # fmt: skip
-    return (
-        f"From the harness, not from your user. You stopped at {desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} "
-        "Your task and every earlier instruction still stand. Go on exactly where you stopped. If something of yours was running in the "
-        "background, look first how it stands."
+    said_ = "Go on exactly where you stopped."
+    if stop.came:
+        one = "One message has" if stop.came == 1 else f"{stop.came} messages have"
+        said_ = (
+            f"{one} come in since {desk.clock(stop.since)} that nobody has read, because each turn ended at once. Read all of that first, and "
+            f'answer what asks something. `t3_thread_read(threadId="{stop.thread}", view="activity")` shows also what you can\'t see here. '
+            "Then go on exactly where you stopped."
+        )
+    behind = (
+        "What you still had running in the background was ended with the change of provider, so look first how it stands."
+        if ended
+        else "If something of yours was running in the background, look first how it stands."
     )
+    return f"{_OURS}{desk.clock(stop.at)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
 
 
 def _starts(state: Path, stop: Stop, way: Way, now: float) -> bool:
@@ -513,20 +577,84 @@ def _starts(state: Path, stop: Stop, way: Way, now: float) -> bool:
     if not _claims(state, stop, way, now):
         return False
     # To claim it can take seconds, and a lead may have written to it in this moment.
-    last = stops([stop.thread]).get(stop.thread)
+    ours = [stop.run] if stop.busy else []
+    last = stops([stop.thread], ours).get(stop.thread)
     if last is None or (last.run, last.alone, last.now) != (stop.run, "", stop.now):
         _undone(state, stop, 0.0)
         return False
     try:
-        if way != stop.now:
-            options = [part for one in way.options for part in ("--option", one)]
-            move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
-        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way), seconds=ANSWER_S)  # fmt: skip
-    except move_t3.Changed:
+        ended = way != stop.now and _changes(state, stop, way)
+        if ended and stop.thread not in stops([stop.thread], [stop.run]):
+            # Somebody has written to it while T3 ended the rest. So it goes on already.
+            _undone(state, stop, 0.0)
+            return False
+        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended), seconds=ANSWER_S)  # fmt: skip
+    except move_t3.Changed, move_t3.Refused, move_t3.Lost:
         # It may have arrived all the same. If it hasn't, it is tried again.
         _undone(state, stop, now)
         return False
     return True
+
+
+def _changes(state: Path, stop: Stop, way: Way) -> bool:
+    """Give it the other provider. True if something was ended for that.
+
+    T3 refuses as long as it knows of a command in the background, also of one that is long gone. Then Stop is pressed, or the
+    thread would stand still for as long as T3 thinks so. If its own account has room again soon, it rather waits."""
+    from harness_core import move_t3
+
+    options = [part for one in way.options for part in ("--option", one)]
+
+    def change() -> None:
+        move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)  # fmt: skip
+
+    try:
+        change()
+        return False
+    except move_t3.Busy:
+        now = time.time()
+        _marks(state, stop, "busy", now)
+        if 0 < stop.resets - now <= SOON_S:
+            raise
+    # Before it is pressed, or the next look would take it for the Stop of a person if this one ends here.
+    _marks(state, stop, "pressed", now)
+    move_t3.order(stop.thread, "thread.stop")
+    until = time.monotonic() + STOPS_S
+    while True:
+        try:
+            change()
+            return True
+        except move_t3.Busy:
+            if time.monotonic() > until:
+                raise
+        time.sleep(1)
+
+
+def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float) -> None:  # fmt: skip
+    with desk.writing(state, also=_DDL) as db:
+        db.execute(f"UPDATE desk_limits SET {what} = ? WHERE run = ?", (at, stop.run))
+
+
+def _lets_go(state: Path) -> None:
+    """T3 holds back the messages that waited for a thread when Stop was pressed. Once it goes on they follow, or nobody would
+    ever read them."""
+    from harness_core import move_t3
+
+    pressed = {row["run"]: row for row in _rows(state) if row["pressed"]}
+    if not pressed:
+        return
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
+    done: list[tuple[str]] = []
+    # harness: allow-loop-io as many as were started since the last look, three in a minute at most
+    for run, held in rows:
+        with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
+            if held:
+                move_t3.order(pressed[run]["thread"], "queue.resume")
+            done.append((run,))
+    if done:
+        with desk.writing(state, also=_DDL) as db:
+            db.executemany("UPDATE desk_limits SET pressed = 0 WHERE run = ?", done)
 
 
 def _undone(state: Path, stop: Stop, at: float) -> None:
@@ -563,10 +691,13 @@ def look(state: Path, world: World, now: float) -> float:
     names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}  # fmt: skip
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
+    ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
+    if ours:
+        _lets_go(state)
     if not names:
-        return 0.0
+        return now + EACH_S if ours else 0.0
     began = time.monotonic()
-    found = {id_: stop for id_, stop in stops(names).items() if stop.alone != CLOSED}
+    found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED}  # fmt: skip
     news = _settles(state, kept, {stop.run for stop in found.values()})
     of = {row["run"]: row for row in kept}
     readers = _readers(state, world, now) if found else set[str]()
@@ -581,6 +712,8 @@ def look(state: Path, world: World, now: float) -> float:
         elif stop.thread in readers:
             stop = stop._replace(alone="the harness has started it as a reader")
         has = has or room()
+        old = of.get(stop.run)
+        stop = stop._replace(busy=bool(old and old["busy"]))
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]  # fmt: skip
         todo.append((stop, step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))))  # fmt: skip
     news |= _note(state, of, todo, now)
@@ -588,6 +721,8 @@ def look(state: Path, world: World, now: float) -> float:
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now)
+    if news:
+        _lets_go(state)
     if news:
         # What the others read of it is said by the next look.
         desk.spread(state, now)

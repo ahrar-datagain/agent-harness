@@ -552,7 +552,7 @@ _LISTED = """CASE WHEN json_valid(p.payload_json) THEN CASE
     WHEN json_type(p.payload_json,'$.turnTokenUsage.models')<>'null' THEN '0' END END"""
 _WHOLE = "CASE WHEN json_valid(r.payload_json) THEN r.payload_json ELSE '{}' END"
 # What shows that a model did something in a run. Kinds only, never what they hold.
-_WORK: Final = (
+WORK: Final = (
     "assistant_message",
     "reasoning",
     "proposed_plan",
@@ -581,7 +581,7 @@ SELECT r.run_id, r.thread_id, r.ordinal, {_field("t", "$.lineage.parentThreadId"
        json_type({_WHOLE},'$.startedAt'),json_type({_WHOLE},'$.modelSelection.options'),
        CASE r.status WHEN 'failed' THEN EXISTS(SELECT 1 FROM {_ERRORS} w
          WHERE w.thread_id=r.thread_id AND w.run_id=r.run_id
-           AND w.type IN ({",".join(f"'{kind}'" for kind in _WORK)})) END,
+           AND w.type IN ({",".join(f"'{kind}'" for kind in WORK)})) END,
        {_field("r", "$.activeAttemptId")}
   FROM {_RUNS} r LEFT JOIN {_THREADS} t ON t.thread_id=r.thread_id
  WHERE r.run_id IN (SELECT value FROM json_each(?1))
