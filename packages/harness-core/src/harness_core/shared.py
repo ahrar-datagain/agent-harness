@@ -202,32 +202,6 @@ def goes(ref: str) -> bool:
 # --- the way out ------------------------------------------------------------------------------------------------------
 
 
-@lru_cache(64)
-def _goal(name: str) -> tuple[str, ...]:
-    """Where ssh goes for a name. Without an answer it is the name itself."""
-    with suppress(OSError, subprocess.SubprocessError):
-        said = subprocess.run(
-            ["ssh", "-G", "--", name],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=ANSWER_S,
-        ).stdout.splitlines()
-        found = tuple(x for x in said if x.startswith(("hostname ", "port ")))
-        if found:
-            return found
-    return (name,)
-
-
-def _helps(config: paths.HarnessPaths, name: str, row: Mapping[str, Any]) -> bool:
-    """Whether a machine is a helper as well. One under another name is still the same machine."""
-    helping = machines.load(config, "helpers")
-    if not helping:
-        return False
-    goal = _goal(row["ssh"])
-    return name in helping or any(_goal(x["ssh"]) == goal for x in helping.values())
-
-
 TWO_WAYS: Final = "commits_two_ways"
 
 
@@ -274,10 +248,6 @@ def goal(config: paths.HarnessPaths) -> Place | None:
 def _at(
     config: paths.HarnessPaths, known: Mapping[str, Mapping[str, Any]], name: str
 ) -> Place:
-    if _helps(config, name, known[name]):
-        raise HarnessError(
-            "machine_settings_invalid", detail={"machine": name, "key": "name"}
-        )
     return Place(
         name, machines.reach(known[name]), name == neighbours.name_here(config.state)
     )
@@ -442,8 +412,6 @@ def caller(config: paths.HarnessPaths, asked: Row) -> str:
     known = machines.load(config)
     if not isinstance(name, str) or name not in known:
         raise No(f"no machine in [machines] there is called {plain(name)!r}")
-    if _helps(config, name, known[name]):
-        raise No(f"{name} is a helper there, and those send and get nothing")
     last = kept(config, _THEIRS).get(name, {}).get("hash", "")
     if isinstance(secret, str) and hmac.compare_digest(_hash(secret), str(last)):
         return name

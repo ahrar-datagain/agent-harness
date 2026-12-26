@@ -33,15 +33,15 @@ one, another = test_neighbours.one, test_neighbours.another
 HARNESS = "import sys, harness_cli; raise SystemExit(harness_cli.main(sys.argv[1:]))"
 
 
-def hosts(machine: Machine, *names: str, helper: str = "") -> None:
-    """host.toml, as it is on all of them: `place` is where all commits go."""
+def hosts(machine: Machine, *names: str) -> None:
+    """host.toml, as it is on all of them: `place` is where all commits go. The first one takes runs of checks as well, for
+    which it stands in the other table under another name. That takes nothing away from it."""
     row = 'ssh = "{0}"\nfolder = "~/x"\npython = "python3"\nuv = "uv"\ncheckouts = []\n'
     text = "".join(
         f"[machines.{name}]\n{row.format(name)}{'commits = true' * (name == 'place')}\n"
         for name in names
     )
-    if helper:
-        text += f"[helpers.{helper}]\n{row.format(helper)}"
+    text += f"[helpers.runs]\n{row.format(names[0])}"
     machine.config.host_toml.parent.mkdir(parents=True, exist_ok=True)
     machine.config.host_toml.write_text(text)
 

@@ -171,8 +171,8 @@ A machine-wide note is written once, and every one of our machines has it. One m
 - **No word of the list is ever in an answer.** Only where in your note something was found.
 - **A note with a line that looks like a credential stays there.** `find` leaves out only that line, but a copy would have the
   whole file. From another machine such a note is refused before anything is sent.
-- **Who gets them:** the machines in `[machines]` of the one that keeps them. One in `[helpers]` gets nothing, and neither does
-  one that nobody knows there.
+- **Who gets them:** the machines in `[machines]` of the one that keeps them. One that stands only in `[helpers]` gets nothing,
+  and neither does one that nobody knows there.
 
 | What happens | What it does |
 |---|---|

@@ -68,8 +68,8 @@ the place, and `harness commits` says so. What the others send arrives all the s
 The place fetches them. So the [check of every push](protect-a-repository.md) stays as it is: it knows no exception, and a push
 to the place is checked like any other.
 
-- **The way out takes no address.** It knows only the one machine with `commits = true` in `[machines]`. A machine that also
-  stands in `[helpers]` is refused, also under another name.
+- **The way out takes no address.** It knows only the one machine with `commits = true` in `[machines]`. One that stands
+  only in `[helpers]` is refused. If a machine takes runs of checks as well, for which it stands in both under two names, it takes part.
 - **Only what was listed can be fetched.** Git serves a small repository that is made for this one visit. It has one name for
   each listed commit and nothing else, and only borrows the files. Whoever asks for any other number gets nothing.
 - **The place knows who comes by a secret that it has left on that machine itself**, over its own ssh. The first time a machine
