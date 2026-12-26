@@ -213,21 +213,27 @@ def test_whoever_asked_hears_the_answer_once(
 
 
 def test_a_lead_that_rests_is_woken_and_nobody_waits_in_vain(
-    lead: Desk, writer: Desk, later: Callable[[float], None]
+    lead: Desk, writer: Desk, limits: Limits, later: Callable[[float], None]
 ) -> None:
     lead.on.runs("alpha", "completed")
     lead.on.look()
     said = writer.hand_in("Done")
-    assert 'This wakes them: `t3_thread_send(threadId="mcp:alpha", mode="auto"' in said
-    assert "send nothing" in said
-    # It worked when this was said, and has ended without another step.
-    assert writer.reads() == ""
-    later(11 * MIN)
-    assert "Nobody has read your line on ORDERS for 11 min" in writer.reads()
-    assert writer.reads() == ""
+    assert "There is nothing to send" in said and "t3_thread_send" not in said
+    state = lead.on.config.state
+    stopped.tells(state, time.time())
+    assert not limits.sent("alpha")
+    later(MIN)
+    stopped.tells(state, time.time())
+    [notice] = limits.sent("alpha")
+    assert "ready · ORDERS" in notice and "Done" in notice
+    stopped.tells(state, time.time())
+    assert limits.sent("alpha") == [notice]
+
     writer.hand_in("Done, and tried")
-    lead.reads(begins=True)
+    assert "Done, and tried" in lead.reads(begins=True)
     later(11 * MIN)
+    limits.looks()
+    assert limits.sent("alpha") == [notice]
     assert writer.reads() == ""
 
 
