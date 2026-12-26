@@ -480,9 +480,9 @@ def test_the_radar_and_the_brief_name_each_thread_on_all_machines(
 
     seen = "\n".join(neighbours.render(one.seen("alpha"), time.time()))
     for text in (seen, brief(one.root)):
-        assert '3 messages wait for "The work of gamma" on two, the oldest for 3 h.' in text  # fmt: skip
+        assert '3 unread messages wait for "The work of gamma" on two, the oldest for 3 h.' in text  # fmt: skip
         assert f'`t3_queue(action="list", environmentId="{two.id}", threadId="mcp:gamma")`' in text  # fmt: skip
-        assert '1 message waits for "The work of beta"' in text
+        assert '1 unread message waits for "The work of beta"' in text
         assert "It was stopped, so nobody reads them" in text
         assert "The work of alpha" not in text, "not for long yet"
     assert "longer than 15 min: 2 threads" in seen
