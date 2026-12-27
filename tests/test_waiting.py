@@ -348,12 +348,17 @@ def test_no_order_and_no_result_is_lost_when_a_message_is_dropped(
     assert "Look there" in waiting.drop(run)[1] and not given
     before.clear()
     # Somebody else's hook has shown it, or T3 itself, and nobody here knows when: only one that was never changed can go.
-    for id_, theirs in (("t8", True), ("t9", False)):
+    # The version from before has noted its own time then.
+    for id_, theirs in (("t8", True), ("t9", False), ("before", True)):
         run = task(id_)
         changes(run, "Look here")
         with monkeypatch.context() as others:
             others.setattr(waiting, "_others", Mock(return_value=(True, {run} if theirs else set())))  # fmt: skip
             assert "Look here" not in step(one)
+        if id_ == "before":
+            with waiting._kept(one.config.state, ME) as kept:  # pyright: ignore[reportPrivateUsage]
+                assert kept
+                kept["shown"][run] = [time.time() + 1] * 2
         assert "Look here" in waiting.drop(run)[1] and not given
         assert "Look here" not in step(one)
     run = task("t10")

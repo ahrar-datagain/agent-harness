@@ -108,9 +108,9 @@ to six leads, and of 716 such helpers nobody had stopped one.
   below, and never nothing. There is time for it: of 160 such messages T3 told the lead of the quickest after 90 ms, and after 1.4 s on the busy
   machine. Our word is there after 25.
 - **It drops only what was read.** If the sender has changed the message since it was shown, it stays, and the answer has it as it stands now. The same
-  for one that was ever changed if nobody here knows when it was read: another hook or T3 itself has shown it. If the change comes in the very moment in
-  which the message goes, whoever dropped it gets the new text. A thread drops only its own messages, and none that its user has typed. A shell
-  that doesn't say which thread it belongs to drops none.
+  for one that was ever changed if nobody here knows when it was read: another hook or T3 itself has shown it, or the note is from a version before
+  27 Dec 2026, which wrote its own time then. If the change comes in the very moment in which the message goes, whoever dropped it gets the new
+  text. A thread drops only its own messages, and none that its user has typed. A shell that doesn't say which thread it belongs to drops none.
 - **If T3 says it all the same,** the lead reads beside it, at its next step (`waiting._works_on`):
 
   > "REVIEW K3" works on. It has read your message of 12:12 IST and taken it out of its queue, and T3 calls that "cancelled".

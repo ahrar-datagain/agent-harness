@@ -486,10 +486,16 @@ def _ways(one: One, active: str) -> str:
     return f"{maybe}Take it into this turn: {take}. {drop}"
 
 
+def _seen(note: list[float] | None) -> float:
+    """When we have shown a message ourselves, or 0. If T3 or another hook has shown it, nobody here knows when. A version from
+    before noted its own time then, so a time counts only with the third number of `_show`."""
+    return note[0] if note and len(note) > 2 else 0
+
+
 def _unread(one: One, shown: Mapping[str, list[float]]) -> bool:
-    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown. If somebody else has
-    shown it, nobody here knows when, so one that was ever changed counts as unread."""
-    return one.run not in shown or one.changed > shown[one.run][0]
+    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown. If nobody knows
+    when, one that was ever changed counts as unread."""
+    return one.run not in shown or one.changed > _seen(shown[one.run])
 
 
 def _names(state: Path) -> Mapping[str, str]:
@@ -532,7 +538,7 @@ def _show(
                 more = _call("read", queuedRunId=one.run)
                 text = f"{text[:left]}… [{len(text)} letters in all, the rest: {more}]"
             out.append(f"{head}\n{text}\n{tail}")
-            shown[one.run] = [now, now]
+            shown[one.run] = [now, now, 1]
     return out, len(new) > len(out)
 
 
@@ -636,7 +642,7 @@ def drop(run: str) -> tuple[bool, str]:
     columns = {**_OF_TASKS, _MESSAGES: _COLUMNS[_MESSAGES]}
     # What was done is what was shown. If nobody here knows when that was, only one that was never changed can go.
     state = paths.resolve().state
-    seen = _kept_of(state, me, "shown").get(run, [0.0])[0]
+    seen = _seen(_kept_of(state, me, "shown").get(run))
 
     def stands() -> tuple[str, str, str, str, str, int, bool, str] | None:
         with t3_runs.table_reader(columns, {}, functions=_FUNCTIONS) as db:
