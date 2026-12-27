@@ -45,6 +45,7 @@ one. The same stands in the data as `held` of each piece.
 | `answer` it has asked whoever leads it, or says that it is stuck | the question | with whom the question lies now |
 | `person` a question or a click for the person | the question | the person, in its conversation |
 | `account` its account is empty | that was said | its lead gives it another provider |
+| `start` a requested turn has yet to begin after five minutes | the request | its lead checks why the turn hasn't begun |
 | `stopped` somebody has stopped it, or its readers | the stop | who stopped it if that was an agent, or else its lead |
 | `error` its last turn ended with an error | the error | its lead |
 | `silence` it rests and nobody has said why, or nobody is at a repair | its last step | its lead |
@@ -64,7 +65,7 @@ for it says nowhere whose it is.
 | going live | It is on the main line, and doesn't run yet. Only where the project says how to see what runs (`seen` in `[live]`) |
 | stuck | Its last turn ended with an error, its account is empty, or it has said so itself |
 
-- **alive, quiet, stuck** is about the thread: it has a turn or had one in the last ten minutes, it rests, or it can't go on.
+- **alive, quiet, stuck** describes the conversation. A running turn is alive. A requested turn stays quiet until it starts, with the request time in `who.now`. A failed or interrupted turn is stuck. A question on one piece leaves the writer's other pieces alone.
 - **When a piece leaves the graph:** its commit is on the live line, also if a lead has put it together anew. Then at least half of the lines that
   its own commits added stand there. Of 40 hand-ins of one day those that had landed had 63 % and more, all others 9 % and less.
   Files that the line has deleted since don't count. When it came there is the time of the first commit after the hand-in that has most

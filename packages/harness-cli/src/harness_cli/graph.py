@@ -64,8 +64,30 @@ def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address
     """One piece by itself. Who names no project means the one of their folder, or else the one in which somebody works on it."""
     words = name.casefold().split()
     # A piece has the name of its thread, or the one under which it was handed in.
-    called = [(who, title) for who, (title, _) in world.titles.items()] + [(threads.follow(world.moves, line.sender), line.unit) for line in world.lines]  # fmt: skip
-    others = sorted({world.projects[who] for who, text in called if who in world.projects and all(word in text.casefold() for word in words)} - {"", project})  # fmt: skip
+    # Look among the current titles first. An old hand-in must not displace a current title from the few projects we open.
+    titles = {
+        who: title for who, (title, _) in world.titles.items() if who in world.projects
+    }
+    current = {
+        world.projects[who]
+        for who, title in titles.items()
+        if all(word in title.casefold() for word in words)
+    }
+    exact = {
+        world.projects[who]
+        for who, title in titles.items()
+        if desk.unit_of(title).casefold() == name.casefold()
+    }
+    handed = {
+        world.projects[who]
+        for line in world.lines
+        if (who := threads.follow(world.moves, line.sender)) in world.projects
+        and all(word in line.unit.casefold() for word in words)
+    }
+    others = sorted(
+        (current | handed) - {"", project},
+        key=lambda p: (p not in exact, p not in current, p),
+    )
     over: list[str] = []
     for where, those in [(project, repos)] * bool(project or repos) + [(other, ()) for other in others[:_OTHERS] if not project]:  # fmt: skip
         # harness: allow-loop-io the project of this folder, and only if the piece isn't there one or two others

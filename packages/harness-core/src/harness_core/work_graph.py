@@ -51,20 +51,22 @@ ALIVE, QUIET, HANGS = "alive", "quiet", "stuck"
 AFTER, NEEDS, SAME, PART = "after", "needs", "same files", "part of"
 READER, VERDICT, LANDING, RUNNING = "reader", "verdict", "landing", "live"
 ANSWER, PERSON, ACCOUNT = "answer", "person", "account"
-STOPPED, ERROR, SILENCE = "stopped", "error", "silence"
+STOPPED, ERROR, SILENCE, START = "stopped", "error", "silence", "start"
 CAUSES: Final = {
     **{READER: "Nobody reads it yet", VERDICT: "It is being read", NEEDS: "Another piece comes first"},
     **{LANDING: "Ready, and isn't on the main line yet", RUNNING: "On the main line, and doesn't run yet"},
     **{ANSWER: "It has asked whoever leads it", PERSON: "A question to the person", ACCOUNT: "Its account is empty"},
     **{STOPPED: "Somebody has stopped it", ERROR: "Its last turn ended with an error", SILENCE: "It rests, and nobody has said why"},
+    START: "Its next turn hasn't begun",
 }  # fmt: skip
 """What a piece can stand still for. That a machine has no room is no cause here: a run that waits for it says nowhere whose it is."""
 THE_PERSON: Final = "the person"
 _AT_IT: Final = " is at it"
-_DECIDES: Final = "only its lead can"
-"""So `fresh_readers` says it of a hand-in for which no reader is chosen by itself."""
+_REQUESTED: Final = frozenset(("queued", "preparing", "starting"))
+_START_S: Final = 300
+"""After five minutes the lead should look at a turn that has been asked for but hasn't begun."""
 QUIET_S: Final = 600
-"""Who has done nothing for so long and has no turn is quiet."""
+"""Who still works this long after a hand-in is on to the next thing."""
 OLD_S: Final = 43_200
 """Who has rested for so long without a word is only counted."""
 HANDED_S: Final = 86_400
@@ -104,6 +106,15 @@ class Who(NamedTuple):
     machine: str
     state: str
     last: float
+    requested: float = 0
+
+    @property
+    def now(self) -> str:
+        return (
+            f"its next turn was asked for at {desk.clock(self.requested)} and hasn't begun"
+            if self.requested
+            else ""
+        )
 
     @property
     def link(self) -> str:
@@ -248,7 +259,7 @@ class Look:
         self.says: dict[tuple[Address, str], tuple[float, str]] = {}
         self.hands: dict[tuple[Address, str], _Hand] = {}
         self.lines: dict[tuple[Address, str], desk.Line] = {}
-        self.read: dict[tuple[Address, str], readings.Reading] = {}
+        self.fixes: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         self.asks: defaultdict[Address, list[desk.Ask]] = defaultdict(list)
         self._collect()
         self.builds = {who for who, _ in self.hands}
@@ -303,14 +314,21 @@ class Look:
         world = self.world
         title, seen = world.titles.get(address, ("", 0.0))
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
-        kinds = {ask.kind for ask in self.asks.get(address, ())}
-        hangs = state == "failed" or kinds & {desk.STUCK, desk.STOPPED, desk.LIMIT}
-        works = state in desk.WORKS and state != threads.WAITS or state == "queued"
-        how = HANGS if hangs else ALIVE if works or self.now - last < QUIET_S and state else QUIET  # fmt: skip
+        # A desk question belongs to its piece. A newer turn can already be working on another one.
+        requested = (world.began.get(address) or last) if state in _REQUESTED else 0
+        hangs = state == "failed" or state in threads.BY_HAND
+        how = HANGS if hangs else ALIVE if state == "running" else QUIET
         if not last:
             # It is closed. What it said last is all that is known of it.
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
-        return Who(address, title, world.told.get(address[0], ("", 0.0))[0], how, last)
+        return Who(
+            address,
+            title,
+            world.told.get(address[0], ("", 0.0))[0],
+            how,
+            last,
+            requested,
+        )
 
     def _collect(self) -> None:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
@@ -330,11 +348,8 @@ class Look:
                 continue
             key = who, one.unit
             self._hand(key, one.tip, one.when, first=True)
-            last = self.read.get(key)
-            if not last or (last.state == readings.VOID, last.when) <= (one.state == readings.VOID, one.when) and (one.state != readings.VOID or last.state == readings.VOID):  # fmt: skip
-                self.read[key] = one
-            elif last.state == readings.VOID and one.state != readings.VOID:
-                self.read[key] = one
+            if one.state == readings.FIX:
+                self.fixes[key].add(one.tip)
         for machine, (shift, said) in world.boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
@@ -665,15 +680,32 @@ class Look:
         said += [one for (who, _), one in self.says.items() if who == address]
         return threads.one_line(max(said, default=(0.0, ""))[1], _LETTERS)
 
+    def _earlier(
+        self, writer: Address, lead: Address, unit: str, hand: _Hand
+    ) -> readings.Reading | None:
+        """Which reading still holds this piece, even after a change of writer."""
+        lead = self.world.now(lead)
+        plan = self.reads.plan(lead, unit)
+        if plan and (not plan.target or plan.joined):
+            return None
+        repos = self.world.repos.get(writer) or self.repos
+        repo = next(iter(repos)) if len(repos) == 1 else ""
+        older = self.fixes.get((writer, unit), set())
+        if hand.tip in self.own:
+            repo, _, commits = self.own[hand.tip]
+            older = older | set(commits)
+        return readings.still_reading(
+            self.reads, writer, lead, unit, repo, hand.tip, older, hand.when
+        )
+
     def _handed(self, who: Who, unit: str, hand: _Hand, open_: bool) -> Unit:
         """What became of a hand-in, and what comes next."""
         one = self._unit(who, unit, self.lines.get((who.address, unit)))
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
-        read, last = self.reads.of(hand.tip), self.read.get((who.address, unit))
+        read = self.reads.of(hand.tip)
         lead, whom = one.lead or self.lead, self._hears(one)
-        if (not read or read.state == readings.VOID) and last and last.state == readings.FIX and (last.ended or last.when) > hand.when:  # fmt: skip
-            # Its reader was still at the commit before and has found something there, so this one is read once that is repaired.
-            read = last
+        if lead and (not read or read.state == readings.VOID):
+            read = self._earlier(who.address, lead, unit, hand) or read
         one.round = read.round if read else 0
         # A reading has the time at which it began. Its verdict came later.
         said = (read.ended or read.when) if read else 0.0
@@ -686,10 +718,16 @@ class Look:
             return one
         if read and read.state == readings.OPEN:
             reader = self.world.now(read.reader) if read.reader[1] else None
-            works = reader and self.how(reader) in desk.WORKS
+            works = reader and self.how(reader) == "running"
             one.state = READING
-            # When T3 knew the reader, by the clock here.
-            one.since = read.began + read.when - read.at if read.began else read.when
+            # T3 records the start on the reader's machine. The hand-in and verdict use the writer's clock.
+            machine = read.reader[0]
+            shift = (
+                self.world.readings[machine][0]
+                if machine != self.world.here and machine in self.world.readings
+                else 0
+            )
+            one.since = read.began + shift if read.began else read.when
             its = f"its reader, {read.model}" if read.model else "its reader"
             one.next, one.by = "the verdict", its
             one.why = "" if works else "its reader isn't at work right now" if reader else "its reader hasn't begun"  # fmt: skip
@@ -706,7 +744,7 @@ class Look:
             if not open_:
                 one.why = "whoever wrote it is closed, so somebody has to take it up"
                 self._hold(one, SILENCE, said, whom, "gives the repair to somebody")  # fmt: skip
-            elif who.state != ALIVE:
+            elif who.state != ALIVE and not who.requested:
                 one.why = "nobody is at it right now"
                 self._hold(one, SILENCE, max(said, who.last), whom, "wakes it for the repair", "it has to repair something, and nobody is at it")  # fmt: skip
         elif read and read.state == readings.GO:
@@ -726,10 +764,13 @@ class Look:
             else:
                 stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
                 why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
-                # Whether somebody has to decide it comes first. That it goes on by itself stands in what comes next.
-                decides = next((one for one in why.split(". ") if _DECIDES in one), "")  # fmt: skip
-                why = decides or why.partition(", and does so by itself")[0]
+                from harness_core import fresh_readers
+
+                decides = fresh_readers.needs_name(why)
+                why = why.partition(", and does so by itself")[0]
                 one.state, one.next, one.by = WAITS, "a reader begins", "the harness"
+                if decides:
+                    one.next, one.by = "names its reader", self.called(whom)
                 one.why = threads.one_line(why, _LETTERS) or "no reader has it yet"
                 if stop:
                     self._hold(one, STOPPED, max(hand.began, stop.when), whom, "lets readers begin again")  # fmt: skip
@@ -791,7 +832,22 @@ class Look:
 
     def _asked(self, one: Unit, asks: Iterable[desk.Ask], only: str = "") -> Unit:
         """What its thread has asked, or why it has stopped, goes before all else."""
+        if one.who.requested and one.state in (BUILDING, REPAIR) and not one.closed:
+            if self.now - one.who.requested >= _START_S:
+                one.why = one.who.now
+                self._hold(
+                    one,
+                    START,
+                    one.who.requested,
+                    self._hears(one),
+                    "checks why its turn hasn't begun",
+                )
         for ask in sorted(asks, key=lambda x: x.when, reverse=True):
+            if (
+                ask.kind in (desk.LIMIT, desk.STOPPED)
+                and self.how(one.who.address) in desk.WORKS | _REQUESTED
+            ):
+                continue
             if ask.kind == desk.RESTS and one.rests and one.held:
                 one.why = (
                     f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
@@ -1062,7 +1118,11 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
     _helpers(graph)
     for unit in graph.units:
         unit.over = its.over(unit)
-    graph.people = {who: (its.who(who), its.at(who)) for who in {one for unit in graph.units for one in (unit.who.address, *unit.over)}}  # fmt: skip
+    for address in {
+        one for unit in graph.units for one in (unit.who.address, *unit.over)
+    }:
+        person = its.who(address)
+        graph.people[address] = person, person.now or its.at(address)
     graph.lead, graph.names = its.who(its.lead) if its.lead else None, its.names
     begins, told = _today(world.at), dict[str, float]()
     for key in its.lines:
@@ -1506,6 +1566,7 @@ def work(graph: Graph, *, inside: bool = False) -> Row:
                     "machine": unit.who.machine,
                     "state": unit.who.state,
                     "last": round(unit.who.last),
+                    **({"now": unit.who.now} if unit.who.now else {}),
                 },
                 "parts": unit.parts,
                 **({"held": _held(unit.held, say)} if unit.held else {}),

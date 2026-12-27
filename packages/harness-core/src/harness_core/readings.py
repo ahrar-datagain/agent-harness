@@ -660,15 +660,25 @@ def _ended(its: Known, lead: Address, unit: str, before: Sequence[Reading]) -> R
 def still_at(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, said: float) -> tuple[str, bool]:  # fmt: skip
     """Why the reader of this piece doesn't begin with this commit yet, and whether that ends by itself. A piece has one at a time. If
     it has found something in an older commit after this one was handed in, that is still in here, so it waits for the repair."""
-    before = its.piece(mine, its.world.now(lead), unit, piece.repo, piece.older)
+    one = still_reading(its, mine, lead, unit, piece.repo, piece.tip, piece.older, said)
+    if not one:
+        return "", True
+    if one.state == OPEN:
+        return f"its reader is still at {one.tip[:12]}, and reads what is new after that", True  # fmt: skip
+    return f"its reader has found something in {one.tip[:12]} since it was handed in, so it waits for the repair", False  # fmt: skip
+
+
+def still_reading(its: Known, mine: Address, lead: Address, unit: str, repo: str, tip: str, older: Collection[str], said: float) -> Reading | None:  # fmt: skip
+    """The earlier reading that still holds this hand-in, for both the scheduler and the graph."""
+    before = its.piece(mine, its.world.now(lead), unit, repo, older)
     # A lead who lets it go on wants it read as it is.
     said = max(said, its.renewed(its.world.now(lead), unit))
     for one in reversed(before):
-        if one.state == OPEN and one.began and one.tip != piece.tip:
-            return f"its reader is still at {one.tip[:12]}, and reads what is new after that", True  # fmt: skip
+        if one.state == OPEN and one.began and one.tip != tip:
+            return one
         if one.state == FIX and one.ended > said:
-            return f"its reader has found something in {one.tip[:12]} since it was handed in, so it waits for the repair", False  # fmt: skip
-    return "", True
+            return one
+    return None
 
 
 def read_before(its: Known, mine: Address, lead: Address, unit: str, piece: Piece) -> list[Reading]:  # fmt: skip

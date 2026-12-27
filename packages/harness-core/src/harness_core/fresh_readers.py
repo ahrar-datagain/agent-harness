@@ -190,15 +190,23 @@ def nobody_may(hand: Hand) -> bool:
     return not any(ok and who != hand.about["by"][0] for who, _, _, ok in hand.about["may"])  # fmt: skip
 
 
+_UNSURE: Final = "nobody can say for sure who has written it"
+
+
+def needs_name(why: str) -> bool:
+    """Only an explicit choice can resolve unknown authorship. A provider exclusion inside a retry notice concerns only that provider."""
+    return why.startswith(_UNSURE)
+
+
 def unsure(hand: Hand, target: Row) -> str:
     """Why nobody may read it whom its lead hasn't named: nobody can say who has written it, for example after a move."""
     by, model = hand.about["by"]
     if hand.about["wrote"]:
         return ""
     if target == readings.ANY:
-        return "nobody can say for sure who has written it, so only a reader that its lead names may read it: `harness desk plan --reader TARGET`"
+        return f"{_UNSURE}, so only a reader that its lead names may read it: `harness desk plan --reader TARGET`"
     named = readings.another(by, model, target)
-    return named and f"nobody can say for sure who has written it, and {named}. Its lead can name another one: `harness desk plan --reader TARGET`"  # fmt: skip
+    return named and f"{_UNSURE}, and {named}. Its lead can name another one: `harness desk plan --reader TARGET`"  # fmt: skip
 
 
 def asks(config: paths.HarnessPaths, its: Known, hand: Hand, now: float) -> Callable[[Row, set[str]], Place]:  # fmt: skip
