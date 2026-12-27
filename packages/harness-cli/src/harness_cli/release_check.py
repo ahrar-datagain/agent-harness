@@ -44,6 +44,11 @@ print(json.dumps(dict(packages=names,generation=(int(model.SCHEMA.rsplit("/",1)[
 """
 
 
+STEP_S = 900
+"""So long one step may take, only so that nothing hangs for ever. The same step takes 1 second on a machine with room and more than 60
+on a busy one, and that says nothing about the commit."""
+
+
 def resources_match(source: Path, installed: Path) -> bool:
     """Compare packaged data with the release tree."""
 
@@ -57,6 +62,11 @@ def resources_match(source: Path, installed: Path) -> bool:
         return resource(source) == resource(installed)
     except OSError, ValueError:
         return False
+
+
+def late(exc: Exception) -> bool:
+    """Whether it only says that something took too long. That is about whoever was busy then, and not about the commit."""
+    return isinstance(exc, subprocess.TimeoutExpired) or isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout"  # fmt: skip
 
 
 def carry_skills(tree: Path, work: Path, candidate: str, pin: str) -> dict[str, Any]:
@@ -75,8 +85,9 @@ def scan_outputs(
 
 
 def execute(
-    command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float
+    command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S
 ) -> bytes:
+    """What it says. All that it started ends with it."""
     with subprocess.Popen(
         command,
         cwd=cwd,
@@ -132,7 +143,6 @@ def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
         ],
         tree,
         env,
-        60,
     )
     wheels = tuple(sorted(wheel_dir.glob("*.whl")))
     members = list((tree / "packages").glob("*/pyproject.toml"))
@@ -152,7 +162,6 @@ def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
         ],
         tree,
         env | {"UV_PROJECT_ENVIRONMENT": str(environment)},
-        60,
     )
     interpreter = ["--python", str(environment / "bin/python")]
     execute(
@@ -168,9 +177,8 @@ def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
         ],
         tree,
         env,
-        60,
     )
-    execute([*uv, "pip", "check", *interpreter], tree, env, 60)
+    execute([*uv, "pip", "check", *interpreter], tree, env)
     (lib,) = (environment / "lib").glob("python*/site-packages")
     return wheels, lib
 
@@ -197,7 +205,6 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
             [sys.executable, "-ISB", "-c", WORKER, str(lib), *packages],
             home,
             env,
-            170,
         )
         return json.loads(raw)
 
@@ -616,6 +623,9 @@ def run(argv: Sequence[str]) -> int:
             check(args, Path(work).resolve(), report)
     except Exception as exc:
         report["error"] = exc.code if isinstance(exc, HarnessError) else "unavailable"
+        if late(exc):
+            report["error"] = "late"
+            report["retry"] = "A step came to no end in time, which says nothing about the commit. Try again."  # fmt: skip
         report["verdict"] = "unchecked"
         status = 1
     else:

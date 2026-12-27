@@ -57,6 +57,8 @@ REAL = {("brief",), ("radar",)}
 SLOWER, SLOWER_S = 1.5, 2.0
 """More than half as long again, and more than two seconds longer."""
 ONE_S = 40
+UV_S = 360
+"""One step of building it. On a busy machine it takes thirty times as long as on one with room."""
 
 
 def data(home: Path = HOME) -> Path:
@@ -335,7 +337,9 @@ def build(new: Path, python: str) -> Path:
     uv = shutil.which("uv", path=clean()["PATH"]) or "uv"
 
     def does(*words: str) -> None:
-        code, said, _ = run([uv, "--no-config", *words], new, limit=180)
+        code, said, _ = run([uv, "--no-config", *words], new, limit=UV_S)
+        if code == 124:
+            raise TimeoutError(f"uv {words[0]} {words[1]} came to no end in {UV_S} s, so this machine was too busy")  # fmt: skip
         if code:
             raise OSError(f"uv {words[0]} {words[1]}: {' '.join(said.split())[-300:]}")
 
@@ -382,7 +386,7 @@ def gone(at: Path) -> None:
 
 
 def skills(python: str) -> str:
-    code, said, _ = run([python, "-I", "-m", "harness_cli", "skills", "install"], HOME, limit=90)  # fmt: skip
+    code, said, _ = run([python, "-I", "-m", "harness_cli", "skills", "install"], HOME, limit=UV_S)  # fmt: skip
     # 3: something that belongs to somebody else was left as it is.
     return "" if code in (0, 3) else f"the skills could not be placed: {said.strip()[-160:]}"  # fmt: skip
 
@@ -405,7 +409,7 @@ def take(commit: str, python: str, package: BinaryIO) -> tuple[str, list[str], l
             raise OSError(f"it doesn't start: {' '.join(said.split())[-300:]}")
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as exc:
         gone(new)
-        return "not taken", [str(exc)], []
+        return "late" if isinstance(exc, TimeoutError) else "not taken", [str(exc)], []
     before: dict[str, Any] = {}
     if was:
         old = str(folder(base / "runtime") / "bin/python")

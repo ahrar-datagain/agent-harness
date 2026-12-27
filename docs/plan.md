@@ -569,6 +569,8 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on
+  a machine with room and 69 here. Follows: a time limit is only there so that nothing hangs for ever. It is an answer about whoever was busy, never one about the work.
 - **27 Dec, 09:00.** A version that was green everywhere stayed all the same: one step of it builds the package on the machine that everybody uses, in at most 60 seconds, and that machine was full. The lead was then
   asked to accept something that nobody had looked at. It was the third step of this kind in one night. Follows: when a step fails because a machine is busy, all steps with a fixed time or a fixed machine are looked
   through at once, and "nobody could look" never reads like "it is held".

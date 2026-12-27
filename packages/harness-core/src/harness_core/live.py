@@ -61,7 +61,10 @@ OPEN: Final = frozenset({FIRST, ASKS, GOES, WATCHED})
 
 SEEN_S, LOOK_S = 60, 300
 """So long `seen` and `look` may take."""
-QUICK_S: Final = 180
+QUICK_S: Final = 600
+"""What takes seconds may take so long on a busy machine. If it takes longer, nobody knows whether it is right."""
+AGAIN: Final = os.EX_TEMPFAIL
+"""`put` ends with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
 """After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
 LOOKS: Final = (0, 60, 180, 300)
@@ -86,6 +89,7 @@ _NO: Final = re.compile(r"\W*(no|not|stop|wait)\b", re.IGNORECASE)
 _SAY_YES, _SAY_NO = "Yes, it may go live", "No, leave it as it is"
 _WENT: Final = ("Went back", "COULD NOT GO BACK")
 _STEP: Final = re.compile(r"^([\w@.+-]+: )?STEP ")
+_NOT_GONE: Final = "Nobody could go one of its main ways, so nobody has seen it work"
 _BACK_AGAIN: Final = re.compile(r"This reverts commit ([0-9a-f]{40})")
 _MENDS: Final = re.compile(r"^Mends: *(LIVE-[0-9a-f]{6})\b", re.MULTILINE)
 # Words, colours and layout go live without a reader.
@@ -113,7 +117,7 @@ class Plan(NamedTuple):
 
 
 class Unseen(HarnessError):
-    """Nobody can see what is live, with a sentence that says why. An error alone keeps only words that can't be private."""
+    """Nobody can see what is live, or whether a version is right, with a sentence that says why. An error alone keeps only words that can't be private."""
 
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
@@ -482,7 +486,7 @@ def _there(command: str, at: Path) -> bool:
     word = next((x for x in command.split() if not re.fullmatch(r"\w+=\S*", x)), "")
     if "/" in word and not word.startswith(("/", "~", "$", '"', "'")):
         return (at / word).exists()
-    asked = subprocess.run(["/bin/sh", "-c", f"command -v {word}"], cwd=at, capture_output=True, timeout=10, env=os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}"})  # fmt: skip
+    asked = subprocess.run(["/bin/sh", "-c", f"command -v {word}"], cwd=at, capture_output=True, timeout=QUICK_S, env=os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}"})  # fmt: skip
     return asked.returncode == 0
 
 
@@ -504,7 +508,7 @@ def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
     if _public(root):
         # Elsewhere the commit is where it is already, and what stops nobody there must not stop its way out.
         said = call(f"{shlex.quote(sys.executable)} -m harness_cli leak scan --range {old}..{new}", root, {}, QUICK_S, log)  # fmt: skip
-        if said.code != 0:
+        if _ended("leak scan", said) != 0:
             wrong.append(f"The leak scan says no: {said.last}")
     return wrong
 
@@ -529,7 +533,14 @@ def _says_no(root: Path, commit: str, tools: Mapping[str, str], env: Mapping[str
     with _files_of(root, commit) as at:
         # harness: allow-loop-io four commands at most
         all_ = {name: call(command, at, env, QUICK_S, log) for name, command in tools.items()}  # fmt: skip
-    return {name: _first_said(said) for name, said in all_.items() if said.code != 0}
+    return {name: _first_said(said) for name, said in all_.items() if _ended(name, said) != 0}  # fmt: skip
+
+
+def _ended(name: str, said: Said) -> int:
+    """A time limit says something about whoever was busy then, and nothing about the version."""
+    if said.code is None:
+        raise Unseen("live_late", f"the {name} came to no end")
+    return said.code
 
 
 def _public(root: Path) -> bool:
@@ -716,14 +727,12 @@ class Go:
         else:
             one.at, one.ended, one.why, one.unsure, one.notes = now, 0, "", False, []
             self._keeps(one, FIRST)
-            if wrong := first(self.root, self.how, one.old, one.new, self._log(one)):
-                return self._stays(one, wrong)
-            if wrong := self._ways(one):
+            if wrong := self._wrong(one):
                 return self._stays(one, wrong, said=bool(again) and one.unsure)
             if self.how.yes != NOBODY and not (self.by_hand and self.how.yes == LEAD):
                 self._asks(one)
                 return None
-        self._goes(one)
+        self._goes(one, told=bool(again))
         return one
 
     def _later(self, now: float) -> bool:
@@ -758,6 +767,13 @@ class Go:
             self._says(one, f"Not sent, and nothing has changed for anybody: {one.why}")
         return one
 
+    def _wrong(self, one: Run) -> list[str]:
+        """What takes seconds, and then the main ways."""
+        try:
+            return first(self.root, self.how, one.old, one.new, self._log(one)) or self._ways(one)  # fmt: skip
+        except Unseen as exc:
+            return self._unseen(one, f"Nobody could look at it: {exc.said}")
+
     def _ways(self, one: Run) -> list[str]:
         """The main ways on both versions, where the project names some. They compare two commits and never touch what is live."""
         from harness_core import ways, ways_go
@@ -767,9 +783,9 @@ class Go:
         try:
             result = ways.run(self.root, one.old, one.new, purpose="release", tell=partial(self._does, one))  # fmt: skip
         except HarnessError as exc:
-            return self._unseen(one, exc.code)
+            return self._unseen(one, f"{_NOT_GONE}: {exc.code}")
         if result.nobody:
-            return self._unseen(one, result.ways[0].said)
+            return self._unseen(one, f"{_NOT_GONE}: {result.ways[0].said}")
         for way in result.ways:
             if way.alone:
                 one.notes.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip
@@ -782,7 +798,7 @@ class Go:
     def _unseen(self, one: Run, why: str) -> list[str]:
         """A version that nobody has seen at work isn't a good one, and not a bad one either."""
         one.unsure = True
-        return [f"Nobody could go one of its main ways, so nobody has seen it work: {threads.one_line(why, 160)}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
+        return [f"{threads.one_line(why, 240).rstrip('.')}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
 
     def _asks(self, one: Run) -> None:
         """Once. Whoever leads the project passes it on where the person has to say it, in words that they understand. The answer counts
@@ -804,7 +820,8 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
-    def _goes(self, one: Run) -> None:
+    def _goes(self, one: Run, *, told: bool = False) -> None:
+        """`told`: that nobody could look at it has been said already."""
         before = _looks(self.root, self.how, one, self._log(one))
         self._keeps(one, GOES)
         began = self.clock()
@@ -820,6 +837,9 @@ class Go:
             self.sleep(5)
         if not there:
             now = self._now_live(one)
+            if said.code == AGAIN and now and one.old in now.places.values():
+                self._stays(one, self._unseen(one, said.last), said=told)
+                return
             what = "nobody can see what is live" if not now else f"{now.commit[:9]} is live"  # fmt: skip
             one.why = f"It isn't running: {what}. `put` {self._how(said)}: {said.last}"
             if now and one.old in now.places.values() or not self.how.back:

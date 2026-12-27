@@ -682,7 +682,7 @@ def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
     first = its.commit("Ways", **{".harness.toml": f'{text}[ways]\nprice = "look-at-it"\n'})  # fmt: skip
     assert its.go(by_hand=False).state == live.LIVE and its.runs() == [first, first]
     away = own.rename(own.with_name("gone"))
-    new = its.commit("Faster", **{"app.py": "fast = 1\n"})
+    its.commit("Faster", **{"app.py": "fast = 1\n"})
     one = its.go(by_hand=False)
     assert (one.state, one.unsure, its.runs()) == (live.NOT_OUT, True, [first, first])
     [said] = re.findall(r"Nobody could go .*?desk answer (\w+)", lead.run())
@@ -693,7 +693,18 @@ def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
     assert two.id == one.id and two.ended > ended and two.state == live.NOT_OUT
     assert [said] == re.findall(r"Nobody could go .*?desk answer (\w+)", lead.run()), "it is said once"  # fmt: skip
     away.rename(own)
-    assert its.go(by_hand=False).state == live.LIVE and its.runs() == [new, new]
+    # Now the ways are gone, but whoever builds it had no time. That is no fault of the version either.
+    busy = its.on.home / "busy"
+    busy.touch()
+    text = settings.read_text().replace(
+        'put = "', f'put = "test ! -e {busy} || exit {live.AGAIN}; '
+    )
+    late = its.commit("Busy", **{".harness.toml": text})
+    three = its.go(by_hand=False)
+    assert (three.new, three.state, three.unsure) == (late, live.NOT_OUT, True) and its.runs() == [first, first]  # fmt: skip
+    busy.unlink()
+    four = its.go(by_hand=False)
+    assert (four.id, four.state, its.runs()) == (three.id, live.LIVE, [late, late])
 
 
 def test_nothing_goes_back_over_data_and_silence_is_no_success(

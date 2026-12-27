@@ -41,7 +41,7 @@ wait for it, and `seen` still says whether it has arrived.
 3. **[The main ways](ways.md)** of the old and the new version, side by side on [whichever machine has room](ways.md#where-they-go), before everything else that
    waits there. A way that fails now and didn't before, on two machines, stops it before anybody meets it. `harness live` says where they are gone, or what they wait for and since when.
    **If nobody could go a single one of them,** nobody has looked at this version, so it doesn't go out. That is said once, and it is tried again every ten minutes, without a new commit.
-   If only one of several can't be gone, the version goes out and the lead reads which one.
+   The same if something of point 2 comes to no end, or if `put` ends with 75, which says that nobody could look and nothing was sent. If only one of several can't be gone, the version goes out and the lead reads which one.
 4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
    of what failed.
 5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
@@ -91,6 +91,8 @@ aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONT
 - **The check** is the [release check](release-check.md), a trial in an empty home, the rules and all tests in 60 parts on every machine that takes runs. Red is
   red, and a run without a result is never green. A red test counts as unsteady only if nothing near it has changed, at most three are red, and it then passes
   three times alone and once more among those it ran with.
+- **A step that took too long says nothing about the version,** only about whoever was busy then. So it isn't held, no lead is asked for anything, and it is tried again
+  by itself. The limits of the steps are there only so that nothing hangs for ever.
 - **Each machine decides for itself** (`version_there.py`). It builds the new program out of a copy of its own and the package, with the checksums of the lock. Then it asks the old
   and the new one the same 13 questions at the same moment, on a copy of its stores: does each end, answer, and take no more than half as long again? What is worse there isn't taken. Three
   of them are the way back itself: `harness live`, `release seen` and `release back`. A version that can't do these is taken nowhere, whatever the old one could.

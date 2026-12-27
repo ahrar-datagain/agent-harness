@@ -14,7 +14,7 @@ import pytest
 
 from harness_cli import main, version_check, version_out
 from harness_cli.release_check import build
-from harness_core import leak, paths, skills, version_there
+from harness_core import leak, live, paths, skills, version_there
 
 from .test_leak_cli import Repo
 
@@ -132,7 +132,7 @@ def test_worker_environment_does_not_inherit_the_caller(
     if extra:
         # Model a platform that sets a variable even for a clean process.
         def platform_launch(
-            command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float
+            command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = 60
         ) -> bytes:
             return execute(command, cwd, env | {"EXAMPLE_SYSTEM": "system"}, timeout)
 
@@ -191,6 +191,7 @@ def test_check_preserves_error_code_and_interruption(
     for exc, code in (
         (HarnessError("release_missing"), "release_missing"),
         (RuntimeError("example-private"), "unavailable"),
+        (subprocess.TimeoutExpired("example-private", 60), "late"),
     ):
         monkeypatch.setattr(release_check, "check", Mock(side_effect=exc))
         assert main(["release", "check", "--json"]) == 1
@@ -662,7 +663,7 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         repo.commit()
         return repo.git("rev-parse", "HEAD")
 
-    live = commit("1\n")
+    before = commit("1\n")
     subprocess.run(["git", "init", "-q", "--bare", str(tmp_path / "remote")], check=True)  # fmt: skip
     repo.git("remote", "add", "origin", str(tmp_path / "remote"))
     repo.git("push", "-q", "origin", "HEAD:refs/heads/main")
@@ -671,7 +672,7 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"):
         monkeypatch.setenv(name, str(tmp_path / name.lower()))
     monkeypatch.delenv("LIVE", raising=False)
-    it: dict[str, Any] = {"repo": repo, "live": live, "new": new, "asked": [], "check": version_check.GREEN, "said": {}}  # fmt: skip
+    it: dict[str, Any] = {"repo": repo, "live": before, "new": new, "asked": [], "check": version_check.GREEN, "said": {}}  # fmt: skip
 
     def everywhere(_: object) -> list[version_out.Place]:
         return [version_out.Place(name, (), "", "") for name in ("one", "two", "three")]
@@ -681,7 +682,7 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if words[0] != "take":
             return version_out.Said(" ".join(words), it["live"])
         word = it["said"].get(one.name, "live")
-        return version_out.Said(word, it["new"] if word == "live" else live, () if word == "live" else ("it is slow",))  # fmt: skip
+        return version_out.Said(word, it["new"] if word == "live" else before, () if word == "live" else ("it is slow",))  # fmt: skip
 
     def verdict(_: object) -> version_check.Verdict:
         return version_check.Verdict(it["check"], ("one test says no",))
@@ -693,7 +694,7 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return b"package"
 
     def has(_: object) -> str:
-        return live
+        return before
 
     monkeypatch.setattr(version_out, "everywhere", everywhere)
     monkeypatch.setattr(version_out, "ask", ask)
@@ -706,11 +707,34 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 def test_what_is_not_green_goes_nowhere(out: dict[str, Any]) -> None:
-    for word in (version_check.RED, version_check.NONE):
+    """If nobody could say it, it is tried again by itself, and nobody is asked for anything."""
+    for word, code in ((version_check.RED, 1), (version_check.NONE, live.AGAIN)):
         out["check"] = word
-        assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == 1
+        assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == code
     assert not out["asked"]
     assert out["repo"].git("ls-remote", "origin", "main").split()[0] == out["live"]
+
+
+def test_a_check_without_an_answer_holds_nothing_and_asks_nobody(
+    tmp_path: Path,
+) -> None:
+    program = tmp_path / "tree/.venv/bin/harness"
+    program.parent.mkdir(parents=True)
+
+    def says(**said: object) -> str:
+        program.write_text(f"#!/bin/sh\necho '{json.dumps(said)}'\n")
+        program.chmod(0o755)
+        with pytest.raises((version_out.Nobody, version_out.Stopped)) as why:
+            version_out._released(tmp_path, "a" * 40, "b" * 40, tmp_path, "")  # pyright: ignore[reportPrivateUsage]
+        return f"{why.type.__name__}: {why.value}"
+
+    assert says(verdict="unchecked", error="unavailable", digest=None).startswith("Nobody")  # fmt: skip
+    assert says(verdict="unchecked", error="late").startswith("Nobody")
+    assert says().startswith("Nobody")
+    assert says(verdict="unchecked", error="release_build_failed").startswith("Stopped")
+    held = says(verdict="hold", holds=["Remove the flagged output."], digest=None)
+    assert held.startswith("Stopped") and "accept" not in held
+    assert "accept aaaaaaaaaaaa 1234" in says(verdict="hold", holds=["Look."], digest="1234")  # fmt: skip
 
 
 def test_it_goes_back_by_its_own_code_when_its_files_are_exchanged(

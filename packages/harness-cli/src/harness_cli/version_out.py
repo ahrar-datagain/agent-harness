@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_cli import release_check, version_check
+from harness_cli.release_check import STEP_S, execute, late
 from harness_core import (
     calm_git,
     files,
@@ -35,6 +36,7 @@ from harness_core import (
     who_has,
 )
 from harness_core.errors import HarnessError
+from harness_core.live import AGAIN
 
 type Row = dict[str, Any]
 HERE_S, TAKE_S, ASK_S = 15, 420, 20
@@ -49,6 +51,10 @@ BRANCHES: Final = "version/"
 
 class Stopped(Exception):
     """Nothing goes out, and this is why."""
+
+
+class Nobody(Exception):
+    """Nobody could look at it, so it is neither good nor bad. Whoever has called this tries again by itself (`live.AGAIN`)."""
 
 
 class Place(NamedTuple):
@@ -128,17 +134,20 @@ def all_(config: paths.HarnessPaths, words: Sequence[str], limit_s: float, packa
 # --- the package ----------------------------------------------------------------------------------------------------
 
 
-def _does(call: Sequence[str], at: Path, env: Mapping[str, str] | None = None, limit_s: float = 600) -> str:  # fmt: skip
-    done = subprocess.run(call, cwd=at, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit_s)  # fmt: skip
-    if done.returncode:
-        raise Stopped(f"{' '.join(call[:4])}: {_last((done.stderr or done.stdout).encode())}")  # fmt: skip
-    return done.stdout
+def _does(call: Sequence[str], at: Path, env: Mapping[str, str] | None = None, limit_s: float = STEP_S) -> str:  # fmt: skip
+    what = " ".join(call[:4])
+    try:
+        return execute(call, at, dict(os.environ if env is None else env), limit_s).decode(errors="replace")  # fmt: skip
+    except subprocess.CalledProcessError as exc:
+        raise Stopped(f"{what}: {_last(exc.stderr or exc.stdout or b'')}") from None
+    except subprocess.TimeoutExpired:
+        raise Nobody(f"{what} came to no end in {limit_s / 60:.0f} minutes") from None
 
 
 def tree(root: Path, commit: str, at: Path) -> Path:
     """The files of this commit with an environment of their own, in which the version itself runs."""
     at.mkdir(parents=True)
-    packed = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", commit], capture_output=True, check=True, timeout=120).stdout  # fmt: skip
+    packed = execute(["git", "-C", str(root), "archive", "--format=tar", commit], at, dict(os.environ))  # fmt: skip
     with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
         tar.extractall(at, filter="data")
     _does(["uv", "--no-config", "sync", "-q", "--frozen", "--no-dev", "--python", sys.executable], at, _env())  # fmt: skip
@@ -177,9 +186,10 @@ def tried(work: Path, commit: str, package: bytes) -> None:
     home = work / "tried"
     (home / ".claude").mkdir(parents=True, mode=0o700)
     code = Path(version_there.__file__)
-    done = subprocess.run([sys.executable, "-I", str(code), "take", commit, sys.executable], input=package, env=_env(home), capture_output=True, timeout=300)  # fmt: skip
+    done = subprocess.run([sys.executable, "-I", str(code), "take", commit, sys.executable], input=package, env=_env(home), capture_output=True, timeout=STEP_S)  # fmt: skip
     if done.returncode or version_there.has(version_there.data(home) / "runtime") != commit:  # fmt: skip
-        raise Stopped(f"A trial in an empty home: {_last(done.stdout or done.stderr)}")  # fmt: skip
+        why = f"A trial in an empty home: {_last(done.stdout or done.stderr)}"
+        raise (Nobody if b'"word": "late"' in done.stdout else Stopped)(why)
 
 
 # --- put, seen, look, back ------------------------------------------------------------------------------------------
@@ -200,11 +210,18 @@ def _kept(file: Path) -> Row:
 def _released(root: Path, commit: str, live: str, work: Path, accept: str) -> None:
     """The version itself says whether anything that is to be published must not be."""
     looks = [str(work / "tree/.venv/bin/harness"), "release", "check", "--base", live, "--candidate", commit, "--json"]  # fmt: skip
-    done = subprocess.run([*looks, *(["--accept", accept] if accept else [])], cwd=root, env=_env(), capture_output=True, text=True, timeout=600)  # fmt: skip
-    said = json.loads(done.stdout or "{}")
-    if said.get("verdict") != "pass":
-        holds = said.get("holds") or [said.get("error", "it gives no answer")]
-        raise Stopped(f"The release check holds it. For the lead, if it is right as it is: `harness release accept {commit[:12]} {said.get('digest', 'DIGEST')}`. It says: {' '.join(holds)}")  # fmt: skip
+    done = subprocess.run([*looks, *(["--accept", accept] if accept else [])], cwd=root, env=_env(), capture_output=True, text=True, timeout=2 * STEP_S)  # fmt: skip
+    said = cast(Row, json.loads(done.stdout or "{}"))
+    if said.get("verdict") == "pass":
+        return
+    if holds := " ".join(said.get("holds", ())):
+        # Only what is bound to these two commits can be taken as it is. All else has to be mended.
+        takes = f" For the lead, if it is right as it is: `harness release accept {commit[:12]} {its}`." if (its := said.get("digest")) and not said.get("accepted") else ""  # fmt: skip
+        raise Stopped(f"The release check holds it.{takes} It says: {holds}")
+    # An older checker calls everything that it didn't expect `unavailable`, also a step that took too long.
+    if (error := said.get("error", "it gives no answer")) in ("late", "unavailable") or not said:  # fmt: skip
+        raise Nobody(f"the release check came to no end ({error})")
+    raise Stopped(f"The release check says no: {error}. {said.get('diagnostic', '')}".strip())  # fmt: skip
 
 
 def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes:
@@ -229,10 +246,13 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
         if said.word == version_check.NONE:
             print(f"No result ({said.why[0]}), so once more.", flush=True)
             said = check.verdict()
-        package = packed.result()
     print(f"{said.word} {commit[:12]}" + "".join(f"\n  {one}" for one in said.why), flush=True)  # fmt: skip
+    # What is red stays red, also if somebody else could say nothing.
+    if said.word == version_check.RED:
+        raise Stopped(f"{said.word}: {said.why[0]}")
+    package = packed.result()
     if said.word != version_check.GREEN:
-        raise Stopped(f"{said.word}: {said.why[0]}")  # fmt: skip
+        raise Nobody(f"{said.word}: {said.why[0]}")
     files.atomic_write(at.parent / "skipped.json", json.dumps(check.skipped()).encode())
     return package
 
@@ -251,7 +271,7 @@ def _published(root: Path, live: str, commit: str) -> str:
         done = subprocess.run(opens, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)  # fmt: skip
         if done.returncode and "already exists" not in done.stderr:
             trouble = _last((done.stderr or done.stdout).encode())
-    except (Stopped, OSError, subprocess.SubprocessError) as exc:
+    except (Stopped, Nobody, OSError, subprocess.SubprocessError) as exc:
         trouble = threads.one_line(str(exc), 200)
     _does(["git", "push", "-q", "origin", f"{commit}:refs/heads/main"], root, env)
     _does(["git", "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"], root, env)  # fmt: skip
@@ -268,7 +288,7 @@ def _swept(root: Path, commit: str) -> None:
     env, branch = _calm(), f"{BRANCHES}{commit[:12]}"
     asks = ["gh", "pr", "view", branch, "--json", "state", "--jq", ".state"]
     state = ""
-    with suppress(Stopped, HarnessError, OSError, subprocess.SubprocessError):
+    with suppress(Stopped, Nobody, HarnessError, OSError, subprocess.SubprocessError):  # fmt: skip
         for again in range(10):
             time.sleep(3 if again else 0)
             # harness: allow-loop-io one question every three seconds until it has noticed
@@ -303,7 +323,10 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "") ->
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))  # fmt: skip
         if live != commit and not place:
             trouble = _published(root, live, commit)
-    except (Stopped, HarnessError) as exc:
+    except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, Nobody) or late(exc):
+            print(f"Not sent yet, because nobody could look at it: {exc if isinstance(exc, Nobody) else 'a step came to no end'}")  # fmt: skip
+            return AGAIN
         print(f"Not sent. {exc}")
         return 1
     began, was = time.monotonic(), version_there.has(version_there.data() / "runtime")
