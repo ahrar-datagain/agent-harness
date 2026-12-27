@@ -122,13 +122,14 @@ class Garden:
         return piece, self.commit("Bring two pieces", more + MENDED), base
 
     def lives(self, tip: str, said: str, known: dict[str, Any]) -> bool:
-        """Whether a ticket whose agent has handed this in says "Live". `said` is its mark on the desk, and `known` what was known last."""
+        """Whether a ticket whose agent has handed this in says "Live". `said` is its mark on the desk, seen 20 seconds ago,
+        and `known` what was known last."""
         [repo] = older.repositories(self.state)
         line = desk.Line(("here", "w"), "SUM", ("here", "l"), True, "", "", "", tip, "", self.now - 50, self.now - 50)  # fmt: skip
         own = desk._itself(line)  # pyright: ignore[reportPrivateUsage]
         self.about = {str(self.on.root): {"id": repo, "lines": ["1"]}}
         self.world.lines[:] = [line]
-        self.world.marks |= {line.key: desk.Mark(self.now, line.at * bool(said), said, 1), own: desk.Mark(self.now, 0, repo, 1)}  # fmt: skip
+        self.world.marks |= {line.key: desk.Mark(self.now - 20, line.at * bool(said), said, 1), own: desk.Mark(self.now, 0, repo, 1)}  # fmt: skip
         memory = {"handed": ticket_facts.noted(line), "repos": [repo], **known}
         return bool(ticket_facts._live(running.All(self.state), self.world, line, memory)[0])  # pyright: ignore[reportPrivateUsage]  # fmt: skip
 
