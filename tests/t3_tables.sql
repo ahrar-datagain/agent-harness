@@ -24,6 +24,7 @@ CREATE INDEX orchestration_v2_projection_runs_recovery_idx ON orchestration_v2_p
 CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
 CREATE INDEX orchestration_v2_projection_runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
 CREATE INDEX orchestration_v2_projection_runtime_requests_thread_status_idx ON orchestration_v2_projection_runtime_requests(thread_id, status);
+CREATE INDEX orchestration_v2_projection_subagents_settled_idx ON orchestration_v2_projection_subagents(thread_id, status, completion_delivery_state, run_id);
 CREATE INDEX orchestration_v2_projection_subagents_thread_idx ON orchestration_v2_projection_subagents(thread_id, started_at, subagent_id);
 CREATE INDEX orchestration_v2_projection_threads_project_updated_idx ON orchestration_v2_projection_threads(project_id, updated_at);
 CREATE INDEX orchestration_v2_projection_turn_items_conversation_idx ON orchestration_v2_projection_turn_items(thread_id, ordinal, type, run_id) WHERE type NOT IN ( 'command_execution', 'reasoning', 'file_change', 'file_search', 'web_search', 'dynamic_tool' );

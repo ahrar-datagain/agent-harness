@@ -11,29 +11,43 @@ followed. `--days` goes further back, `--json` gives every row. It counts this m
 
 ## Which ends are read
 
-All of these have to be true:
+All of these have to be true. The program knows each of them at once, so nobody waits for a model where one isn't:
 
-- A person has typed something into the thread in the last 24 hours. Messages from agents, plans and the harness never count.
+- A person has typed or clicked something in the thread in the last 24 hours. Messages from agents, plans and the harness never count.
 - The thread is in the half that has the reader. Its ID decides that (`halves.with_it`), so it stays the same for its whole life.
-- The turn ended by itself: not stopped, not failed, not at a limit, not with a question on a card, and no message waits in the queue.
-- It doesn't go on because of an earlier line already.
+- The turn ended by itself: not stopped, not failed, not at a limit of the account or of the provider's own.
+- Nothing waits for the person: no card, no approval, of whatever kind. One from before they wrote last doesn't count, they have passed it by.
+- Nothing of its own runs in the background, and no command that it has [handed out](handed-out.md). No message waits in the queue.
+- They have said something new since the last line that this thread got. All that they had said before was weighed then, so no thread is
+  sent back twice for the same thing, whoever else has written in between.
 
-The model gets the person's last ten typed messages (9,000 characters at most, passwords taken out) and the agent's message. It has no
-tools, no rules and no session, and it ends after 20 seconds at most.
+Helpers at work don't keep an end from being read: a lead nearly always has some, and asks the person things that have nothing to do with
+them. The model gets their titles, so that it knows what is in hand.
+
+The model gets the person's last ten words (9,000 characters at most, passwords taken out), each with its number, and the agent's message,
+each with its time. A word is what they typed, what they chose on a card with the question, or what they refused. It has no tools, no rules
+and no session, and all of it ends after 20 seconds at most.
 
 ## When the agent hears nothing
 
-The program checks the answer. There is no line if
+In doubt it hears nothing. A wrong line makes an agent do what the person no longer wants, and that is worse than ten that are missed.
 
-- the copied words don't stand in the texts,
-- the model is less than 60 % sure,
-- the thread was reminded of the same words before,
-- somebody has written meanwhile, or the thread works again,
+The model names the word it means by its number, and the program looks into exactly that one. There is no line if
+
+- the copied words don't stand in that word, or stand there in two sentences, or their sentence is longer than 400 letters. The line quotes
+  whole sentences only, a point of a list with what stands above the list: "don't" and "only when" are a part of what was said,
+- the word is a no, or the person has said something later that changes, limits or answers it,
+- the sentence is the agent's own, which the person has pasted back to answer behind it,
+- the model is less than 45 % sure, so it only guesses,
+- a second look finds something against it. It gets the same and the point, and only looks for that: taken back, under way already, or only
+  the person can do it. It is asked only where there would be a line, in about one of 30 ends,
+- somebody has written or clicked meanwhile, or the thread works again,
 - it is about something left open, and not about waiting. Such a point is only noted in its row. On recorded ends the person came back to
   5 of 28 of these, and to 13 of 26 where an agent waited. Counted as often as such ends really come, saying them would do harm for certain. The bench goes on comparing them,
 - no answer came: too late, no room, no network, or not in the agreed form.
 
-The turn then ends as it always did, and the row in the store says why.
+The turn then ends as it always did, and the row in the store says why. A line is written down before it is sent, so if anything breaks in
+between it is never said rather than said twice.
 
 ## How the line arrives
 
@@ -53,8 +67,9 @@ nothing). An end in the other half is a row too, without a model. So both halves
 
 ## For whoever changes it
 
-- The question stands in `reader.QUESTION` and in [the plan](plan.md#the-question-of-the-reader), with the numbers of its trial. Change it
-  only together with a new trial: `harness bench try harness_core.reader:on_bench --at end`.
+- The two questions stand in `reader.QUESTION` and `reader.AGAINST` and in [the plan](plan.md#the-question-of-the-reader), with the numbers
+  of their trial. Change them only together with a new trial: `harness bench try harness_core.reader:on_bench --at end`. The model reads
+  the date: a trial on older ends has to say when the message was written, or "until tomorrow" is over.
 - `ask.ask` asks any closed question the same way: JSON back, and nothing of it goes on afterwards. The model and why it was chosen
   stand in `ask.toml`.
 - A part of `Stop` that needs time calls `ask.holds()`, and `ask.ready()` as soon as nobody has to wait. All other ends stay quick.

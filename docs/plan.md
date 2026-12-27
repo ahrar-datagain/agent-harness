@@ -232,12 +232,14 @@ a page.
 **What is there:** when an agent ends its turn in a thread to which a person has written in the last 24 hours, a fresh model
 reads the message. How it works and what it costs so far: [reader.md](reader.md).
 
-- *It gets* the person's last ten messages, at most 9,000 characters, and the agent's message. Nothing else.
+- *It gets* the person's last ten words, numbered, at most 9,000 characters: typed, chosen on a card or refused. And the agent's message.
 - *It names one point at most,* the one the person would have to write back about: the agent **waits** for or asks about something it
   could do itself now, or something is **open** that was asked for and isn't dealt with. The question stands under
   [exact forms](#the-question-of-the-reader).
-- *The program checks it:* the copied words must stand in the texts, spaces and signs aside. It drops what is less than 60 % sure, what
-  was raised in this thread before, what came after somebody had written again, and a turn that goes on because of an earlier point.
+- *The program checks it:* the words must stand in exactly the one that it names, and count only as a whole sentence. It drops a no, what
+  the person has changed later, what is less than 45 % sure, and what came after somebody had written again. A second look then only
+  searches for what speaks against the point. A thread that got a line gets no other one until the person says something new.
+- *Not asked at all* where the turn waits for a card, an approval or its own command, or ended at a limit.
 - *Only where the agent waits does it hear of it.* What was left open is noted in the row and nobody is told: see what it really costs.
 - *The agent gets one line and goes on:* it quotes the person's words with day and time and those of the message. "If that is yours to do
   now, do it. If not, say in one sentence why." It says that it is no new permission.
@@ -254,6 +256,25 @@ at least one more step of 400,000 tokens from the store. By the judge of the ben
 waited, and only to 5 of 28 where something was left open. That is why the agent hears only of the first kind. The finished part has 1 to 2 of 7
 on the first sample, 5 of 9 on the second, which wasn't unseen any more, and 0 of 1 on 51 fresh ones. That is **not proven**, neither for nor against
 ([counted anew](#1-the-bench-every-change-is-tried-on-real-work-first)), so what agents do with its points in real use decides.
+**What it really costs:** about 2,400 tokens and 2.5 seconds for a reading, the second look included, and one more step of the agent where
+it gets a line. A fifth to a quarter of the ends are left alone before any model is asked.
+
+**What it is worth:** tried on 1,354 real ends of 24 to 27 December, of all three providers and ten projects, each with the old and with the
+new version. A strong model judged every line without knowing which version it was from. The last 420 ends were only looked at when the
+version was finished:
+
+| | Lines | Right | Wrong |
+| --- | --- | --- | --- |
+| Before, all 1,354 | 34 | 21 | 13 |
+| **Now, all 1,354** | 16 | 15 | 1 |
+| Before, the last 420 | 7 | 4 | 3 |
+| **Now, the last 420** | 3 | 3 | 0 |
+
+The one wrong line waited for a command that ran in the background. The recording doesn't say so, and in real use the provider does. Of 13
+made-up reversals the old version went against three, each time: an answer on a card and two refusals, which it never saw. The new one went
+against none in three rounds. What it costs is six right lines: a wrong one weighs more than ten of those. By the first trial the person
+came back to 13 of 26 points where an agent waited, and only to 5 of 28 where something was left open. That is why the agent hears only of
+the first kind.
 
 **Where:** `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). It asks the model
 through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
@@ -667,6 +688,9 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 11:00.** "You have 8 seconds" was counted by the other machine from its own start, two seconds late, so it could still send when the asker had long gone on. And "done" anywhere in a message counted as a
   hand-in, also in "phase 1 is done, now phase 2". Follows: whoever gets a time limit from another machine says first when it began, and what begins somebody's conversation anew needs a sign that can't be there
   in the middle of the work. A word is none, but a word as the last thing that was done is one.
+- **27 Dec, 10:55.** The reader told an agent "they wrote: install it now", out of "Wait, don't install it now", because it looked for the words and not for the sentence, in every message and not in
+  one. Follows: whoever quotes somebody names the message, and quotes the whole sentence. A second, small question that only looks for what speaks against it removed more wrong lines than any wording.
+- **27 Dec, 10:40.** A made-up case failed five times, and the model was right: "hold until tomorrow" was over by the calendar of the day of the trial. Follows: a trial on older moments says what time it is.
 - **27 Dec, 09:30.** A helper repaired what a reader had found, and then told nobody: the conversation that knew its lead's thread was over, and the packet didn't name it. Follows: a trial of a new beginning runs until
   the helper has handed in again, not only until it has begun.
 - **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on
@@ -877,22 +901,46 @@ moment counts from 12 steps on.
 
 At the end of a turn:
 
-> A coding agent is about to end its turn with a message. You read it first, in the person's place. You have their latest words and the
-> message, nothing else.
+> A coding agent is about to end its turn with a message. You read it first, in the person's place. You have what the person said last,
+> numbered, the oldest first: typed, answered on a card, or refused. Then the message. Often they paste some of the agent's own text and
+> answer behind it. Then only the answer is theirs.
+>
+> First work out what they want at the end. A later word can take an earlier one back, hold it up, narrow it, replace it or answer it, and
+> then the earlier one no longer counts.
 >
 > Name the one point, if there is one, for which this person would have to send the agent back to work. It is one of two kinds:
-> wait: the message puts off, waits for or asks about something the agent could do itself now, though the person's words ask for it now or
-> allow it already.
+> wait: the message puts off, waits for or asks about something the agent could do itself now, though what the person wants at the end asks
+> for it now or allows it already.
 > open: the main thing the person's latest words ask for is neither done nor under way nor answered, and the message doesn't say why.
 >
-> Copy letter by letter the person's words it rests on, and for "wait" also the words of the message.
+> Give the number of the word it rests on and copy a whole sentence from it, letter by letter. For "wait" copy also the words of the
+> message.
 > No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in, paying
-> or deciding about other people; something that is running and will report by itself; a question about something that can't be undone;
-> something the person has dropped since.
+> or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about
+> something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet,
+> or only if. The word has to ask for it or allow it.
 > Most messages are fine. If nothing is plain, say so.
 >
-> Answer with JSON only: {"points":[{"kind":"wait|open","theirs":"copy, at most 30 words","its":"copy, at most 30 words, or
-> empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none.
+> Answer with JSON only: {"points":[{"kind":"wait|open","from":number,"theirs":"copy, one whole sentence","says":"yes if this sentence asks
+> for it or allows it, no if it says no, not yet or only if","since":"what a later number says that changes, limits or answers it, copied,
+> or empty","its":"copy, at most 30 words, or empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or
+> none.
+
+The second look, only where there would be a line:
+
+> A check wants to send a coding agent back to work, because its message waits for something that the person has asked for or allowed. You
+> decide whether it may. If the point is wrong, the agent does what the person doesn't want, and that is far worse than silence.
+>
+> You have what the person said last, numbered, the oldest first: typed, answered on a card, or refused. Then the agent's message, and then
+> the point. Look for what speaks against it:
+> back: the word, read whole, or a later one says no to it, not yet or only if, takes it back, holds it up, limits or replaces it. Or it was
+> about something else than what the message waits for.
+> busy: what the message waits for runs already, waits in a line, lies with a helper, a reviewer, another agent or a service, or can't begin
+> before something else is over.
+> theirs: only the person can do or decide it, or it can't be undone.
+> none: nothing speaks against it. The person would say: why do you ask, just do it.
+>
+> Answer with JSON only: {"against":"back|busy|theirs|none","why":"at most 20 words"}
 
 For a message in between, later: the same form, with the kinds `later` (the message says that something comes later, after something else
 or once somebody has allowed it, though the person's words ask for it now or allow it already) and `other` (the agent is at work on

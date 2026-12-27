@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection
@@ -494,10 +495,13 @@ class Read:
         monkeypatch.setattr(reader, "_sends", self.sends)
         monkeypatch.setattr(reader, "RESTS_S", 0)
 
-    def model(self, *_: Any, **__: Any) -> ask.Reply:
+    def model(self, system: str, text: str, **_: Any) -> ask.Reply:
         self.did.append("asked")
+        if system == reader.AGAINST:
+            return ask.Reply({"against": "none"}, "", 2_000, 20, 1.0)
         self.meanwhile()
-        point = {"kind": "wait", "theirs": "install it today", "its": "Shall I install it now", "sure": 90}  # fmt: skip
+        number = int(re.findall(r"\[#(\d+)[^\]]*\] Please install", text)[-1])
+        point = {"kind": "wait", "from": number, "theirs": "install it today", "says": "yes", "its": "Shall I install it now", "sure": 90}  # fmt: skip
         return ask.Reply({"points": [point]}, "", 2_000, 100, 2.0)
 
     def sends(self, _: str, line: str) -> str:
@@ -537,14 +541,19 @@ def test_nobody_is_pushed_on_once_the_person_has_written_again(
     desk.run_(status, desk.now, desk.now)
     read.meanwhile = lambda: desk.says("Stop. Leave it as it is.")
     assert read.ends(provider) == "" and read.why == "somebody has written meanwhile"
-    # The same end without that word. So it is the word that has kept it back.
+    # They want it after all. So it is the word that has kept it back.
     read.meanwhile = lambda: None
+    desk.says("Please install it today.")
     desk.run_(status, desk.now, desk.now, "r2")
     assert "install it today" in read.ends(provider) and read.why == ""
-    # The person has heard why not, or the work is done. Nobody is asked twice for the same words.
-    desk.says("Thanks.")
+    # The person has heard why not, or the work is done. Nobody is asked twice for the same words, also if an agent writes in between.
+    desk.agent()
     desk.run_(status, desk.now, desk.now, "r3")
-    assert read.ends(provider) == "" and "before" in read.why
+    assert read.ends(provider) == "" and "asked" not in read.did
+    desk.says("Thanks.")
+    desk.run_(status, desk.now, desk.now, "r4")
+    assert read.ends(provider) == "" and "asked" in read.did
+    assert read.why == reader.REMINDED
 
 
 def test_without_words_of_a_person_nobody_waits_for_a_model(
