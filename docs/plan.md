@@ -87,7 +87,8 @@ From recorded sessions of five projects: 432 times a person wrote again after an
 | **The finished one: the same, and what is less than 60 % sure is dropped** | the same 83 | 2,230 | 14 | 10 of 14 | 0 |
 | The finished one | 144 real ends, these 83 among them | 2,170 | 25 | 15 of 25 | 0 |
 | The finished one, only where an agent waits | the same 144 | 2,170 | 15 | 10 of 15 | 0 |
-| **The same on the bench, with its stricter judge** | 192 real ends, both samples | 2,650 | 16 | 6 of 16 | 2 |
+| **The same on the bench, with its stricter judge** | 192 real ends, both samples | 2,650 | 16 | 7 of 16 | 1 |
+| The same on moments that no trial had seen | 51 real ends | 2,508 | 1 | 0 of 1 | 0 |
 
 How far to trust this: the bench has judged the last form again and more strictly, and found a third of its points worth it
 instead of half ([piece 1](#1-the-bench-every-change-is-tried-on-real-work-first)). One company's model sorted the 432 answers and
@@ -136,6 +137,8 @@ person, with the reason.
 | A ticket in work shows what is going on: words, steps, pages, walks | 18 Dec | 11 |
 | Plans and documents are pages in Colophon, with pictures, and never out of date | 18, 21, 25, 26 Dec | 11 |
 | A ticket starts an agent by itself | 22 Dec | 11: [how it works](ticket-starts.md) |
+| The steps of a piece stand in its ticket, and one sees what is still missing | 27 Dec | 11 fills them from what agents do |
+| Colophon's versions go live from our own server, without GitHub and without a hand | 27 Dec | HARNESS-33, the first ticket that has started its own agent |
 | Milestones, to-dos and deadlines can be seen | 18 Dec | Colophon has them. 11 fills them |
 | Walks with video, notes of agents on every machine, old versions deleted | 16, 23, 26 Dec | work in Colophon, stay |
 | Every problem in one list, each with an honest answer, and it gets shorter by itself | 26 Dec | 3 counts them, 9 works on the largest group |
@@ -164,9 +167,9 @@ happened, in projects it wasn't made for, before anybody gets it.
   no objection. Ten moments go into one question. That takes half the tokens of the first trial, and tells an objection from the
   rest as before in 95 to 97 of 100.
 - `try PART` runs a part on the same moments, old against new: at least 90, from at least three projects, half of them with an
-  objection where there are so many, never two from the same two hours of a thread. It prints for each project what was raised,
-  what the person came back to, what was wrong, tokens and seconds, each share with how sure it is. A second sample that nobody
-  has looked at yet confirms it.
+  objection where there are so many, never two from the same two hours of a thread. In the result each counts as often as such moments really
+  come, and a thread is one case. It prints for each project what was raised, what the person came back to, what was wrong, tokens and seconds, each share with
+  how sure it is. A second sample that no trial has seen yet, under whatever name, confirms it.
 - `check-the-judge` and `halves NAME`, see below.
 
 **What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What
@@ -199,6 +202,20 @@ them were in the first trial too. Sonnet 5.6, thinking low, judged by the strict
 So a point is worth it in one of three cases, not in one of two as the first trial said. **Points of the kind "wait" are worth it
 in half, those of the kind "open" in a fifth.** That was so in both samples and with both questions. How sure the model says it is
 (`sure`) tells nothing: from 60 on it was right in 9 of 29, below in 9 of 25.
+
+**The same answers counted anew** on 27 December, 04:50 UTC, each as often as such ends really come (16 of 100 have an objection) and a thread as one case. The gain is for 100 ends of a turn:
+
+| Reader | Against | Points worth it | Gain | In |
+| --- | --- | --- | --- | --- |
+| The stricter question | the one before it | 34 of 100 | +10 (4 to 18), **better** | 14 threads |
+| of these: **waits** | silence | 50 of 100 | 0 (-6 to 8), can't be told | 14 |
+| of these: **open** | silence | 19 of 100 | -9 (-13 to -5), **worse** | 10 |
+| The finished reader | silence | 44 of 100 | -1 (-6 to 2), can't be told | 7 |
+| The finished reader, on 51 moments nobody had seen | silence | 0 of 1 | can't be told | 1 |
+
+What stands and what doesn't: that the agent hears only where it waits **stands**, and more firmly than before. That the reader is **not proven** stands. That it had been confirmed "in both samples"
+**doesn't**: its second sample was the one that the form before it had been tried on 13 minutes earlier, only under another name. So it is on for every second thread as a trial, and the bench
+gives no reason to put it on for all.
 
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
@@ -234,9 +251,9 @@ model than the agent's, once one has been as good on the bench.
 
 **What it really costs:** 2,650 tokens for a reading, answer included, and in about one of twelve ends of a turn the agent goes on, which is
 at least one more step of 400,000 tokens from the store. By the judge of the bench the person came back to 13 of 26 points where an agent
-waited, and only to 5 of 28 where something was left open. That is why the agent hears only of the first kind. The finished part has 1 of 7
-on the first sample and 5 of 9 on the second. That is **not proven**, neither for nor against, so what agents do with its points in real use
-decides.
+waited, and only to 5 of 28 where something was left open. That is why the agent hears only of the first kind. The finished part has 1 to 2 of 7
+on the first sample, 5 of 9 on the second, which wasn't unseen any more, and 0 of 1 on 51 fresh ones. That is **not proven**, neither for nor against
+([counted anew](#1-the-bench-every-change-is-tried-on-real-work-first)), so what agents do with its points in real use decides.
 
 **Where:** `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). It asks the model
 through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
@@ -262,11 +279,12 @@ agent's next step, so nobody waits for it.
 2. tokens of everybody in the project for a change that went out,
 3. hours from made to on the published main line, the middle value. "From the wish to use" was the aim, and no program can know it: a
    wish can't be tied to a change. When piece 7 says what is live, the end of it moves there,
-4. of 100 changes that went out, how many had to be repaired or taken back within two days. This one needs no model and no person.
+4. of 100 changes that went out, how many a small later one mended within two days. About half of them had a real fault. This one needs no model and no person, and it
+   doesn't depend on how often somebody pushes.
 
 For each project over all machines, this week against the week before, and "better" or "worse" only if it's more than chance. If a number is worse
 on two days in a row than in the two weeks before, by more than chance, and a version went out, the lead gets one line with the version, what
-was in it and three examples. "A fifth worse" was the first rule. With real days in random order it rang in 33 of 100 nights, this one in 1 or 2.
+was in it and three examples. "A fifth worse" was the first rule. With real days in random order it rang in 33 of 100 nights, this one in about 5.
 `harness numbers` shows them, and `--json` is what the page of piece 11 draws.
 
 **Where:** `harness_core/numbers/`. Tokens come from T3's own count for each turn, changes from Git's log of the main line, labels from
@@ -583,6 +601,29 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
+  went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
+- **27 Dec, 10:12.** Everything on one machine was slow for a day, and what agents wrote came up to 40 minutes late. The one program that all of it goes through was at a full processor, and two thirds of its
+  work were 143 finished pull requests of one thread: whoever opens that thread asks for all of them again. That had also used up the hourly limit at GitHub for our own versions. Follows: if everybody waits, ask
+  first what the one program does that all of them need. And a list that only grows needs somebody who takes the finished ones off.
+- **27 Dec, 10:05.** "A ticket starts its agent" had 4,087 green tests and failed at its first use, because the other program doesn't take a page from "-". Only the stand-in in the tests did. Follows: whoever talks to
+  another program does it once with that program itself before the hand-in, as a dry run where there is one.
+- **27 Dec, 09:53.** A Stop that a person had pressed was lost because only the newest turn was asked. A message had begun a turn, that one failed at once, and the newest turn then said "no account" and no longer
+  "stopped". So 33 agents were woken. Follows: what a person has decided is a record of its own, and nobody reads it off the last thing that happened.
+- **27 Dec, 09:32.** Ten pieces had their steps in files of their helpers, and a person who opened the ticket saw "No to-dos yet". Follows: what a person is to see is filled from what agents do anyway, in the place
+  where that person looks.
+- **27 Dec, 09:26.** The next version of T3 rewrites all old messages when it starts: 20 minutes from a cold disk, 2 with the messages in memory, and it gives up after 30. Follows: before a program with a large store
+  is updated, its conversion is timed on the real one, read only.
+- **27 Dec, 09:20.** A script that went to another machine over standard input stopped in its middle, because a command in it had read the rest. Follows: in such a script every command gets `</dev/null`.
+- **27 Dec, 10:25.** "Of 100 changes 8 had to be repaired" was wrong for the largest project, it is 38, and for the harness 51 instead of 30. A repair in the same push as its fault had
+  never counted, so whoever pushed seldom looked good. Days with one large push looked best of all. Follows: a number about work is tried once with the same history at another pace. If it changes with that, it counts the pace.
+- **27 Dec, 10:25.** The sample that "nobody has seen" had been seen: the part had only moved into another file. Follows: what has to stay unseen is kept by what was seen, not by who says that they are new.
+- **27 Dec, 10:25.** A part that does harm came out as "better", because half of the trial were moments that are only one in six in real life. Follows: whoever picks rare cases on purpose
+  weighs them back at the end.
+- **27 Dec, 10:25.** An outside reader's repair for the hours would have made them wrong: they took the time of a commit for the time it went out, and a release of 313 had waited for 20 hours. The finding was right, the
+  repair wasn't. Follows: a finding and its repair are checked apart from each other.
+- **27 Dec, 09:30.** A helper repaired what a reader had found, and then told nobody: the conversation that knew its lead's thread was over, and the packet didn't name it. Follows: a trial of a new beginning runs until
+  the helper has handed in again, not only until it has begun.
 - **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on
   a machine with room and 69 here. Follows: a time limit is only there so that nothing hangs for ever. It is an answer about whoever was busy, never one about the work.
 - **27 Dec, 09:00.** A version that was green everywhere stayed all the same: one step of it builds the package on the machine that everybody uses, in at most 60 seconds, and that machine was full. The lead was then
@@ -699,8 +740,8 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 03:15.** The line above that said which pieces are built was wrong after three hours. Follows: where something stands is written in one place only, its ticket.
 - **27 Dec, 03:00.** Four helpers sat for twelve minutes on a machine whose account was empty. T3 had said "running" to each, and the harness knew better and only spoke of the load. Now
   it's said at once. Follows for every part: "accepted" is not "begun", as "sent" is not "live". Whoever starts something is told when it hasn't begun.
-- **27 Dec, 02:50.** "Which changes had to be repaired" can't be read from the text of commits: "fix" finds 5 of 57. Any line touched again says five times too many. Which lines a small change
-  takes from another one finds 34 of 38. Follows: what Git says about lines counts, not what agents write about them.
+- **27 Dec, 02:50.** "Which changes had to be repaired" can't be read from the text of commits: "fix" finds 5 of 57. Any line touched again says far too many. Which lines a small change
+  takes from another one finds 34 of 38 (and names twice as many as were real: 10:25). Follows: what Git says about lines counts, not what agents write about them.
 - **27 Dec, 02:46.** The parts of three programs of different kinds were found by a program and named by a small model in six seconds each. A person would have
   taken an afternoon, and nobody would have kept it up to date. Follows for the picture: no part is ever drawn or named by hand. And because a person learns such a picture by heart, the parts of
   tomorrow have to be recognised as those of today.

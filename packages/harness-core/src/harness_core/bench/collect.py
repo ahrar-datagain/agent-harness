@@ -29,13 +29,14 @@ from harness_core import (
     paths,
     shared_words,
 )
-from harness_core.bench import store
+from harness_core.bench import others, store
 from harness_core.bench.recorded import (
     PIECE,
     Read,
     Sought,
     Task,
     find,
+    of_t3,
     read,
     start,
     start_of,
@@ -256,7 +257,7 @@ def _cut(
 
     steps = {row[0]: row[1:] for row in db.execute("SELECT * FROM steps")}
     shown = {row[0]: row[1:] for row in db.execute("SELECT * FROM shown")}
-    old_steps, old_shown = {*steps}, {*shown}
+    old_steps, old_shown = {**steps}, {**shown}
     for one in got:
         for x in one.steps:
             steps.setdefault(x.id, (whose(one, x.session), x.at, x.line, x.folder))
@@ -286,7 +287,8 @@ def _cut(
             [
                 (id_, *row)
                 for id_, row in whole.items()
-                if id_ not in old and row[1] >= bases.get(row[0], 0.0)
+                # That a turn was over can be said only in a later run than the message itself.
+                if old.get(id_) != row and row[1] >= bases.get(row[0], 0.0)
             ],  # fmt: skip
         )
         # harness: allow-loop-io two fixed tables, whatever they hold
@@ -319,10 +321,15 @@ def collect(state: Path) -> Collected:
         with ProcessPoolExecutor(AT_ONCE, initializer=start, initargs=(_starts(words),)) as pool:  # fmt: skip
             sought = _found(before, words, threads, pool, began)
             tasks, stand = _tasks(words, threads, known, bases)
-            got = [*pool.map(read, tasks)]
+            begins = {thread: max(rows[0][0], bases.get(thread, began - others.FIRST_S)) for thread, rows in words.items()}  # fmt: skip
+            told = others.rows(begins)
+            threads |= {thread: thread for thread in told}
+            more = [pool.submit(of_t3, thread, rows, begins[thread]) for thread, rows in told.items()]  # fmt: skip
+            got = [*pool.map(read, tasks), *(one.result() for one in more)]
         upto = {path: begin for path, (_, _, begin) in stand.items()}
         for one in got:
-            upto[one.task.path] = max(upto[one.task.path], one.to)
+            if one.task.path:
+                upto[one.task.path] = max(upto[one.task.path], one.to)
         with store.writing(state) as db:
             db.executemany(
                 "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",

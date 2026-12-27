@@ -48,12 +48,12 @@ def worse(project: table.Project, key: str, until: str = "") -> Ring | None:
     """Whether the two newest days are worse than those before, as it was known at the end of a day."""
     kind = table.KINDS[key]
     end = later(until or project.until, -kind.lag)
-    rows = [row for row in project.cases(kind, end, _BEFORE + 2) if kind.many([row[1]]) >= _ENOUGH]  # fmt: skip
+    rows = [row for row in project.cases(key, end, _BEFORE + 2) if kind.many([row[1]]) >= _ENOUGH]  # fmt: skip
     before, two = [case for _, case in rows[:-2]], [case for _, case in rows[-2:]]
     if len(two) < 2 or rows[-2][0] <= later(end, -_OLD):
         return None
     was, now = kind.value(before), kind.value(two)
-    if was is None or now is None or not all((kind.value([case]) or 0) > was for case in two):  # fmt: skip
+    if was is None or now is None or not kind.alike(was, now) or not all((kind.value([case]) or 0) > was for case in two):  # fmt: skip
         return None
     chance = sure.shuffled(before, two, kind.value)
     if chance is None or not 0 < chance <= table.CHANCE:
@@ -115,6 +115,7 @@ def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
     # Said again each night: if nobody led the harness yesterday, somebody hears it today.
     who_hears.matter(config.state, _PART, "THE NUMBERS", str(rung["text"]))
     who_hears.matter(config.state, f"{_PART}-go", "THE NUMBERS", _goes(said, days.day_of(now)))  # fmt: skip
+    who_hears.matter(config.state, f"{_PART}-stopped", "THE NUMBERS", _stopped(said))
     files.update_state(note, lambda _: cast(Any, rung))
     return found
 
@@ -126,6 +127,17 @@ def _goes(said: table.Said, today: str) -> str:
         return ""
     when = table.date(min(ends.values()))
     return f"Nobody has acted on {', '.join(ends)} (harness numbers), so it goes on {when}. To keep one: harness numbers did {min(ends)} WHAT"
+
+
+def _stopped(said: table.Said) -> str:
+    """A machine that is there and no longer counts is left out of the numbers. That is only right for as long as nobody can repair it."""
+    out = dict[str, str]()
+    for project in table.together(said):
+        out |= project.stopped
+    if not out:
+        return ""
+    named = ", ".join(f"{screen.name(name)} (since {table.date(day)})" for name, day in sorted(out.items()))  # fmt: skip
+    return f"Counts no longer although it is there, so its work is in no number: {named}. There: harness numbers count"[: desk.LETTERS]  # fmt: skip
 
 
 def _text(config: paths.HarnessPaths, found: list[Ring]) -> str:
@@ -174,7 +186,7 @@ def examples(one: Ring) -> list[str]:
                 case "tokens":
                     text = f"one of those that used most: {move_t3.link(machine, first)}"  # fmt: skip
                 case "repaired":
-                    text = f"`git show {first[:12]}` had to be repaired by `git show {second[:12]}`"  # fmt: skip
+                    text = f"`git show {first[:12]}` was mended by `git show {second[:12]}`"  # fmt: skip
                 case _:
                     text = f"one of those that waited longest: `git show {first[:12]}`"  # fmt: skip
             found[first] = max(found.get(first, ("", "", "")), (day, second, text))

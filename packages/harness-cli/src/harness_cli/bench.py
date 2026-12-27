@@ -15,17 +15,17 @@ _WHY = {
     "bench_no_words": "Nobody knows yet what a person has typed on this machine. The list is made after the first night of `harness history`.",
     "bench_no_part": "There is no such function. Name it as module:function, or as path/to/file.py:function.",
     "bench_no_moments": "There is no moment for this. Run `harness bench collect` and `harness bench label` first. For the second sample "
-    "this part may have used up all there are: new ones come with each day of work.",
+    "other trials may have used up all there are, under whatever name: new ones come with each day of work.",
     "bench_no_trial": "There is no such trial. `harness bench try PART` makes one.",
     "bench_no_since": "Nobody has noted when this part was switched on. Say it: --since 2026-12-27",
     "bench_no_answers": "There is nothing to compare: either the trial has raised no point, or nobody has written the answers yet.",
     "bench_answers_broken": "The answers aren't JSON.",
 }
 _EXAMPLES = """\
-  harness bench collect                                  moments from what Claude and Codex have recorded here
+  harness bench collect                                  moments from what agents have recorded here
   harness bench label                                    what the person's next words mean, once for each moment
   harness bench try my_reader.py:look --at end           a new part against saying nothing, first sample
-  harness bench try harness_core.reader:look --old old.py:look --second
+  harness bench try harness_core.reader:look --old old.py:look --second --about reader
                                                          new against old, on the sample that is kept apart
   harness bench check-the-judge                          the last trial's points for a model of another company
   harness bench check-the-judge --answers FILE           how often the two agree
@@ -54,6 +54,8 @@ def _side(one: Any) -> str:
             f"spoke in {one.spoke_a + one.spoke_c} of {one.moments} ({one.spoke_a} with an objection, {one.spoke_c} without), "
             f"came back to it {one.back} of {one.points} {_brackets(one.back, one.points)}, wrong {one.wrong}"
         )
+    if one.worth is not None:
+        said += f". As such moments really come: it speaks in {one.speaks:.0f} of 100, and {one.worth:.0f} of 100 points are worth it"  # fmt: skip
     return f"{said}, {one.tokens:,.0f} tokens and {one.seconds:.1f} s each"
 
 
@@ -70,7 +72,7 @@ def _tried(found: Any) -> tuple[dict[str, Any], str]:
             f"\n{screen.name(row.project)}: {row.new.moments} moments, {row.objections} with an objection",  # fmt: skip
             f"  old: {_side(row.old)}",
             f"  new: {_side(row.new)}",
-            f"  new against old: {row.verdict}. For 100 moments {row.better * 100:+,.0f}, {_between(row.between, end='')}",  # fmt: skip
+            f"  new against old: {row.verdict}. For 100 moments as they really come {row.better * 100:+,.0f}, {_between(row.between, end='')}. They differ in {row.differ} threads.",  # fmt: skip
         ]
     if len(found.kinds) > 1:
         said.append("\nNew, by kind of point")
@@ -171,7 +173,7 @@ def _halves(state: Path, name: str, since: float) -> tuple[dict[str, Any], str]:
         with_, without = ("none" if x is None else f"{x:,.0f}" for x in (one.with_it, one.without))  # fmt: skip
         said.append(
             f"  {screen.name(one.project)}: {with_} with it ({one.cases[0]} from {one.threads[0]} threads), {without} without "
-            f"({one.cases[1]} from {one.threads[1]}). Difference: {_between(one.more, 1, '')}"
+            f"({one.cases[1]} from {one.threads[1]}). Difference: {_between(one.more, 1, '')}, {one.verdict}"
         )
     return {"since": since, "halves": [one._asdict() for one in found]}, "\n".join(said)
 
@@ -204,7 +206,8 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("part", metavar="PART", help="module:function or file.py:function")
     one.add_argument("--old", default="", metavar="PART", help="what it takes the place of. Without it: nothing is said")  # fmt: skip
     one.add_argument("--at", choices=("end", "between", "both"), default="both", help="only where the turn had ended, or only where the agent was still at work")  # fmt: skip
-    one.add_argument("--second", action="store_true", help="the sample that is kept apart, without what this part has shown in it before")  # fmt: skip
+    one.add_argument("--second", action="store_true", help="the sample that is kept apart, without what any trial has seen of it before")  # fmt: skip
+    one.add_argument("--about", default="", metavar="WHAT", help="with --second: what the part is for, such as `reader`. What a trial about something else has seen may be used again")  # fmt: skip
     one.add_argument("--from", dest="source", default="", metavar="PROJECT", help="the project the change comes from. It is left out")  # fmt: skip
     one.add_argument("--most", type=int, default=96, metavar="N", help="how many moments, 96 without it")  # fmt: skip
     one = command("check-the-judge", "let another company's model judge 40 again")  # fmt: skip
@@ -232,7 +235,7 @@ def run(argv: Sequence[str]) -> int:
 
                 if args.most < 2:
                     parser.error("--most has to be 2 or more")
-                found = trial.run(state, args.part, args.old, args.most, args.at, args.second, args.source)  # fmt: skip
+                found = trial.run(state, args.part, args.old, args.most, args.at, args.second, args.source, args.about)  # fmt: skip
                 said = _tried(found)
             case "check-the-judge":
                 said = _judge(state, args.trial, args.answers)

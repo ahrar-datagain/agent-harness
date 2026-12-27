@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+import time
 import zlib
 from collections.abc import Generator, Iterable
 from contextlib import contextmanager
@@ -41,13 +42,15 @@ CREATE TABLE IF NOT EXISTS answers(
   trial TEXT NOT NULL, side TEXT NOT NULL, moment TEXT NOT NULL, points TEXT NOT NULL, tokens INTEGER NOT NULL,
   seconds REAL NOT NULL, error TEXT NOT NULL, PRIMARY KEY(trial, side, moment)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS costs(day TEXT PRIMARY KEY, tokens INTEGER NOT NULL) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS steps_thread ON steps(thread, at);
 CREATE INDEX IF NOT EXISTS shown_thread ON shown(thread, at);
 CREATE INDEX IF NOT EXISTS moments_thread ON moments(thread, at);
 """
 """`files.upto` is how far a file has been read, and `sought.upto` how far it was looked through for the words of a person. `steps` and
 `shown` are only what lies after the last finished moment of a thread, which begins at `threads.base`. `moments.data` is a moment in
-the form of the plan, packed, without its label. `answers.points` is what a part has said to a moment, each with what came of it."""
+the form of the plan, packed, without its label. `answers.points` is what a part has said to a moment, each with what came of it. `costs`
+is what the sorting has taken on each day (UTC), whoever has started it."""
 
 
 def folder(state: Path) -> Path:
@@ -68,6 +71,12 @@ def writing(state: Path) -> Generator[sqlite3.Connection]:
             db.execute("ROLLBACK")
             raise
         db.execute("COMMIT")
+
+
+def spend(db: sqlite3.Connection, tokens: int, now: float) -> None:
+    """Note what the sorting has taken, where it is taken: so nobody who starts it can forget to."""
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    db.execute("INSERT INTO costs VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", (day, tokens))  # fmt: skip
 
 
 def packed(moment: dict[str, Any]) -> bytes:

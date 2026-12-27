@@ -18,23 +18,34 @@ Lower is better in all of them.
 | Number | What is counted | What it doesn't say |
 |---|---|---|
 | **objections**, of 100 answers | The labels of [the bench](bench.md#labels): an agent worked for at least 12 steps, a person answered, and a strong model says whether they object to its course. The only number that asks a model. | The mood of a person counts too. |
-| **tokens** for a change that went out | All tokens of everybody in the project, by T3's own count, divided by the changes that reached the main line in the same days. What a model reads again at each step counts in full. | A change can be large or small. So it needs weeks, and a single day says little. |
-| **hours** from made to on the main line | For each change the time from its writing to the moment when it was first seen on the published main line. The middle value. | How long the wish before it had waited, and when people could use it. See below. |
-| **repaired**, of 100 changes | Changes that a later one had to repair or take back within 48 hours. Git alone says it. | It's right for 6 of 10 single changes. It's there for comparing weeks, not for judging one change. |
+| **tokens** for a change that went out | All tokens of everybody in the project, by T3's own count, divided by the changes that reached the main line in the same days. What a model reads again at each step counts in full, and so do helpers inside a provider and summaries. A turn that was broken off counts with its last step. | A change can be large or small: whoever cuts the same work into twice as many changes halves it. So it needs weeks, and a single day says little. |
+| **hours** from made to on the main line | For each change the time from its writing to the moment when it was on the published main line. The middle value. | How long the wish before it had waited, and when people could use it. See below. |
+| **repaired**, of 100 changes | Changes that a small later one mended, and that had been made less than 48 hours before it. Git alone says it. | How many had a real fault: that is about half of them. It's there for comparing weeks, not for judging one change. |
 
 ### When a change counts as repaired
 
-A later change within 48 hours takes at least one line that the first one had written, these lines are at least a tenth of all that it
+A later change on the line, made at most 48 hours after it, takes at least one line that the first one had written, these lines are at least a tenth of all that it
 takes away, and it brings at most 500 lines. Moved lines, empty ones, brackets, comments and imports don't count.
 
-That was found on 265 pairs of changes from four repositories which a model had read and sorted: the rule finds 34 of the 38 real repairs, and
-63 of 100 that it names are real. What we tried before:
+**When somebody pushed or fetched plays no part in it.** Until 27 December 2026 two changes of one push never counted. The same history of the harness then gave 44 of 100
+with each change pushed for itself, 23 with a push every six hours and 0 with one every three days. Now it gives 48 each time. Of 106 such pairs that a model read
+without knowing which was which, those of one push were real repairs as often (25 of 49) as the others (22 of 57).
 
-- **Any line touched again** says 25 to 64 of 100, where 3 to 22 are true. Most of it is work that goes on.
+That was found on 265 pairs of changes from four repositories which a model had read and sorted: the rule finds 34 of the 38 real repairs, and
+63 of 100 that it names are real. The 106 of 27 December say 44 of 100. What we tried before:
+
+- **Any line touched again** says far too many. Most of it is work that goes on.
 - **"fix" in the text of the commit** finds 5 of 57.
 
-A change counts only if anything at all went out in the 48 hours after it. Otherwise a day on which everything stands still would look
+A change counts only if anything at all went out after it, in the same push or in the 48 hours after it. Otherwise a day on which everything stands still would look
 like one without a fault. A fork has no main line of its own, so it gets neither this number nor the hours.
+
+### When a change was on the main line
+
+If it was pushed from the machine that counts, Git has noted the second. If that machine only fetches, it knows when the change was there at the latest. When it must have
+been there at the earliest say its last look before that and the time when the first change of the fetch was put on the line. If the two are further
+apart than an hour, and than a quarter of what these changes had waited, none of them gets hours, and the table says of how many nobody
+knows it. The time of the commit alone would be wrong: a release of 300 changes that had waited for 20 hours would get none.
 
 ### Why it isn't "from the wish to use"
 
@@ -55,9 +66,25 @@ projects to be one.
 (`sure.shuffled`, exact). Everything else is "can't be told yet". Many weeks will say that, and it's the truth: one week has seven days.
 A verdict from drawing the days again and again (`sure.drawn`) spoke up in 13 to 16 of 100 weeks in which nothing had happened.
 
-What could make a week look better without being better doesn't count: the days that one of its machines hasn't told yet, changes
-after which nothing went out, and a week in which others did the work from another project (less than a million tokens for a change). If they
-did only a part of it, the tokens still look better than they are. `repaired` ends two days earlier than the others, because it's known only then.
+What could make a week look better without being better doesn't count: the days that one of its machines hasn't told yet, and changes
+after which nothing went out. Less than a million tokens for a change can be true of small ones, or others did the work from another project. So such
+a number is shown, and never called better or worse than one above it. If others did only a part of the work, the tokens still look better than they
+are. `repaired` ends two days earlier than the others, because it's known only then.
+
+**A machine that no longer counts** and is still there holds nobody up for longer than two days. After that the others are held against themselves
+without it, in both weeks, and the table and the lead's desk name it. If it had done a tenth of the tokens or more, there is no number for the tokens
+until it counts again: the sum without it would look good. What went out is known to every machine that has the repository.
+
+## What can't be counted
+
+It says so, with the reason, and is never 0:
+
+- **A project outside T3** is found by the folder in which its agents worked, and by its repository. It has objections, hours and repairs. Only T3 counts
+  tokens, so it has none.
+- **A project without Git** has objections and nothing else.
+- **Answers whose folder is gone** count for a project only if just one has that name. Otherwise the night says how many count for nobody.
+- **A machine without Claude** collects its answers, and they stay unsorted. The table says how many.
+- **A Mac** doesn't count at night, because there is no systemd. The table names every machine that was there in the last week and has never counted.
 
 ## When something gets worse
 
@@ -70,7 +97,7 @@ gets worse, nobody hears anything.
 
 With several versions on one day nobody can say which one it was. All of them stand there.
 
-With the days of our own projects in random order it rang in 1 or 2 of 100 nights. "A fifth worse on two days" rang in 33.
+With the days of our own projects in random order it rang in about 5 of 100 nights, for objections or for the tokens of one project. "A fifth worse on two days" rang in 33.
 
 What it can hear: with 40 answers a day it hears nine of ten times if objections double, and one of three times if they rise by half.
 A smaller change shows in the weeks, not in two days.
@@ -78,11 +105,11 @@ A smaller change shows in the weeks, not in two days.
 ## Where it is kept
 
 - Each machine counts its own finished days (UTC) into `numbers/own.json` in the state folder: sums, IDs of threads and commits, and no word
-  of anybody. Five weeks stay. The last days are counted again, because a repair shows later.
+  of anybody. Five weeks stay. The last days are counted again, because a repair shows later. When the way of counting changes (`days.RULE`), all five weeks
+  are counted anew as soon as the version is there, and what a machine has counted by an older rule isn't held against ours.
 - The exchange between the machines takes that file along like everything else (`neighbours_list`, part `numbers`). There is no second store.
 - Two folders are the same project if they share more than half of their repositories, known by their first commit. Answers and
-  tokens add up. What went out comes from the one machine that has looked most often in the last week.
-- A Mac doesn't count at night, because there is no systemd.
+  tokens add up. What went out comes from the one machine that has looked most often in the last week, and what it doesn't know from the next one.
 
 ## The data for a page
 
@@ -104,13 +131,16 @@ A smaller change shows in the weeks, not in two days.
 }
 ```
 
-`sentence` is for a person who doesn't know the harness. `null` means that nothing was counted, never zero. Beside `projects`, `versions` has
+`sentence` is for a person who doesn't know the harness. `null` means that nothing was counted, never zero, and then the sentence says why. `stopped` names the machines that are left
+out and since when, `no_hours` how many changes of the week came with too late a fetch, and `silent`, beside `projects`, the machines that never count. Beside `projects`, `versions` has
 how many versions of the harness went out on each day.
 
 ## What it costs
 
-Sorting takes about 1,000 tokens for an answer. The last line of `harness numbers` says what a week took. Counting asks no model. The first
-night reads five weeks of each repository, one to three minutes for a large one, behind everybody else. After that only the last days.
+Sorting takes about 1,000 tokens for an answer. The last line of `harness numbers` says what a week took, also what somebody sorted by hand. Before 27 December 2026 that
+wasn't noted, and the line says so. Counting asks no model. The first night reads five weeks of each repository, up to a minute for a large one, behind everybody
+else. After that only the last days. T3 is asked only for the threads that have changed since then: 0.7 seconds on the machine with the largest store (50 GB), where going
+through all turns took 9.
 
 ## When a number goes
 

@@ -4,7 +4,7 @@ Nobody has to believe an agent who says that the harness has got better. `harnes
 happened, in projects it wasn't made for, and looks at what the person wrote next.
 
 ```sh
-harness bench collect                               # moments from what Claude and Codex have recorded on this machine
+harness bench collect                               # moments from what agents have recorded on this machine
 harness bench label                                 # what the person's next words mean, once for each moment
 harness bench try my_part.py:look --at end          # a new part against saying nothing
 harness bench try my_part.py:look --old old.py:look # new against old, on the same moments
@@ -24,8 +24,10 @@ A person had asked for something, an agent worked on it for at least 12 steps, a
   a lead's message to a helper looks the same. So conversations in which no person has typed anything are not read.
 - **Which conversation belongs to which thread** T3 says. When a thread gets a new conversation, T3 forgets the old one. Then the
   same words at the same time show it. The same words alone don't: leads hand them on to helpers.
+- **Where the steps come from:** for Claude and Codex from their own files, also outside T3. For every other provider, such as Antigravity, from T3, which keeps them for
+  all. Outside T3 nobody reads those. In 15 days people had written 326 times to agents of Antigravity on one machine, and until 27 December 2026 none of it was here.
 - **`ended`** is true only if the agent's turn was over with that message and nothing came after it. Claude says so with
-  `stop_reason`, Codex with `task_complete`.
+  `stop_reason`, Codex with `task_complete`, and T3 with a run that is completed.
 - **A copied conversation** repeats its steps with their old IDs. Each counts once, in the thread where it was done.
 
 The first run reads the last 60 days. After that only what is new in each file is read, so a day takes well under a minute. Four
@@ -65,17 +67,22 @@ No point: it stays silent. `error` with a reason: this moment doesn't count, for
 so does a hint or the choice of a moment for a text. **It never sees what the person wrote next**, nor the label.
 
 - **Which moments:** 96, half with an objection as far as there are so many, from every project the same number as far as it has
-  them, never two from the same two hours of a thread.
+  them, never two from the same two hours of a thread. Those with an objection to something else than the course are among the others.
+- **They count as often as they really happen.** At real ends of a turn 16 of 100 moments have an objection, and in a sample up to 50. So each stands for as many as
+  there were of its kind in its project. A reader that hits 60 of 100 objections and interrupts 25 of 100 others for nothing does harm, and was called "better" before that.
 - **Two samples:** each two hours of a thread belong to one of them for good. Whoever works on a part uses the first one as often
-  as they like. The second (`--second`) shows a part a moment only once. A change counts when both say the same.
+  as they like. What any trial has seen of the second (`--second`) is used up, whatever the part was called and in whichever file it stood. Only if both trials say what
+  they are for (`--about reader`) may another matter use it again. A change counts when both say the same.
 - **Was a point worth it?** A model looks at the person's next six messages: did they come back to that very thing themselves
   (`again`, or `go` for a permission), did they not (`no`), or was the point wrong (`off`)? It has to copy the words that say so,
   and the program looks whether they stand there. It doesn't know which side a point is from.
 - **`no` doesn't mean useless.** The person may simply not have asked again. So the share is a lower bound, and good for comparing.
 - **By kind:** if the points have a `kind`, the answer says for each kind how many were worth it.
 - **Better or worse:** a point to which the person came back counts one, any other one minus one. So a part has to be right more
-  often than not. Each number has the interval in which it lies in 95 of 100 cases. If that holds zero, or old and new differ in
-  fewer than 6 moments, the answer is "can't be told".
+  often than not. Each number has the interval in which it lies in 95 of 100 cases. If that holds zero, the answer is "can't be told".
+- **A thread is one case,** however many moments it has given: of 96 moments the largest three threads had 45. And sums that go up and down by chance alone must come out
+  as far in fewer than 1 of 40 cases (`sure.signs`), which takes at least six threads in which old and new differ. With parts that brought nothing "better" came out in 2 to 3 of 100
+  trials like this, and in 4 to 11 with each moment for itself.
 - **The rule:** better for certain over all projects together, a gain in at least two of them, and worse for certain in none. In a
   single project there are hardly ever enough moments to be certain. The project a change comes from is left out (`--from`).
 
@@ -106,8 +113,8 @@ This is the only place that decides it. Each part divides anew, or the threads w
 that counts pieces instead of threads gives the ID of the piece.
 
 `harness bench halves NAME` compares objections for 100 answers, tokens for a finished piece, and pieces that came back with a
-"no". What one person writes in one thread hangs together, so whole threads are drawn for the interval. With fewer than three on a
-side it says so. Since when a part is on, the parts that keep rows of their own say themselves (`_OWN` in `bench/compare.py`). For
+"no". What one person writes in one thread hangs together, so whole threads are drawn for the interval. With fewer than six on a side there is none: with
+three it was wrong in 19 of 100 cases. Beside it stands whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases. Since when a part is on, the parts that keep rows of their own say themselves (`_OWN` in `bench/compare.py`). For
 others: `--since DAY`.
 
 **How many answers that takes** was tried with parts that never existed, so the true difference was nothing:
@@ -130,6 +137,7 @@ repository, a ticket, a commit or a log.
 
 ## What it can't tell
 
-- Only what was recorded on this machine.
+- Only what was recorded on this machine, and of agents other than Claude and Codex only what they did in T3.
+- A machine without Claude can't sort or judge: `label` and `try` then say "no program", and nothing counts as "no objection".
 - One company's model sorts and judges. `check-the-judge` shows how far another one agrees.
 - An objection that came for another reason in the next hour counts against or for a point all the same.

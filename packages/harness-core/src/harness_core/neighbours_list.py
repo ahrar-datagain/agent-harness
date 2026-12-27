@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 17
+DOOR: Final = 18
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -630,6 +630,9 @@ def _numbers(said: Row) -> Row:
         return {}
     return {
         **{key: day(said[key]) for key in ("until", "since")},
+        # The first harnesses with this list say neither by which rule they count, nor since when they note what the sorting takes.
+        "rule": _number(said.get("rule", 1)),
+        "noted": day(said.get("noted", said["until"])),
         "projects": _table(said["projects"], _id, project),
         "repos": _table(said["repos"], _id, repository),
         "examples": _table(

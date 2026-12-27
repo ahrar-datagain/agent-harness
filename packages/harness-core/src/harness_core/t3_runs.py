@@ -168,6 +168,22 @@ def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
         yield db
 
 
+def tokens_of(turn: str) -> str:
+    """The SQL for all tokens of a turn: what its agent read and wrote, and what its helpers inside the provider and a summary took beside
+    that. T3 puts what came from the provider's store into what was read. A turn that was broken off has no sum: then its last step
+    counts, which is the least it can have been."""
+    payload = f"{turn}.payload_json"
+
+    def of(*keys: str) -> str:
+        return " + ".join(f"coalesce(json_extract({payload}, '$.{key}'), 0)" for key in keys)  # fmt: skip
+
+    whole = of(*(f"turnTokenUsage.{key}" for key in ("inputTokens", "outputTokens", "otherUsage.inputTokens", "otherUsage.outputTokens")))  # fmt: skip
+    return (
+        f"CASE WHEN NOT json_valid({payload}) THEN 0 WHEN json_extract({payload}, '$.turnTokenUsage.inputTokens') IS NULL "
+        f"THEN {of('tokenUsage.inputTokens', 'tokenUsage.outputTokens')} ELSE {whole} END"
+    )
+
+
 @contextmanager
 def table_reader(
     columns: _Columns,

@@ -30,7 +30,7 @@ The program checks the answer. There is no line if
 - the thread was reminded of the same words before,
 - somebody has written meanwhile, or the thread works again,
 - it is about something left open, and not about waiting. Such a point is only noted in its row. On recorded ends the person came back to
-  5 of 28 of these, and to 13 of 26 where an agent waited. The bench goes on comparing them,
+  5 of 28 of these, and to 13 of 26 where an agent waited. Counted as often as such ends really come, saying them would do harm for certain. The bench goes on comparing them,
 - no answer came: too late, no room, no network, or not in the agreed form.
 
 The turn then ends as it always did, and the row in the store says why.

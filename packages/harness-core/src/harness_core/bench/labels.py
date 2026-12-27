@@ -3,6 +3,7 @@ once for each moment."""
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -91,6 +92,7 @@ def label(state: Path) -> Labelled:
         labels, cost, why = sort(some)
         tokens += cost
         with store.writing(state) as db:
+            store.spend(db, cost, time.time())
             # harness: allow-loop-io 400 at a time, kept before the next ones are asked
             db.executemany(
                 "UPDATE moments SET kind = :kind, about = :about, quote = :quote, why = :why WHERE id = :id",

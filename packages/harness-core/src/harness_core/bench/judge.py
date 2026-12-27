@@ -64,9 +64,10 @@ def _of_a_trial(state: Path, name: str) -> tuple[str, list[tuple[str, str]], str
         said = db.execute("SELECT side, moment, points FROM answers WHERE trial = ? ORDER BY side, moment", (name,)).fetchall()  # fmt: skip
         moments = store.moments(db, [str(row[1]) for row in said])
     found: list[tuple[str, str]] = []
+    words = trial.typed()
     for side in ("new", "old"):
         points = {str(one): json.loads(raw) for its, one, raw in said if its == side}
-        for key, text in trial.cases(moments, points).items():
+        for key, text in trial.cases(moments, points, words).items():
             one, _, n = key.partition("#")
             if came := points[one][int(n)].get("came"):
                 found.append((text, str(came)))

@@ -10,6 +10,9 @@ from typing import Final, NamedTuple, Self
 
 _Z: Final = 1.96
 _DRAWS: Final = 2000
+_EXACT: Final = 14
+"""Up to so many every order is looked at, and none is drawn."""
+CHANCE: Final = 0.025
 
 
 def share(part: int, whole: int) -> tuple[float, float]:
@@ -56,6 +59,50 @@ def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence
             many += 1
             as_far += one - other >= seen if seen > 0 else one - other <= seen
     return (as_far if seen > 0 else -as_far) / many
+
+
+def signs(gains: Sequence[float]) -> float:
+    """How often would sums that go up and down by chance alone come out at least as far on the side where these lie? Above zero if they
+    have gone up, below if down. From 0.025 on it can be chance, so it takes at least six that all go one way. One that hasn't changed
+    says nothing, and whatever hangs together has to be one sum.
+
+    Of 100 trials of a part that brought nothing, with the moments, threads and projects of our own, 2 to 3 came out as "better" like this. With each
+    moment for itself (``drawn``) it was 4 to 11."""
+    sizes, whole = [abs(one) for one in gains if one], sum(gains)
+    if not sizes or not whole:
+        return 1.0
+    as_far, seen = 0, abs(whole) * (1 - 1e-9)
+    if len(sizes) <= _EXACT:
+        sums = [0.0]
+        for size in sizes:
+            sums = [one + step for one in sums for step in (size, -size)]
+        as_far, many = sum(one >= seen for one in sums), len(sums)
+    else:
+        dice, many = random.Random(len(sizes)), 5 * _DRAWS
+        as_far = sum(sum(size if dice.random() < 0.5 else -size for size in sizes) >= seen for _ in range(many))  # fmt: skip
+        # Never surer than so many draws can be.
+        as_far += 1
+        many += 1
+    return as_far / many if whole > 0 else -as_far / many
+
+
+def swapped[T](one: Sequence[T], other: Sequence[T], value: Callable[[Sequence[T]], float | None]) -> float | None:  # fmt: skip
+    """Like ``shuffled``, for two groups that were divided by lot: how often would another lot set them at least as far apart, in the same
+    direction? Above zero if ``other`` has more. It also holds for few, where an interval says too much: with three threads on a side
+    ``drawn`` found something in 19 of 100 cases in which nothing was."""
+    if len(one) + len(other) <= _EXACT:
+        return shuffled(one, other, value)
+    old, new = value(one), value(other)
+    if old is None or new is None or old == new:
+        return None
+    all_, dice, as_far, many = [*one, *other], random.Random(len(one) * 1000 + len(other)), 1, 1  # fmt: skip
+    for _ in range(_DRAWS):
+        dice.shuffle(all_)
+        a, b = value(all_[: len(one)]), value(all_[len(one) :])
+        if a is not None and b is not None:
+            many += 1
+            as_far += b - a >= new - old if new > old else b - a <= new - old
+    return as_far / many if new > old else -as_far / many
 
 
 class Sums(NamedTuple):

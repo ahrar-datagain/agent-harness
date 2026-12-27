@@ -369,7 +369,7 @@ _RAN: Final = f"""
      WHERE r.thread_id = json_extract(k.value, '$[0]') AND r.requested_at >= json_extract(k.value, '$[1]') ORDER BY r.thread_id, r.ordinal
 """
 _USED: Final = f"""
-    SELECT u.thread_id, u.started_at, coalesce({_json("u", "turnTokenUsage.inputTokens")}, 0) + coalesce({_json("u", "turnTokenUsage.outputTokens")}, 0)
+    SELECT u.thread_id, u.started_at, {t3_runs.tokens_of("u")}
       FROM json_each(?) k CROSS JOIN {_TURNS} u WHERE u.thread_id = json_extract(k.value, '$[0]') AND u.started_at >= json_extract(k.value, '$[1]')
 """
 _STEPS: Final = f"""

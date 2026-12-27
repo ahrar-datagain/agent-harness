@@ -955,7 +955,8 @@ def test_the_numbers_of_two_machines_look_no_better_than_they_are() -> None:
     def said(tokens: int, seen: int, told: int = 14) -> table.Machine:
         some, hours = all_[:told], [0, 0, 10, *[0] * 15]
         row = {
-            **{"until": some[-1], "since": some[0], "spent": {}, "acted": {}},
+            **{"rule": numbers_days.RULE, "until": some[-1], "since": some[0]},
+            **{"noted": some[0], "spent": {}, "acted": {}},
             "projects": {
                 "p": {
                     "name": "shop",
@@ -978,11 +979,15 @@ def test_the_numbers_of_two_machines_look_no_better_than_they_are() -> None:
     def tokens(busy: table.Machine) -> table.Number:
         other = said(1_000_000, 2)._replace(name="other")
         (project,) = table.together({"a": busy, "b": other})
-        # Ten changes a day, however many machines have seen them.
-        assert table.number(project, "hours").cases == 10 * (7 - len(project.missing["one"]))  # fmt: skip
+        # Ten changes a day, however many machines have seen them, and as long as one of them has told the day.
+        assert table.number(project, "hours").cases == 70
         return table.number(project, "tokens")
 
     both = tokens(said(99_000_000, 3))
     assert (both.value, both.verdict) == (10, table.OPEN)
-    late = tokens(said(99_000_000, 1, told=10))
-    assert (late.value, late.before, late.verdict) == (10, 10, table.OPEN)
+    # The one that did nearly all of the work hasn't told two days yet, or it tells nothing any more: its days are missing, not cheap.
+    for told in (12, 10):
+        late = tokens(said(99_000_000, 1, told=told))
+        assert (late.value, late.before, late.cases, late.verdict) == (10, 10, 10 * (told - 7), table.OPEN)  # fmt: skip
+    # One that did little and no longer counts takes the number from nobody.
+    assert tokens(said(100_000, 1, told=3)).cases == 70

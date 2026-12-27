@@ -26,9 +26,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _PROJECTS: dict.fromkeys(("project_id", "title"), "TEXT"),
 }
 _USED: Final = f"""
-    SELECT u.thread_id, p.title, u.started_at,
-           CASE WHEN json_valid(u.payload_json) THEN coalesce(json_extract(u.payload_json, '$.turnTokenUsage.inputTokens'), 0)
-             + coalesce(json_extract(u.payload_json, '$.turnTokenUsage.outputTokens'), 0) ELSE 0 END
+    SELECT u.thread_id, p.title, u.started_at, {t3_runs.tokens_of("u")}
       FROM json_each(?1) k CROSS JOIN {_TURNS} u ON u.thread_id = k.value
       LEFT JOIN {_THREADS} t ON t.thread_id = u.thread_id LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
      WHERE u.started_at IS NOT NULL
@@ -41,6 +39,10 @@ _OWN: Final = {
 }
 """Parts that keep rows of their own: the file, the table whose first row says since when the part is on, and the one with its finished
 pieces if it counts pieces and not threads."""
+
+
+FEW: Final = 6
+MORE, LESS, OPEN = "more with it", "less with it", "can't be told"
 
 
 class Piece(NamedTuple):
@@ -64,6 +66,8 @@ class Half(NamedTuple):
     threads: tuple[int, int]
     more: tuple[float, float] | None
     """Between these lies the difference. Nothing: there are too few to say."""
+    verdict: str
+    """Whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases."""
 
 
 def _ratio(rows: Sequence[tuple[float, float]]) -> float | None:
@@ -80,9 +84,12 @@ def _half(what: str, project: str, name: str, rows: Mapping[str, Sequence[tuple[
         with_, without = (_ratio([row for side, row in some if side is one]) for one in (True, False))  # fmt: skip
         return None if with_ is None or without is None else with_ - without
 
-    between = sure.drawn(both, more) if min(map(len, sides)) >= 3 else None
+    # Fewer than that aren't what an interval holds for: with three on a side it was wrong in 19 of 100 cases.
+    between = sure.drawn(both, more) if min(map(len, sides)) >= FEW else None
+    chance = sure.swapped(sides[1], sides[0], _ratio)
+    verdict = OPEN if chance is None or abs(chance) > sure.CHANCE else MORE if chance > 0 else LESS  # fmt: skip
     cases = tuple(int(sum(row[1] for row in some)) for some in sides)
-    return Half(what, project, _ratio(sides[0]), _ratio(sides[1]), (cases[0], cases[1]), (len(sides[0]), len(sides[1])), between)  # fmt: skip
+    return Half(what, project, _ratio(sides[0]), _ratio(sides[1]), (cases[0], cases[1]), (len(sides[0]), len(sides[1])), between, verdict)  # fmt: skip
 
 
 def _total(rows: Sequence[tuple[float, float]]) -> tuple[float, float]:

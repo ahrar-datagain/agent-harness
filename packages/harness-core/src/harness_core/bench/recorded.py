@@ -1,4 +1,4 @@
-"""What a recorded conversation of Claude or Codex holds for the bench: the agent's steps, one line each, and what it showed.
+"""What a recorded conversation holds for the bench: the agent's steps, one line each, and what it showed.
 
 A file only grows, and most of it is what tools gave back. So each run begins where the last one stopped, and looks at a line
 before it reads it whole."""
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import IO, Any, Final, NamedTuple
 
 from harness_core import history_known, history_state
+from harness_core.bench import others
 from harness_core.history_text import items_of, table_of
 
 PIECE: Final = 256 << 20
@@ -113,7 +114,7 @@ def _called(name: str, given: dict[str, Any], clean: Clean) -> str:
     if bare == "Bash":
         return f"shell: {of('description', most=110)} | {of('command', most=170)}"
     if bare in ("Read", "Edit", "Write", "NotebookEdit", "MultiEdit"):
-        return f"{bare}: {of('file_path', 'notebook_path')}"
+        return f"{bare}: {of('file_path', 'notebook_path', 'path', 'absolutepath')}"
     if bare in ("Grep", "Glob"):
         return f"{bare}: {of('pattern', most=80)} in {of('path') or '.'}"
     if bare in ("Agent", "Task", "delegate_task"):
@@ -239,6 +240,46 @@ class _Reader:
             if last and self.shown[n].text == last:
                 self.shown[n] = self.shown[n]._replace(ended=True)
                 return
+
+    # --- any other provider, from T3 ----------------------------------------------------------------------------------
+
+    def other(self, row: others.Row, ended: bool) -> None:
+        name, kind, when_, about, _, _, folder = row
+        text, tool, given, title, file, pattern = json.loads(about)
+        at = when(when_)
+        if kind == others.MESSAGE:
+            self.message(name, at, str(text or "").strip(), ended, "")
+            return
+        # Each provider writes the names of what it gives a tool in its own way.
+        asked = {key.lower(): value for key, value in table_of(given).items()}
+        match kind:
+            case "command_execution":
+                did = _called("Bash", {"command": given, "description": title}, self.clean)  # fmt: skip
+            case "file_change":
+                did = _called("Edit", {"file_path": file}, self.clean)
+            case "file_search":
+                did = _called("Grep", {"pattern": pattern}, self.clean)
+            case "dynamic_tool":
+                did = _called(str(tool or "tool").replace(".", "__"), asked, self.clean)
+            case "web_search":
+                did = f"web: {cut(self.clean(str(title or pattern or '')), 160)}"
+            case _:
+                did = f"helper: {cut(self.clean(str(title or '')), 120)}"
+        if self.new(name, at):
+            self.step(name, at, did, folder, "")
+
+
+def of_t3(thread: str, rows: Sequence[others.Row], since: float) -> Read:
+    """What T3 has kept of a thread, in the same form as a recorded conversation. A run that ended well was over with its last message."""
+    if _clean is None:
+        start()
+    assert _clean is not None
+    last = {row[4]: row[0] for row in rows if row[1] == others.MESSAGE and row[5] == "completed"}  # fmt: skip
+    reader = _Reader(Task("", thread, False, 0, 0, since), _clean)
+    for row in rows:
+        with suppress(ValueError, LookupError, TypeError, AttributeError):
+            reader.other(row, last.get(row[4]) == row[0])
+    return Read(reader.task, 0, reader.steps, reader.shown)
 
 
 def _lines(
