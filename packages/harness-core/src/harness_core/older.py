@@ -336,7 +336,12 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             value = row[name]
             if name == "who":
                 found[name] = address(value)
-            elif name in ("line", "told"):
+            elif name == "told":
+                # A yes or a no is no time, and the door for times refuses it. It goes on as 1 or 0, which the versions before take as well.
+                if value not in (0, 1):
+                    raise ValueError("neither yes nor no")
+                found[name] = int(value)
+            elif name == "line":
                 found[name] = int(time_(value))
             else:
                 found[name] = texts(4000)(value)
