@@ -22,7 +22,7 @@ In the project's `.harness.toml`:
 [live]
 seen = "curl -fsS https://example.org/version"   # prints the commit that is live. Without it: the main line at origin
 
-[ways]                                           # three to ten, each a name and one command
+[ways]                                           # three to twenty, each a name and one command
 build = "npm ci && npm run build"                # once for each version, if it needs that
 start = "scripts/start-a-copy"                   # only for a program that has to run
 import-to-export = "scripts/way-import-export"

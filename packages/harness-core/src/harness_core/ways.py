@@ -1,6 +1,6 @@
 """The main ways of a program, gone on the old and on the new version: what is different, and had anybody asked for that?
 
-A project names three to ten ways in `[ways]` of its `.harness.toml`, each one command that goes the whole way and leaves in `$OUT`
+A project names three to twenty ways in `[ways]` of its `.harness.toml`, each one command that goes the whole way and leaves in `$OUT`
 what came out. Nobody writes down what is right: the version that is live says it. It goes each way twice, and where it differs from
 itself is noise (`ways_compare`). What else is different has to come a second time, in a second pair of runs. Only then a model gets
 it, together with what was asked for, and says whether somebody wanted that. The words it rests on have to stand there letter by letter.
@@ -60,7 +60,7 @@ from harness_core.ways_go import (
 
 BAD: Final = frozenset({UNASKED, FAILS})
 ROOM: Final = "room"
-MOST: Final = 10
+MOST: Final = 20
 KEPT_S: Final = 90 * 86_400
 
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
@@ -119,7 +119,7 @@ def plan(table: Mapping[str, Any]) -> Plan:
                 raise _wrong(key, "expected_short_name")
             ways[key] = value
     if len(ways) > MOST:
-        raise _wrong("", "more_than_ten")
+        raise _wrong("", "more_than_twenty")
     cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")  # fmt: skip
     needs = its.get("needs", [])
     if not isinstance(needs, list) or not all(isinstance(one, str) and room.WORD.fullmatch(one) for one in cast(list[object], needs)):  # fmt: skip

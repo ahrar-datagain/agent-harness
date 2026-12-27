@@ -437,7 +437,7 @@ average. And how many versions that broke something were met by an agent or a pe
 **For what:** what people do with the product every day still works tomorrow, from beginning to end, without a collection of tests that has
 to be kept, run and repaired.
 
-**What is there:** `harness ways` ([ways.md](ways.md)). A project names three to ten main ways in its file, for example "from import to
+**What is there:** `harness ways` ([ways.md](ways.md)). A project names three to twenty main ways in its file, for example "from import to
 export" or "change a setting and see it work". Each is one command that goes the whole way on a running program and leaves what came out
 in a folder: files, answers, the text of a screen. **It holds no expected values.** Before a release the harness lays out two copies of
 the program, one from the commit that is live and one from the new one, each with data of its own, never the live system itself. It
@@ -1072,7 +1072,7 @@ back = "make rollback"
 look = "make look"                                # says what is wrong there. The others: docs/live.md
 yes  = "nobody"                                   # or "lead" or "person"
 
-[ways]                                            # three to ten. $OUT is an empty folder, $AT the running program
+[ways]                                            # three to twenty. $OUT is an empty folder, $AT the running program
 build = "npm ci && npm run build"                 # these two only where a program needs them
 start = "scripts/start-a-copy"
 import-to-export = "scripts/way-import-export"
