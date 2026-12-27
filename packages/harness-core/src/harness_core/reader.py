@@ -33,8 +33,9 @@ from harness_core import (
 
 PART: Final = "reader"
 DAY_S: Final = 86_400
-WAITS_S: Final = 19.5
-"""So long the end of a turn may wait for all of it, in the threads that are read."""
+WAITS_S: Final = 19.3
+"""So long after `decided` the end of a turn may wait for all of it, in the threads that are read. The listener lets go of it after 20
+seconds, and `decided` is 0.2 after its beginning."""
 RESTS_S: Final = 15
 """So long after the reading T3 may take until it says that a turn is over. Then nobody writes into the thread any more."""
 KEPT_S: Final = 90 * DAY_S
@@ -143,6 +144,7 @@ _INDEXES: Final = {
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
     _ITEMS + "_node_ordinal_idx": ("node_id", "ordinal"),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
+    _TALKS + "_thread_idx": ("thread_id",),
     # A lead can have had thousands of helpers, and each row holds all that the helper has answered.
     _CHILDREN + "_settled_idx": (
         "thread_id",
@@ -160,6 +162,12 @@ def _json(row: str, *names: str) -> str:
     return f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, {wanted}) END"
 
 
+def _spoken(row: str) -> str:
+    """What a person has clicked says something only as an answer or as a no. That a command may run is no word about anything else, and
+    ten of those would hide the answer before them."""
+    return f"({_json(row, 'decision')} IN ('decline', 'cancel') OR {_json(row, 'answers')} IS NOT NULL)"
+
+
 _STANDS: Final = f"""
     SELECT coalesce(p.title, ''), coalesce(r.run_id, ''), coalesce(r.status, ''),
            EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx
@@ -172,8 +180,8 @@ _STANDS: Final = f"""
                       WHERE m.thread_id = t.thread_id AND m.role = 'user' AND m.updated_at >= ?2 AND {words.TYPED}
                       ORDER BY m.updated_at DESC LIMIT 1), ''),
            coalesce((SELECT max(a.resolved_at) FROM {_REQUESTS} a INDEXED BY {_REQUESTS}_thread_status_idx
-                      WHERE a.thread_id = t.thread_id AND a.status = 'resolved' AND a.resolved_at >= ?2), ''),
-           coalesce((SELECT json_array_length({_json("b", "pendingBackgroundTasks")}) FROM {_TALKS} b
+                      WHERE a.thread_id = t.thread_id AND a.status = 'resolved' AND a.resolved_at >= ?2 AND {_spoken("a")}), ''),
+           coalesce((SELECT json_array_length({_json("b", "pendingBackgroundTasks")}) FROM {_TALKS} b INDEXED BY {_TALKS}_thread_idx
                       WHERE b.thread_id = t.thread_id ORDER BY b.updated_at DESC LIMIT 1), 0),
            (SELECT json_group_array(coalesce({_json("h", "title")}, '')) FROM {_CHILDREN} h INDEXED BY {_CHILDREN}_settled_idx
              WHERE h.thread_id = t.thread_id AND h.status IN ('pending', 'starting', 'running', 'waiting')),
@@ -187,12 +195,13 @@ _STANDS: Final = f"""
             WHERE n.thread_id = t.thread_id AND n.role = 'user' ORDER BY n.updated_at DESC LIMIT 1)
      WHERE t.thread_id = ?1
 """
-# An answer on a card is a message of its own only on one of T3's ways, and a refusal nearly never is one. Here all of them stand.
+# An answer on a card is a message of its own only on one of T3's ways, and a refusal nearly never is one. Here all of them stand. T3 has
+# no index for the time, so all requests of the thread are looked at: 58 at most on nucleus in two months (27 Dec 2026), and 5,000 take 10 ms.
 _CLICKED: Final = f"""
     SELECT r.resolved_at, {_json("r", "answers", "decision", "feedback")}, {_json("i", "questions", "prompt", "reason")}
       FROM {_REQUESTS} r INDEXED BY {_REQUESTS}_thread_status_idx
       LEFT JOIN {_ITEMS} i INDEXED BY {_ITEMS}_node_ordinal_idx ON i.node_id = r.node_id AND i.type IN ('user_input_request', 'approval_request')
-     WHERE r.thread_id = ? AND r.status = 'resolved' ORDER BY r.resolved_at DESC LIMIT ?
+     WHERE r.thread_id = ? AND r.status = 'resolved' AND {_spoken("r")} ORDER BY r.resolved_at DESC LIMIT ?
 """
 _BEFORE: Final = f"""
     SELECT {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
@@ -229,7 +238,7 @@ class Stands(NamedTuple):
     # The last message that came in, from whomever, and how it begins.
     last: str
     begins: str
-    # When the person has typed and clicked last, in the last 24 hours.
+    # When the person has typed last, and answered on a card or refused, in the last 24 hours.
     typed: str
     clicked: str
     # How many commands of its own go on in the background, and what its helpers are called that are at work.
@@ -253,10 +262,12 @@ class Stands(NamedTuple):
 
 
 TYPED, CLICKED, REFUSED = "typed", "answered on a card", "refused"
+BY_WHOM: Final = "answered on a card, perhaps by another agent"
 
 
 class Said(NamedTuple):
-    """One word of the person: typed, chosen on a card, or a no to what an agent wanted to do."""
+    """One word of the person: typed, chosen on a card, or a no to what an agent wanted to do. In a helper's thread also what somebody has
+    chosen there."""
 
     at: float
     text: str
@@ -299,7 +310,7 @@ def said_last(thread: str, child: bool) -> list[Said]:
 
 
 def _clicks(rows: Sequence[tuple[str, str | None, str | None]], child: bool) -> list[Said]:  # fmt: skip
-    """In a helper's thread what was clicked is mostly an agent's word, so there it only counts against something."""
+    """In a helper's thread what was chosen is mostly an agent's word, so there it only counts against something."""
     said, clean = list[Said](), words.credential_text_without
     for at, gave, asked in rows:
         answers, decision, feedback = json.loads(gave or "[null, null, null]")
@@ -309,7 +320,7 @@ def _clicks(rows: Sequence[tuple[str, str | None, str | None]], child: bool) -> 
             what = history_text.words_of(prompt) or history_text.words_of(reason) or "; ".join(named.values())  # fmt: skip
             said.append(Said(_time(at), clean(history_text.words_of(feedback)), REFUSED, clean(what)))  # fmt: skip
         for key, one in history_text.table_of(answers).items():
-            how = REFUSED if child else CLICKED
+            how = BY_WHOM if child else CLICKED
             said.append(Said(_time(at), clean(history_text.words_of(one)), how, clean(named.get(key, key))))  # fmt: skip
     return said
 
@@ -358,7 +369,15 @@ def _bare(said: str) -> tuple[str, list[int]]:
 
 _ENDS: Final = re.compile(r"(?<=[.!?…])[\"'”’)\]*_]*\s+|\n[ \t]*\n\s*")
 """Where a sentence ends: at its sign, or at an empty line. Not at the end of a line, because many write on without a sign."""
-_LISTED: Final = re.compile(r"[-*•]\s|\d+[.)]\s")
+_GOES_ON: Final = re.compile(
+    r"(?:\.\.|…|(?<![^\W_])(?:[\d.]*\d|(?:[^\W\d_]\.)*[^\W\d_]|vs|etc|incl|approx|resp|ca|no|nr|bzw|usw|evtl)\.)$",
+    re.I,
+)
+"""And where it doesn't in spite of the sign: "1.", "a.", "e.g.", "don't ... do it". If one of these is an end after all, the quotation is
+only longer."""
+_POINT: Final = re.compile(r"[ \t>]*(?:[-*•–+]|[(\[*_]*(?:\d+|[^\W\d_])[.)][)\]*_]*)\s")
+_MAY_BEGIN: Final = re.compile(r"\n|:[ \t]")
+"""A point of a list begins with a sentence, a line or behind a colon."""
 
 
 def _found(copy: object, said: str) -> list[tuple[int, int]]:
@@ -385,15 +404,34 @@ def quoted(copy: object, said: str) -> str:
 
     What turns a sentence round is a part of it: "don't", "only when", "not before". So nobody ever hears the words without it, and with
     a point of a list comes what stands above the list."""
-    cuts = [(one.start(), one.end()) for one in _ENDS.finditer(said)]
+    cuts = [(one.start(), one.end()) for one in _ENDS.finditer(said) if one[0].count("\n") > 1 or not _GOES_ON.search(said, max(0, one.start() - 20), one.start())]  # fmt: skip
     whole = set[str]()
     for begin, end in _found(copy, said):
-        starts = [0, *(after for _, after in cuts if after <= begin)]
-        while len(starts) > 1 and begin - starts[-1] <= WHOLE and (_LISTED.match(said, starts[-1]) or said[: starts[-1]].rstrip()[-1:] in (":", ",")):  # fmt: skip
-            starts.pop()
         stop = next((before for before, _ in cuts if before >= end), len(said))
-        whole.add(said[starts[-1] : stop].strip())
+        whole.add(said[_begins(said, begin, cuts) : stop].strip())
     return whole.pop() if len(whole) == 1 else ""
+
+
+def _begins(said: str, at: int, cuts: Sequence[tuple[int, int]]) -> int:
+    """Where that begins which belongs to the sentence at this place. A list has all that stands above it, up to the next empty line."""
+    starts = [0, *(after for _, after in cuts)]
+    parts = [0, *(after for before, after in cuts if said.count("\n", before, after) > 1)]  # fmt: skip
+    lines = (one.end() for one in _MAY_BEGIN.finditer(said))
+    points = [one for one in (*starts, *lines) if _POINT.match(said, one)]
+    start = max(one for one in starts if one <= at)
+    # Longer than that it isn't quoted anyway.
+    while start and at - start <= WHOLE:
+        part = max(one for one in parts if one <= start)
+        listed = [one for one in points if part <= one <= start]
+        if listed and min(listed) > part:
+            start = part
+        elif listed or start == part and said[start - 1] in " \t":
+            start = max((one for one in parts if one < part), default=0)
+        elif said[:start].rstrip()[-1:] in (":", ","):
+            start = max(one for one in starts if one < start)
+        else:
+            break
+    return start
 
 
 def checked(answer: Mapping[str, Any], said: Sequence[Said], message: str) -> tuple[Point | None, str]:  # fmt: skip
@@ -414,6 +452,8 @@ def checked(answer: Mapping[str, Any], said: Sequence[Said], message: str) -> tu
     theirs, its = quoted(one.get("theirs"), word.text), _its(one.get("its"), message)
     if not theirs or not its and (kind == "wait" or _bare(str(one.get("its") or ""))[0]):  # fmt: skip
         return None, NOT_THERE
+    if word.how == BY_WHOM:
+        return None, "it rests on what an agent may have chosen"
     if word.how == REFUSED or str(one.get("says") or "").lower()[:3] != "yes":
         return None, "it rests on a no"
     if len(theirs) > WHOLE:
@@ -507,10 +547,10 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
 
     `ready` is called as soon as it is clear that nobody has to wait, and `holds` before the model is asked. If that says no, or the
     time `decided` has passed, whoever asks has gone on already."""
-    began, now = time.monotonic(), time.time()
+    now = time.time()
     waits, with_it = provider == "claude", halves.with_it(PART, me)
     again = bool(said.get("stop_hook_active") or said.get("continuationActive"))
-    if not with_it or again:
+    if not with_it or again or not waits:
         ready()
     now_ = stands(me, now)
     if now_ is None or not now_.spoke and not again:
@@ -522,24 +562,25 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
     ours, rests = again or now_.begins == _OURS, bool(last and last.at >= _time(now_.spoke))  # fmt: skip
     if ours or rests:
         ready()
-    message = _message(said) or (_from_t3(me, now_) if with_it and not waits else "")
-    if last and not last.next:
-        ready()
+    why = "not read"
+    if with_it:
+        why = REMINDED if rests else _why_not(said, now_, _handed_out(state, me, now))
+    message = _message(said)
+    if not message and with_it and not waits and not (now_.asks if ours else why):
+        message = _from_t3(me, now_)
+    # Only the turn that has got the line says what followed it. If that one was broken off, nobody knows.
+    if last and not last.next and (_time(now_.began) <= last.at if waits else now_.begins == _OURS):  # fmt: skip
         _settle(state, last, now_, message)
     if ours:
         return ""
-    why = "not read"
-    if with_it:
-        why = REMINDED if rests else _why_not(said, now_, message, _handed_out(state, me, now))  # fmt: skip
-    if why or not waits:
-        ready()
+    why = why or ("" if message.strip() else "it ended without a message")
     if not why and (waits and time.monotonic() > decided or not holds()):
         why = "T3 was too slow, or too many are read at once"
     if why:
         ready()
         _note(state, now, me, provider, now_, None, None, why)
         return ""
-    left = WAITS_S - (time.monotonic() - began) if waits else ask.LIMIT_S
+    left = decided + WAITS_S - time.monotonic() if waits else ask.LIMIT_S
     if not (said_ := said_last(me, now_.child)):
         ready()
         _note(state, now, me, provider, now_, None, None, "they have typed no words")
@@ -549,10 +590,12 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
         why = ONLY_NOTED
     elif point and not why and last and point.wrote <= last.at:
         why = REMINDED
-    elif point and not why and pasted(me, point):
+    elif point and not why and point.word.how == TYPED and pasted(me, point):
         why = "it is the agent's own sentence, which they have pasted back"
     if point and not why:
         why = _too_late(me, now_, waits)
+    if point and not why and waits and time.monotonic() > decided + WAITS_S:
+        why = ask.LATE
     # Written down before it is sent. If anything ends this in between, it is never said rather than said twice.
     row, why = _note(state, now, me, provider, now_, reply, point, why)
     if point and not why and not waits and (why := _sends(me, line(point))):
@@ -584,14 +627,12 @@ def _handed_out(state: Path, me: str, now: float) -> bool:
         return bool(db and db.execute(ask_, (me, now)).fetchone())
 
 
-_CUT: Final = re.compile(r"MAX_|HALTED|INJECTED|CUSTOM_HOOK", re.I)
-"""How Antigravity names an end at one of its own limits, or by somebody else's hand (its own `docs/hooks.md`). A name that isn't
-known here keeps nobody from being read."""
+_CUT: Final = re.compile(r"MAX_|HALTED|INJECTED|TERMINAL_", re.I)
+"""How Antigravity names an end at one of its own limits, at a step that ends everything, or by somebody else's hand (its own
+`docs/hooks.md`). A name that isn't known here keeps nobody from being read."""
 
 
-def _why_not(
-    said: Mapping[str, Any], its: Stands, message: str, handed_out: bool
-) -> str:
+def _why_not(said: Mapping[str, Any], its: Stands, handed_out: bool) -> str:
     """Why the end of this turn isn't read. All of it is known at once, so nobody waits for it."""
     how, behind, _ = handed_turns._end("Stop", said)  # pyright: ignore[reportPrivateUsage]
     cut = _CUT.search(str(said.get("terminationReason") or ""))
@@ -603,7 +644,6 @@ def _why_not(
                 (its.asks, "a question to the person is open"),
                 (its.queued, "the next message begins a turn by itself"),
                 (behind or its.behind or handed_out, "something of it runs in the background"),
-                (not message.strip(), "it ended without a message"),
             )
             if is_
         ),

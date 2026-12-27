@@ -13,7 +13,8 @@ followed. `--days` goes further back, `--json` gives every row. It counts this m
 
 All of these have to be true. The program knows each of them at once, so nobody waits for a model where one isn't:
 
-- A person has typed or clicked something in the thread in the last 24 hours. Messages from agents, plans and the harness never count.
+- A person has typed something in the thread in the last 24 hours, answered on a card or refused a request. That they let a command run is
+  no word about anything else. Messages from agents, plans and the harness never count.
 - The thread is in the half that has the reader. Its ID decides that (`halves.with_it`), so it stays the same for its whole life.
 - The turn ended by itself: not stopped, not failed, not at a limit of the account or of the provider's own.
 - Nothing waits for the person: no card, no approval, of whatever kind. One from before they wrote last doesn't count, they have passed it by.
@@ -35,11 +36,13 @@ In doubt it hears nothing. A wrong line makes an agent do what the person no lon
 The model names the word it means by its number, and the program looks into exactly that one. There is no line if
 
 - the copied words don't stand in that word, or stand there in two sentences, or their sentence is longer than 400 letters. The line quotes
-  whole sentences only, a point of a list with what stands above the list: "don't" and "only when" are a part of what was said,
+  whole sentences only, a point of a list with all that stands above the list: "don't" and "only when" are a part of what was said. "1.",
+  "e.g." and "..." end no sentence,
 - the word is a no, or the person has said something later that changes, limits or answers it,
+- it was chosen on a card in a helper's thread. There T3 doesn't say whether a person or an agent has chosen it, so it only counts against,
 - the agent asks whether a picture, a page, a draft or a text is right as it is shown, or which of several to take. Only a person can look at
   it, and a wish for the thing is no yes to a picture of it,
-- the sentence is the agent's own, which the person has pasted back to answer behind it,
+- the sentence is the agent's own, which the person has pasted back to answer behind it. What they chose on a card is their answer,
 - the model is less than 45 % sure, so it only guesses,
 - a second look finds something against it. It gets the same and the point, and only looks for that: taken back, under way already, or only
   the person can do it. It is asked only where there would be a line, in about one of 30 ends,
@@ -65,7 +68,8 @@ event, so the reader takes it from T3 once the turn is written down there.
 
 One row for each end, in `reader/readings.sqlite3` in the state folder, for 90 days and only for the owner: time, thread, project,
 provider, half, model, tokens, seconds, what was raised, why not, and what the agent did next (went on with work, answered why not,
-nothing). An end in the other half is a row too, without a model. So both halves can be compared.
+nothing). Only the turn that got the line says that. If it was broken off, it stays "not known yet". An end in the other half is a row
+too, without a model. So both halves can be compared.
 
 ## For whoever changes it
 
