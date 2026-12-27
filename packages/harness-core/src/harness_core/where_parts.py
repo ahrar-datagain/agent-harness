@@ -9,6 +9,7 @@ reads a file, asks Git or a model."""
 import math
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Final
 
 type Links = dict[tuple[str, str], float]
@@ -96,20 +97,38 @@ def _pull(near: Around, some: Collection[str], to: Collection[str]) -> float:
     return sum(much for file in some for other, much in near[file].items() if other in to)  # fmt: skip
 
 
+@dataclass(eq=False)
+class _Group:
+    lines: int
+    first: str
+    files: set[str]
+
+
 def _large(near: Around, size: Mapping[str, int], groups: list[set[str]]) -> list[set[str]]:  # fmt: skip
-    """What is small goes to the group that it hangs on most. What hangs on nothing stays out."""
+    """What is small goes to the group that it hangs on most. What hangs on nothing stays out. How large each group is stands beside it:
+    a large program begins with thousands of them, and to add all of that up again for each took two minutes."""
     floor = SMALLEST * sum(size.values())
-    done: list[set[str]] = []
-    while groups:
-        groups.sort(key=lambda some: (sum(size[file] for file in some), min(some)))
-        some = groups.pop(0)
-        if sum(size[file] for file in some) >= floor:
-            done.append(some)
+    rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]  # fmt: skip
+    # A lone script or migration is no part, also if it's long. Only where everything is like that there would be nothing else to show.
+    rows = [row for row in rows if len(row.files) > 1 or near[row.first]] or rows
+    of = {file: row for row in rows for file in row.files}
+    done: list[_Group] = []
+    while rows:
+        rows.sort(key=lambda row: (row.lines, row.first))
+        row = rows.pop(0)
+        if row.lines >= floor:
+            done.append(row)
             continue
-        pulls = [_pull(near, some, other) for other in (*groups, *done)]
-        if pulls and max(pulls) > 0:
-            (*groups, *done)[pulls.index(max(pulls))].update(some)
-    return done
+        pulls = defaultdict[int, float](float)
+        for file in row.files:
+            for other, much in near[file].items():
+                pulls[id(of[other])] += much
+        to = max((*rows, *done), key=lambda one: pulls.get(id(one), 0.0), default=row)
+        if to is not row and pulls.get(id(to), 0.0) > 0:
+            to.files |= row.files
+            to.lines, to.first = to.lines + row.lines, min(to.first, row.first)
+            of |= dict.fromkeys(row.files, to)
+    return [row.files for row in done]
 
 
 def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:

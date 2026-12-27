@@ -15,13 +15,13 @@ _MOVES_S: Final = 2.0
 _LISTENER: Final = "/harness-listener.service"
 
 
-def apart(command: Sequence[str]) -> subprocess.Popen[bytes]:
+def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[bytes]:  # fmt: skip
     """Begin a program that nobody waits for, and that goes on when whoever has asked is gone.
 
     A new session alone isn't enough. Where a clean-up watches the agents, it ends all that a command of theirs leaves running,
     unless that has a unit of its own. So it gets one, which also keeps its memory out of the listener's. It's a scope: the same
     process with the same surroundings, only that the service manager holds it. A Mac has no such manager. There, and where it
-    doesn't answer, the program runs as it is."""
+    doesn't answer, the program runs as it is. `idle`: only with what no other program wants. To be nice says nothing outside of its own unit."""
 
     def begin(*before: str) -> subprocess.Popen[bytes]:
         return subprocess.Popen(
@@ -40,6 +40,7 @@ def apart(command: Sequence[str]) -> subprocess.Popen[bytes]:
             # Without one of its own the whole call would stand in the journal, with what it is about.
             "--description=Harness, in the background",
             f"--property=RuntimeMaxSec={APART_S}",
+            *(("--property=CPUWeight=idle",) if idle else ()),
             "--",
         )
         if _has_moved(child):

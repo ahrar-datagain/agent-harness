@@ -249,8 +249,8 @@ def _forget(folder: Path, repo: Path) -> None:
                 shutil.rmtree(one)
 
 
-def _begin(repo: Path, folder: Path, commit: str) -> subprocess.Popen[bytes] | None:
-    """Have the map made, once, however many ask in the same second. Whoever has begun it gets the process."""
+def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subprocess.Popen[bytes] | None:  # fmt: skip
+    """Have the map made, once, however many ask in the same second. Whoever has begun it gets the process. `idle`: nobody waits for it."""
     mark = folder / "begun"
     if files.lock_is_held(folder / "lock"):
         return None
@@ -262,17 +262,17 @@ def _begin(repo: Path, folder: Path, commit: str) -> subprocess.Popen[bytes] | N
             return None
         mark.touch(0o600)
         (folder / "why").unlink(missing_ok=True)
-        return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit)  # fmt: skip
+        return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)  # fmt: skip
     return None
 
 
-def _wait(repo: Path, folder: Path, commit: str, until: float) -> Path:
+def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:  # fmt: skip
     """The map of this commit, as soon as it is there."""
     at = _file(folder, commit)
     mine: subprocess.Popen[bytes] | None = None
     while not at.exists():
         # Whoever was at it can have been ended, and then it's the next one's turn.
-        mine = _begin(repo, folder, commit) or mine
+        mine = _begin(repo, folder, commit, idle) or mine
         with suppress(OSError):
             raise NoAnswer("where_not_made", why=(folder / "why").read_text())
         if time.monotonic() > until:
@@ -378,7 +378,7 @@ def _program(repo: Path) -> Program:
     return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
 
 
-def _readable(around: Iterable[tuple[Path, Path]], share: float = 0.0) -> list[Program]:  # fmt: skip
+def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0) -> list[Program]:  # fmt: skip
     """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
     be read, no map is made and nobody waits for one."""
     all_: list[Program] = []
@@ -388,7 +388,7 @@ def _readable(around: Iterable[tuple[Path, Path]], share: float = 0.0) -> list[P
             all_.append(_program(repo))
     read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
     if unread and read < max(1, share * (read + unread)):
-        raise NoAnswer("where_no_code", others=_not_read(all_))
+        raise NoAnswer("where_no_code", others=not_read(all_))
     return all_
 
 
@@ -422,9 +422,9 @@ def asks_git(repo: Path) -> Generator[None]:
 
 @contextmanager
 def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
-    """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`_readable`)."""
+    """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`readable`)."""
     around = repositories(root)
-    all_ = _readable(around, share)
+    all_ = readable(around, share)
     found: list[Map] = []
     try:
         for (repo, git), of in zip(around, all_, strict=True):
@@ -493,19 +493,19 @@ def _one(repo: Path, git: Path, of: Program, wait_s: float) -> Map:
 
 
 @contextmanager
-def of_the_line(root: Path, wait_s: float) -> Generator[list[Map]]:
+def of_the_line(root: Path, wait_s: float, idle: bool = False) -> Generator[list[Map]]:  # fmt: skip
     """The map of the main line as it stands now, for each repository, and nothing of what somebody has open."""
     found: list[Map] = []
     until = time.monotonic() + wait_s
     around = repositories(root)
-    all_ = _readable(around)
+    all_ = readable(around)
     try:
         for (repo, git), of in zip(around, all_, strict=True):
             with asks_git(repo):
                 folder, commit = _folder(paths.resolve(), git), tip(repo)
             _ready(folder)
             # harness: allow-loop-io the few repositories of one project
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until)), commit, {}, 0, of))  # fmt: skip
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))  # fmt: skip
         yield found
     finally:
         for one in found:
@@ -576,7 +576,7 @@ def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
         raise NoAnswer("where_no_words")
     # harness: allow-loop-io the few repositories of one project
     if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
-        raise NoAnswer("where_no_code", others=_not_read([one.of for one in maps]))
+        raise NoAnswer("where_no_code", others=not_read([one.of for one in maps]))
     hits = where_rank.together([one.db for one in maps], wishes, SHOWN + 200)
     if not hits:
         raise NoAnswer("where_nothing")
@@ -596,7 +596,7 @@ def _unread(all_: Iterable[Program]) -> dict[str, int]:
     return left
 
 
-def _not_read(all_: Sequence[Program]) -> str:
+def not_read(all_: Sequence[Program]) -> str:
     """Those of them that are a tenth or more of what was read."""
     read = sum(one.read for one in all_)
     much = [f"{many:,} files in {name}" for name, many in _unread(all_).items() if many > 0.1 * read]  # fmt: skip
@@ -608,7 +608,7 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
     all_ = [one.of for one in maps]
     if sum(_unread(all_).values()) <= sum(one.read for one in all_):
         return ""
-    return f"Careful, most of this program is in other languages.{_not_read(all_)} So the right place may not be among these.\n"
+    return f"Careful, most of this program is in other languages.{not_read(all_)} So the right place may not be among these.\n"
 
 
 def _path(one: Place) -> str:
@@ -681,7 +681,7 @@ def _notes(maps: Sequence[Map], commits: bool) -> list[str]:
     said = [f"From {one}." for one in _commits(maps)] if commits else []
     if large := [path for one in maps for path in one.of.large]:
         said.append(f"Too large to be read: {screen.named(large)}.")
-    return [*said, *filter(None, [_not_read([one.of for one in maps]).strip()])]
+    return [*said, *filter(None, [not_read([one.of for one in maps]).strip()])]
 
 
 def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip

@@ -31,8 +31,10 @@ STATES: Final = frozenset(
 ) | {"same file"}
 """The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
 something costs a few words, and to swallow a message costs the message."""
-HELPS: Final = frozenset({"where"})
+HELPS: Final = frozenset({"picture", "where"})
 """Long, and nobody misses it for a step."""
+WHOLE: Final = frozenset({"picture"})
+"""Said once in a conversation, as one piece, whatever it says by then."""
 CLOCK: Final = "clock"
 CLOCK_S: Final = 300
 """So long an agent knows how late it is."""
@@ -251,6 +253,8 @@ def _pieces(part: str, text: str, room: float) -> Iterable[Text]:
 def _left(heard: _Heard, part: str, text: str) -> str:
     """What of a text is to be said. Of an event only its own explanations can go, and nothing that somebody has written."""
     out: list[str] = []
+    if part in WHOLE:
+        return text if heard.new(f"{part}{ABOUT}{part}") else ""
     if part not in STATES:
         if ONCE not in text:
             return text

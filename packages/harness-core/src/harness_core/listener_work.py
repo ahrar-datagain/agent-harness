@@ -188,6 +188,34 @@ def _lessons(ask: Ask) -> str:
     return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
 
 
+def _picture(ask: Ask) -> str:
+    """What the program consists of. It is handed over at each start and at each turn, and goes out once in a conversation (`said_once`):
+    so also one that is there already gets it, and one that was cut down gets it again."""
+    from harness_core import neighbours, waiting, where_start
+    from harness_core.memory import moments
+
+    # Gemini asks before each call of its model.
+    if ask.payload.get("invocationNum") or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        return ""
+    if not neighbours.switched_on() or not (folder := moments.folder(ask.payload)):
+        return ""
+    with suppress(*neighbours.broken()):
+        return where_start.said(Path(folder))
+    return ""
+
+
+def _drawn(ask: Ask) -> str:
+    """That there may be a new commit to make that of. Nobody waits for this."""
+    from harness_core import neighbours, where_start
+    from harness_core.memory import moments
+
+    ask.ready()
+    if neighbours.switched_on() and not ask.payload.get("invocationNum") and (folder := moments.folder(ask.payload)):  # fmt: skip
+        with suppress(*neighbours.broken()):
+            where_start.look(Path(folder))
+    return ""
+
+
 def _where(ask: Ask) -> str:
     """The places in the program that an order is about, for whoever has just got it."""
     from harness_core import neighbours, waiting, where_order
@@ -534,6 +562,14 @@ def _begun(ask: Ask) -> str:
     return ""
 
 
+def _all_drawn(ask: Ask) -> str:
+    """Once an hour: the pictures of all projects of this machine that have a new commit."""
+    from harness_core import migration_view
+
+    migration_view.away("from harness_core.where_start import everywhere; everywhere()", idle=True)  # fmt: skip
+    return ""
+
+
 def _counted(ask: Ask) -> str:
     """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
     from harness_core import packet
@@ -561,8 +597,10 @@ _TURN: Final = (
     ("migrations", _migrations),
     ("others", _others),
     ("notices", _notices),
-    # It takes longest and nobody waits for it, so nothing stands behind it.
+    ("picture", _picture),
+    # It takes longest and nobody waits for it, so nothing that is said stands behind it.
     ("where", _where),
+    ("drawn", _drawn),
 )
 _BEGIN: Final = (
     ("leads", _leads),
@@ -571,6 +609,8 @@ _BEGIN: Final = (
     ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
+    ("picture", _picture),
+    ("drawn", _drawn),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
 # T3 waits for this answer before it says that somebody has ended, so nothing stands before the packet. Claude may go on because of the
@@ -646,6 +686,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("packet", _counted),
             ("unread", _unread),
             ("starts", _begun),
+            ("drawn", _all_drawn),
             ("improve", _improves),
         )
     },

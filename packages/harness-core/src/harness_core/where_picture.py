@@ -8,6 +8,7 @@ the first words of their first comment, never code. If it doesn't answer, a part
 import hashlib
 import json
 import os
+import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -31,18 +32,23 @@ from harness_core.errors import HarnessError
 type Row = dict[str, Any]
 
 FORM: Final = 1
+RULE: Final = 2
+"""It goes up when other files belong to a picture than before. Then each one is made anew from the one that is there, and keeps its names."""
 NAMED_BY: Final = 9
 """So many files of a part the model is told."""
 WAIT_S: Final = 120.0
 AT_WORK: Final = ("running", "waiting", "starting")
 STILL_S: Final = 7200
 """A thread that has rested for less than this still counts as working there."""
+_COPIED: Final = re.compile(r"\.(?!github/)[^/]+/")
+"""A folder whose name begins with a dot is none of the program: other people's code that somebody has laid beside it, or what a tool keeps
+there. In one program it was five files of six, and the picture showed nothing else."""
 _SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files with the first line of each.
 Give each part a name of two to four plain words that says what it does for the people who use the program (no file names, no technical words, no abbreviations, no two names alike, none that is taken), and one sentence of at most eighteen words that says what happens there. Say nothing that the lines don't show. If a part had a name before, keep that name as long as it still fits: people know it.
 Answer with JSON only: {"parts": [{"id": 0, "name": "...", "does": "..."}]}"""
 
 
-def _store(config: paths.HarnessPaths, gits: Sequence[Path]) -> Path:
+def store(config: paths.HarnessPaths, gits: Sequence[Path]) -> Path:
     name = hashlib.sha256(b"\0".join(sorted(map(os.fsencode, gits)))).hexdigest()[:16]
     return config.state / "where" / f"{name}.json"
 
@@ -66,7 +72,8 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     for prefix, one in maps:
         # harness: allow-loop-io the few repositories of one project
         for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
-            size[prefix + path], says[prefix + path] = lines, said
+            if not _COPIED.match(path):
+                size[prefix + path], says[prefix + path] = lines, said
         links |= {(prefix + a, prefix + b): much for (a, b), much in where_map.between_files(one.db).items()}  # fmt: skip
         if len(maps) > 1:
             named.append((prefix, *where_map.known(one.db)))
@@ -77,7 +84,7 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
                     for b in defines[name]:
                         key = prefix + a, other + b
                         links[key] = links.get(key, 0.0) + 1 / len(uses[name])
-    return size, says, links
+    return size, says, {(a, b): much for (a, b), much in links.items() if a in size and b in size}  # fmt: skip
 
 
 class Part(TypedDict):
@@ -197,7 +204,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
             part["name"] = _folder_name(part["main_files"], [one["name"] for one in parts])  # fmt: skip
     uses = sorted(between.items(), key=lambda row: (-row[1], row[0]))
     return {
-        **{"form": FORM, "project": project, "made": int(made), "commits": {prefix: commit for prefix, (_, commit) in repos.items()}},
+        **{"form": FORM, "rule": RULE, "project": project, "made": int(made), "commits": {prefix: commit for prefix, (_, commit) in repos.items()}},
         # A number is never given twice, also if its part is gone.
         "next": max([kept.get("next", 0), *(n + 1 for n in found)]),
         **{"files": len(size), "lines": sum(size.values()), "alone": len(size) - len(of)},
@@ -211,11 +218,11 @@ def _kept(at: Path) -> Row:
     return said if isinstance(said, dict) and said.get("form") == FORM else {}
 
 
-def _picture(root: Path, wait_s: float) -> tuple[Row, dict[str, tuple[Path, str]]]:
+def _picture(root: Path, wait_s: float, idle: bool = False) -> tuple[Row, dict[str, tuple[Path, str]]]:  # fmt: skip
     """The parts as they are for the main line now, and each repository with its commit."""
     around = where.repositories(root)
     config = paths.resolve()
-    at = _store(config, [git for _, git in around])
+    at = store(config, [git for _, git in around])
     files.ensure_private_dir(at.parent, base=config.state)
 
     def prefix(repo: Path) -> str:
@@ -227,15 +234,20 @@ def _picture(root: Path, wait_s: float) -> tuple[Row, dict[str, tuple[Path, str]
             # harness: allow-loop-io the few repositories of one project
             now[prefix(repo)] = where.tip(repo)
     kept = _kept(at)
-    if kept.get("commits") != now:
+    if (kept.get("commits"), kept.get("rule")) != (now, RULE):
         with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=wait_s):
             kept = _kept(at)
-            if kept.get("commits") != now:
-                with where.of_the_line(root, wait_s) as maps:
+            if (kept.get("commits"), kept.get("rule")) != (now, RULE):
+                with where.of_the_line(root, wait_s, idle) as maps:
                     of = [(prefix(one.repo), one) for one in maps]
                     kept = _make(_project(around), kept, of, time.time())
                 files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
     return kept, {prefix(repo): (repo, kept["commits"][prefix(repo)]) for repo, _ in around}  # fmt: skip
+
+
+def kept(root: Path, wait_s: float) -> Row:
+    """The parts alone, without their week, for a process that takes only what is idle."""
+    return _picture(root, wait_s, idle=True)[0]
 
 
 def _project(around: Sequence[tuple[Path, Path]]) -> str:

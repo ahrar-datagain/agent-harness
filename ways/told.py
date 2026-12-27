@@ -33,6 +33,13 @@ conf.parent.mkdir(parents=True, exist_ok=True)
 conf.write_text('[listener]\nclock = "Asia/Kolkata"\n')
 conf.chmod(0o600)
 
+(SHOP / "src/bills.py").write_text('"""Bills, and what they come to."""\n\nfrom prices import price\n\n\ndef bill(n: int) -> int:\n    return price(n) + 1\n')  # fmt: skip
+git("add", "--", "src/bills.py")
+git("commit", "-qm", "Bills")
+git("push", "-q", "origin", "HEAD:main")
+# Before anybody begins the parts of the program are known. No model answers here, so a part is called after its folder.
+harness("before", "where", "--parts")
+
 os.environ.clear()
 os.environ.update(ENV)
 from harness_core import listener, paths  # noqa: E402
@@ -79,6 +86,17 @@ try:
             break
         assert time.monotonic() < until and runs.poll() is None, errors.read_text()
         time.sleep(0.1)
+    # The first who comes has the picture made. It takes a moment, and whoever begins after that has it.
+    asks("claude", "SessionStart", "somebody-else", source="startup")
+    until = time.monotonic() + 40
+    while not [*(state / "where").glob("*.start.json")] and time.monotonic() < until:
+        time.sleep(0.1)
+    # Whoever was there before gets it with the next message. If it isn't ready by then nobody waits, and it comes with one of the next steps.
+    says = asks("claude", "UserPromptSubmit", "somebody-else", prompt="Go on")
+    while "What this program" not in says and time.monotonic() < until:
+        time.sleep(0.5)
+        says += "\n" + asks("claude", "PostToolBatch", "somebody-else", tool_calls=[{"tool_name": "Bash", "tool_input": {"command": "ls"}}])  # fmt: skip
+    shows("claude", "who was there before the picture", "\n".join(line for line in says.split("\n") if not line.startswith("now ")))  # fmt: skip
     for provider in ("claude", "codex"):
         talk = f"{provider}-one"
         step = "PostToolBatch" if provider == "claude" else "PostToolUse"

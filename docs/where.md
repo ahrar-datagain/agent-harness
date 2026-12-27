@@ -24,6 +24,31 @@ that was read, and how many files of your own were read on top of it.
 - **If it can't answer,** it says why in one sentence: no Git here, a repository that Git can't read, no commit yet, nothing in a language that
   is read, no such word, more than 12 repositories in one folder, or more than 3,000 open files that are in no commit.
 
+## Everybody begins with the picture
+
+Whoever begins a conversation in a program finds there what the program consists of: each part with its name, one sentence and the files it hangs on,
+and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.
+
+```text
+What this program consists of, and the files that each part hangs on. harness_core/ lies in packages/harness-core/src/.
+- Keeping secrets: Stores what a person gives once, so allowed agents use it by name … harness_core/vault_list.py
+…
+Before you search by hand, ask: `harness where "what you want to change or find"` names the places in seconds, …
+```
+
+- **At most 900 tokens, however large the program is.** Two models count 2.75 to 3.05 letters of such text to a token, so it ends at 2,450 letters. First the second file of
+  each part goes, then the end of its sentence, and at last the smallest parts.
+- **Once in a conversation,** also in one that was there before the harness could do this: then with its next message. After a summary it comes again, after a resume it doesn't.
+- **It is made before somebody asks** (`where_start.py`): when an agent begins or gets a message in a project with a new commit, and once an hour for all projects that T3 knows.
+  The process takes only what no other program wants. A hook reads one small file, in one to two milliseconds.
+- **A large program costs no more than a small one.** The text is made anew only when it is a hundred times as old as it took to make: after five minutes if that
+  took three seconds, and after 80 minutes for a program of 22,000 files, where it takes 48.
+- **It says what it lacks.** If a tenth of the program or more is in a language that nobody reads here, that stands below. If it is more than four fifths, there is no picture.
+- **Copied code isn't in it:** what lies in a folder whose name begins with a dot. In one program that was five files of six, and nothing else was to be seen.
+
+Whether it helps isn't settled. [A study of 138 tasks](https://arxiv.org/html/2602.11988v1) found that files of context which a model had written cost a fifth more, and that an overview in
+them brought agents no sooner to the first right file. That's why there is no advice in it, only names, files and what to ask.
+
 ## Beside an order it stands by itself
 
 Whoever gets an order to change something finds the places with it, after their first step. Neither they nor whoever sent it has to do

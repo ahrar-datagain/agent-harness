@@ -823,13 +823,13 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
     return held(folder)
 
 
-def away(code: str, *args: str) -> subprocess.Popen[bytes]:
+def away(code: str, *args: str, idle: bool = False) -> subprocess.Popen[bytes]:
     """Run this with the harness of whoever asks, in a process of its own (`processes.apart`). Nobody has to wait for it."""
     from harness_core import processes
 
     load = f"import sys; sys.path.append(sys.argv[1]); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
-    return processes.apart([*python, str(Path(__file__).parents[1]), *args])
+    return processes.apart([*python, str(Path(__file__).parents[1]), *args], idle=idle)
 
 
 def _begin(folder: Path, state: Path, git: Path) -> None:

@@ -22,6 +22,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
+At a start, or with the next message if there was none yet, everybody gets [what the program consists of](where.md#everybody-begins-with-the-picture).
 At a prompt with an order from another agent, whoever is to change something also gets [the places it is about](where.md#beside-an-order-it-stands-by-itself),
 one step later.
 
@@ -80,6 +81,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 | --- | --- | --- |
 | How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
+| What everybody is to know once | `picture`, in `said_once.WHOLE` | Once, as one piece, whatever it says by then |
 | The time | `clock` | At the start of a turn, and after five minutes |
 
 It begins anew with a new conversation and after a summary. After a resume it goes on, so the brief says only what has changed.
@@ -89,7 +91,7 @@ doesn't count as told: it comes with the next step.
 
 **One answer has at most 9,500 letters,** because Claude puts a longer one into a file that nobody reads. What doesn't fit comes with the next
 answer, at whichever event, and only then counts as told. A state that is longer than that alone goes out in several. **What has happened
-goes first,** then how something stands, and [the places of an order](where.md#beside-an-order-it-stands-by-itself) last. So a message or a
+goes first,** then how something stands, and the picture and [the places of an order](where.md#beside-an-order-it-stands-by-itself) last. So a message or a
 red check never waits because of something long.
 
 **A new part counts as something that has happened** until it stands in `STATES`, because a message that is swallowed costs more than a

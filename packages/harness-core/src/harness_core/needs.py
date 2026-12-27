@@ -66,6 +66,8 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     # What the listener says between the steps of an agent.
     "migrations": ("alembic",),
     "where": ("code that is read",),
+    "picture": ("code that is read",),
+    "drawn": ("code that is read",),
     # These look at a file that was just changed, or at what somebody has written down about it, and never at the project.
     "same file": NOTHING,
     "rules": NOTHING,
