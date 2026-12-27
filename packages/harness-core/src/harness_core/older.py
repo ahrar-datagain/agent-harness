@@ -74,6 +74,7 @@ _READING: Final = re.compile(
 )
 """How a line that is due the same day began in the first version."""
 _LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "past": "Not gone with: ", "ids": "Also numbered: "}  # fmt: skip
+_GRAVE: Final = "How grave: "
 _PAST: Final = re.compile(
     r"^(?:.+ has this one(?: until .+)?\.|Its place is no longer in the live version\..*)$"
 )
@@ -108,7 +109,9 @@ class Fault(NamedTuple):
     """What somebody else has written into the note. It stays."""
     done: bool = False
     item: str = ""
-    """The number of its line in Colophon, if that isn't made from its own."""
+    """The number of its line in Colophon."""
+    named: str = ""
+    """What a person has renamed the line to, if they left out how grave it is. That stays, and the note keeps how grave it is."""
 
 
 class Word(NamedTuple):
@@ -164,12 +167,14 @@ def said(one: Fault) -> tuple[str, str]:
         note.append(f"Where: {where}" + f", also {one.also}" * bool(one.also))
     said_ = one._asdict()
     note += [f"{label}{said_[name]}" for name, label in _LABELS.items() if said_[name]]
+    if one.named:
+        note.append(f"{_GRAVE}{one.weight}")
     if one.how:
         note.append(_STANDS[one.how][0].format(one.of))
     if one.more:
         note.append(one.more)
     note.append(f"From: {one.by or 'a file'}. ID {one.id}")
-    return head + short, "\n".join(note)
+    return one.named or head + short, "\n".join(note)
 
 
 def read(item: Row) -> Fault | None:
@@ -183,7 +188,13 @@ def read(item: Row) -> Fault | None:
     if not by:
         return None
     head = _HEAD.match(title)
-    found: Row = {"by": by["by"], "done": done}
+    found: Row = {
+        "by": by["by"],
+        "done": done,
+        "item": number,
+        "named": "" if head else title,
+    }
+    weight = head[1] if head else "MEDIUM"
     more: list[str] = []
     for n, row in enumerate(rows):
         label = next((x for x in _LABELS.items() if row.startswith(x[1])), None)
@@ -198,14 +209,14 @@ def read(item: Row) -> Fault | None:
             found[label[0]] = row.removeprefix(label[1])
         elif stands:
             found["how"], found["of"] = stands
+        elif row.removeprefix(_GRAVE) in WEIGHTS and row.startswith(_GRAVE):
+            weight = row.removeprefix(_GRAVE)
         elif n == 0 and head and head[2].endswith("…"):
             found["what"] = row
         elif row and not _BY.match(row) and not _PAST.match(row):
             more.append(row)
-    if number != line_id(by["id"]):
-        found["item"] = number
     what = found.pop("what", head[2] if head else title)
-    return Fault(by["id"], head[1] if head else "MEDIUM", what, more="\n".join(more), **found)  # fmt: skip
+    return Fault(by["id"], weight, what, more="\n".join(more), **found)  # fmt: skip
 
 
 def line_id(fault: str, many: int = 0) -> str:
@@ -327,7 +338,10 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
     return {
         "out": each("out", one),
         "mends": each("mends", lambda row: [texts(64)(row[0]), int(time_(row[1]))]),
-        "back": [texts(64)(x) for x in said.get("back") or ()],
+        **{
+            kind: [texts(64)(x) for x in said.get(kind) or ()]
+            for kind in ("back", "away")
+        },
         "board": {
             "list": board.get("list") is True,
             **({"had": each("had", time_, board)} if "had" in board else {}),
@@ -367,7 +381,7 @@ def everywhere(state: Path) -> Row:
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
         board = {"list": True, **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
-    return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "board": board, "trouble": trouble} | (before(state) if own["read"].get("beside") else {})  # fmt: skip
+    return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble} | (before(state) if own["read"].get("beside") else {})  # fmt: skip
 
 
 def before(state: Path) -> Row:

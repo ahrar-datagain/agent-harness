@@ -91,10 +91,12 @@ def sends(state: Path, world: desk.World, who: Address, what: str, text: str, no
     return False
 
 
-def given(key: str, its: Sequence[older.Fault], due: bool) -> str:
-    """What whoever has these faults now reads."""
+def given(key: str, its: Sequence[older.Fault], due: bool, several: bool = False) -> str:  # fmt: skip
+    """What whoever has these faults now reads. `several` work on this ticket, and none of them is known to change these files."""
     head = (
-        f"A reader has found this in your piece {key}. It holds nothing up and is due today:"
+        f"A reader has found this in {key}, on which several of you work. Whoever has written it takes it, and the others leave it:"
+        if several
+        else f"A reader has found this in your piece {key}. It holds nothing up and is due today:"
         if due
         else f"You work where these known faults are, so they are yours. They stand in {ticket_back.address(key)} ({key}):"
     )

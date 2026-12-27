@@ -26,9 +26,16 @@ _ENOUGH, _SHORT = 5, 11
 """A repair that was put together anew is known by nearly all the lines it has added. Fewer than so many, or shorter ones, are no proof."""
 
 
+ONCE: Final = 100
+"""So many commits are compared in one look. 239 of the largest repository took 11 seconds, and a look has 30 for all."""
+AWAY: Final = 500
+"""So many commits of versions that went back are told at the most. One version has about ten."""
+
+
 class Version(NamedTuple):
     tip: str
     refs: dict[str, str]
+    ref: str = ""
 
 
 def sign(repo: Path) -> tuple[str, str]:
@@ -58,7 +65,8 @@ def version(repo: Path) -> Version:
         if live
         else ["refs/remotes/origin/main", "refs/remotes/origin/master"]
     )
-    return Version(next((refs[name] for name in wanted if name in refs), ""), refs)
+    ref = next((name for name in wanted if name in refs), "")
+    return Version(refs.get(ref, ""), refs, ref)
 
 
 @dataclass
@@ -236,25 +244,33 @@ class Repairs(NamedTuple):
     checked: dict[str, str]
     """For each commit that was asked about the one on the live line that is the same, or nothing."""
     back: list[str]
-    """What was taken back on the live line."""
+    """What was taken back in the version that runs."""
+    more: bool
+    """Whether the next look has to go on with it."""
+    away: list[str]
+    """What ran in a version that went back, and doesn't run now. It is as good as before, and runs again with the next version."""
 
 
-def repairs(repo: Path, version: Version, faults: Mapping[str, str], checked: Mapping[str, str], now: float) -> Repairs:  # fmt: skip
-    """The repair of each of these faults, by the commit that somebody has named for it, if any. A `Mends:` on a branch says that there is
-    a repair, and only the live line says that the fault is gone. `checked` is what was asked before of this same live version."""
+def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faults: Mapping[str, str], checked: Mapping[str, str], now: float) -> Repairs:  # fmt: skip
+    """The repair of each of these faults, by the commit that somebody has named for it, if any. A `Mends:` on a branch or on the main line
+    says that there is a repair, and only the version that runs says that the fault is gone (`runs`, as `running` knows it, and `gone` are
+    those that went back). `checked` is what was asked before of the same one."""
     since = now - 60 * 86_400
-    live, back = _mends(repo, [version.tip], since)
+    live, back = _mends(repo, [runs], since)
     heads = [end for ref, end in version.refs.items() if ref.startswith("refs/heads/") or shared.named(ref)]  # fmt: skip
-    working, _ = _mends(repo, heads, since, version.tip)
+    working, _ = _mends(repo, [*heads, version.tip], since, runs)
     named_ = {key: working.get(key) or commit for key, commit in faults.items()}
     known = {one for one in named_.values() if COMMIT.fullmatch(one)}
     done = {word: oid for word, oid in checked.items() if word in known}
-    if version.tip and (new := sorted(known - done.keys())):
-        there = publication(repo, version.tip, {*new})
-        full = dict(zip(new, who_has.commits_of(repo, new), strict=True))
-        carried = _carried(repo, version.tip, {full[one] for one in new if one not in there} - {""})  # fmt: skip
+    more = False
+    if runs and (new := sorted(known - done.keys())):
         # One that this machine doesn't have yet is asked for again.
-        done |= {word: there.get(word) or (full[word] if full[word] in carried else "") for word in new if full[word]}  # fmt: skip
+        full = {word: oid for word, oid in zip(new, who_has.commits_of(repo, new), strict=True) if oid}  # fmt: skip
+        more = len(full) > ONCE
+        now_ = [*full][:ONCE]
+        there = publication(repo, runs, {*now_})
+        carried = _carried(repo, runs, {full[one] for one in now_ if one not in there})
+        done |= {word: there.get(word) or (full[word] if full[word] in carried else "") for word in now_}  # fmt: skip
     of: dict[str, tuple[str, bool]] = {}
     for key, oid in named_.items():
         # One that was named for it goes first: an earlier one that is live too may not have held.
@@ -263,7 +279,9 @@ def repairs(repo: Path, version: Version, faults: Mapping[str, str], checked: Ma
             of[key] = here, True
         elif key in live or oid:
             of[key] = live.get(key) or oid, key in live
-    return Repairs(of, done, sorted(back))
+    here_ = [one for one in who_has.commits_of(repo, sorted(gone)) if one] if gone and runs else []  # fmt: skip
+    away = parity.outside(repo, here_, [runs]) if here_ else {}
+    return Repairs(of, done, sorted(back), more, sorted(away)[:AWAY])
 
 
 def contains(repo: Path, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:

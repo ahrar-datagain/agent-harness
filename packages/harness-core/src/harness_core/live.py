@@ -341,15 +341,6 @@ def runs(config: paths.HarnessPaths, root: Path) -> list[Run]:
     return [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
 
 
-def seen_running(state: Path, root: Path) -> tuple[tuple[str, float], ...]:
-    """The versions of this project that were seen running and stayed, the oldest first with what was live before it. Empty where the
-    project doesn't say how to see that, and on a machine that brings nothing out."""
-    if not plan(root).seen:
-        return ()
-    there = [one for one in runs(paths.resolve(state_dir=str(state)), root) if one.state == LIVE and one.seen_at]  # fmt: skip
-    return ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()  # fmt: skip
-
-
 @contextmanager
 def _changing(config: paths.HarnessPaths, root: Path) -> Generator[list[Run]]:
     """All versions, to change them. Two programs write here: one watches a version while the other looks at the next one."""

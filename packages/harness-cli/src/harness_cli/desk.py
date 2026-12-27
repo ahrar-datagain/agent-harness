@@ -378,7 +378,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         if hint := core.unplanned(state, world, mine, lines, now):
             out.append(hint)
     gone = desk.left(state, world, mine, now)
-    out += [f"{line.unit} {desk.LIVE}: {line.text}" for line in gone]
+    out += [f"{line.unit} {world.mark(line.key).said}: {line.text}" for line in gone]
     new = [line for line in lines if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if (heir := world.now(mine)) != mine:

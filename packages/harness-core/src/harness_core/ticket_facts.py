@@ -5,29 +5,21 @@ What a machine forgets, because a thread is closed or an agent has said somethin
 known until it is live, whatever becomes of the one who wrote it."""
 
 import re
-import time
-from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
     desk,
     goes_on,
-    live,
-    migration_map,
     neighbours,
     neighbours_list,
-    older,
-    older_git,
-    parity,
     readings,
+    running,
     threads,
     ticket_of,
-    who_has,
     who_hears,
 )
 from harness_core.errors import HarnessError
@@ -40,10 +32,6 @@ _LINK: Final = re.compile(r"https?://[^\s<>()\"'`]+[^\s<>()\"'`.,;:!?]")
 PAUSES: Final = "\tpauses"
 """The name under which the writer keeps what the tickets say of a pause of all agents."""
 KEPT_S: Final = 60 * 86_400
-_MOST: Final = 0.9
-"""Of the lines that a piece has added so many have to stand in a version that has taken it in. Counted on 41 pieces: right after it came
-it was 95 % and more, days later 66 % at the least, and 26 % at the most of those that never came."""
-_ENOUGH, _SHORT, _FILES = 10, 11, 150
 _EARLY_S: Final = 120
 """Clocks differ, and an order arrives some seconds before anybody can note it."""
 MANY: Final = 5
@@ -173,7 +161,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         for key, some in told.get("pages", {}).items():
             pages[key] |= {link: at + shift for link, at in some}
     found: dict[str, Facts] = {}
-    versions = _Lines(state)
+    runs = running.All(state)
     for key, its in on.items():
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
@@ -209,7 +197,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
         if handed:
             # What somebody shows to say how it was tried has come out of this work as well.
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}  # fmt: skip
-        at, version = versions.of(world, handed, memory) if handed else (0.0, "")
+        at, version = _live(runs, world, handed, memory) if handed else (0.0, "")
         hide = machines | units - {one.name for one in who}
         found[key] = Facts(
             key=key,
@@ -267,91 +255,24 @@ def _line(said: Row | None) -> desk.Line | None:
     return None
 
 
-class _Lines:
-    """The live line of each repository that is here, asked once for all tickets."""
-
-    def __init__(self, state: Path) -> None:
-        self.state = state
-        self.tips: dict[str, tuple[Path, str]] = {}
-        self.places: dict[str, Path] | None = None
-
-    def tip(self, repo: str) -> tuple[Path, str] | None:
-        if self.places is None:
-            self.places = older.repositories(self.state)
-        if repo not in self.tips and repo in self.places:
-            self.tips[repo] = self.places[repo], older_git.version(self.places[repo]).tip  # fmt: skip
-        return self.tips.get(repo)
-
-    def of(self, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
-        """Since when a hand-in is live and as which version. This is the one place that says so for a ticket. Where a project says
-        how to see what runs, only a version that was seen counts. Elsewhere it is live as soon as it stands on the live line."""
-        if memory.get("live") and memory.get("handed", {}).get("tip") == handed.tip:
-            return memory["live"][0], memory["live"][1]
-        mark = world.mark(handed.key)
-        if mark.said == desk.LIVE and mark.over >= handed.at:
-            return mark.over, ""
-        if not handed.tip:
-            return 0.0, ""
-        repos: Sequence[str] = [*world.repos.get(threads.follow(world.moves, handed.sender), ())]  # fmt: skip
-        repos = repos or memory.get("repos", ())
-        # harness: allow-loop-io the one or two repositories in which its agent works
-        for repo in repos:
-            with suppress(HarnessError, OSError, ValueError):
-                if (there := self.tip(repo)) and there[1]:
-                    seen = live.seen_running(self.state, there[0])
-                    # What was there before the first version that was seen has only the line to say so.
-                    at, version = _seen(there[0], seen, handed.tip) or _since(*there, handed.tip)  # fmt: skip
-                    if at:
-                        return at, version[:9]
-        return 0.0, ""
-
-
-@lru_cache(maxsize=1024)
-def _seen(repo: Path, versions: Sequence[tuple[str, float]], tip: str) -> tuple[float, str] | None:  # fmt: skip
-    """The first version seen running that has this work. None if nobody has seen any, or if it was live before the first."""
-    if not versions:
-        return None
-    [full] = who_has.commits_of(repo, [tip])
-    if not full or not _in(repo, full, versions[-1][0]):
-        return 0.0, ""
-    first = bisect_left(versions, True, key=lambda one: _in(repo, full, one[0]))
-    return (versions[first][1], versions[first][0]) if first else None
-
-
-@lru_cache(maxsize=1024)
-def _since(repo: Path, live: str, tip: str) -> tuple[float, str]:
-    """When this work came onto the live line and with which version, by the log that Git keeps of it here. 0 if it isn't on it."""
-    [full] = who_has.commits_of(repo, [tip])
-    if not full or not _in(repo, full, live):
-        return 0.0, ""
-    line_ = migration_map.settings_of(repo).get("live") or "origin/main"
-    log = parity.read(repo, "log", "-g", "-n", "60", "--date=unix", "--format=%H%x00%gd", f"{parity.REMOTE}{line_}", "--")  # fmt: skip
-    rows = [line.split("\0") for line in log.decode().splitlines() if "\0" in line]
-    there = [(oid, float(when.rpartition("@{")[2].rstrip("}"))) for oid, when in rows]
-    # The newest stands first. What once came onto the line stays there, so the first with it is found in six questions.
-    first = bisect_left(there, True, key=lambda one: not _in(repo, full, one[0]))
-    return (there[first - 1][1], there[first - 1][0]) if first else (time.time(), live)
-
-
-def _in(repo: Path, tip: str, line: str) -> bool:
-    """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it has added."""
-    if not parity.outside(repo, {tip}, [line]):
-        return True
-    base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
-    if not base:
-        return False
-    changed = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip)
-    names = [name for name in changed.split(b"\0") if name]
-    if len(names) > _FILES:
-        return False
-    there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))  # fmt: skip
-    # Which file a line stands in now says nothing: a part can have been moved while it was put together.
-    now = {one.strip() for one in there.splitlines()}
-    diff = parity.read(repo, "diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color", base, tip)  # fmt: skip
-    added = [one[1:].strip() for one in diff.splitlines() if one[:1] == b"+" and one[:4] != b"+++ "]  # fmt: skip
-    # A short line stands everywhere, and a few are no proof.
-    added = [one for one in added if len(one) > _SHORT]
-    return len(added) >= _ENOUGH and sum(one in now for one in added) >= _MOST * len(added)  # fmt: skip
+def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
+    """Since when a hand-in runs and as which version. `running` says so wherever its repository is here. Where it isn't, or where another
+    machine brings out what the project makes, that one has said it on the desk."""
+    last: Row = memory.get("handed") or {}
+    before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
+    repos = world.repos.get(threads.follow(world.moves, handed.sender), ()) or memory.get("repos", ())  # fmt: skip
+    sees = False
+    for repo in repos if handed.tip else ():
+        with suppress(HarnessError, OSError, ValueError):
+            if one := runs.of(repo):
+                at, version = running.since(one, handed.tip, before)
+                if at:
+                    return at, version[:9]
+                sees = sees or bool(one.versions)
+    mark = world.mark(handed.key)
+    if sees or mark.over < handed.at or mark.said not in (desk.LIVE, desk.LANDED):
+        return (0.0, "") if sees else before
+    return (before[0] or mark.first, before[1]) if mark.said == desk.LIVE else (0.0, "")
 
 
 def places(world: desk.World, facts: Facts) -> Collection[str]:

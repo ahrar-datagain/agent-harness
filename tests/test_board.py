@@ -8,10 +8,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from tests.test_desk import Desk, launched
@@ -38,6 +39,7 @@ from harness_core import (
     desk,
     handed,
     kept_messages,
+    live,
     migration_view,
     neighbours,
     neighbours_list,
@@ -45,6 +47,7 @@ from harness_core import (
     older_read,
     older_take,
     paths,
+    running,
     threads,
     ticket_of,
     ticket_shows,
@@ -764,6 +767,8 @@ class Tickets:
 
     def __init__(self) -> None:
         self.all, self.writes, self.away = dict[str, dict[str, Any]](), 0, False
+        self.lost = False
+        """The next call arrives, and its answer doesn't."""
 
     def call(self, args: list[str], *, stdin: str = "", **_: Any) -> Any:
         what, of = " ".join(args[:2]), dict(zip(args, args[1:], strict=False))
@@ -776,6 +781,9 @@ class Tickets:
             self.writes, at["version"] = self.writes + 1, at["version"] + 1
             for item in json.loads(stdin or "[]"):
                 at["items"][item["id"]] = {"note": None, "state": "open", **at["items"].get(item["id"], {}), **item}  # fmt: skip
+            if self.lost:
+                self.lost = False
+                raise colophon_tickets.TicketCallError("colophon_call_failed", "The answer was cut off.")  # fmt: skip
             return {**at, "issue_version": at["version"]}
         if what == "issue list":
             return [*self.all.values()]
@@ -787,44 +795,144 @@ class Tickets:
         return [(item["title"], item["state"] == "done") for at in self.all.values() for item in at["items"].values() if item["kind"] == "todo"]  # fmt: skip
 
 
-def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(
-    one: Machine, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    one.here()
-    found, state, now = Tickets(), paths.resolve().state, time.time()
-    first = one.git("rev-list", "--max-parents=0", "HEAD")
-    monkeypatch.setattr(colophon_tickets, "call", found.call)
-    monkeypatch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
-    monkeypatch.setattr(ticket_writer, "writes", partial(_says, True))
-    monkeypatch.setattr("harness_core.older_board._Board.kind", partial(_says, ("bug", False, "")))  # fmt: skip
-    monkeypatch.setattr(older, "repositories", partial(_says, {first: one.root}))
-    monkeypatch.setattr(older, "project", partial(_says, "GARDEN"))
-    monkeypatch.setattr(older, "has_list", lambda: True)
-    world = desk.World("here", now)
-    monkeypatch.setattr(desk, "world", partial(_says, world))
-    monkeypatch.setattr(neighbours, "begin", partial(_says, None))
+class Garden:
+    """A program with known faults, what readers say of it, and its tickets."""
 
-    def commit(text: str, body: str) -> str:
-        (one.root / "sum.py").write_text(f"def total(rows):\n{body}")
-        one.git("add", "sum.py")
-        one.git("commit", "-q", "-m", text)
-        return one.git("rev-parse", "HEAD")
+    def __init__(self, on: Machine, patch: pytest.MonkeyPatch) -> None:
+        on.here()
+        self.on, self.found, self.now = on, Tickets(), time.time()
+        self.state, self.world = paths.resolve().state, desk.World("here", self.now)
+        first = on.git("rev-list", "--max-parents=0", "HEAD")
+        patch.setattr(colophon_tickets, "call", self.found.call)
+        patch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
+        patch.setattr(ticket_writer, "writes", partial(_says, True))
+        patch.setattr("harness_core.older_board._Board.kind", partial(_says, ("bug", False, "")))  # fmt: skip
+        patch.setattr(older, "repositories", partial(_says, {first: on.root}))
+        patch.setattr(older, "project", partial(_says, "GARDEN"))
+        patch.setattr(older, "has_list", lambda: True)
+        patch.setattr(desk, "world", partial(_says, self.world))
+        patch.setattr(neighbours, "begin", partial(_says, None))
 
-    def looks(minutes: int) -> list[tuple[str, bool]]:
-        at = now + minutes * 60
-        older.keeps(state, at, mends=older_take.repairs(state, world, at))
+    def commit(self, text: str, body: str, main: bool = True) -> str:
+        (self.on.root / "sum.py").write_text(f"def total(rows):\n{body}")
+        self.on.git("add", "sum.py")
+        self.on.git("commit", "-q", "-m", text)
+        if main:
+            self.on.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return self.on.git("rev-parse", "HEAD")
+
+    def says(self, text: str, who: str = "a", minutes: int = 0) -> list[str]:
+        """A reader on another machine has said this. Returns the numbers of its faults."""
+        said = older_read.Said((who, "t"), self.now + minutes * 60, "", text, str(self.on.root), "report")  # fmt: skip
+        words, wrong = older_take.take(self.state, self.world, [said], self.now)
+        assert words and not wrong
+        self.tells(who, *words)
+        return [word.id for word in words]
+
+    def tells(self, who: str, *words: older.Word) -> None:
+        part = self.world.older.setdefault(who, {"out": {}, "mends": {}, "board": {}, "trouble": []})  # fmt: skip
+        part["out"] |= {neighbours_list.digest(older.short(word)): json.loads(json.dumps(older.short(word))) for word in words}  # fmt: skip
+
+    def looks(self, minutes: int) -> list[tuple[str, bool]]:
+        at = self.now + minutes * 60
+        older.keeps(self.state, at, mends=older_take.repairs(self.state, self.world, at))  # fmt: skip
         ticket_writer.bring(paths.resolve(), at, pages=[])
-        return found.lines()
+        return self.found.lines()
 
-    base = commit("Begin", "    seen = len(rows)\n    return sum(rows)\n")
-    one.git("update-ref", "refs/remotes/origin/main", base)
+    def ran(self, *versions: tuple[str, str, str, float]) -> None:
+        """What was seen running of it, so far: the one before, the version, what became of it and when."""
+        all_ = [asdict(live.Run(new[:6], old, new, at, state=state, seen_at=at)) for old, new, state, at in versions]  # fmt: skip
+        file = live._store(paths.resolve(), self.on.root)  # pyright: ignore[reportPrivateUsage]
+        file.write_text(json.dumps({"runs": all_}))
+
+
+@pytest.fixture
+def garden(one: Machine, monkeypatch: pytest.MonkeyPatch) -> Garden:
+    return Garden(one, monkeypatch)
+
+
+SUM: Final = "    seen = len(rows)\n    return sum(rows)\n"
+MENDED: Final = "    seen = len(rows)\n    return sum(row for row in rows if row > 0)\n"
+
+
+def _fault(what: str, base: str, weight: str = "HIGH") -> str:
+    return f"## OLDER\n\n### {weight}: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"
+
+
+def test_what_a_person_says_of_a_fault_stays_and_a_lost_answer_makes_no_second_line(
+    garden: Garden,
+) -> None:
+    base = garden.commit("Begin", SUM)
+    what = "a cancelled order still counts in the total"
+    # Called no fault in the look that opens its ticket, and found again by another reader days later.
+    [id_] = garden.says(_fault(what, base))
+    garden.tells("a", older.Word(older.NO, garden.now, id_, what="It is meant so"))
+    for minutes in (1, 2, 90):
+        assert [done for _, done in garden.looks(minutes)] == [True]
+    garden.says(_fault(what, base), "b", 3 * 1440)
+    assert [done for _, done in garden.looks(3 * 1440)] == [True]
+    [ticket] = garden.found.all.values()
+    [line] = [item for item in ticket["items"].values() if item["kind"] == "todo"]
+    assert "This was no fault: It is meant so" in line["note"]
+    # Another one is renamed, and Colophon's answer to what a reader adds to it gets lost.
+    other = "an order without rows ends the program with an error"
+    garden.says(_fault(other, base), "a", 4 * 1440)
+    garden.found.lost = True
+    assert len(garden.looks(4 * 1440)) == 2
+    [line] = [item for item in ticket["items"].values() if other in item["title"]]
+    line["title"], ticket["version"] = "Empty orders", ticket["version"] + 1
+    garden.says(_fault(other, base, "CRITICAL"), "b", 5 * 1440)
+    garden.found.lost = True
+    for minutes in (5 * 1440, 5 * 1440 + 61, 5 * 1440 + 130):
+        assert sorted(garden.looks(minutes))[0] == ("Empty orders", False)
+    note = ticket["items"][line["id"]]["note"]
+    assert len(garden.found.lines()) == 2 and "How grave: CRITICAL" in note, note
+
+
+def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
+    garden: Garden,
+) -> None:
+    (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
+    base = garden.commit("Begin", SUM)
+    [id_] = garden.says(_fault("a cancelled order still counts in the total", base))
+    garden.looks(1)
+    fix = garden.commit(f"Leave out what is cancelled\n\nMends: {id_}", MENDED)
+    [root] = older.repositories(garden.state).values()
+
+    def stands(minutes: int) -> tuple[bool, bool, bool]:
+        [(_, done)] = garden.looks(minutes)
+        [ticket] = garden.found.all.values()
+        ready = any("isn't live yet" in (item["note"] or "") for item in ticket["items"].values())  # fmt: skip
+        return done, ready, bool(running.since(running.of(garden.state, root), fix)[0])
+
+    # It is on the main line, and nobody has seen anything run yet.
+    assert stands(70) == (False, True, False)
+    at = garden.now
+    garden.ran((base, base, live.LIVE, at))
+    assert stands(140) == (False, True, False)
+    # The one that was looked at ahead keeps its place in the list, before the one that went live earlier.
+    garden.ran((base, fix, live.LIVE, at + 60), (base, base, live.LIVE, at))
+    assert stands(210) == (True, False, True)
+    assert running.since(running.of(garden.state, root), fix) == (at + 60, fix)
+    garden.ran((base, base, live.LIVE, at), (base, fix, live.BACK, at + 60))
+    assert stands(280) == (False, True, False)
+    garden.ran((base, base, live.LIVE, at), (base, fix, live.LIVE, at + 90))
+    assert stands(350) == (True, False, True)
+    # Gone in a version that isn't here yet: nobody can say that it runs.
+    [other] = garden.says(_fault("an order without rows ends the program", base), "a", 400)  # fmt: skip
+    garden.looks(400)
+    garden.tells("b", older.Word(older.GONE, at, other, base="f" * 40, repo=[*older.repositories(garden.state)][0], by="B"))  # fmt: skip
+    assert sorted(done for _, done in garden.looks(410)) == [False, True]
+
+
+def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(
+    garden: Garden,
+) -> None:
+    one, found, looks = garden.on, garden.found, garden.looks
+    base = garden.commit("Begin", SUM)
     # Two readers report it in the same minute, on two machines, and Colophon doesn't answer.
     for machine, what in (("a", "a cancelled order still counts in the total"), ("b", "the total still counts an order that was cancelled")):  # fmt: skip
-        text = f"## OLDER\n\n### HIGH: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"  # fmt: skip
-        words, wrong = older_take.take(state, world, [older_read.Said((machine, "t"), now, "", text, str(one.root), "report")], now)  # fmt: skip
-        assert len(words) == 1 and not wrong
-        out = {neighbours_list.digest(older.short(word)): json.loads(json.dumps(older.short(word))) for word in words}  # fmt: skip
-        world.older[machine] = {"out": out, "mends": {}, "board": {}, "trouble": []}
+        garden.says(_fault(what, base), machine)
     found.away = True
     assert not looks(1)
     found.away = False
@@ -833,11 +941,11 @@ def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_liv
     # Nothing new, nothing written, also after its own store is lost.
     writes = found.writes
     looks(30)
-    ticket_writer.store(state).unlink()
+    ticket_writer.store(garden.state).unlink()
     assert len(looks(40)) == 1 and found.writes == writes
     # A repair on a branch ticks nothing. Once it is live it does, and then nothing more is written.
-    [id_] = older.open_(state, world)
-    fix = commit(f"Leave out what is cancelled\n\nMends: {id_.id}", "    seen = len(rows)\n    return sum(row for row in rows if row > 0)\n")  # fmt: skip
+    [id_] = older.open_(garden.state, garden.world)
+    fix = garden.commit(f"Leave out what is cancelled\n\nMends: {id_.id}", MENDED, main=False)  # fmt: skip
     assert [done for _, done in looks(50)] == [False]
     one.git("update-ref", "refs/remotes/origin/main", fix)
     assert [done for _, done in looks(120)] == [True]

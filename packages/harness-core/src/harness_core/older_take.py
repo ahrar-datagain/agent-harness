@@ -14,7 +14,6 @@ from typing import Final
 from harness_core import (
     desk,
     files,
-    live,
     migration_view,
     neighbours_list,
     older,
@@ -25,6 +24,7 @@ from harness_core import (
     places_trip,
     read_words,
     readings,
+    running,
     threads,
     waiting,
     who_has,
@@ -241,45 +241,39 @@ def clock(at: float) -> str:
 
 
 def repairs(state: Path, world: desk.World, now: float) -> Row:
-    """For each open fault whose repository is here: its repair, and whether that is live. Nothing is asked twice of one version."""
+    """For each open fault whose repository is here: its repair, and whether that runs. Nothing is asked twice of one version."""
     before: Row = older.kept(state, "mends")["mends"]
     known: Row = before.get("repos", {})
     by = defaultdict[str, dict[str, str]](dict)
     for one in older.open_(state, world):
-        by[one.repo] |= {one.id: one.commit, **dict.fromkeys(one.ids.split(", ") if one.ids else (), "")}  # fmt: skip
+        by[one.repo or one.ticket.rpartition("-")[0]] |= {one.id: one.commit, **dict.fromkeys(one.ids.split(", ") if one.ids else (), "")}  # fmt: skip
     of: Row = {}
     asked: Row = {}
     for repo, root in older.repositories(state).items():
         last: Row = known.get(repo, {})
-        if not (faults := by.get(repo, {})) and not last:
+        # Nobody knows of some in which repository they are. Whoever repairs one names it there, or the commit is there.
+        faults = by.get(repo, {}) | (by.get(name, {}) if (name := older.project(root)) else {})  # fmt: skip
+        if not faults and not last:
             continue
         try:
-            sees, seen = _seen(state, root)
-            sign, asks = older_git.sign(root), digest([seen, *sorted(faults.items())])
+            runs = running.of(state, root, older_git.Version("", {}))
+            sign, asks = older_git.sign(root), digest([runs.tip, *runs.back, *sorted(faults.items())])  # fmt: skip
             if last.get("sign") != [*sign] or last.get("asks") != asks:
                 version = older_git.version(root)
-                version = version._replace(tip=seen or version.tip)
-                if last.get("tip") != version.tip or last.get("asks") != asks or now - last.get("at", 0) >= _READY_S:  # fmt: skip
-                    same: dict[str, str] = last.get("checked", {}) if last.get("tip") == version.tip else {}  # fmt: skip
+                tips = [runs._replace(line=version.tip).tip, version.tip]
+                if last.get("tips") != tips or last.get("asks") != asks or now - last.get("at", 0) >= _READY_S:  # fmt: skip
+                    same: dict[str, str] = last.get("checked", {}) if (last.get("tips") or [""])[0] == tips[0] else {}  # fmt: skip
                     # harness: allow-loop-io a few questions for each repository with an open fault, and only if it has changed
-                    its = older_git.repairs(root, version, faults, same, now)
-                    of_ = {id_: [commit, int(there and sees)] for id_, (commit, there) in its.of.items()}  # fmt: skip
-                    last = {"sign": [*sign], "asks": asks, "tip": version.tip, "at": now, "checked": its.checked, "of": of_, "back": its.back}  # fmt: skip
+                    its = older_git.repairs(root, version, tips[0], runs.back, faults, same, now)  # fmt: skip
+                    last = {"sign": None if its.more else [*sign], "asks": None if its.more else asks, "tips": tips, "at": now, "checked": its.checked, "of": {id_: [commit, int(there)] for id_, (commit, there) in its.of.items()}, "back": its.back, "away": its.away}  # fmt: skip
         except HarnessError, OSError, ValueError:
             # What is broken here takes nothing from the others, and is asked again.
             last = {**last, "sign": None}
         asked[repo] = last
-        of |= {id_: its for id_, its in last.get("of", {}).items() if id_ in faults}  # fmt: skip
-    return {"of": of, "back": sorted({one for last in asked.values() for one in last.get("back", ())}), "repos": asked}  # fmt: skip
-
-
-def _seen(state: Path, root: Path) -> tuple[bool, str]:
-    """Whether this machine can say that something is live, and the version that it has seen running, where the project says how to see
-    one. Elsewhere what stands on the live line is live."""
-    if not (how := live.plan(root)).seen:
-        return True, ""
-    its = live.seen_running(state, root)
-    return bool(its) or live.mine(paths.resolve(), how), its[-1][0] if its else ""
+        for id_, one in last.get("of", {}).items():
+            if id_ in faults and (id_ not in of or one[1] > of[id_][1]):
+                of[id_] = one
+    return {"of": of, "repos": asked} | {kind: sorted({one for last in asked.values() for one in last.get(kind, ())}) for kind in ("back", "away")}  # fmt: skip
 
 
 # ---- From the version before ----------------------------------------------------------------------------------------------

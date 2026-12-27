@@ -87,6 +87,8 @@ UNREAD_S: Final = 600
 """After so long an unanswered urgent message can wake a resting lead through the desk."""
 KEPT_S: Final = 14 * 86_400
 LIVE: Final = "went live by itself"
+LANDED: Final = "is on the main line"
+"""That a hand-in runs, and that it doesn't run yet where the project says how to see what does (`running`). Both take it off the desk."""
 """What the mark of a hand-in says that nobody had to take off the desk."""
 TAKEN_S: Final = 86_400
 """A unit stays in the short project view for a day after its lead has dealt with it."""
@@ -1172,42 +1174,53 @@ def made(state: Path, line: Line, repo: str, now: float) -> None:
 
 def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> Row:
     """Take a hand-in off the desk once every commit of it is on the published line of its repository, as it is or as the same
-    change under another number. `repos` says what each is called and where its lines stand. A hand-in is asked about again only
-    when they have moved, and `seen` is what this returned the last time."""
-    from harness_core import older_git, own_changes, parity, who_has
+    change under another number, and say whether it runs. `repos` says what each is called and where its lines stand. A hand-in is asked
+    about again only when they have moved or another version runs, and `seen` is what this returned the last time."""
+    from harness_core import older_git, running, who_has
 
     found = world(state, threads.machine())
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
     for x in found.lines:
-        its = found.mark(_itself(x))
-        if x.ready and x.tip and its.said and its.seen > its.over and found.mark(x.key).over < x.at:  # fmt: skip
+        its, mark = found.mark(_itself(x)), found.mark(x.key)
+        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in (LIVE, LANDED)):  # fmt: skip
             waits[its.said][x.short] = x
     now_: Row = {}
     for git, about in repos.items():
         mine = waits.get(about["id"], {})
-        now_[git] = [[*about["lines"]], sorted(mine)]
+        repo = Path(git).parent if Path(git).name == ".git" else Path(git)
+        # harness: allow-loop-io once for each repository from which somebody has handed something in
+        runs = running.of(state, repo, older_git.Version("", {})) if mine else None
+        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
-        repo = Path(git).parent if Path(git).name == ".git" else Path(git)
-        # harness: allow-loop-io once for each repository whose line has moved
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
         tips = {*full.values()} - {""}
-        if not tips or not (live := older_git.version(repo).tip):
+        if not runs or not tips or not (live := older_git.version(repo).tip):
             continue
-        open_ = tips & parity.outside(repo, tips, [live]).keys()
-        # To compare changes takes long, and the same one still has the author, the time and the title.
-        there = own_changes.copies(repo, [live], now) if open_ else ()
-        maybe = {oid for oid, x in own_changes.left(repo, open_).items() if x.key in there}  # fmt: skip
-        out = tips - open_ | parity.patch_matches(repo, live, maybe)
-        gone = [x for x, oid in full.items() if oid in out]
+        out = _on(repo, tips, live, now)
+        there = _on(repo, out, runs.tip, now) if runs.sees and runs.tip else set[str]() if runs.sees else out  # fmt: skip
+        says = [(x, LIVE if oid in there else LANDED) for x, oid in full.items() if oid in out]  # fmt: skip
         # If a verdict brings it back after that, it stays.
-        _set(state, [(x.key, x.at, x.at, LIVE, now) for x in gone] + [(_itself(x), now, now, "", now) for x in gone])  # fmt: skip
+        _set(state, [(x.key, now, x.at, said, now) for x, said in says if found.mark(x.key).said != said or found.mark(x.key).over < x.at])  # fmt: skip
+        # What can still go live, or back, is asked about again.
+        _set(state, [(_itself(x), now, now, "", now) for x, _ in says if not runs.sees])
     return now_
+
+
+def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
+    """Which of these commits are on this line, as they are or as the same change under another number."""
+    from harness_core import own_changes, parity
+
+    open_ = {*tips} & parity.outside(repo, tips, [line]).keys()
+    # To compare changes takes long, and the same one still has the author, the time and the title.
+    there = own_changes.copies(repo, [line], now) if open_ else ()
+    maybe = {oid for oid, x in own_changes.left(repo, open_).items() if x.key in there}
+    return {*tips} - open_ | parity.patch_matches(repo, line, maybe)
 
 
 def left(state: Path, world_: World, lead: Address, now: float) -> list[Line]:
     """What went live by itself since the lead looked here the last time. Each is shown once."""
-    its = [x for x in world_.latest(lead) if (m := world_.mark(x.key)).said == LIVE and m.over >= x.at]  # fmt: skip
+    its = [x for x in world_.latest(lead) if (m := world_.mark(x.key)).said in (LIVE, LANDED) and m.over >= x.at]  # fmt: skip
     new = {f"live:{x.short}": x for x in its if not world_.mark(f"live:{x.short}").seen}
     note(state, new, now)
     return [*new.values()]
