@@ -49,6 +49,8 @@ _SPAN: Final = re.compile(r"`([^`\n]+)`")
 _PATH: Final = re.compile(r"(?:~|/[\w.@+-]+)(?:/[\w.@+*-]+)+/?")
 _WORD: Final = re.compile(r"[a-z][a-z0-9-]*")
 _SENTENCE: Final = re.compile(r"(?<=[.!?:;])[\s*)\"]+")
+_OF_OPTION: Final = re.compile(r"--?[\w-]+[ =]\{[^}]*\}(?: \[\{[^}]*\} \.\.\.\])?")
+_BELOW: Final = re.compile(r"^ {4}([a-z][\w-]*)(?= {2,}|$)", re.M)
 _LARGE: Final = 5_000_000
 _DENIES: Final = {
     "not",
@@ -174,13 +176,22 @@ def helps(words: tuple[str, ...]) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+def _positional(text: str) -> str:
+    """The help in one line, without what an option takes: those words are no commands."""
+    return _OF_OPTION.sub(" ", re.sub(r"\s+", " ", text))
+
+
 def _group(text: str) -> bool:
     """Whether a command has others below it. Only then every word behind it has to be one."""
-    return bool(re.search(r"\{[\w,-]+\}\.\.\.", re.sub(r"\s+", "", text)))
+    return bool(
+        _BELOW.search(text) or re.search(r"\{[\w,-]+\} \.\.\.", _positional(text))
+    )
 
 
 def _choices(text: str) -> set[str]:
-    return {one for some in re.findall(r"\{([\w,-]+)\}", re.sub(r"\s+", "", text)) for one in some.split(",")}  # fmt: skip
+    """The words that may stand behind a command. Some help names them only in the list of what lies below it."""
+    named = {one for some in re.findall(r"\{([\w,-]+)\}", _positional(text)) for one in some.split(",")}  # fmt: skip
+    return named | {*_BELOW.findall(text)}
 
 
 def _named_so(words: tuple[str, ...], text: str) -> str:

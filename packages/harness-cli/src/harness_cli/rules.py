@@ -183,9 +183,9 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
         if args.part and args.part not in source.parts:
             raise Wrong(f"no part is called {args.part!r}. There are: {', '.join(source.parts)}")  # fmt: skip
         machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
-        known = {ALL, rules_source.me(config), *machines.load(config)}
+        known = {rules_source.me(config), *machines.load(config)}
         if odd := {*machine} - known if machine != [ALL] else set[str]():
-            raise Wrong(f"no machine is called {min(odd)!r}. There are: {', '.join(sorted(known))}")  # fmt: skip
+            raise Wrong(f"no machine is called {min(odd)!r}. There are: {', '.join(sorted(known))}. {ALL} stands alone")  # fmt: skip
         got: dict[str, Any] = {}
         if not (args.rule and (args.part or names)):
             got, why = _sorted(source, args.words)
@@ -194,6 +194,7 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
         old = [rule for name in names if (rule := source.get(name))]
         if typed == "" and (theirs := [one.name for one in old if one.theirs]):
             raise Wrong(f"{theirs[0]} is the person's own word, and these words weren't found among what they have typed. Only their own words end it: give them letter by letter, with … for what you leave out")  # fmt: skip
+        # The question moves a rule too easily, so one that is there stays in its part, and the other part is only said.
         part = args.part or (old[0].part if old else got.get("in", rules_source.NEW))
         today = rules_source.day()
         whose = f"the owner, {typed}" if typed else f"an agent, {today}, for the words" if typed == "" else f"the owner, {today}, as an agent has heard it"  # fmt: skip
@@ -208,6 +209,8 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
         if not args.dry_run:
             rules_source.keep(config, new, {one.name: f"{rule.name} holds in its place" for one in old})  # fmt: skip
     _shows(rule, old, args.dry_run)
+    if (other := got.get("in", part)) != part and not args.part:
+        print(f"\nIt stays in the part of the older one. By the words alone it would belong under {other}: --in {shlex.quote(other)}")  # fmt: skip
     if why:
         print(f"\nNo model could sort it in ({why}), so it stands as they said it, under {part}. Say where it belongs: harness rules say WORDS --rule TEXT --in PART --replaces {rule.name}")  # fmt: skip
     if typed is None:

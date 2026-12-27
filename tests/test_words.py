@@ -648,7 +648,7 @@ def test_no_rule_of_the_person_is_lost_when_files_are_written(tmp_path: Path, mo
     kept = [one.read_text() for one in (config.state / "rules/kept").iterdir()]
     assert "My own words.\n" in kept and text + "- A rule by hand.\n" in kept
     named = " ".join(one.message for one in rules_bring.checks(config, ever=True))
-    assert "What stood there before lies in ~/.local" in named
+    assert "What stood in ~/.claude/CLAUDE.md until" in named
     # A source that was cut off is used for nothing.
     whole = source.read_text()
     source.write_text(whole.replace("**Say it.** Aloud.", "**Say it.** Softly.")[:-20])

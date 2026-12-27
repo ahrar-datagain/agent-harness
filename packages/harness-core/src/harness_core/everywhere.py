@@ -214,7 +214,8 @@ def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:
         old = [f"{one} {is_}" for one, is_ in had.items() if is_ and _numbers(is_) < _numbers(row["least"])]  # fmt: skip
         return OTHER if old else "", ", ".join(old)
     if not (there := _there(config, row)):
-        return MISSING, ""
+        # Without the file each name of a list is missing, just as without the list.
+        return MISSING, ", ".join(row["holds"]) if "setting" in row and "holds" in row else ""  # fmt: skip
     try:
         said = [_reads(one, row) for one in there]
     except _PROBLEMS:

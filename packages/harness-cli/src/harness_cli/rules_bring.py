@@ -394,13 +394,16 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
                 if (was.get("why") == AWAY) == (why == AWAY)
                 else now
             )
-            rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since, "rest": bool(answer.get("rest"))}  # fmt: skip
+            rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since, "rest": bool(answer.get("rest")), "tried": loads[name]["has"]}  # fmt: skip
     _note(config, "brought", {"to": rows, "stamps": stamps, "trouble": trouble, "at": now})  # fmt: skip
     return {name: rows[name]["why"] for name in loads}
 
 
 def _is_due(row: Row, has: str, now: float) -> bool:
-    return rules_source.again(row, now) if row.get("why") else row.get("has") != has
+    """What didn't get there comes again after a while, and at once if there is something new."""
+    if row.get("why"):
+        return row.get("tried") != has or rules_source.again(row, now)
+    return row.get("has") != has
 
 
 def ask(there: Machine, said: Row) -> tuple[Row, str]:
@@ -472,7 +475,7 @@ def _leaves(config: paths.HarnessPaths) -> None:
     leads = rules_source.leads_file(config)
     for at in here.get("rules", []):
         file, wrote = Path(at), here.get("wrote", {}).pop(at, "")
-        before = host.read(Path(copy)) if (copy := here["first"].get(at)) else None
+        before = host.read(Path(copy)) if (copy := here.get("first", {}).get(at)) else None  # fmt: skip
         if file.is_symlink() or _sha(host.read(file) or b"") != wrote:
             continue
         if file == leads:
@@ -533,7 +536,7 @@ def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
     except _PROBLEMS as exc:
         where = rules_source.place(config)
         return [one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]  # fmt: skip
-    first = [one("first", f"Since {day(when)} {_shown(config, at)} is written for all machines. What stood there before lies in {_shown(config, copy)}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
+    first = [one("first", f"What stood in {_shown(config, at)} until {day(when)} lies in {_shown(config, copy)}{'' if here.get('own') else ', because since then it is written for all machines'}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
         return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
     unread, rules = _unread(targets(config, *found)), here.get("rules", [])
