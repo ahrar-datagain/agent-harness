@@ -133,7 +133,9 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
 
 
 def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
-    """The open threads of this machine whose last turn ended with an error, for the desks of their leads."""
+    """The open threads of this machine whose last turn ended with an error, for the desks of their leads. A reader that `fresh_readers` has
+    begun is none of them: another one begins in its place, and whoever wakes the first one gets two."""
+    found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {
         one.id: one
