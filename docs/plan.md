@@ -646,10 +646,32 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 14:45.** A piece of four commits had its yes, and the release still held it for refused. On the main line each commit has another number, and only the last one of a piece was compared with what
+  the reader had read. Follows: when a piece is put on the line under other numbers, ask for each of its commits whether its yes was found. Of 230 commits 16 had one that nobody saw.
+- **27 Dec, 14:25.** Two parts were on for every second thread only, so that somebody could count later whether they help. The threads in which the person writes had nearly all fallen into the other half: in nine hours 1 end of
+  a turn was read and 38 weren't. Follows: what is finished is on for everybody, and what it brings is seen in the days before and after.
+- **27 Dec, 14:20.** The person asked for features, and beside ten of them they got an agent that took parts out. They had said the evening before: "we need to make things better not just remove things". Follows: nothing
+  is begun that leaves people with nothing new to use, as long as something they asked for is open.
+- **27 Dec, 14:15.** The next reader found the rule of 12:15 broken once more, inside the very function that was written for it: a ticket with work in two repositories asked the first one, which had never had
+  the commit, and that one gave back what was kept as if it had looked. Every test had only one repository, and most real tickets have two or three. Follows: count the real rows first, and a test has at least
+  as many of each thing as most of them.
+- **27 Dec, 14:12.** A piece had been checked against the version before, and by then a newer one was live, with part of the same piece in it. Its repair knew a form that no machine had any more and not the one they all had.
+  Follows: "the version before" is asked of the machines in the minute of the trial, and never taken from memory.
+- **27 Dec, 14:11.** Two readers had needed two rounds for five grave faults in one piece. A program that plays days at random, with all who write there, against five rules found the same five on the old commit within a minute,
+  and seven kinds that nobody had seen. Follows: where several write to one record, such a play comes before the first reader.
+- **27 Dec, 14:05.** A piece whose reader had said no was put on the main line because its repair was due the same day. The release holds what has a no, and eight good commits waited behind it. Follows: what has a no
+  doesn't go on the line, whoever thinks it may.
+- **27 Dec, 14:00.** A preparation of ours that was to make another program start faster kept 17 to 23 GB of memory busy and made one of eight requests to the disk, all morning. Nobody had measured it, because it was
+  there to help. Follows: what is meant to help is measured like what hurts, before it runs for hours.
+- **27 Dec, 13:58.** The main program of a machine had its right of way for the disk written in its settings, and nothing ever applied it: the disk has no scheduler that reads the number. Follows: a setting
+  counts when its effect was measured once.
 - **27 Dec, 13:45.** Three pieces in which several write to one record (a ticket, a Stop, a version) came back from their readers two and three times, each time with new grave faults, although every repair was right.
   The lead had read two of them whole and had nothing against them. Follows: such a piece gets a program that plays random days against its rules, before anybody reads it, and it first has to find the known faults
   on the commit before. [TigerBeetle](https://tigerbeetle.com/blog/2026-08-20-protocol-aware-dst) works like that, and [Datadog](https://www.datadoghq.com/blog/ai/agentic-property-based-testing-with-ephyra.md) found
   535 unknown faults that way in 26 programs with good tests.
+- **27 Dec, 13:40.** "Codex didn't answer" was "there is no `codex` in the path of a plain ssh call", for days and on two machines. Follows: a program that can't be found is told apart from one that says nothing.
+- **27 Dec, 13:30.** T3 puts a thread to rest by itself whenever a turn of it ends, if it was begun from another machine, and our own words for that were "somebody has
+  settled it". Follows: what T3 does by itself and what somebody has done look the same in its list. Who it was stands in the name of the order.
 - **27 Dec, 13:20.** All calls of all commands were counted. The old way of a work item, 4,400 lines, had had no user since the desk came two days before, and nobody had said so. Follows: the order for a new part names what
   it takes the place of, and that goes as soon as the new one has carried the work for two days.
 - **27 Dec, 13:15.** A check before a push knew a lead only while one of their turns was running. A release takes ten minutes in the background, and it was refused in the 93 seconds between two turns. Follows: what somebody may
@@ -667,40 +689,28 @@ The newest first. One or two lines each: what happened, and what follows for the
   wish.
 - **27 Dec, 12:50.** The lead had read a piece whole and had nothing against it. A reader of another provider then found six grave faults, and all six broke three rules: what stands there now is the truth, a list
   belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
-- **27 Dec, 13:30.** T3 puts a thread to rest by itself whenever a turn of it ends, if it was begun from another machine, and our own words for that were "somebody has
-  settled it". Follows: what T3 does by itself and what somebody has done look the same in its list. Who it was stands in the name of the order.
-- **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
-  if the one needs the other.
-- **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
-  everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
-- **27 Dec, 14:15.** The next reader found the rule of 12:15 broken once more, inside the very function that was written for it: a ticket with work in two repositories asked the first one, which had never had
-  the commit, and that one gave back what was kept as if it had looked. Every test had only one repository, and most real tickets have two or three. Follows: count the real rows first, and a test has at least
-  as many of each thing as most of them.
 - **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
   such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
 - **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
   if the one needs the other.
 - **27 Dec, 12:15.** T3 can be told that its report of a finished helper isn't needed, and one trial showed that nobody then reads it twice. On a day of real ends 25 of 60 late ones had more turns in the same round,
   whose answers would have been lost with it. Follows: whatever keeps a message from somebody is tried on the days that have gone wrong, not on one that went well.
+- **27 Dec, 12:15.** A reader found six faults in one piece. Five had one cause: what was kept counted as an answer, and "I can't see it from here" counted as a no. So a machine that brings nothing out
+  took "live" back from the one that does, and one that had slept went on writing with what it knew before. Follows: a question that not everybody can answer has three answers. The third one writes nothing, and
+  what was kept only fills that gap.
 - **27 Dec, 12:10.** T3 told leads 620 times in three days that a helper was "cancelled" which worked on, and one of them told the owner that it had been stopped. Our own text had asked
   the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
 - **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
   everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
-- **27 Dec, 12:15.** A reader found six faults in one piece. Five had one cause: what was kept counted as an answer, and "I can't see it from here" counted as a no. So a machine that brings nothing out
-  took "live" back from the one that does, and one that had slept went on writing with what it knew before. Follows: a question that not everybody can answer has three answers. The third one writes nothing, and
-  what was kept only fills that gap.
-- **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
-  because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
-- **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
-  agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
-- **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
-  other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
 - **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
   read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on one machine belong to their project. Follows:
   before a store goes, ask old and new the same question for every folder that is in use, with a control that has to show a difference.
 - **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
   other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
+- **27 Dec, 11:40.** The program gave out 30 known faults in a morning, and 19 of them to more than one agent, up to five. 6 were doubles, because one reading called them older and the next one due today. 7 had been given
+  out by a person's agent two minutes before. 10 went to everybody but their writer, who was called FRESH READER and so was taken for a reader. Follows: count what went out to whom before you change the rule for it.
+  And a name says nothing for sure about what somebody does, what they have handed in does.
 - **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
   because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
 - **27 Dec, 11:35.** A module that nobody imports can still be needed: a hook entry on some machine starts it by its name (`ticket_gate`, `team_gate`), and refuses
@@ -731,6 +741,9 @@ The newest first. One or two lines each: what happened, and what follows for the
   never a number. Then two new lines clash, or both stay.
 - **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
   first trial, and only what they say goes into the hand-in.
+- **27 Dec, 10:45.** Three places decided for themselves whether a repair is live, and each had another answer: one took the hour of the hand-in, one the main line, one said yes for a commit that it couldn't find.
+  Two tickets said "Live" too early because of that, and 138 repairs were never looked up because nobody had said in which repository they are. Follows: a word that a person relies on is decided at one place, and
+  "I can't see it" is an answer of its own there, never a yes.
 - **27 Dec, 10:42.** The new question who has room left out four of our six machines, because they had said "no agents of others". Their own writers would have got no reader at all, and every test was green: each had a machine that takes
   everybody. Follows: before a new way takes the place of an old one, ask it once with the real settings of every machine.
 - **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
@@ -742,12 +755,6 @@ The newest first. One or two lines each: what happened, and what follows for the
   once.
 - **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
   a state of its own, beside working and being finished.
-- **27 Dec, 11:40.** The program gave out 30 known faults in a morning, and 19 of them to more than one agent, up to five. 6 were doubles, because one reading called them older and the next one due today. 7 had been given
-  out by a person's agent two minutes before. 10 went to everybody but their writer, who was called FRESH READER and so was taken for a reader. Follows: count what went out to whom before you change the rule for it.
-  And a name says nothing for sure about what somebody does, what they have handed in does.
-- **27 Dec, 10:45.** Three places decided for themselves whether a repair is live, and each had another answer: one took the hour of the hand-in, one the main line, one said yes for a commit that it couldn't find.
-  Two tickets said "Live" too early because of that, and 138 repairs were never looked up because nobody had said in which repository they are. Follows: a word that a person relies on is decided at one place, and
-  "I can't see it" is an answer of its own there, never a yes.
 - **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
   went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
 - **27 Dec, 10:25.** "Of 100 changes 8 had to be repaired" was wrong for the largest project, it is 38, and for the harness 51 instead of 30. A repair in the same push as its fault had

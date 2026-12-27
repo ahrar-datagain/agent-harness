@@ -328,7 +328,8 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         titles[one.title].append(x)
     came = {c: _came(c, about) for c in commits}
     twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}  # fmt: skip
-    patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and x in have}, now)  # fmt: skip
+    # Of a range only its ends are in `have`. What lies between them is here as well, and most of a piece does.
+    patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)  # fmt: skip
     same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}  # fmt: skip
     # What is in this version, under whatever ID.
     inside = 0
