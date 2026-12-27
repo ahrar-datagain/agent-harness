@@ -398,7 +398,11 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 | A reader has read it | Who and when, and each finding as a point. What the next verdict doesn't name again gets its tick. At once |
 | A walk is published with `harness ui publish`, or the hand-in links a page | Among its outputs. A newer version of the page takes the place of the older one |
 | It is on the live line | Live, since when and as which version. If nothing else is open there, the ticket closes |
-| Its thread ended without a word, was stopped, waits for an answer or for room | That, in one sentence, and since when |
+| Somebody presses Stop on its thread | "Stopped since", by whom (its lead, a person or another agent), and the reason they gave |
+| Its thread is put to rest until a day in T3 | "Rests until" that day |
+| Its lead says on the desk that it waits, or answers its question so | "Rests since", and what the lead has said |
+| All agents of the project are stopped at once | "Paused since", with the same sentence on each of its tickets |
+| Its thread ended without a word, waits for an answer or for room | "Stands still since", and why. That is what nobody has stopped and nobody has put off, so somebody should look at it |
 
 - **Which ticket is a thread's?** `ticket_of.py` is the one place that says so, and the packet for a new piece asks it too. An order that gives a ticket (`ticket ABC-12`, or the only one
   in its first line), the title, the record of the piece, an open work item and the branch count. The one that spoke last wins, so a thread takes its ticket along to the
@@ -412,6 +416,13 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   taken off. The objective, the reason, the title and the comments are never touched.
 - **Nothing twice, nothing lost.** What is about to go out is noted first, so after a break the program finds there what has arrived. What Colophon doesn't take is tried again, after an
   hour at the latest, and whoever leads the project hears of it once.
+- **A Stop holds until the thread goes on,** and then the ticket says "In work" again without anybody doing anything. T3 keeps it on the turn, also on one that had ended by itself before. That T3 ends a turn to
+  send a new message is no Stop.
+- **How a lead puts a piece off:** with a Stop and a reason, by letting the thread rest until a day, or on the desk with
+  `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody, and counts until the thread does something again. A message in the conversation
+  alone doesn't reach the ticket: most of them come from neighbours, and no word in them says for sure that a piece is put off.
+- **All agents are stopped** if five of one project are stopped within 15 minutes. Whoever ended a turn by itself within three hours of that rests with them. It is over once as many have worked again as still stand,
+  and then each of the others says its own reason.
 - **Live** means here: a version that has the commit [was seen running](live.md). Where the project doesn't say how to see that, the commit is on the live line of its repository. It
   counts as well if a lead has put the piece together anew and nine tenths of the lines it added are there.
 
@@ -419,7 +430,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 link. If it is the person whose account the machine uses, it counts like a word in the conversation itself, and that of anybody else as a colleague's. It took 7.5 seconds in the trial. If nobody works on it, or it hasn't arrived after ten minutes, it lies on the desk of whoever leads the project. If a person sets a ticket to start and nobody has it,
 the desk says "wants ABC-12 to start now", and the lead's answer stands in the ticket.
 
-`harness tickets` shows whether something hasn't arrived, and `harness tickets show ABC-12` what the program would write there now. `harness tickets leave ABC` leaves a whole project alone, on the
+`harness tickets` shows whether something hasn't arrived, and `harness tickets show ABC-12` what the program would write there now, or that the ticket is closed and takes nothing more. `harness tickets leave ABC` leaves a whole project alone, on the
 machine that writes, until `harness tickets take ABC`. It works from a checkout before the version is installed.
 
 ## What was found: `harness work add`

@@ -28,6 +28,7 @@ _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _RUNS: Final = "orchestration_v2_projection_runs"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
+_ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
 _LINKS: Final = "peer_environment_links"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -113,6 +114,20 @@ _HEARD: Final = f"""
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND coalesce(here, there) IS NOT NULL
      GROUP BY 1, 2, 3, 4
+"""
+# Somebody can also stop a turn that had ended by itself before, or with an error. T3 keeps that on the turn as well, so the newest
+# one that has begun says it for every thread, and once a thread has gone on nothing of it is left. To send a new message T3 stops the
+# turn too, and that is no Stop.
+_RESTS: Final = f"""
+    SELECT t.thread_id, {_json("t", "snoozedUntil")},
+           (SELECT {_json("i", "updatedAt", "message", "stoppedBy.environmentId", "stoppedBy.threadId")}
+              FROM {_ITEMS} i INDEXED BY {_ITEMS}_stop_request_idx
+             WHERE i.type = 'run_interrupt_request' AND i.thread_id = t.thread_id AND i.status <> 'cancelled'
+               AND coalesce({_json("i", "message")}, '') <> 'Stopped to send a new message'
+               AND i.run_id = (SELECT x.run_id FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+                                WHERE x.thread_id = t.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+             ORDER BY i.updated_at DESC LIMIT 1)
+      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
 _LINKED: Final = f"""
     SELECT t.thread_id, {_json("t", "pullRequests")} many, {_json("t", "branchPullRequest")} one,
@@ -282,6 +297,48 @@ def look(since: float) -> Look | None:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
         heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
     return Look(here, found, moved, heard, left=left)
+
+
+PERSON: Final = "person"
+AGENT: Final = "agent"
+"""Who has stopped a thread, where T3 doesn't say which one it was."""
+_BY_AGENT: Final = "Stopped by an agent"
+
+
+class Rest(NamedTuple):
+    """Why a thread rests, as T3 has it. `at` is when somebody stopped its last turn, or 0, and `by` a `PERSON`, an `AGENT` or the
+    address of one. `until` is when it wakes, if somebody has put it to sleep."""
+
+    at: float
+    by: str
+    why: str
+    until: float
+
+
+def rests(names: Collection[str]) -> dict[str, Rest]:
+    """Which of these threads of this machine somebody has stopped, or put to sleep, in one question. One that has gone on since is not
+    among them."""
+    here, found = machine(), dict[str, Rest]()
+    columns: dict[str, Mapping[str, str]] = {
+        _THREADS: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
+        _RUNS: {**dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
+        _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "status", "updated_at", "payload_json"), "TEXT"),
+    }  # fmt: skip
+    indexes = {
+        _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
+        _ITEMS + "_stop_request_idx": ("thread_id", "run_id"),
+    }
+    functions = ("coalesce", "json_extract", "json_valid")
+    with t3_runs.table_reader(columns, indexes, functions=functions) as db:
+        rows = db.execute(_RESTS, (json.dumps([*names]),)).fetchall()
+    for name, until, stop in rows:
+        when, said, there, by = json.loads(stop or "[null, null, null, null]")
+        said = one_line(said, 400)
+        by = "\t".join((str(there or here), str(by))) if by else AGENT if said.startswith(_BY_AGENT) else PERSON  # fmt: skip
+        rest = Rest(_seconds(when), by if when else "", said.removeprefix(_BY_AGENT).removeprefix(": ") if by != PERSON else "", _seconds(until))  # fmt: skip
+        if rest.at or rest.until:
+            found[name] = rest
+    return found
 
 
 def follow(moved: Mapping[Address, Address], address: Address) -> Address:

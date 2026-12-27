@@ -495,13 +495,17 @@ def ticket(shown: Board, monkeypatch: pytest.MonkeyPatch) -> Ticket:
     return found
 
 
-def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bool]], text: str = "") -> dict[str, str]:  # fmt: skip
-    """What an agent has told by now, and what becomes of it on its ticket."""
+def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bool]], text: str = "", stops: Any = {}) -> dict[str, str]:  # fmt: skip
+    """What an agent has told by now, and what becomes of it on its ticket. `stops` are the threads that somebody has stopped."""
     who, now = ("here", "mcp:alpha"), now + 1_000_000
     of = {"ticket": "GARDEN-7", "since": 1_001_000.0, "helps": False, "steps": steps}
     world = desk.World("here", now)
     world.tickets["here"] = 0.0, {"threads": {who[1]: of}}
     world.titles[who], world.states[who], world.last[who] = ("ORDERS · at once", now), "running", now  # fmt: skip
+    world.tickets["here"][1]["rests"] = stops
+    for name in stops:
+        world.tickets["here"][1]["threads"][name] = {**of, "helps": name != who[1]}
+        world.states["here", name] = "interrupted"
     if text:
         world.lines.append(desk.Line(who, "ORDERS", desk.NOBODY, False, text, "", "", "", "", now, now))  # fmt: skip
     monkeypatch.setattr(desk, "world", partial(_says, world))
@@ -558,6 +562,21 @@ def test_nothing_private_goes_onto_a_ticket(
     out = json.dumps([ticket.words, ticket.items])
     assert PRIVATE not in out and "All others are read." in out
     assert "something private" in out and "Read all orders" in out
+
+
+def test_a_pause_of_all_agents_is_written_once_however_they_go_on(
+    ticket: Ticket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    why = f"{PRIVATE} wants to wait. All pause until Monday."
+    names = [*(f"mcp:{number}" for number in range(7)), "mcp:alpha"]
+    stops = {one: {"at": 1_002_000.0 + 60 * n, "by": "agent", "why": why, "until": 0.0} for n, one in enumerate(names)}  # fmt: skip
+    works(monkeypatch, 3000, [], stops=stops)
+    assert "have been paused since" in ticket.words["blockers"]
+    assert "All pause until Monday" in ticket.words["blockers"]
+    assert PRIVATE not in json.dumps(ticket.words)
+    for name in names[:3]:
+        del stops[name]
+        assert not works(monkeypatch, 3001, [], stops=stops)
 
 
 def test_a_thread_has_a_ticket_only_if_its_order_gives_it_one(tmp_path: Path) -> None:

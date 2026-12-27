@@ -216,6 +216,10 @@ class Run:
         projects = self.projects() & {*only} if only else self.projects()
         of = self.kept[_OF] = ticket_facts.remembers(self.world, self.kept.get(_OF, {}))
         facts = ticket_facts.gather(self.state, self.world, of, self.kept, self.now)
+        pauses = {key.rpartition("-")[0]: [*its.pause] for key, its in facts.items() if its.pause}  # fmt: skip
+        if pauses != self.kept.get(ticket_facts.PAUSES, {}):
+            self.kept[ticket_facts.PAUSES] = pauses
+            self.save(ticket_facts.PAUSES)
         self.back(facts)
         wanted = self.wanted(facts, projects)
         away = ""

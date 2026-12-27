@@ -36,6 +36,17 @@ def _project(named: str) -> str:
     return key
 
 
+def _closed(key: str) -> str:
+    """Whether anything is written there at all. Only for whoever looks, so without an answer the rest is shown all the same."""
+    try:
+        there = colophon_tickets.call(["issue", "view", key, "--json"])
+        if there["status_category"] == "done":
+            return f"{key} is closed, so nothing is written there any more. While it was open it would have said:"  # fmt: skip
+    except ticket_writer.BROKEN:
+        return f"Whether {key} is still open can't be seen right now. A closed ticket is left as it is."  # fmt: skip
+    return ""
+
+
 def _show(config: paths.HarnessPaths, key: str, now: float) -> int:
     world = desk.world(config.state, threads.machine())
     kept = ticket_writer.kept(config.state)
@@ -44,6 +55,8 @@ def _show(config: paths.HarnessPaths, key: str, now: float) -> int:
     if key not in facts:
         print(f"Nobody works on {key}, as far as this machine knows. A thread belongs to a ticket if its order, its title or its record names it.")  # fmt: skip
         return 1
+    if closed := _closed(key):
+        print(closed)
     want = ticket_shows.shows(facts[key], now)
     for name, text in want.fields.items():
         if text:

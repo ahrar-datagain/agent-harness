@@ -554,18 +554,25 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 05:55.** Of 38 tickets that would have said "stands still", a person had paused 31 on purpose with all others, and 2 were stopped by hand. Who had pressed Stop, when and why stood in T3 all the time, one table beside the
+  state that we read. Follows: a state that
+  a person sees comes with who wanted it so, and "nobody has said anything" is only said after looking there.
+- **27 Dec, 05:50.** Three tickets were named as wrong. Two of them were closed, so nothing is ever written there, and on none did a Stop still hold: their lead had said it in a message. Follows: look first at the very cases that
+  somebody names, and say on the spot what is true of them.
+- **27 Dec, 05:45.** A lead who wrote one line to their own agent on the desk counted as led by that agent from then on. Follows: whoever is told something is not above whoever says it, so such a rule is tried
+  in both directions.
 - **27 Dec, 05:40.** Two of the harness's own checks called a sleeping laptop "stuck", each night anew: one because it has the version of before, one because it lacks a rule. Follows: whatever is brought to
   several machines knows three states, not two: has it, was away, answers and can't take it. Only the last is a fault.
 - **27 Dec, 05:20.** Three helpers began their next piece with 285,000 to 361,000 tokens on their backs, although the packet was on: "New piece: X" was none of the known phrases, "comes first" in the next paragraph
   read as "not yet", and a message that had been taken out of the queue counted as a turn that broke off. Nothing said so, because "as it was" is how it fails. Follows: whatever steps aside
   without a word counts how often, and somebody looks at the first ten cases.
+- **27 Dec, 05:20.** "It loads forty modules late, so it will mix old and new" was read from the code. Measured on a copy of the real stores, the way after `put` loaded none. But two other places did mix: the
+  way back read its own code again from the new files, and a second version in the same run loaded the main ways only then. Follows: a danger found by reading is measured first, and then all places are looked
+  at that have the same cause. And a test for it has to fail once without the repair: the first one here didn't.
 - **27 Dec, 05:12.** The map's maker was ended by the clean-up as soon as an agent's command came back, so no map was ever made anew from there. Twenty at once had been tried, but started by a program, not by an agent. All
   19 places that start something in the background had the same fault. Follows: what goes on after a command is tried from an agent's own shell, and looked at once more afterwards.
 - **27 Dec, 04:45.** Four helpers were told a dozen times to settle with each other that they change the same place: it was this list, to which each of them adds a line. Follows: a notice about a clash
   knows the places where everybody only adds (`[neighbours] ignore`, now also one part of a file).
-- **27 Dec, 05:20.** "It loads forty modules late, so it will mix old and new" was read from the code. Measured on a copy of the real stores, the way after `put` loaded none. But two other places did mix: the
-  way back read its own code again from the new files, and a second version in the same run loaded the main ways only then. Follows: a danger found by reading is measured first, and then all places are looked
-  at that have the same cause. And a test for it has to fail once without the repair: the first one here didn't.
 - **27 Dec, 04:40.** The quick looks of the way out were right for the harness and would have stopped two of the first five other projects for nothing: for lint faults that were live already, and by
   the rules for a public repository. Tried on 23 projects now, all pass. Follows: what stops something compares with what is live first, and is tried on every project that is there.
 - **27 Dec, 04:38.** A version was on its way although the check of the types had just said no: both stood in one line, and nobody read the answer in between. Follows: the step that sends

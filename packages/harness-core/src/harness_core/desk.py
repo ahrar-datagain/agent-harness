@@ -263,7 +263,8 @@ class Ask(NamedTuple):
 
 
 class Mark(NamedTuple):
-    """The last field is the time a unit was taken, or the first read time for other marks, by our clock."""
+    """The last field is the time a unit was taken or a question was answered, or the first read time for other marks, by our
+    clock."""
 
     seen: float
     over: float
@@ -511,11 +512,11 @@ def _own(state: Path, now: float, wait: float = 1) -> Row:
         ]
         ask = "SELECT * FROM desk_asks WHERE at > ?"
         found["asks"] = [dict(row) for row in db.execute(ask, (now - PAST_S,))]
-        # The fourth field travels by the lead's clock. For a taken line send the time it was taken,
-        # not when it was first read. 'over' identifies the writer's version and can be much older.
+        # The fourth field travels by the lead's clock. For a taken line send the time it was taken, and for a question when
+        # it was answered, not when it was first read. 'over' identifies the writer's version and can be much older.
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
-            taken = over and over == seen and len(what) == _KEY_SIZE
+            taken = over and over == seen and (len(what) == _KEY_SIZE or row["said"])
             found["marks"][what] = [
                 seen,
                 over,
@@ -646,7 +647,8 @@ def _rests(world: World) -> None:
         when = max(line.when, last)
         rests = world.states.get(sender) in ENDED and world.at - when >= REST_S
         dealt = line.ready or world.mark(line.key).over >= line.at
-        its = world.now(line.lead) == sender
+        # A lead who puts a piece off says it to its agent, and nobody waits for more from them.
+        its = sender in (world.now(line.lead), world.now(world.led.get(line.lead, NOBODY)))  # fmt: skip
         if rests and not dealt and not its and sender not in asked_:
             # One for each line, by the clock of whoever wrote it.
             id_ = key(line.key, str(line.at))[:6]

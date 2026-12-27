@@ -255,11 +255,15 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
     keys = {*own, *heard}
     if not keys:
         return {}
-    return {
+    said: Row = {
         "threads": look(config, open_, keys, now),
         "keys": own,
         "pages": known.get(_PAGES, {}),
     }
+    with suppress(HarnessError, sqlite3.Error, OSError):
+        # If T3 is just being replaced, or keeps no Stop, this is missing, and `neighbours_look` says so. All else holds.
+        said["rests"] = {id_: rest._asdict() for id_, rest in threads.rests([one.id for one in open_]).items()}  # fmt: skip
+    return said
 
 
 def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Collection[str], now: float) -> Row:  # fmt: skip
@@ -356,5 +360,14 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
         "pages": {
             text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]]
             for key, its in said.get("pages", {}).items()
+        },
+        "rests": {
+            id_(thread): {
+                "at": time_(one["at"]),
+                "by": "\t".join(map(id_, one["by"].split("\t"))) if one["by"] else "",
+                "why": text(_LETTERS)(one["why"]),
+                "until": time_(one["until"]),
+            }
+            for thread, one in said.get("rests", {}).items()
         },
     }  # fmt: skip

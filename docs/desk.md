@@ -72,6 +72,9 @@ harness desk take UNIT ...        # dealt with. The next line of that unit comes
 harness desk take-over THREAD     # you lead in the place of that thread now
 ```
 
+**You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
+[it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
+
 **A hand-in that is live leaves by itself,** once every commit of its branch is on the published line of its own repository, as it
 is or as the same change under another number. `harness desk` shows it once as `went live by itself`, and `harness desk units` for a day. Nobody
 gets a message. Its open word, a stuck or a don't stays. The hand-in stays too

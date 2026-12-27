@@ -7,12 +7,12 @@ known until it is live, whatever becomes of the one who wrote it."""
 import re
 import time
 from bisect import bisect_left
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from harness_core import (
     desk,
@@ -27,13 +27,17 @@ from harness_core import (
     readings,
     threads,
     who_has,
+    who_hears,
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.threads import Address
-from harness_core.ticket_shows import ELSEWHERE, Facts, Who
+from harness_core.ticket_shows import ELSEWHERE, QUIET_S, Facts, Said, Who, plain
 
+_BRACKET: Final = re.compile(rf"\s*\((?:[^)]*|[^)]*{threads.TICKET.pattern}[^)]*\))$")
 _LINK: Final = re.compile(r"https?://[^\s<>()\"'`]+[^\s<>()\"'`.,;:!?]")
+PAUSES: Final = "\tpauses"
+"""The name under which the writer keeps what the tickets say of a pause of all agents."""
 KEPT_S: Final = 60 * 86_400
 _MOST: Final = 0.9
 """Of the lines that a piece has added so many have to stand in a version that has taken it in. Counted on 41 pieces: right after it came
@@ -41,6 +45,13 @@ it was 95 % and more, days later 66 % at the least, and 26 % at the most of thos
 _ENOUGH, _SHORT, _FILES = 10, 11, 150
 _EARLY_S: Final = 120
 """Clocks differ, and an order arrives some seconds before anybody can note it."""
+MANY: Final = 5
+TOGETHER_S: Final = 900
+"""If so many threads of one project are stopped within so long, somebody has stopped all of them, and not each for a reason of its
+own. On 26 December 2026 the three times that it happened were 15 threads in 2 minutes, 11 in 1 and 16 in 1."""
+NEAR_S: Final = 3 * 3600
+"""Whoever ended a turn by itself so shortly before that, or after it, rests because of it as well. Of 14,136 rests between two turns
+99 of 100 were shorter. Who had stood still for longer had been forgotten before."""
 _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch", "tip", "file", "at", "when", "asked", "seen", "different")  # fmt: skip
 
 
@@ -55,9 +66,9 @@ def remembers(world: desk.World, of: Row) -> Row:
             its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
             if not its["on"] or its["on"][-1][0] != one["ticket"]:
                 its["on"].append([one["ticket"], one["since"] + shift])
-            # `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES.
+            # `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and so is `EXPECTED DATES (ABC-7) · …`.
             its |= {
-                "name": re.sub(r"\s*\([^)]*$", "", desk.unit_of(title)),
+                "name": _BRACKET.sub("", desk.unit_of(title)),
                 "steps": one["steps"],
                 "at": world.at,
             }
@@ -65,6 +76,67 @@ def remembers(world: desk.World, of: Row) -> Row:
         if world.at - of[name].get("at", world.at) > KEPT_S:
             del of[name]
     return of
+
+
+def _rest(world: desk.World, who: Address) -> threads.Rest:
+    """Why a thread rests, as its own machine says it, by the clock here."""
+    shift, said = world.tickets.get(who[0], (0.0, {}))
+    if not (its := said.get("rests", {}).get(who[1])):
+        return threads.Rest(0, "", "", 0)
+    at, until = its["at"], its["until"]
+    return threads.Rest(at and at + shift, its["by"], its["why"], until and until + shift)  # fmt: skip
+
+
+class _Pause(NamedTuple):
+    """All agents of a project were stopped: since when, and why, when they were stopped again after some had gone on, and which ones."""
+
+    said: Said
+    times: list[float]
+    who: set[Address]
+
+
+def _pauses(world: desk.World, hide: Collection[str], before: Mapping[str, tuple[float, str]]) -> dict[str, _Pause]:  # fmt: skip
+    """The projects whose agents are all stopped. It is over once as many have worked again as still stand. `before` is what the tickets
+    say of it already. That stays while it lasts: who goes on first takes the first Stop along, and it would begin later each time."""
+    stops: defaultdict[str, list[tuple[float, str, Address]]] = defaultdict(list)
+    ends: defaultdict[str, list[float]] = defaultdict(list)
+    for machine, (_, said) in world.tickets.items():
+        for id_, one in said.get("threads", {}).items():
+            who, project = (machine, id_), one["ticket"].rpartition("-")[0]
+            rest, works = _rest(world, who), world.states.get(who) in desk.WORKS
+            if rest.at and not works:
+                stops[project].append((rest.at, rest.why, who))
+            else:
+                ends[project].append(world.at if works else world.last.get(who, 0))
+    found: dict[str, _Pause] = {}
+    for project, its in stops.items():
+        its.sort()
+        times = [one[0] for one, last in zip(its, its[MANY - 1 :], strict=False) if last[0] - one[0] <= TOGETHER_S]  # fmt: skip
+        along = [one for one in its if any(0 <= one[0] - at <= TOGETHER_S for at in times)]  # fmt: skip
+        if not times or sum(at > times[-1] + TOGETHER_S for at in ends[project]) >= len(along):  # fmt: skip
+            continue
+        why = Counter(why for at, why, _ in along if at <= times[0] + TOGETHER_S).most_common(1)[0][0]  # fmt: skip
+        said = min(Said(times[0], plain(why, hide)), Said(*before.get(project, (world.at, ""))))  # fmt: skip
+        found[project] = _Pause(said, [said.when, *times], {who for _, _, who in along})
+    return found
+
+
+class _Leads:
+    """Whoever leads a thread, now or when it was begun, and whoever leads those."""
+
+    def __init__(self, world: desk.World) -> None:
+        self.world = world
+        self.gave = {threads.follow(world.moves, old): lead for old, lead in world.led.items() if lead != desk.NOBODY}  # fmt: skip
+
+    def of(self, who: Address) -> set[Address]:
+        found, todo = set[Address](), [who]
+        while todo:
+            one = todo.pop()
+            for lead in (who_hears.leads(self.world, one), self.gave.get(one)):
+                if lead and (now := threads.follow(self.world.moves, lead)) not in found | {who}:  # fmt: skip
+                    found.add(now)
+                    todo.append(now)
+        return found
 
 
 def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now: float) -> dict[str, Facts]:  # fmt: skip
@@ -91,6 +163,8 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     units = {desk.unit_of(title) for title, _ in world.titles.values()} | {line.unit for line in world.lines}  # fmt: skip
     # A name in capitals is one of ours. A word with which a sentence begins is not.
     units = {name for name in units if name.isupper() and len(name) > 2}
+    pauses = _pauses(world, machines | units, kept.get(PAUSES, {}))
+    leads = _Leads(world)
     pages: defaultdict[str, dict[str, float]] = defaultdict(dict)
     for shift, told in world.tickets.values():
         for key, some in told.get("pages", {}).items():
@@ -98,19 +172,28 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     found: dict[str, Facts] = {}
     versions = _Lines(state)
     for key, its in on.items():
+        pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
         said: list[desk.Line] = []
         held: list[desk.Ask] = []
         seen: list[readings.Reading] = []
         steps: list[tuple[str, bool]] = []
-        for address_, since, until, about in sorted(its, key=lambda one: one[1]):
+        for address_, began, until, about in sorted(its, key=lambda one: one[1]):
             now_ = threads.follow(world.moves, address_)
             state_ = ELSEWHERE if until else world.states.get(now_, "")
             last = until or world.last.get(now_) or world.titles.get(now_, ("", 0))[1] or about["at"]  # fmt: skip
-            who.append(Who(now_, about["name"], since, state_, last))
+            one = Who(now_, about["name"], began, state_, last)
+            if not until and state_:
+                rest = _rest(world, now_)
+                by = "" if not rest.by else "A person" if rest.by == threads.PERSON else "Its lead" if threads.follow(world.moves, neighbours.address(rest.by)) in leads.of(now_) else "Another agent"  # fmt: skip
+                one = one._replace(stopped=rest.at, by=by, why=rest.why, until=rest.until)  # fmt: skip
+                if pause:
+                    near = not rest.at and any(abs(last - at) < NEAR_S for at in pause.times)  # fmt: skip
+                    one = one._replace(along=near or now_ in pause.who)
+            who.append(one)
             upto = until or world.at + _EARLY_S
-            said += [line for line in lines[now_] if since - _EARLY_S <= line.when < upto]  # fmt: skip
-            seen += [one for one in read[now_] if since - _EARLY_S <= one.when < upto]
+            said += [line for line in lines[now_] if began - _EARLY_S <= line.when < upto]  # fmt: skip
+            seen += [one for one in read[now_] if began - _EARLY_S <= one.when < upto]
             held += () if until else asks[now_]
             steps += () if until else [(text, done) for text, done in about["steps"]]
         # Somebody who went on to another ticket has left this one to whoever is still there.
@@ -124,6 +207,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             # What somebody shows to say how it was tried has come out of this work as well.
             pages[key] = {**dict.fromkeys(_LINK.findall(handed.seen), handed.when), **pages[key]}  # fmt: skip
         at, version = versions.of(world, handed, memory) if handed else (0.0, "")
+        hide = machines | units - {one.name for one in who}
         found[key] = Facts(
             key=key,
             who=who,
@@ -135,9 +219,34 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             version=version,
             steps=steps,
             pages=[*pages[key].items()],
-            hide=machines | units - {one.name for one in who},
+            hide=hide,
+            lead=_word(world, leads, key, who, hide),
+            pause=pause and pause.said,
         )
     return found
+
+
+def _word(world: desk.World, leads: _Leads, key: str, who: Sequence[Who], hide: Collection[str]) -> Said | None:  # fmt: skip
+    """What whoever leads this work has said last about it on the desk, to its agent or about its unit, or as an answer. It counts until
+    something is done here again. A last turn right after it only tidies up."""
+    its = {one.address for one in who}
+    names = {key, *(one.name for one in who)} - {""}
+    above = {lead for one in its for lead in leads.of(one)} - its
+    after = max(one.last for one in who) - QUIET_S
+    said: list[Said] = []
+    for one in (*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)):
+        if isinstance(one, desk.Ask) and threads.follow(world.moves, one.sender) in its:
+            mark = world.mark(one.id)
+            if mark.over >= one.at and mark.said:
+                said.append(Said(mark.first, mark.said))
+        elif threads.follow(world.moves, one.sender) in above and (isinstance(one, desk.Line) or world.open(one)):  # fmt: skip
+            to, about = threads.follow(world.moves, one.lead), threads.TICKET.findall(one.unit)  # fmt: skip
+            if one.unit in names or key in about or to in its and not about:
+                said.append(Said(one.when, one.text))
+    last = max(said, default=None)
+    if not last or last.when < after or not (text := plain(last.text, hide, names)):
+        return None
+    return Said(last.when, text)
 
 
 def noted(line: desk.Line | None) -> Row | None:

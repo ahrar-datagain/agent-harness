@@ -189,7 +189,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
     held = desk.held(world, to) if found.whom else ""
-    if asks:
+    close = [f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`." for id_ in ids]  # fmt: skip
+    puts_off = who_hears.leads(world, lead) == mine and not opts.ready and not asks.keys() - {desk.STUCK}  # fmt: skip
+    if puts_off and desk.state_of(world, world.now(lead)) not in desk.WORKS:
+        out = [f"It stands on the ticket of {unit}, and whoever works on that reads it when they go on. It wakes nobody, so there is nothing to send."]  # fmt: skip
+        out += [one.replace("your lead answers, or ", "") for one in close]
+    elif asks:
         details = desk.claims(asked, seen, unchecked, different)
         line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
         said = [
@@ -203,10 +208,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             else f"This cannot wait, so send it now as well: {call}"
             if found.whom
             else f"This cannot wait. {_nobody(found)} Say it to your user here as well.",
-            *(
-                f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`."
-                for id_ in ids
-            ),
+            *close,
         ]
     elif not found.whom:
         out = [f"It lies on the desk. {_nobody(found)}"]

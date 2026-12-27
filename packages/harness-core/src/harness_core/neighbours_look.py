@@ -812,6 +812,8 @@ class _Look:
             )
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not read which tickets the threads work on")
+        if more.get("tickets") and "rests" not in more["tickets"]:
+            broken.add("could not read who has stopped which threads")
         with suppress(OSError):
             more["called"] = {one.name: one.stat().st_mtime // 86_400 * 86_400 for one in (state / "called").iterdir()}  # fmt: skip
         try:
@@ -1180,6 +1182,11 @@ def _say_all(
     before = own(db, here)
     if "older" not in more and (last := before.get(THREADS, (0, {}))[1].get("older")):
         more = {**more, "older": last}
+    tickets_: Row = more.get("tickets", {})
+    if tickets_ and "rests" not in tickets_:
+        # Or each ticket would say for a minute that nobody has stopped anything, and then the other thing again.
+        known = before.get(THREADS, (0, {}))[1].get("tickets", {}).get("rests", {})
+        tickets_ = more["tickets"] = {**tickets_, "rests": known}
     new: dict[str, Row] = {}
     with suppress(*neighbours.broken(), TypeError, LookupError):
         of = before.get(READ, (0, {}))[1].get("of", "")
@@ -1201,7 +1208,7 @@ def _say_all(
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
-    tickets: Row = more.get("tickets", {}).get("threads", {})
+    tickets: Row = tickets_.get("threads", {})
 
     def about(t: threads.Thread) -> Row:
         at = t.folder or t.root
@@ -1244,7 +1251,7 @@ def _say_all(
     full = bool(said.get("full"))
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
     # That a step is ticked goes along with the next exchange as well.
-    named = {id_: one["ticket"] for id_, one in tickets.items()}
+    named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
     mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
     news = bool(changed - {THREADS, HANDED, NUMBERS}) or mark != migration_view.kept(
         db, "mark"
