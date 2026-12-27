@@ -124,12 +124,14 @@ def _known(world: World) -> _Known:
             found.leads[now] = lead
         there(lead, world.noted.get(old, 0))
     named: dict[Address, float] = {}
+    gave = {who: _now(world, lead) for who, lead in found.leads.items()}
     # What was only seen of a thread names whoever was thought to lead it.
     said = [*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)]
     for one in said:
         now = _now(world, one.sender)
-        # A note to another project still goes there, but cannot displace our own lead.
-        if one.lead != NOBODY:
+        # A note to another project still goes there, but cannot displace our own lead. Nor can a word to somebody whom they have
+        # given work themselves: a lead who puts a piece off says it to its agent, and doesn't come under them by that.
+        if one.lead != NOBODY and (now in found.heirs or gave.get(_now(world, one.lead)) != now):  # fmt: skip
             previous = found.leads.get(now, NOBODY)
             if _prefers(
                 world, now, previous, one.lead, one.when >= named.get(now, one.when)
