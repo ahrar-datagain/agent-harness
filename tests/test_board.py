@@ -641,7 +641,11 @@ class Marked:
         monkeypatch.setattr(ticket_starts.Starts, "offers", partial(_says, offers))
         monkeypatch.setattr(ticket_starts.Starts, "_model", partial(_says, {"instanceId": "a", "model": "m"}))  # fmt: skip
         monkeypatch.setattr(ticket_starts, "leads_of", partial(_says, None))
-        monkeypatch.setattr(ticket_starts, "_question", lambda *_: self.question)
+
+        def asked(*_: object) -> str | None:
+            return self.question
+
+        monkeypatch.setattr(ticket_starts, "_question", asked)
         monkeypatch.setattr("harness_core.places.decide", partial(_says, None))
         monkeypatch.setattr("harness_core.migration_view.away", partial(_says, None))
         ticket_writer.with_starts(paths.resolve(), lambda one: str(one.sets("GARDEN", {})))  # fmt: skip
