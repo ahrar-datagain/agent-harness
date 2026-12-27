@@ -34,15 +34,33 @@ def _answers(port: int) -> bool:
         return line.connect_ex(("127.0.0.1", port)) == 0
 
 
-def _end(child: subprocess.Popen[bytes], kind: int = signal.SIGTERM) -> None:
-    """First a word, so that a program can put away what it has started elsewhere. Then the end of its whole group."""
-    if child.poll() is None:
+def _ended(child: subprocess.Popen[bytes], within: float = 0) -> int | None:
+    """With what it has ended, or None if it still runs. Nobody takes it away here: until `_end` does, its number stays its own, so that
+    no signal can reach a stranger who got the same one."""
+    until, pause = time.monotonic() + within, 0.001
+    while child.returncode is None:
+        if its := os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+            return its.si_status if its.si_code == os.CLD_EXITED else -its.si_status
+        if (left := until - time.monotonic()) <= 0:
+            return None
+        time.sleep(min(pause, left))
+        pause = min(pause * 2, 0.05)
+    return child.returncode
+
+
+def _tell(child: subprocess.Popen[bytes], kind: int) -> None:
+    """To its whole group. A child that was taken away has none any more."""
+    if child.returncode is None:
         with suppress(OSError):
             os.killpg(child.pid, kind)
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(_END_S)
-    with suppress(OSError):
-        os.killpg(child.pid, signal.SIGKILL)
+
+
+def _end(child: subprocess.Popen[bytes]) -> None:
+    """First a word, so that a program can put away what it has started elsewhere. Then the end of its whole group."""
+    if _ended(child) is None:
+        _tell(child, signal.SIGTERM)
+        _ended(child, _END_S)
+    _tell(child, signal.SIGKILL)
     child.wait()
 
 
@@ -52,14 +70,12 @@ def _interrupted(_number: int, _frame: object) -> None:
     Not at SIGTERM: a service manager says that to every process itself, and a second word would hit what the first one has started."""
     _OVER.set()
     for child in _CHILDREN:
-        with suppress(OSError):
-            os.killpg(child.pid, signal.SIGTERM)
+        _tell(child, signal.SIGTERM)
     until = time.monotonic() + _END_S
-    while any(one.poll() is None for one in _CHILDREN) and time.monotonic() < until:
-        time.sleep(_LOOK_S)
     for child in _CHILDREN:
-        with suppress(OSError):
-            os.killpg(child.pid, signal.SIGKILL)
+        _ended(child, until - time.monotonic())
+    for child in _CHILDREN:
+        _tell(child, signal.SIGKILL)
     raise SystemExit(128 + signal.SIGINT)
 
 
@@ -85,9 +101,9 @@ def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subproc
     child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))  # fmt: skip
     while not _answers(port):
         now = time.monotonic()
-        if child.poll():
-            return child, f"the copy didn't start (it ended with {child.returncode})"
-        if child.returncode == 0:
+        if code := _ended(child):
+            return child, f"the copy didn't start (it ended with {code})"
+        if code == 0:
             # What it has left running gets a moment to answer.
             ended = ended or now
             if now - ended > _END_S:
@@ -102,12 +118,9 @@ def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> di
     folder = Path(job["folder"])
     out = folder / "out" / name
     out.mkdir(parents=True)
-    began, late = time.monotonic(), False
+    began = time.monotonic()
     child = _begin(command, job["source"], env | {"OUT": str(out)}, folder / "log" / name)  # fmt: skip
-    try:
-        child.wait(job["limit"])
-    except subprocess.TimeoutExpired:
-        late = True
+    late = _ended(child, job["limit"]) is None
     seconds = round(time.monotonic() - began, 2)
     _end(child)
     return {

@@ -414,9 +414,6 @@ def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_T
     if not seen.files and not any(one.out(name) for one in fine):
         way.notes.append("leaves nothing in $OUT, so only its end was compared")
     way.notes += [f"nobody can say what is different in {one}" for one in seen.unread]
-    if seen.ids:
-        more = f", and {len(seen.ids) - 1} more ids" if len(seen.ids) > 1 else ""
-        way.notes.append(f"only an id is another one: {seen.ids[0].line()}{more}")
     way.notes += [f"{one} is something else each time, so little of it was compared" for one in seen.restless]  # fmt: skip
     if len(fine) > 1:
         way.notes += [f"once, and not a second time: {one.line()}" for one in seen.once[:2]]  # fmt: skip

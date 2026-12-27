@@ -385,14 +385,11 @@ def test_what_is_wrong_on_one_machine_alone_stops_nothing_and_is_said(
         ("a.json", ['["b","a"]', '["a","b"]', '["a"]'], 1),
         ("a.png", ["\0a", "\0a", "\0b"], 1),
         ("a.json", ['{"cents":1000000}', '{"cents":1000000}', '{"cents":2000000}'], 1),
-        ("a.txt", ["id 1a2b3c4", "id 1a2b3c4", "id 9f8e7d6"], 0),
-        (
-            "a.txt",
-            ["id 1a2b3c4 9f8e7d6", "id 1a2b3c4 9f8e7d6", "id 9f8e7d6 9f8e7d6"],
-            1,
-        ),
+        ("a.txt", ["id 1a2b3c4", "id 1a2b3c4", "id 9f8e7d6"], 1),
+        ("a.txt", ["a\nmaybe\nsum 5\nb", "a\nsum 5\nb", "a\nb"], 1),
         ("a.txt", ["a\nstatus 200\nb", "a\nb", "a\nstatus 500\nb"], 1),
         ("a.csv", ["n,t\na,100\nb,200", "n,t\na,100\nb,200", "n,t\na,105\nb,99999"], 2),
+        ("a.csv", ["n,t\na,0\nb,0", "n,t\na,0\nb,0", "n,t\na,5\nb,99999"], 2),
         ("a.json", ['{"o":{"a-1":5}}', '{"o":{"a-2":5}}', '{"o":{"a-3":5}}'], 0),
         ("a.json", ['{"o":{"a-1":5}}', '{"o":{"a-2":5}}', '{"o":{"a-3":6}}'], 1),
     ],
@@ -412,17 +409,30 @@ def test_noise_hides_nothing_else(name: str, runs: list[str], shown: int) -> Non
         (["a\nb\nc\nd"] * 2, ["a\nlost\nb\nc\nd", "a\nb\nc\nlost\nd"], True),
         # It comes at a moment that is another one each time, and did so before.
         (["lost\na\nb\nc", "a\nb\nc\nlost"], ["a\nlost\nb\nc", "a\nb\nlost\nc"], False),
+        # A line that is there only sometimes, and says the same then.
+        (["a\nb", "a\nok\nb", "a\nok\nb"], ["a\nfailed\nb"] * 2, True),
+        (
+            ["a\nb", "a\n200 in 1:02\nb", "a\n200 in 1:07\nb"],
+            ["a\n500 in 1:03\nb", "a\n500 in 1:09\nb"],
+            True,
+        ),
+        (
+            ["a\nb", "a\n200 in 1:02\nb", "a\n200 in 1:07\nb"],
+            ["a\n200 in 1:03\nb", "a\n200 in 1:09\nb"],
+            False,
+        ),
     ],
 )
 def test_what_comes_a_second_time_counts_wherever_it_is(
     old: list[str], new: list[str], shown: bool
 ) -> None:
     olds, news = ([{"a.txt": said.encode()} for said in side] for side in (old, new))
-    seen = ways_compare.compare(olds, news, [str] * 4)
+    plain = [str] * (len(olds) + len(news))
+    seen = ways_compare.compare(olds, news, plain)
     assert (len(seen.differences) > 0) == shown, seen
     # A new file is one, whatever number is in its name.
     lost = [one | {f"lost-{i}.log": b"x"} for i, one in enumerate(news)]
-    seen = ways_compare.compare(olds, lost, [str] * 4)
+    seen = ways_compare.compare(olds, lost, plain)
     assert any(one.file == "lost-0.log" for one in seen.differences), seen
 
 

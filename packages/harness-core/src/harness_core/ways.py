@@ -31,6 +31,7 @@ from harness_core import (
     inbox,
     machines,
     paths,
+    room,
     ways_away,
     ways_go,
     workspace_policy,
@@ -107,10 +108,10 @@ def _wrong(key: str, reason: str) -> HarnessError:
 
 def plan(table: Mapping[str, Any]) -> Plan:
     ways: dict[str, str] = {}
-    room: dict[str, Any] = {}
+    its: dict[str, Any] = {}
     for key, value in table.items():
         if key == ROOM and isinstance(value, dict):
-            room = cast(dict[str, Any], value)
+            its = cast(dict[str, Any], value)
         elif not isinstance(value, str) or not value.strip():
             raise _wrong(key, "expected_command")
         elif key not in (START, BUILD):
@@ -119,11 +120,12 @@ def plan(table: Mapping[str, Any]) -> Plan:
             ways[key] = value
     if len(ways) > MOST:
         raise _wrong("", "more_than_ten")
-    cores, memory, limit = room.get("cores", 2), room.get("memory", 4), room.get("limit", "10m")  # fmt: skip
-    needs = room.get("needs", [])
-    if not isinstance(needs, list) or not all(type(one) is str for one in cast(list[object], needs)):  # fmt: skip
-        raise _wrong(f"{ROOM}.needs", "expected_words")
-    if set(room) - {"cores", "memory", "limit", "needs"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
+    cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")  # fmt: skip
+    needs = its.get("needs", [])
+    if not isinstance(needs, list) or not all(isinstance(one, str) and room.WORD.fullmatch(one) for one in cast(list[object], needs)):  # fmt: skip
+        # A machine can't say another kind of word of itself, so nobody would ever go there.
+        raise _wrong(f"{ROOM}.needs", "expected_words_of_small_letters_digits_and_dashes")  # fmt: skip
+    if set(its) - {"cores", "memory", "limit", "needs"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
         raise _wrong(ROOM, "expected_cores_memory_limit")
     if not (at := _TIME.fullmatch(str(limit))):
         raise _wrong(f"{ROOM}.limit", "expected_time")
@@ -331,9 +333,8 @@ class _Looks:
         self.told = ""
         # What was asked for. Nobody looks it up before something is different.
         self.wants: Wish | None = None
-        # What was said of a difference of a way, letter by letter the same, and by its kind if nobody wanted that.
+        # What was said of a difference of a way, letter by letter the same.
         self.judged: dict[tuple[str, Difference], Verdict] = {}
-        self.unwanted: dict[tuple[str, tuple[str, ...]], Verdict] = {}
 
     def go(self, task: Task, keep: Path | None) -> None:
         found = {name: list[tuple[str, Way]]() for name in task.names}
@@ -395,29 +396,27 @@ class _Looks:
             return "", gone.ways
 
     def _think(self, ways: Sequence[Way]) -> None:
-        """Whether somebody wanted what is different. What nobody wanted on one machine isn't asked again on the next, and that holds for
-        this difference and not for others of its way."""
-        for way in ways:
-            for one in way.differences:
-                if (at := (way.name, one)) not in self.judged and (bad := self.unwanted.get((way.name, one.kind))):  # fmt: skip
-                    self.judged[at] = bad
-        if new := [(way, one) for way in ways for one in way.differences if (way.name, one) not in self.judged]:  # fmt: skip
+        """Whether somebody wanted what is different. What was said of it on one machine isn't asked again on the next, and holds for no
+        other one, however alike: 100 that became 105 can be wanted, and 100 that became 99,999 beside it not."""
+
+        def at(way: Way, one: Difference) -> tuple[str, Difference]:
+            # How often it occurs changes nothing about it.
+            return way.name, one._replace(times=1)
+
+        if new := [(way, one) for way in ways for one in way.differences if at(way, one) not in self.judged]:  # fmt: skip
             self.wants = self.wants or _asked(self.root, self.result.old, self.result.new, self.wish)  # fmt: skip
             verdicts, tokens = _judge(new, self.wants)
             self.result.tokens += tokens
-            for (way, one), said in zip(new, verdicts, strict=True):
-                self.judged[way.name, one] = said
-                if said[0] in (NOT_MEANT, OPEN):
-                    self.unwanted[way.name, one.kind] = said
+            self.judged |= {at(*one): said for one, said in zip(new, verdicts, strict=True)}  # fmt: skip
         for way in ways:
             if not way.differences:
                 continue
             if self.wants and self.wants.cut:
                 way.notes.append(f"only the words of the newest {_COMMITS} commits were read")  # fmt: skip
-            way.verdicts = [self.judged[way.name, one] for one in way.differences]
+            way.verdicts = [self.judged[at(way, one)] for one in way.differences]
             _sum_up(way)
         # Where no model could say anything, the next machine asks again.
-        self.judged = {at: said for at, said in self.judged.items() if said[0] != NOBODY}  # fmt: skip
+        self.judged = {one: said for one, said in self.judged.items() if said[0] != NOBODY}  # fmt: skip
 
 
 def _part(task: Task, names: Sequence[str]) -> Task:

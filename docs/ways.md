@@ -32,7 +32,7 @@ change-a-setting = "scripts/way-setting"
 cores = 2
 memory = 4                                       # GB
 limit = "10m"                                    # for the start and for each way
-needs = ["docker"]                               # what a machine has to be able to do. Without this line any may be asked
+needs = ["docker"]                               # what a machine has to be able to do, in small letters. Without this line any may be asked
 ```
 
 - **A way does what a person does, from beginning to end,** and leaves in `$OUT` what came out: answers, files, the text of a screen.
@@ -83,10 +83,13 @@ machine there needs no checkout, no harness and nothing of what came out before,
 2. Every way goes twice on the old version and once on the new one, side by side as far as [there is room](#where-they-go).
 3. **What differs between the two old runs doesn't count,** at exactly that place: a time in a line, a field in an answer, a line that is
    there only sometimes. Text, JSON and CSV are compared by line, field and word, spreadsheets, documents and PDF by their text.
-   Nothing is left out because of how it looks. A number in a line that only one of the old runs had is left out if the new runs
-   don't agree on it either. Names of files and keys of an answer that are drawn each time are one name, and what is behind them is compared.
-4. **What is left has to come a second time.** Only then is a third old and a second new run needed. It is the same thing again if it is at the
-   same place, also in a new file that has another number in its name, or if it has the same words and the old version doesn't move those around.
+   Nothing is left out because of how it looks, an ID or a check sum neither. A line that is there only sometimes goes word by word like
+   any other: what it says the same each time has to stay. A number that only one of the old runs had, or a single word that is another one
+   each time, is left out if the new runs don't agree on it either. Names of files and keys of an answer that are drawn each time are one
+   name, and what is behind them is compared.
+4. **What is left has to come a second time.** Only then is a third old and a second new run needed. It is the same thing again if it is about the
+   same words of a line, the same line that is gone or the same kind of a new one, also in a new file that has another number in its name, or if
+   it has the same words elsewhere and the old version doesn't move those around. What came only once is named below the way.
 5. A model gets these differences with the words of the wish and the commits. "Meant" counts only with a copy of the words it rests
    on, and the program looks whether they are there. If nothing is different, nobody is asked.
 6. What is wrong is gone [once more on a second machine](#where-they-go), and only then it counts.
@@ -100,8 +103,6 @@ machine there needs no checkout, no harness and nothing of what came out before,
 | `FAILS NOW, DIDN'T BEFORE` | and what it said |
 | `failed before too` | so nobody can compare it |
 
-A way that takes more than half as long again, and more than a second longer, is different too. An ID or a check sum that is another
-one is only noted. A number alone is never one, however long, and an ID that stood elsewhere before is a difference. Many changes of one
-kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
-became 999,999. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
+A way that takes more than half as long again, and more than a second longer, is different too. Many changes of one kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
+became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
 tokens and what each way said.

@@ -2,19 +2,22 @@
 
 The old version has gone the same way twice or more. Where its own runs differ, the place is noise: this field, this word in this
 line, never the whole file. At such a place anything of the same kind passes, but an empty answer instead of a number does not.
-Only what was seen to differ is noise, and nothing because of how it looks. What the old version has shown only once is noise if the
-runs of the new one don't agree on it either. Every place is counted in the first run of the old version, so a line that is new above
-it moves nothing.
+Only what was seen to differ is noise, and nothing because of how it looks. A line that isn't there each time is laid on what the old
+version has said there, and then goes word by word like any other. What it has said only once is noise if the runs of the new one don't
+agree on it either. Every place is counted in the first run of the old version, so a line that is new above it moves nothing.
 
 What the harness can't compare it says (`Compared.unread`), and what differs nearly everywhere from run to run too (`restless`)."""
 
 import json
+import math
 import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from itertools import groupby
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core.ways_read import Blob, Lines, Num, Plain, read
@@ -35,10 +38,8 @@ _WORD: Final = re.compile(r"\w+(?:[.:+/@%#~\\-]+\w+|,\d+)*(?:-+|={1,2}(?!\S))?|[
 """A word begins and ends with a letter or a number, so a full stop behind it is another one. A path, a time and an amount are one."""
 _WITH_DIGIT: Final = re.compile(r"[\w-]*\d[\w-]*")
 _HEX: Final = re.compile(r"[0-9a-fA-F]{7,}")
-_ID: Final = re.compile(r"(?=\w*\d)(?:[0-9a-f]{7,64}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", re.I)  # fmt: skip
-_AMOUNT: Final = re.compile(r"\d+(?:e\d+)?", re.I)
-"""A number alone looks like an id too, and can be an amount, a date or a count."""
-_IDS: Final = re.compile(rf"\b(?:{_ID.pattern})\b", re.I)
+_LETTER: Final = re.compile(r"(?!(?<=\d)e[-+]?\d)[^\W\d_]", re.I)
+"""A letter, but not the one in 9.5e-05."""
 _NUMBER: Final = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
 
@@ -50,6 +51,8 @@ class Change(NamedTuple):
     around: tuple[str, str] = ("", "")
     # The whole line, if it is about a part of one.
     line: tuple[str, str] | None = None
+    # Of something that is gone, whether something else has come there.
+    instead: bool = False
 
 
 MOVED: Final = "stands somewhere else"
@@ -85,8 +88,6 @@ class Difference(NamedTuple):
 @dataclass(frozen=True)
 class Compared:
     differences: list[Difference]
-    # Ids and check sums that are others. Nobody can say of one alone whether it's right.
-    ids: list[Difference] = field(default_factory=list[Difference])
     # What came once and not a second time.
     once: list[Difference] = field(default_factory=list[Difference])
     # Files that differ, and nobody can say in what.
@@ -168,6 +169,16 @@ def _alike(a: Counter[str], b: Counter[str]) -> float:
     return 2 * (a & b).total() / every if every else 1.0
 
 
+def _telling(key: str) -> Counter[str]:
+    """The words by which to know a line again. Of a member only those of its values: every one of them has the same names and marks, so
+    two that have nothing to do with each other would look alike."""
+    with suppress(ValueError, RecursionError):
+        if key[:1] == "{" and isinstance(one := json.loads(key), dict):
+            values = json.dumps([*cast(dict[str, Any], one).values()], ensure_ascii=False)  # fmt: skip
+            return Counter(x for x in _WORD.findall(template(values)) if _kind(x) != "mark")  # fmt: skip
+    return Counter(_WORD.findall(template(key)))
+
+
 def _pairs(
     a: Sequence[str], b: Sequence[str]
 ) -> Iterator[tuple[int | None, int | None]]:
@@ -178,7 +189,7 @@ def _pairs(
         yield from ((x, None) for x in range(both, len(a)))
         yield from ((None, y) for y in range(both, len(b)))
         return
-    words = [[Counter(_WORD.findall(template(one))) for one in side] for side in (a, b)]
+    words = [[_telling(one) for one in side] for side in (a, b)]
     # The best way through, from the end.
     best = [[0.0] * (len(b) + 1) for _ in range(len(a) + 1)]
     near = [[0.0] * len(b) for _ in a]
@@ -332,34 +343,34 @@ def _apart(
     *,
     text: bool,
 ) -> Iterator[Change]:
-    """Members that are not alike. Lines that are only on one side and follow each other are one change."""
-    gone: list[str] = []
+    """Members that are not alike. What is only on one side is one change if it follows each other, of members only what is new."""
+    gone: list[tuple[int, str]] = []
     came: list[str] = []
     since = before
 
+    def said(one: Any) -> str:
+        return _said(one) if text else _said(one).replace("\n", " / ")
+
     def flush() -> Iterator[Change]:
-        if gone:
-            yield Change((*at, (since, "gone")), "\n".join(gone), GONE)
+        for those in [gone] if text and gone else [[one] for one in gone]:
+            lost = "\n".join(one for _, one in those)
+            yield Change((*at, (those[0][0], "gone")), lost, GONE, instead=bool(came))
         if came:
-            yield Change((*at, (since, "new")), GONE, "\n".join(came))
+            yield Change((*at, (since, "new" if text else "member")), GONE, "\n".join(came))  # fmt: skip
         gone.clear()
         came.clear()
 
-    pairs = _pairs(_keys([one for _, one in old]), _keys(new))
-    for x, y in pairs:
+    for x, y in _pairs(_keys([one for _, one in old]), _keys(new)):
         if x is not None and y is not None:
             yield from flush()
             yield from changes(old[x][1], new[y], loose, (*at, old[x][0]))
             since = old[x][0] + 1
-            continue
-        if not gone and not came and x is not None:
-            since = old[x][0]
-        if x is not None:
-            gone.append(_said(old[x][1]))
+        elif x is not None:
+            if not gone and not came:
+                since = old[x][0]
+            gone.append((old[x][0], said(old[x][1])))
         elif y is not None:
-            came.append(_said(new[y]))
-        if not text:
-            yield from flush()
+            came.append(said(new[y]))
     yield from flush()
 
 
@@ -438,15 +449,28 @@ def _words(place: Place) -> range | None:
     return range(int(last[1]), max(int(last[-1]), int(last[1]) + 1))
 
 
+type _Points = frozenset[tuple[Any, str]]
+"""What nobody can know yet, as the place and the word that stands there now: the old version has said something there only once. If
+every run of the new version says the same there, it was no chance."""
+CHANCE: Final[_Points] = frozenset()
+"""Nothing is open: the old version has been seen to do this too."""
+
+
 class _Noise:
     """The places at which the old version differs from itself, and what it said there."""
 
     def __init__(self, runs: int) -> None:
-        self.runs = runs
+        self.others = runs - 1
+        self.places: set[Place] = set()
+        # For each line what was said at each of its words.
         self.words: dict[Place, dict[int, set[str | None]]] = defaultdict(lambda: defaultdict(set))  # fmt: skip
-        self.places: dict[Place, list[str | None]] = defaultdict(list)
-        # What the first run has and so many of the others don't.
-        self.absent: Counter[Place] = Counter()
+        # Where it isn't about words: each text that stood there, line by line.
+        self.texts: dict[Place, list[list[str]]] = defaultdict(list)
+        # What the first run has and another one doesn't, and what has something else in its place there.
+        self.lost: set[Place] = set()
+        self.swapped: set[Place] = set()
+        # So many of the others don't have it, or something of another kind in its place.
+        self.without: Counter[Place] = Counter()
 
     def vary(self, tree: Any) -> dict[Place, dict[str, set[Any]]]:
         """The same by lists: which words of such a line, and which fields of such a member."""
@@ -467,83 +491,158 @@ class _Noise:
         return out
 
     def add(self, change: Change) -> None:
-        last = _tail(change.place)
-        if last[-1:] == ("gone",):
-            many = (change.old or "").count("\n") + 1
-            self.absent.update((*change.place[:-1], last[0] + i) for i in range(many))
-        elif change.new is GONE and not last:
-            self.absent[change.place] += 1
-        if words := _words(change.place):
+        place, tail = change.place, _tail(change.place)
+        self.places.add(place)
+        if words := _words(place):
             for i in words:
-                self.words[change.place[:-1]][i] |= {change.old, change.new}
+                self.words[place[:-1]][i] |= {change.old, change.new}
+        elif tail[1:] == ("gone",):
+            many = (change.old or "").count("\n") + 1
+            lines = [(*place[:-1], tail[0] + i) for i in range(many)]
+            (self.swapped if change.instead else self.lost).update(lines)
+            self.without.update(lines)
         else:
-            self.places[change.place] += [change.old, change.new]
+            if change.new is None:
+                self.lost.add(place)
+            self.without[place] += 1
+            self.texts[place] += [x.split("\n") for x in (change.old, change.new) if x is not None]  # fmt: skip
 
-    def excuses(self, change: Change) -> bool | None:
-        """Whether the old version could have said this too. None if it has said something there only once, so that nobody knows."""
-        if words := _words(change.place):
-            line = change.place[:-1]
-            here = [self.words.get(line, {}).get(i) for i in words]
-            if all(here):
-                return _could_say(change.new, [x for one in here if one for x in one])
-            return self._once(change)
-        last: Any = change.place[-1] if change.place else None
-        if last == "spaces":
+    def left(self, change: Change) -> Iterator[tuple[Change, _Points | None]]:
+        """What of this the old version was not seen to do too. With what is open about it, or None if it can't have been chance."""
+        place, tail = change.place, _tail(change.place)
+        here, new = place[:-1], change.new
+        points: _Points | None = None
+        if tail[1:] == ("gone",):
+            lines = (change.old or "").split("\n")
+
+            def seen(i: int) -> bool:
+                line = (*here, tail[0] + i)
+                return line in self.lost or (change.instead and line in self.swapped)
+
+            for seen_to_go, those in groupby(range(len(lines)), seen):  # fmt: skip
+                if not seen_to_go:
+                    i, *more = those
+                    text = "\n".join(lines[i : i + 1 + len(more)])
+                    yield change._replace(place=(*here, (tail[0] + i, "gone")), old=text), None  # fmt: skip
+            return
+        if tail[1:] in (("new",), ("member",)):
+            yield from self._came(change, one_by_one=tail[1] == "member")
+            return
+        if _words(place):
+            points = _word_by_word([change], self.words.get(here, {}), once=self._once(place))  # fmt: skip
+        elif place[-1:] == ("spaces",):
             # A longer number pushes the rest of its line along.
-            return change.place[:-1] in self.words or change.place in self.places
-        if seen_there := self.places.get(change.place):
-            return _could_say(change.new, seen_there)
-        return self._once(change)
+            points = CHANCE if here in self.words or place in self.places else None
+        elif new is None:
+            points = CHANCE if place in self.lost else None
+        elif texts := self.texts.get(place):
+            each = [points for _, points in _line_by_line(new.split("\n"), texts)]
+            points = None if None in each else CHANCE.union(*(x for x in each if x))
+        if points != CHANCE:
+            yield change, points
 
-    def _once(self, change: Change) -> bool | None:
-        """Something is different in what only the first of the old runs had. Nobody has seen yet what of it is another one each time."""
-        place, others = change.place, self.runs - 1
-        if others and any(self.absent[place[:n]] == others for n in range(1, len(place) + 1)):  # fmt: skip
-            return False if _could_say(change.new, [change.old]) is False else None
-        return False
+    def _once(self, place: Place) -> bool:
+        """Whether only the first of the old runs had this, so that nobody has seen yet what of it is another one each time."""
+        return self.others > 0 and any(self.without[place[:n]] == self.others for n in range(1, len(place)))  # fmt: skip
+
+    def _came(self, change: Change, *, one_by_one: bool) -> Iterator[tuple[Change, _Points | None]]:  # fmt: skip
+        """The same for lines or members that the first run doesn't have there, and perhaps another one."""
+        sure: list[str] = []
+        for line, points in _line_by_line((change.new or "").split("\n"), self.texts.get(change.place, [])):  # fmt: skip
+            if points is None and not one_by_one:
+                sure.append(line)
+            elif points != CHANCE:
+                yield change._replace(new=line), points
+        if sure:
+            yield change._replace(new="\n".join(sure)), None
 
     def among(self, tree: Any) -> bool:
         """Whether most of it is something else each time."""
         if isinstance(tree, Blob):
             return bool(self.places)
         size = len(cast(list[Any], tree)) if isinstance(tree, (list, dict)) else 1
-        those = {p[0] for p in (*self.words, *self.places) if p and isinstance(p[0], int)}  # fmt: skip
+        those = {p[0] for p in self.places if p and isinstance(p[0], int)}
         return size > 4 and len(those) > size / 2
 
 
-def _could_say(new: str | None, seen: Sequence[str | None]) -> bool | None:
-    """Whether this differs from what the old version has said only where that differs from itself. None if it has said it only once."""
-    if new in seen:
-        return True
-    if new is None:
-        return False
-    said = [one for one in seen if one is not None]
-    if "\n" in new or any("\n" in one for one in said):
-        known: dict[str, list[str]] = defaultdict(list)
-        for line in (line for one in said for line in one.split("\n")):
-            known[template(line)].append(line)
-        lines = [_could_say(line, known.get(template(line), [])) for line in new.split("\n")]  # fmt: skip
-        return False if False in lines else None if None in lines else True
-    words = _WORD.findall(new)
-    before = [_WORD.findall(one) for one in said]
-    shape = [template(word) for word in words]
-    if same := [one for one in before if [template(word) for word in one] == shape]:
-        # The same but for its numbers. Each that is a new one has to be one that was another one before.
-        fresh = [{one[i] for one in same} for i, word in enumerate(words) if all(one[i] != word for one in same)]  # fmt: skip
-        if fresh and len(same) == 1:
+def _line_by_line(new: Sequence[str], runs: Sequence[Sequence[str]]) -> Iterator[tuple[str, _Points | None]]:  # fmt: skip
+    """What is open about each of these lines, if `runs` has the lines of each time that the old version had something there."""
+    kinds: list[dict[str, list[str]]] = []
+    for run in runs:
+        kinds.append(defaultdict(list))
+        for line in run:
+            kinds[-1][template(line)].append(line)
+    many: Counter[str] = Counter()
+    every: dict[str, dict[str, None]] = {}
+    for i, line in enumerate(new):
+        kind = template(line)
+        at, there = many[kind], [run[kind] for run in kinds if kind in run]
+        many[kind] += 1
+        said = [those[at] for those in there if at < len(those)]
+        if there and not said:
+            # One more of a kind than ever. That is chance only if it says what another one has said.
+            if kind not in every:
+                every[kind] = dict.fromkeys(x for those in there for x in those)
+            said = [line if line in every[kind] else next(iter(every[kind]))]
+        elif not there and all(len(run) == len(new) for run in runs):
+            said = [run[i] for run in runs]
+        points = _as_said(line, said) if said else None
+        yield line, points and frozenset(((kind, at, where), word) for where, word in points)  # fmt: skip
+
+
+def _as_said(new: str, said: Iterable[str]) -> _Points | None:
+    """What is open about a line that stands where the old version has said these."""
+    first, *others = dict.fromkeys(said)
+    seen: dict[int, set[str | None]] = defaultdict(set)
+    for change in (change for other in others for change in _in_line(first, other, ())):
+        for i in _words(change.place) or ():
+            seen[i] |= {change.old, change.new}
+    return _word_by_word(_in_line(first, new, ()), seen, once=not others)
+
+
+def _word_by_word(those: Iterable[Change], seen: Mapping[int, set[str | None]], *, once: bool) -> _Points | None:  # fmt: skip
+    """What is open about these changes of one line, if this was seen at its words. `once`: the old version has said that line one time."""
+    out: set[tuple[Any, str]] = set()
+    for change in those:
+        if not (words := _words(change.place)):
+            # Only the spaces are others.
+            out |= {("spaces", change.new or "")} if once else set()
+            continue
+        here = [seen[i] for i in words if i in seen]
+        if len(here) < len(words):
+            if not once:
+                return None
+            here = [{change.old}]
+        if (fresh := _could_say(change, here)) is None:
             return None
-        return all(len(those) > 1 for those in fresh)
-    numbers = any(_kind(word) == "number" for one in before for word in one)
-    # A place that holds one word, and each time another one, is a name that somebody has drawn.
-    drawn = len(words) == 1 and sum(len(one) == 1 and _kind(one[0]) == "word" for one in before) > 1  # fmt: skip
-    every = {word for one in before for word in one}
-    alike = bool(words) and all(
-        word in every
-        or (numbers and _kind(word) == "number")
-        or (drawn and _kind(word) == "word")
-        for word in words
-    )
-    return None if alike and len(said) == 1 else alike
+        out |= {(words.start, word) for word in fresh}
+    return frozenset(out)
+
+
+def _could_say(change: Change, here: Sequence[Collection[str | None]]) -> Collection[str] | None:  # fmt: skip
+    """The words that are open if the old version has said this at each of the words that have changed. None if it couldn't say that."""
+    old, new, seen = change.old, change.new, {x for one in here for x in one}
+    if new in seen:
+        return ()
+    if new is None or (old is None and None not in seen):
+        return None
+    words = _WORD.findall(new)
+    texts = [[_WORD.findall(x) for x in one if x is not None] for one in here]
+    if None not in seen and len(words) > sum(max(map(len, one)) for one in texts):
+        return None
+    every = {word for one in texts for text in one for word in text}
+    if not (fresh := [word for word in words if word not in every]):
+        # Its words are known, but not together.
+        return [new]
+    if all(_kind(word) == "number" for word in fresh):
+        numbers = [word for word in every if _kind(word) == "number"]
+        if not numbers or (any(map(_LETTER.search, fresh)) and not any(map(_LETTER.search, numbers))):  # fmt: skip
+            return None
+        times = (sum(any(_kind(word) == "number" for word in text) for text in one) for one in texts)  # fmt: skip
+        return () if max(times) > 1 else fresh
+    # One word, and each time another one, is a name that somebody has drawn. That doesn't come a second time.
+    drawn = len(words) == len(here) == 1 and sum(len(x) == 1 and _kind(x[0]) == "word" for x in texts[0]) > 1  # fmt: skip
+    return fresh if drawn else None
 
 
 # --- whole folders ---------------------------------------------------------------------------------------------------
@@ -559,10 +658,8 @@ def compare(
     news = [_by_name(_plainly(one, c), steady, drawn) for one, c in zip(new, cleaned, strict=True)]  # fmt: skip
     # For each new run, what is different.
     ways: list[list[_Found]] = [[] for _ in new]
-    # The same for what the old version has shown only once, with what is there now.
-    unsure: list[dict[tuple[str, Place], tuple[Change, _Found]]] = [{} for _ in new]
-    ids: list[Difference] = []
-    had: set[str] | None = None
+    # The same for what the old version has shown only once, with what is open about it.
+    unsure: list[list[tuple[_Found, _Points]]] = [[] for _ in new]
     unread: set[str] = set()
     restless: set[str] = set()
     known = {name for one in olds for name in one}
@@ -587,25 +684,21 @@ def compare(
                 continue
             tree = _renamed(read(one[name], name, c), (), keys)
             for change in changes(first, tree, loose):
-                if excused := noise.excuses(change):
-                    continue
-                said = _shown(name, change, text=isinstance(first, Lines))
-                if _only_an_id(change):
-                    had = _ids(olds[0]) if had is None else had
-                    if change.new not in had:
-                        ids.append(said)
-                        continue
-                    # It isn't a new one: it points to something else that was there before.
-                found = _found(name, change, said, moves)
-                if excused is None:
-                    maybe[name, change.place] = change, found
-                else:
-                    way.append(found)
-            if isinstance(tree, Blob) and way and way[-1].place == (name, ()):
-                unread.add(f"{name}: {tree.why}")
+                for left, points in noise.left(change):
+                    said = _shown(name, left, text=isinstance(first, Lines))
+                    found = _found(name, left, said, moves)
+                    if points is None:
+                        way.append(found)
+                        if isinstance(tree, Blob):
+                            unread.add(f"{name}: {tree.why}")
+                    else:
+                        at = name, change.place
+                        maybe.append((found, frozenset(((at, where), word) for where, word in points)))  # fmt: skip
+    open_ = [{point for _, points in maybe for point in points} for maybe in unsure]
+    where = [{at for at, _ in points} for points in open_]
     for way, maybe in zip(ways, unsure, strict=True):
-        for at, (_, found) in maybe.items():
-            if len({one[at][0].new for one in unsure if at in one}) == 1:
+        for found, points in maybe:
+            if any(all(one in its or one[0] not in at for its, at in zip(open_, where, strict=True)) for one in points):  # fmt: skip
                 way.append(found)
     for way, one, c in zip(ways, news, cleaned, strict=True):
         for name in sorted(one.keys() - known):
@@ -614,7 +707,6 @@ def compare(
     always, once = _twice(ways)
     return Compared(
         _together(always),
-        ids=[*dict.fromkeys(ids)],
         once=_together(once),
         unread=sorted(unread),
         restless=sorted(restless),
@@ -630,12 +722,12 @@ class _Found(NamedTuple):
     """Something that one run of the new version shows and the old one doesn't, and by what another run is seen to show it too."""
 
     said: Difference
-    place: tuple[str, Place]
-    # The line and not the word, because that line can say something else each time. What only the new version has goes by the kind of
-    # its name, because the name can be drawn.
-    spot: tuple[str, Place]
-    # What is gone and what is new, line by line. One run may see a line that has changed where another one sees it go and a new one come.
-    texts: set[_Text]
+    # Which words of a line, which line that is gone, which kind of a new one. If each run has one of them, it is the same thing.
+    parts: set[Any]
+    # What is left then is a second time if each run has something that this one asks for: something else at the same line or field,
+    # the same line at another place, or a line that is another one here and gone there.
+    offers: set[Any]
+    asks: set[Any]
 
 
 def _texts(change: Change) -> set[_Text]:
@@ -650,61 +742,73 @@ def _texts(change: Change) -> set[_Text]:
 
 def _found(name: str, change: Change, said: Difference, moves: set[_Text]) -> _Found:
     """`moves` is what comes and goes in the old version too, at one place or another. That it is there again says nothing."""
-    kind, spot, tail = name, change.place, _tail(change.place)
-    if tail[:1] == ("w",) or spot[-1:] == ("spaces",):
-        spot = spot[:-1]
-    elif tail:
-        spot = (*spot[:-1], tail[0])
-    elif change.old is GONE:
-        if spot:
-            spot = (*spot[:-1], template(str(spot[-1])))
-        else:
-            kind = template(name)
-    return _Found(said, (name, change.place), (kind, spot), _texts(change) - moves)
+    place, tail, texts = change.place, _tail(change.place), _texts(change) - moves
+    parts: set[Any]
+    offers: set[Any] = set()
+    if tail[1:] == ("gone",):
+        spots = [(name, (*place[:-1], tail[0] + i)) for i in range((change.old or "").count("\n") + 1)]  # fmt: skip
+        parts = offers = {("gone", spot) for spot in spots}
+        asks = {(form, spot) for form in ("gone", "at", "in") for spot in spots}
+        form, others = "line", ("line", "word")
+    elif tail and not _words(place):
+        spot: Any = name, (*place[:-1], tail[0])
+        parts = {(spot, template(x)) for x in (change.new or "").split("\n")}
+        offers, asks = {("new", spot)}, {("new", spot), ("at", spot)}
+        form, others = "line", ("line", "word")
+    else:
+        kind, words = name, _words(place)
+        if words or place[-1:] == ("spaces",):
+            place = place[:-1]
+        elif change.old is GONE:
+            # What only the new version has goes by the kind of its name, because the name can be drawn.
+            kind = name if place else template(name)
+            place = (*place[:-1], *(template(str(x)) for x in place[-1:]))
+        spot = kind, place
+        parts = {(spot, i) for i in words or (-1,)}
+        # What it stands in: one run can lack all of that where another one only has something else inside.
+        around = [(name, place[:n]) for n in range(1, len(place) + 1)]
+        offers = {("at", spot), *(("in", x) for x in around)}
+        asks = {("at", spot), ("new", spot), *(("gone", x) for x in around)}
+        if change.new is None:
+            offers.add(("gone", spot))
+            asks.add(("in", spot))
+        if change.line:
+            offers.add(changed := ("changed", name, change.line))
+            asks.add(changed)
+        form, others = "word", ("line",)
+    return _Found(
+        said,
+        parts,
+        offers | {(form, name, x) for x in texts},
+        asks | {(other, name, x) for other in others for x in texts},
+    )
+
+
+def _twice(ways: Sequence[Sequence[_Found]]) -> tuple[list[Difference], list[Difference]]:  # fmt: skip
+    """What every run of the new version has shown, as the first one has said it, and what only some have."""
+    parts = _in_all([{part for one in way for part in one.parts} for way in ways])
+    offers = [{x for one in way if not one.parts & parts for x in one.offers} for way in ways]  # fmt: skip
+    twice: list[Difference] = []
+    once: list[Difference] = []
+    for run, way in enumerate(ways):
+        others = [its for i, its in enumerate(offers) if i != run]
+        for one in way:
+            if not one.parts & parts and not all(one.asks & its for its in others):
+                once.append(one.said)
+            elif run == 0:
+                twice.append(one.said)
+    return twice, once
 
 
 def _in_all[T](runs: Iterable[set[T]]) -> set[T]:
     return set[T].intersection(*runs)
 
 
-def _twice(ways: Sequence[Sequence[_Found]]) -> tuple[list[Difference], list[Difference]]:  # fmt: skip
-    """What every run of the new version has shown, as the first one has said it, and what only some have."""
-    places = _in_all([{one.place for one in way} for way in ways])
-    spots = _in_all([{one.spot for one in way} for way in ways])
-    texts = _in_all([{(one.place[0], *text) for one in way for text in one.texts} for way in ways])  # fmt: skip
-
-    def again(one: _Found) -> bool:
-        return any((one.place[0], *text) in texts for text in one.texts)
-
-    # Where a line says the same in each run, what else is in it was chance.
-    exact = {one.spot for one in ways[0] if one.place in places}
-    always = [
-        one.said
-        for one in ways[0]
-        if one.place in places
-        or (one.spot in spots and one.spot not in exact)
-        or again(one)
-    ]
-    once = [one.said for way in ways for one in way if one.spot not in spots and not again(one)]  # fmt: skip
-    return always, once
-
-
-def _only_an_id(change: Change) -> bool:
-    old, new = change.old or "", change.new or ""
-    if _AMOUNT.fullmatch(old) and _AMOUNT.fullmatch(new):
-        return False
-    return bool(len(old) == len(new) and _ID.fullmatch(old) and _ID.fullmatch(new))
-
-
-def _ids(files: Mapping[str, bytes | Blob]) -> set[str]:
-    texts = (one.decode(errors="replace") for one in files.values() if isinstance(one, bytes))  # fmt: skip
-    return {found for text in texts for found in _IDS.findall(text)}
-
-
 def _names(runs: Sequence[set[str]]) -> tuple[set[str], set[str]]:
-    """The names that every run has, and what stays of the others, whose numbers are drawn anew each time."""
-    steady = _in_all(runs)
-    return steady, {template(name) for one in runs for name in one - steady}
+    """The names that came again in another run, and what stays of the others, whose numbers are drawn anew each time."""
+    many = Counter(name for one in runs for name in one)
+    steady = {name for name, times in many.items() if times > 1 or len(runs) == 1}
+    return steady, {template(name) for name in many.keys() - steady}
 
 
 def _plainly(files: Files, plain: Plain) -> Iterator[tuple[str, bytes | Blob]]:
@@ -813,16 +917,31 @@ def _apart_from(those: Sequence[Difference]) -> list[Difference]:
     """One for all of a kind, and by itself what went furthest up and furthest down: 100 to 105 says nothing of 200 to 999,999."""
     far = [_far(one) for one in those]
     ends = [0]
-    if len({step for step, _ in far}) > 1:
-        for i in (min(range(len(far)), key=lambda i: far[i][1]), max(range(len(far)), key=lambda i: far[i][1])):  # fmt: skip
-            if all(far[i][1] != far[had][1] for had in ends):
+    if len({step for step, *_ in far}) > 1:
+        way = [one[1] for one in far]
+        for i in (way.index(min(way)), way.index(max(way))):
+            if all(far[i][2] != far[had][2] for had in ends):
                 ends.append(i)
     first = those[0]._replace(times=len(those) - len(ends) + 1)
     return [first, *(those[i] for i in ends[1:])]
 
 
-def _far(one: Difference) -> tuple[float, float]:
-    """How far its numbers went: the step, and that as a part of the larger number, from -2 to 2."""
+def _far(one: Difference) -> tuple[float, float, float]:
+    """How far its numbers went: the step, how far that is for people, and by what to tell it from others: ten bills that are all twice as
+    much are one thing. From or to nothing there is no such part, so there it is the step."""
+
+    def measure(x: float) -> float:
+        return math.copysign(math.log1p(abs(x)), x)
+
     sides = ([float(x.replace(",", "")) for x in _NUMBER.findall(side or "")] for side in (one.old, one.new))  # fmt: skip
-    steps = [(round(b - a, 9), (b - a) / max(abs(a), abs(b))) for a, b in zip(*sides, strict=False) if a != b]  # fmt: skip
-    return max(steps, key=lambda x: abs(x[1]), default=(0, 0))
+    steps = [
+        (
+            b - a,
+            measure(b) - measure(a),
+            (b - a) / max(abs(a), abs(b)) if a and b else b - a,
+        )  # fmt: skip
+        for a, b in zip(*sides, strict=False)
+        if a != b
+    ]
+    step, way, part = max(steps, key=lambda x: abs(x[1]), default=(0, 0, 0))
+    return round(step, 9), way, round(part, 9)

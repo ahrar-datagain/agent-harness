@@ -448,6 +448,19 @@ and measured again with what the old and the new comparison say of the same outp
 - **The 12 faults, gone again on two machines each:** all 12 were shown.
 - **One machine that is only slow no longer makes a change wrong that somebody asked for.** Two have to say the same of the same difference.
 
+The next reader found that the repair hid something new: a word that is there only sometimes and always says "ok" counted as drawn, so
+"failed" passed. The cause lay deeper. It asked which words occur at a place, and not which word was seen to vary. Now it goes word by word, and
+an ID counts like any other word, because the model can tell a check sum behind a wanted price from a bill that names another client:
+
+- **5,000 invented programs whose chance is known, one fault in each:** of 2,745 that are always there 2,745 are shown (2,281 by the version
+  before, 2,173 by the one before that), of 515 that are there only sometimes 506 (406 and 330). Without a fault 1,013 of 5,000 cry (1,101 and
+  1,021): these programs are far more restless than real ones, and many of the cries are right, because something new is there twice.
+- **24 versions of this project, each against the one before it, on machines with room:** 20 the same, 3 different on one machine alone, 1
+  different as asked. None cried.
+- **1,272 faults put into what came out of them:** all are shown, 1,254 by the version before, 736 by the one before that. Between neighbours
+  without a fault all three see a difference in the same 4 of 56 ways.
+- **10 of the 12 faults from above, put back once more:** all 10 were shown. What the other two need, in the second project, was gone.
+
 So it guards what works, for next to nothing, and replaces no reader.
 
 **Where:** `harness_core/ways.py` and `harness ways run`, called by piece 7 before it puts something live.
