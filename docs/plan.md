@@ -569,6 +569,11 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 09:00.** A version that was green everywhere stayed all the same: one step of it builds the package on the machine that everybody uses, in at most 60 seconds, and that machine was full. The lead was then
+  asked to accept something that nobody had looked at. It was the third step of this kind in one night. Follows: when a step fails because a machine is busy, all steps with a fixed time or a fixed machine are looked
+  through at once, and "nobody could look" never reads like "it is held".
+- **27 Dec, 08:55.** Somebody tried on the live program what they were only to read about, and the command was gone for everybody for some seconds. Two others asked T3's whole store of 50 GB a question that ran for five
+  minutes. Follows: a reader's order says at its top what must not be tried where, and what can exchange the live program asks who calls it.
 - **27 Dec, 06:45.** 4,079 tests were green on another machine, and not one had seen the change: what isn't committed doesn't travel, and the first line of the run says so.
   Follows: commit first, then the full run, and look whether the new tests are in its list.
 - **27 Dec, 06:45.** Two versions of the harness went out although not one of its ways could be gone: a service has no `~/.local/bin` in its path, and by hand it had always worked. It stood in a note at the end. Follows: "nobody could look"
