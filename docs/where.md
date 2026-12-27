@@ -14,15 +14,61 @@ Each takes `--repo FOLDER` for another checkout and `--json`. In a folder with s
 ## What you read
 
 At most 9,000 letters, which is less than 3,500 tokens. Up to 20 places, grouped by file. The number says how likely each is. The first three come
-with their code, and all with who uses them and what they use. Below stand up to eight further files, the commit that was read,
-and how many files of your own were read on top of it.
+with the first ten lines of their code, and all with who uses them and what they use. Below stand up to twenty further files, the commit
+that was read, and how many files of your own were read on top of it.
 
 - **It's a beginning, not a list of everything.** See [how good it is](#how-good-it-is).
-- **"Uses" and "used by" show only what is sure,** four each. `--show` has up to 60.
+- **"Uses" and "used by" show only what is sure,** two each. `--show` has up to 60.
 - **It says what it hasn't read:** files in other languages, and program files above 2 MB, which no person writes. If most of a
   program is in another language, that stands first.
 - **If it can't answer,** it says why in one sentence: no Git here, a repository that Git can't read, no commit yet, nothing in a language that
   is read, no such word, more than 12 repositories in one folder, or more than 3,000 open files that are in no commit.
+
+## Beside an order it stands by itself
+
+Whoever gets an order to change something finds the places with it, after their first step. Neither they nor whoever sent it has to do
+anything, on every provider and machine. The order stays as it was written. `where_order.py` decides three things, and each was measured
+on the orders of one week (1,197 on three machines, 20 to 27 December 2026):
+
+**Who gets them.** Words don't tell a wish from a question, but what the lead has given along does: a worktree of its own, or the role
+`implementation`. Then the first order gets them, and each [new piece](compact.md) in the same thread. Readers, research and tasks marked
+as read-only don't. 545 of the 1,197 orders had this sign. An agent read 130 of them, drawn by lot, and judged each:
+
+| | Wish for a change | Unclear | Something else |
+| --- | --- | --- | --- |
+| Gets the places | 56 | 5 | 1 |
+| Gets none | 9, of which 8 only go on with a piece at hand | 9 | 50 |
+
+How well the words fit was no help: a wish fits another program nearly as well as its own (0.72 to 0.77, where 0.5 is chance). So
+there is no limit for it.
+
+**Which words are the wish.** For 130 orders the commits were known that their thread then made, on average 30 changed files each. The order
+itself names 17 % of them. Counted with 20 places and 8 further files:
+
+| Asked with | Changed files that it names | One of the first three places is right |
+| --- | --- | --- |
+| The whole order | 22 % | 42 % |
+| Its title | 29 % | 57 % |
+| Title and first 2,500 letters as one text | 24 % | 47 % |
+| The title and twelve sentences, each asked alone | 29 % | 52 % |
+| Its 15 most telling words | 26 % | 58 % |
+| **The title, and the title with the first 4,000 letters, put together** | **33 %** | **68 %** |
+
+In a long text the title is lost. So both are asked alone, and what stands high in both comes first (`where_rank.together`). If an order says
+little more than in which file it stands, the beginning of that file counts. As it is shown now, with less code and 20 further files, it
+is 36 %, and 96 % of the orders have at least one right file in it.
+
+**When they come.** Nobody waits for them. The prompt goes on after 20 ms, and the places come with the next step. 107 of 114 helpers
+hadn't searched for anything until then. If there is no map yet, that order goes without, and the next one has it.
+
+**What a person types gets none.** Of 150 sentences from 14 days 20 named something to change. The best sign that was found, how many telling words a sentence has
+and how well they fit, was right in 13 of its first 20 where every third sentence was a wish. In 23 cases a sentence led to changes in the same
+thread and nothing else came between: it mostly said "yes, go ahead", and with its words 15 % of the files were found. With
+2,500 tokens for each of some 1,900 sentences that would be four million tokens for nothing much. A wish that goes on to a helper
+as an order gets its places there.
+
+Whether it helps shows by itself: it is the text `where to begin` in [`harness listener texts`](listener.md#what-changes-nothing-goes-by-itself), and is
+left out for half of the threads when its turn comes.
 
 ## One map for all, and your own changes on top
 
@@ -53,12 +99,13 @@ after 4 seconds here and 15 in the server, and the map was made once.
 ## For a program
 
 ```python
-where.places(root, wish)
+where.places(root, [wish], above)
 where.parts(root)
 where.working(root)
 ```
 
-- **`places`** gives the answer as text, for an order or a packet. It's empty if there is none. It never fails, and waits at most 5 seconds for a map.
+- **`places`** gives the answer as text, with `above` before it, and `{}` in that is the commit. Several texts are one wish in several wordings. It's
+  empty if there is no answer, or if most of the program is in languages that nobody reads here. It never fails, and waits at most 5 seconds for a map.
 - **`parts`** gives the picture as data: each part with its name, sentence, files and week, and how much each uses the others.
 - **`working`** says who is at work now, and in which parts. It is the list of `harness radar threads`.
 
@@ -82,7 +129,7 @@ machine has to deliver them.
 ## How good it is
 
 Measured on changes that were really made: the sentence of the commit was the wish, and the code was the one before it. Counted is how much of
-what was then changed the answer names. No model is asked.
+what was then changed the answer names, with 20 places and 8 further files. No model is asked.
 
 | Changes | Files | Places |
 | --- | --- | --- |

@@ -500,8 +500,9 @@ which part each thread is at work, without asking anybody.
 
 **What is true at the end:**
 
-- *For agents:* the places that fit the wish stand in the packet, with their code, who uses them and what they use. `harness where` answers the same
-  when somebody asks. [How it's read and how good it is](where.md): 79 % of the files and 64 % of the places on 152 real changes of four
+- *For agents:* whoever gets an order to change something finds the places beside it after the first step, on every provider and machine, with the
+  first lines of their code, who uses them and what they use. [Who gets them, and which words count](where.md#beside-an-order-it-stands-by-itself).
+  `harness where` answers the same when somebody asks. [How it's read and how good it is](where.md): 79 % of the files and 64 % of the places on 152 real changes of four
   programs that it had never seen, in at most 3,500 tokens.
 - *One map for all.* It is made from the commit itself in seconds, once for each commit and machine, and kept outside the repository. What a working copy has
   otherwise is read at the moment of the question. So it is never out of date, nobody edits it, and twenty agents who ask at once get their answers from
@@ -516,7 +517,8 @@ finds, `where_parts.py` groups. Other languages come when a project needs them, 
 - *For what was said and decided:* an agent that searches all recorded conversations with its own tools reads up to 22 GB for one question. The
   quick way (`harness history find`) is named to it at that moment, once.
 
-**How we see that it helps:** fewer tokens until the first edit, measured on every second thread. And the gigabytes read by searches, 298 in five
+**How we see that it helps:** the text `where to begin` in `harness listener texts` (piece 9): in the next ten steps less is searched and read than in
+the half of the threads that go without it. And the gigabytes read by searches, 298 in five
 hours on three machines on 26 December.
 
 **When it goes:** if a provider brings one that does as well on the same 24 changes, or if agents don't ask it.
@@ -557,6 +559,11 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 06:20.** An order as a whole finds fewer of its places than its title alone, 22 against 29 %. Both asked apart and then put together find 33.
+  Follows: a long text is never one question to a search.
+- **27 Dec, 06:20.** Whether an order wants a change can't be read from its words, but from what its lead has given along: a worktree of its own, or the role. Right in
+  56 of 62, and wrong in one. Follows: first look at what somebody did, then at what they wrote.
+- **27 Dec, 06:20.** Where a person's sentence led straight to changes it mostly said "yes, go ahead". What was meant stood in what the agent had said before.
 - **27 Dec, 05:55.** Of 38 tickets that would have said "stands still", a person had paused 31 on purpose with all others, and 2 were stopped by hand. Who had pressed Stop, when and why stood in T3 all the time, one table beside the
   state that we read. Follows: a state that
   a person sees comes with who wanted it so, and "nobody has said anything" is only said after looking there.

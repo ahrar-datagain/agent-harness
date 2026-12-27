@@ -150,6 +150,18 @@ def _lessons(ask: Ask) -> str:
     return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
 
 
+def _where(ask: Ask) -> str:
+    """The places in the program that an order is about, for whoever has just got it."""
+    from harness_core import neighbours, waiting, where_order
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if not me or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+        return ""
+    with suppress(*neighbours.broken(), LookupError):
+        return where_order.said(ask.payload, me)
+    return ""
+
+
 def _waiting(ask: Ask) -> str:
     """What the owner and others have said meanwhile, and all else that a thread reads between two steps."""
     from harness_core import waiting
@@ -474,6 +486,8 @@ _TURN: Final = (
     ("migrations", _migrations),
     ("others", _others),
     ("notices", _notices),
+    # It takes longest and nobody waits for it, so nothing stands behind it.
+    ("where", _where),
 )
 _BEGIN: Final = (
     ("leads", _leads),

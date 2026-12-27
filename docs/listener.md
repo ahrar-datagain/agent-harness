@@ -21,6 +21,9 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
+At a prompt with an order from another agent, whoever is to change something also gets [the places it is about](where.md#beside-an-order-it-stands-by-itself),
+one step later.
+
 ## Where a hook has to be a program
 
 Claude posts directly except for `SessionStart` and `PreCompact`. These two events and the Codex and T3 Antigravity hooks

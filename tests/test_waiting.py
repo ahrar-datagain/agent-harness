@@ -300,7 +300,7 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
     assert names - said_once.STATES == {
         *("clock", "checks", "waiting", "notices", "kept", "leftovers", "tickets"),
         *("places", "turn ended", "released", "dear", "unheard", "known"),
-        *("packet", "reader", "unread", "improve"),
+        *("packet", "reader", "unread", "improve", "where"),
     }
     # It goes along to the next release. A conversation that knows nothing any more hears everything again.
     told.save()

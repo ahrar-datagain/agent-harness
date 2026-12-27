@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 from urllib.parse import unquote
 
 from harness_core import (
@@ -185,7 +185,7 @@ def lessons(config: paths.HarnessPaths, found: Collection[stores.Store], provide
     return [lesson for _, lesson in sorted(its, key=lambda one: -one[0])]
 
 
-class _Came(NamedTuple):
+class Came(NamedTuple):
     """A message as the thread knows it that has just got it."""
 
     title: str
@@ -205,13 +205,20 @@ def _got(config: paths.HarnessPaths, db: sqlite3.Connection, me: str) -> frozens
     return frozenset((store, name) for store, name in db.execute(ask, (me, since)))
 
 
-def _look(config: paths.HarnessPaths, me: str, body: str) -> _Came | None:
+def _look(config: paths.HarnessPaths, me: str, body: str) -> Came | None:
     """The message, if it can be an order or give something to read. T3 is only asked then, and for a thread's first one."""
     with migration_view.opened(_store(config), WAIT_S) as db:
         got = _got(config, db, me) if db else frozenset[Key]()
     link = _LINK.match(body)
     if got and not link and not _TO_READ.search(body) and not _NEXT.search(body[:1500]):  # fmt: skip
         return None
+    came = arrived(me, body)
+    return came and came._replace(first=not got and came.first, got=got)
+
+
+def arrived(me: str, body: str) -> Came | None:
+    """What T3 knows of a message (`sent`) that has just come. None if it doesn't know the thread."""
+    link = _LINK.match(body)
     message = unquote(str(json.loads(link[1])["itemId"]).removeprefix(_ITEM)) if link else ""  # fmt: skip
     if not (came := threads.came(me, message)):
         return None
@@ -221,39 +228,58 @@ def _look(config: paths.HarnessPaths, me: str, body: str) -> _Came | None:
     same = message == came.first if message else _begin(body) == _begin(came.first_text)
     # Only the first order names the role of a helper. It has it in all that follow.
     its = role or _ROLE.match(came.first_text)
-    return _Came(came.title, its[1] if its else "", body[role.end() :] if role else body, not got and same, got)  # fmt: skip
+    return Came(came.title, its[1] if its else "", body[role.end() :] if role else body, same, frozenset())  # fmt: skip
 
 
 def _begin(text: str) -> str:
     return " ".join(text[:2000].split())[:500]
 
 
-def _moment(came: _Came) -> str:
+def only_reads(came: Came) -> bool:
+    """Whether this thread reads what others have made."""
+    return came.role == "review" or came.role not in _OTHERS and goes_on.reads(came.title)  # fmt: skip
+
+
+def _moment(came: Came) -> str:
     """Empty for a message that gives nobody anything to read or to do."""
     if _BRIEF.match(came.text):
         return ""
     begins = came.first or _NEXT.search(came.text[:1500])
-    if came.role == "review" or came.role not in _OTHERS and goes_on.reads(came.title):
+    if only_reads(came):
         return READING if begins or _TO_READ.search(came.text) else ""
     return ORDER if begins else ""
 
 
-def _writes(came: _Came) -> bool:
+def writes(came: Came) -> bool:
     """Whether whoever gets this order hands something in. An order to read or to research says so itself."""
     return came.role != "research" and not _READ_ONLY.match(came.title) and not _READ_ONLY.match(came.text)  # fmt: skip
+
+
+def sent(payload: Row) -> str:
+    """The message of another agent with which a turn has just begun, without what T3 writes above it. Empty for all else."""
+    steps = payload.get("invocationNum")
+    said = payload.get("prompt" if steps is None else "lastUserInput")
+    # Gemini asks before each step of its turn, with the same message.
+    if steps or not isinstance(said, str) or not (by := _SENT.match(said)):
+        return ""
+    return said[by.end() :]
+
+
+def folder(payload: Row) -> str:
+    """Where the thread works. Gemini names it in its own way, and whoever answers here works in no project."""
+    spaces: object = payload.get("workspacePaths")
+    first = next(iter(cast(list[object], spaces)), "") if isinstance(spaces, list) else ""  # fmt: skip
+    return str(payload.get("cwd") or first or "")
 
 
 def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later: list[Callable[[], str]]) -> str:  # fmt: skip
     """What this thread is told beside a message of another agent that has just come. The lessons of its own project go to
     `later`, because to find their folder takes longer than a prompt waits."""
-    steps = payload.get("invocationNum")
-    said = payload.get("prompt" if steps is None else "lastUserInput")
-    # Gemini asks before each step of its turn, with the same message.
-    if steps or not isinstance(said, str) or not (sent := _SENT.match(said)):
+    if not (body := sent(payload)):
         return ""
     # A message never waits for a note, and it comes without one if that can't be read.
     with suppress(*neighbours.broken(), LookupError):
-        if not (came := _look(config, me, said[sent.end() :])):
+        if not (came := _look(config, me, body)):
             return ""
         moment, now = _moment(came), time.time()
         known: list[Lesson] = []
@@ -261,13 +287,13 @@ def come(config: paths.HarnessPaths, provider: str, payload: Row, me: str, later
             later.append(lambda: _own(config, provider, payload, me, came, moment, now))  # fmt: skip
             for_all = [stores.machine_store(config), stores.copy_store(config)]
             known = lessons(config, for_all, provider, moment)
-        if moment == ORDER and _writes(came):
+        if moment == ORDER and writes(came):
             known.append(Lesson(HANDED, (), (), _HAND_IN))
         return "\n\n".join(_say(config, me, came, moment, known, now))
     return ""
 
 
-def _has(came: _Came, lesson: Lesson) -> bool:
+def _has(came: Came, lesson: Lesson) -> bool:
     """Whether the message says it itself."""
     if lesson.key == HANDED:
         return all(re.search(field, came.text, re.I) for field in _HAND_IN_FIELDS)
@@ -275,7 +301,7 @@ def _has(came: _Came, lesson: Lesson) -> bool:
     return lesson.text in text or any(word in text.lower() for word in lesson.unless)
 
 
-def _say(config: paths.HarnessPaths, me: str, came: _Came, moment: str, known: Collection[Lesson], now: float) -> list[str]:  # fmt: skip
+def _say(config: paths.HarnessPaths, me: str, came: Came, moment: str, known: Collection[Lesson], now: float) -> list[str]:  # fmt: skip
     """The lessons that a message lacks. They are noted first and then said, because two messages can come at the same time."""
     title = f"{came.title} {came.role}".lower()
     rows, out = dict[Key, bool](), dict[Key, str]()
@@ -292,10 +318,10 @@ def _say(config: paths.HarnessPaths, me: str, came: _Came, moment: str, known: C
     return [*map(_each_time, said)] if moment == READING else said
 
 
-def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: _Came, moment: str, now: float) -> str:  # fmt: skip
+def _own(config: paths.HarnessPaths, provider: str, payload: Row, me: str, came: Came, moment: str, now: float) -> str:  # fmt: skip
     """The lessons of the thread's own project."""
     with suppress(*neighbours.broken()):
-        its = stores.project_stores(config, Path(payload.get("cwd") or "."))
+        its = stores.project_stores(config, Path(folder(payload) or "."))
         said = _say(config, me, came, moment, lessons(config, its, provider, moment), now)  # fmt: skip
         # It comes behind the messages, as one of the texts that are said as they are.
         return said_once.in_event("\n\n".join(said))

@@ -232,6 +232,17 @@ def _called(text: str) -> tuple[str, str]:
     return rest, told[1] if told else ""
 
 
+def new_piece(message: str) -> tuple[str, str]:
+    """What a message that gives a new piece calls it, and the order from there on, without the packet that stands around it."""
+    if message.startswith(_ANEW):
+        message = message.partition("\n\n")[2].partition(f"{_BELOW}## ")[0]
+    if moment(message) != NEW:
+        return "", ""
+    text = _plain(message)
+    gives = _GIVES.search(text)
+    return _called(text)[1], text[gives.start() if gives else 0 :]
+
+
 def new_ticket(text: str, keys: Collection[str]) -> str:
     """The ticket of the new piece that an order gives, of the projects with these `keys`. Empty if it names none, or several where
     none of them stands out."""
@@ -685,9 +696,14 @@ def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Seque
     return "\n".join(reversed(said))
 
 
+_ANEW: Final = "You begin anew here. "
+_BELOW: Final = "\n\n---\n\n"
+"""Between the order and its packet."""
+
+
 def first_line(thread: str) -> str:
     return (
-        f'You begin anew here. Your earlier conversation is this same thread: t3_thread_read(threadId="{thread}"). '
+        f'{_ANEW}Your earlier conversation is this same thread: t3_thread_read(threadId="{thread}"). '
         "Below the message stands what a program has put together of it. Check it, don't believe it."
     )
 
@@ -760,7 +776,7 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     names = (person, places, decided, handed, before, whole, checkout, shown)
     packet = "\n\n".join(f"## {name}\n{parts[name]}" for name in names if name in parts)
     # What came from commands can hold a password that was typed there.
-    return f"{first}\n\n{text}\n\n---\n\n{words.credential_text_without(packet)}"
+    return f"{first}\n\n{text}{_BELOW}{words.credential_text_without(packet)}"
 
 
 # ---- The two doors ------------------------------------------------------------------------------------------------------

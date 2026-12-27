@@ -37,9 +37,11 @@ from harness_core.errors import HarnessError
 SHOWN: Final = 20
 WHOLE: Final = 3
 """So many of the first ones come with their code, and of each so many lines."""
-LINES: Final = 20
-NEAR: Final = 4
-ALSO: Final = 8
+LINES: Final = 10
+NEAR: Final = 2
+ALSO: Final = 20
+"""More code and more neighbours push the last places out of the answer. On 130 real orders this much of each showed 36 % of the
+changed files, and twice as much code and twice as many neighbours with 8 further files 29 %, in more letters."""
 MOST: Final = 9_000
 """So many letters an answer has at most. Of such text a provider counts 2.6 to 2.9 to a token, so that is less than 3,500."""
 SHOW_LINES: Final = 400
@@ -487,14 +489,14 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
     return [found[hit] for hit in hits]
 
 
-def look(maps: Sequence[Map], wish: str) -> tuple[list[Place], list[str]]:
-    """The places that fit, and further files in which one could lie."""
-    if not where_rank.words(wish):
+def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
+    """The places that fit, and further files in which one could lie. Several texts are one wish in several wordings."""
+    if not (wishes := tuple(filter(where_rank.words, wishes))):
         raise NoAnswer("where_no_words")
     # harness: allow-loop-io the few repositories of one project
     if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
         raise NoAnswer("where_no_code", others=_unread(maps))
-    hits = where_rank.order([one.db for one in maps], wish, SHOWN + 200)
+    hits = where_rank.together([one.db for one in maps], wishes, SHOWN + 200)
     if not hits:
         raise NoAnswer("where_nothing")
     here = {(hit.map, hit.file) for hit in hits[:SHOWN]}
@@ -559,12 +561,14 @@ def _entry(n: int, one: Place) -> str:
     return said
 
 
-def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str]) -> str:
+def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "") -> str:  # fmt: skip
     """The answer for whoever begins the work, in at most `MOST` letters. What belongs to one file stands together, and the
-    numbers say which place is the likeliest."""
+    numbers say which place is the likeliest. `above` is said first, with the commits in it."""
     first = f"{_mostly_unread(maps)}The places that fit best, 1 is the likeliest. `harness where --show FILE:NAME` shows one whole, with everything that uses it."
+    if above:
+        first = f"{above.format(' and '.join(_commits(maps)))}\n{first}"
     more = [f"Perhaps also in: {', '.join(map(screen.name, also))}"] if also else []
-    end = "\n".join([*more, *_notes(maps)])
+    end = "\n".join([*more, *_notes(maps, not above)])
     left = MOST - len(first) - len(end) - 2
     rows: dict[str, list[str]] = {}
     for n, one in enumerate(found, 1):
@@ -576,13 +580,18 @@ def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str]) -> st
     return "\n".join([first, *(line for path, some in rows.items() for line in (path, *some)), end])  # fmt: skip
 
 
-def _notes(maps: Sequence[Map]) -> list[str]:
+def _commits(maps: Sequence[Map]) -> list[str]:
     said: list[str] = []
     for one in maps:
         of = f" of {screen.name(one.repo.name)}" if len(maps) > 1 else ""
         here = len(one.changed) + one.gone
         more = f", and the {here} files that are otherwise in this checkout" if here > 1 else ", and the one file that is otherwise in this checkout" if here else ""  # fmt: skip
-        said.append(f"From commit {one.commit[:9]}{of}{more}.")
+        said.append(f"commit {one.commit[:9]}{of}{more}")
+    return said
+
+
+def _notes(maps: Sequence[Map], commits: bool) -> list[str]:
+    said = [f"From {one}." for one in _commits(maps)] if commits else []
     if large := [path for one in maps for path in one.large]:
         said.append(f"Too large to be read: {screen.named(large)}.")
     return [*said, *filter(None, [_unread(maps).strip()])]
@@ -641,11 +650,14 @@ def working(root: Path) -> list[dict[str, Any]]:
     return where_picture.working(root)
 
 
-def places(root: Path, wish: str, wait_s: float = 5.0) -> str:
-    """The answer for a packet that a program puts together. No answer is an empty text, whatever the reason: nobody's order
-    waits for this, or fails because of it. If there is no map yet, one is there the next time."""
+def places(root: Path, wishes: Sequence[str], above: str, wait_s: float = 5.0) -> str:
+    """The answer beside an order that a program has read. No answer is an empty text, whatever the reason: nobody's order waits for
+    this, or fails because of it. If there is no map yet, one is there the next time. If most of the program is in languages that
+    nobody reads here, it says nothing, because nobody has asked for it."""
     try:
         with opened(root, wait_s) as maps:
-            return text(maps, *look(maps, wish))
+            if _mostly_unread(maps):
+                return ""
+            return text(maps, *look(maps, *wishes), above)
     except (HarnessError, OSError, sqlite3.Error, ValueError, LookupError, RecursionError, MemoryError):  # fmt: skip
         return ""

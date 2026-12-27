@@ -20,13 +20,16 @@ from harness_core import (
     migration_giver,
     migration_view,
     neighbours,
+    packet,
     paths,
     radar,
     receipts,
     selection,
     telemetry,
+    threads,
     where,
     where_map,
+    where_order,
     work,
 )
 from harness_core.leak.cache import ScanCache
@@ -298,3 +301,48 @@ def test_nobody_reads_half_a_map(
     where.make(str(repo), str(folder), first)
     assert [one.name for one in folder.iterdir() if one.suffix in {".db", ".tmp"}] == [f"{first}.{where_map.FORM}.db"]  # fmt: skip
     assert not (folder / "why").exists()
+
+
+def test_whoever_is_to_change_something_gets_the_places_for_their_own_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """A wrong answer here says nothing: a reader would pay for places that nobody needs, a helper would do without theirs, or get
+    those of the piece before."""
+    begins = '[T3 Code: the agent in T3 thread "a" sent this message, not the user.]\n\n'  # fmt: skip
+    asked, own = list[Any](), True
+
+    def places(*of: Any) -> str:
+        asked.append(of)
+        return "places"
+
+    def got_a_folder(_: str) -> bool:
+        return own
+
+    monkeypatch.setattr(where, "places", places)
+    monkeypatch.setattr(threads, "got_a_folder", got_a_folder)
+
+    def gets(title: str, text: str, first: str = "", **more: Any) -> list[str]:
+        asked.clear()
+        its = threads.Came(title=title, text=text, first="1", first_text=first or text)
+
+        def came(*_: str) -> threads.Came:
+            return its
+
+        monkeypatch.setattr(threads, "came", came)
+        said = where_order.said({"prompt": begins + text, "cwd": str(tmp_path), **more}, "me")  # fmt: skip
+        assert bool(said) == bool(asked) and all(of[0] == tmp_path for of in asked)
+        return asked[0][1] if asked else []
+
+    order = "Bills that were paid twice are shown in red. " * 200
+    title = "PAID TWICE · shown in red"
+    assert gets(title, order) == [title, f"{title}\n{order[: where_order.FIRST]}"]
+    (tmp_path / "ORDER.md").write_text(order)
+    assert gets(title, f"Your order is `{tmp_path}/ORDER.md`.") == gets(title, order)
+    # A new piece in the same thread, with the packet around it: the title and the packet speak of the one before.
+    piece = "Your next piece: **the export has a column for the day.** It stands beside the amount."
+    whole = f"{packet.first_line('me')}\n\n{piece}\n\n---\n\n## The piece before\nPAID TWICE"
+    assert gets(title, whole, order) == [piece.partition(": ")[2], title, piece]
+    assert not gets(title, "Thank you, that is right. Go on.", order)
+    assert not gets("REVIEW · the reader of PAID TWICE", order)
+    assert not gets(title, f"Read-only. {order}")
+    own = False
+    assert not gets(title, order)
+    assert not gets(title, order, workspacePaths=[str(tmp_path)], invocationNum=1, lastUserInput=begins + order)  # fmt: skip

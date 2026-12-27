@@ -41,6 +41,10 @@ _COMMITS: Final = 40
 _MOST_WORDS: Final = 48
 """Of a long order only the most telling words."""
 _FILES: Final = 8
+_EACH: Final = 40
+"""So many places of each wording count."""
+_HIGH: Final = 10
+"""How much the first ones of a wording weigh more than those behind them. The smaller, the more."""
 
 _NO_WORD: Final = frozenset(
     "the a an and or of to in on for with is are be was were it its that this these those as at by from not no nothing if when then"
@@ -229,6 +233,21 @@ def signs(
                     one.exact.get(i, 0.0),
                 ),
             )
+
+
+def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:  # fmt: skip
+    """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording has its own
+    order, and what stands high in more than one of them comes first. In one long text the title would be lost: put together like
+    this 32 % of the changed files were found, as one text 24 % (docs/where.md)."""
+    if len(wishes) == 1:
+        return order(maps, wishes[0], most)
+    worth: dict[tuple[int, int], float] = defaultdict(float)
+    hits: dict[tuple[int, int], Hit] = {}
+    for wish in wishes:
+        for n, hit in enumerate(order(maps, wish, _EACH)):
+            hits[hit[:2]] = hit
+            worth[hit[:2]] += 1 / (_HIGH + n)
+    return [hits[at]._replace(worth=worth[at]) for at in sorted(hits, key=lambda at: (-worth[at], at))][:most]  # fmt: skip
 
 
 def order(maps: Sequence[sqlite3.Connection], wish: str, most: int) -> list[Hit]:
