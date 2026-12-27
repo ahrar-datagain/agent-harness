@@ -27,8 +27,11 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 18
-"""Which form `plain` knows. Raise it with every field that is new in there, however deep.
+NEW: Final = ("how each machine counts its days, and since when it notes what the sorting takes",)  # fmt: skip
+"""One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
+two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
+DOOR: Final = 17 + len(NEW)
+"""Which form `plain` knows.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
 door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is

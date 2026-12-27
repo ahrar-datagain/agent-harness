@@ -362,7 +362,8 @@ Each machine keeps the whole list. When two of them meet, each gives the other w
 machines. So any machine may be off.
 
 A machine with an older version drops what it does not know, and passes on the rest. So each part says which version of the
-form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is asked for again from whoever has it without.
+form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is asked for again from whoever has it without. A new
+field gets a line in `NEW` there.
 What a machine says of itself has no gap, whichever version wrote it down there.
 
 They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
