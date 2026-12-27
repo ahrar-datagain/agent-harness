@@ -15,9 +15,10 @@ import sys
 from collections.abc import Mapping
 from contextlib import closing
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import harness_core
+from harness_core import places, threads
 
 FILE: Final = Path(__file__).with_suffix(".sql")
 # In a column of its own, or as the end of a longer name: `orchestration_v2_projection_threads`, `{_RUNS}_thread_status_idx`.
@@ -67,6 +68,48 @@ def pretended() -> str:
 
 def make(db: sqlite3.Connection) -> None:
     db.executescript(pretended())
+
+
+# ---- What the tests of the readings pretend -------------------------------------------------------------------------------
+
+DDL = """
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(
+ subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, payload_json TEXT NOT NULL)
+"""
+TURNS = """
+CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns(
+ provider_turn_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, run_attempt_id TEXT, payload_json TEXT)
+"""
+ATTEMPT = """
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_attempt_idx
+ ON orchestration_v2_projection_provider_turns(run_attempt_id)
+"""
+INDEX = """
+CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_thread_idx
+ ON orchestration_v2_projection_subagents(thread_id, started_at, subagent_id)
+"""
+ASTRA = {"providerInstanceId": "codex", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "xhigh"}}  # fmt: skip
+NEON = {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "xhigh"}}  # fmt: skip
+
+
+class Room:
+    """Who has room, as `places` says it: whom the lead has named, then Gemini, then Codex. `full` are the ones that have none."""
+
+    def __init__(self) -> None:
+        self.full: set[str] = set()
+        self.until = 0.0
+
+    def reader(self, _config: object, _repo: str, *, prefer: Any, wrote: Any, may: Any, avoid: Any, now: float, project: str) -> places.Place:  # fmt: skip
+        for who_ in filter(None, (prefer, NEON, ASTRA)):
+            machine, who = str(who_.get("environmentId", threads.machine())), str(who_["providerInstanceId"])  # fmt: skip
+            target = {key: who_[key] for key in ("providerInstanceId", "model", "options") if key in who_}  # fmt: skip
+            if who not in {*wrote, *self.full} and (machine, who) not in avoid and may(target):  # fmt: skip
+                return places.Place(machine, "project", target, 0, "", "kept")
+        return places.Place("", "", {}, self.until, "nobody has room")
+
+
+def verdict(id_: str, word: str, tip: str, *open_: str) -> str:
+    return "\n".join(["I have looked at all of it.", "", f"VERDICT {id_} {word} {tip}", *open_])  # fmt: skip
 
 
 def main(args: list[str]) -> int:

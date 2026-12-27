@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+from tests.t3_tables import ATTEMPT, DDL, INDEX, NEON, TURNS, Room, verdict
 from tests.test_desk import Desk, launched
 from tests.test_desk import later as later
 from tests.test_neighbours import Machine, stamp
@@ -40,28 +41,11 @@ from harness_core import (
     pieces,
     places,
     readings,
-    threads,
     trip,
 )
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 
-DDL = """
-CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(
- subagent_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, origin TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT, payload_json TEXT NOT NULL)
-"""
-TURNS = """
-CREATE TABLE IF NOT EXISTS orchestration_v2_projection_provider_turns(
- provider_turn_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, run_attempt_id TEXT, payload_json TEXT)
-"""
-ATTEMPT = """
-CREATE INDEX IF NOT EXISTS orchestration_v2_projection_provider_turns_attempt_idx
- ON orchestration_v2_projection_provider_turns(run_attempt_id)
-"""
-INDEX = """
-CREATE INDEX IF NOT EXISTS orchestration_v2_projection_subagents_thread_idx
- ON orchestration_v2_projection_subagents(thread_id, started_at, subagent_id)
-"""
 POLICY = """
 [review]
 cross_provider_review = true
@@ -72,8 +56,6 @@ model = "gpt-6.3-astra"
 providerInstanceId = "antigravity"
 model = "gemini-4-neon"
 """
-ASTRA = {"providerInstanceId": "codex", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "xhigh"}}  # fmt: skip
-NEON = {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "xhigh"}}  # fmt: skip
 
 
 class Writer(Desk):
@@ -185,32 +167,12 @@ class Writer(Desk):
         return readings.between(state, f"mcp:{self.name}", time.time(), begins, room)
 
 
-def verdict(id_: str, word: str, tip: str, *open_: str) -> str:
-    return "\n".join(["I have looked at all of it.", "", f"VERDICT {id_} {word} {tip}", *open_])  # fmt: skip
-
-
 HIGH = "HIGH app.py:2 · the sum is wrong · every order with two lines"
 
 
 @pytest.fixture
 def lead(one: Machine, queue: Queue, capsys: pytest.CaptureFixture[str]) -> Desk:
     return Desk(one, "alpha", capsys)
-
-
-class Room:
-    """Who has room, as `places` says it: whom the lead has named, then Gemini, then Codex. `full` are the ones that have none."""
-
-    def __init__(self) -> None:
-        self.full: set[str] = set()
-        self.until = 0.0
-
-    def reader(self, _config: object, _repo: str, *, prefer: Any, wrote: Any, may: Any, avoid: Any, now: float, project: str) -> places.Place:  # fmt: skip
-        for who_ in filter(None, (prefer, NEON, ASTRA)):
-            machine, who = str(who_.get("environmentId", threads.machine())), str(who_["providerInstanceId"])  # fmt: skip
-            target = {key: who_[key] for key in ("providerInstanceId", "model", "options") if key in who_}  # fmt: skip
-            if who not in {*wrote, *self.full} and (machine, who) not in avoid and may(target):  # fmt: skip
-                return places.Place(machine, "project", target, 0, "", "kept")
-        return places.Place("", "", {}, self.until, "nobody has room")
 
 
 @pytest.fixture
