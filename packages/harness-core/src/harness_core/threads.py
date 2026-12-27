@@ -283,10 +283,9 @@ def _going() -> set[str]:
     return going
 
 
-def _leaves(one: Thread, handoff: object, going: Collection[str]) -> Thread:
-    """Whoever rests only until a click moves them waits for a person."""
-    waits = one.state in RESTS and (one.id in going or handoff in ("pending", "departing"))  # fmt: skip
-    return one._replace(state=WAITS) if waits else one
+def _leaves(name: str, handoff: object, going: Collection[str]) -> bool:
+    """Whether a thread is here only until a click moves it."""
+    return name in going or handoff in ("pending", "departing")
 
 
 def look(since: float) -> Look | None:
@@ -320,7 +319,10 @@ def look(since: float) -> Look | None:
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
                 left[row[0]] = _seconds(row[6])
             continue
-        found.append(_leaves(_thread(row, about), state, going))
+        one = _thread(row, about)
+        if one.state in RESTS and _leaves(one.id, state, going):
+            one = one._replace(state=WAITS)
+        found.append(one)
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     heard: dict[tuple[str, Address], float] = {}
@@ -358,7 +360,10 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
             # Somebody can stop it also after its last turn has ended by itself. T3 still calls that turn completed.
             if (stop := stops.get(one.id)) and stop.at:
                 one = one._replace(state="interrupted", last=max(one.last, stop.at))
-            found.append(_leaves(one, json.loads(row[5] or "[null]")[0], going))
+            # T3 settles nobody who works, so each of them only rests, also after an error.
+            if _leaves(one.id, json.loads(row[5] or "[null]")[0], going):
+                one = one._replace(state=WAITS)
+            found.append(one)
         return found
     return []
 

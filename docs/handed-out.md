@@ -117,8 +117,9 @@ times, and none of about 200 others. Nobody has closed those. If one had somethi
   (`threads.put_to_rest`). A `thread.settle` was somebody, also an agent that asked for it at the end of its turn. T3 deletes its events after some days,
   so they don't answer it: for 112 of 457 settled threads on one machine they were gone. What came of each order stays.
 - **Such a thread hears everything as before:** the end of a run, of a thread that it has begun, and answers to its questions. A message takes it out of
-  its rest, and T3 settles it again after that turn. If somebody has stopped it, also after its last turn had ended by itself, that holds, and it isn't
-  woken: leads had stopped 33 finished threads that way on two machines. One that waits for the click that moves it isn't woken either.
+  its rest, and T3 settles it again after that turn.
+- **What somebody has done with it holds.** If they have stopped it, also after its last turn had ended by itself, it isn't woken: leads had stopped 33
+  finished threads that way on two machines. Nor does it get anything while a move waits for its click, however its last turn has ended.
 - **A child** is woken only for the end of what it has handed out itself. All else goes to its lead, as before.
 - **Each machine says it of its own threads,** once a minute, for the last 14 days (`rested` in the list). Before a message goes out T3 is asked again.
   If T3 can't say it, the thread counts as settled. One that began after the last list, and has already handed something out, is asked for by name.
