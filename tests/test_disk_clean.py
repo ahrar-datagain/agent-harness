@@ -749,6 +749,34 @@ def test_shared_creation_uses_the_command_at_birth(
     edits = disk_shm._edits(born, time.monotonic() + 10)  # pyright: ignore[reportPrivateUsage]
     assert set(edits) == {(f"/dev/shm/{key}", "maker") for key in "abcde"}
 
+    # No history configuration means T3 is the only source. A broken configuration is different.
+    assert not temp.config.history_toml.exists()
+    monkeypatch.setattr(disk_shm, "_births", Mock(return_value=born))
+    for configured in (False, True):
+        if configured:
+            temp.file(temp.config.history_toml, 'readers = ["any"]')
+        folders: dict[str, dict[str, Any]] = {name: {} for name in born}
+        trouble: list[str] = []
+        disk_shm._makers(folders, time.monotonic() + 10, trouble)  # pyright: ignore[reportPrivateUsage]
+        assert bool(trouble) == configured
+        assert {p for p, row in folders.items() if row.get("thread")} == (
+            set() if configured else {p for p, _ in edits}
+        )
+
+
+def test_shared_mkdir_uses_the_scope_of_its_last_word() -> None:
+    commands = (
+        '(r=/dev/shm/sub; mkdir -p "$r"); '
+        'r=/dev/shm/outer; (r=/dev/shm/inner; (r=/dev/shm/nested; mkdir "$r"); mkdir "$r"); '
+        '(r=/dev/shm/unused); mkdir "$r"'
+    )
+    assert list(disk_shm._created(commands)) == [  # pyright: ignore[reportPrivateUsage]
+        "/dev/shm/sub",
+        "/dev/shm/nested",
+        "/dev/shm/inner",
+        "/dev/shm/outer",
+    ]
+
 
 def test_shared_claims_during_a_daily_write(
     temp: Temp, monkeypatch: pytest.MonkeyPatch

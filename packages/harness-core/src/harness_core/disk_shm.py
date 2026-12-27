@@ -67,7 +67,16 @@ def _said(
     from harness_core import history_days, history_state, history_text
     from harness_core.history_known import Known, Redactor
 
-    config = history_state.settings()
+    try:
+        config = history_state.settings()
+    except HarnessError as exc:
+        # As in history_night, no configuration means the daily text is off.
+        if (
+            exc.code == "history_zone_unset"
+            and not paths.resolve().history_toml.exists()
+        ):
+            return []
+        raise
     days = {
         datetime.fromtimestamp(at + offset, config.zone).date()
         for at in born.values()
@@ -128,47 +137,53 @@ def _created(command: str) -> Iterator[str]:
     assigned: dict[str, str] = {}
     stack: list[dict[str, str]] = []
     for words, op in commands:
+        if words:
+            yield from _targets(words, assigned)
+        # The operator terminates these words, even when the last command only assigns a variable.
         if op in ("(", "$("):
             stack.append(assigned.copy())
         elif op == ")" and stack:
             assigned = stack.pop()
-        if not words:
-            continue
-        if all(re.match(r"[a-zA-Z_]\w*=", w) for w in words):
-            for word in words:
-                key, _, value = word.partition("=")
-                assigned[key] = value
-            continue
-        if words[0] == "unset":
-            for word in words[1:]:
-                assigned.pop(word, None)
-            continue
-        args, _ = shell._unwrap(words, ROOT)  # pyright: ignore[reportPrivateUsage]
-        if not args:
-            continue
-        name = os.path.basename(args[0])
-        if name in ("bash", "sh", "dash", "zsh", "ksh"):
-            if script := shell._script(args):  # pyright: ignore[reportPrivateUsage]
-                yield from _created(script)
-        elif name == "mkdir" and not {"--help", "--version"}.intersection(args):
-            options = True
-            targets = iter(args[1:])
-            for word in targets:
-                if options and word.startswith("-"):
-                    if word == "--":
-                        options = False
-                    elif word == "--mode" or re.fullmatch(r"-[pvZ]*m", word):
-                        next(targets, None)
+
+
+def _targets(words: list[str], assigned: dict[str, str]) -> Iterator[str]:
+    from harness_core.guard import shell
+
+    if all(re.match(r"[a-zA-Z_]\w*=", w) for w in words):
+        for word in words:
+            key, _, value = word.partition("=")
+            assigned[key] = value
+        return
+    if words[0] == "unset":
+        for word in words[1:]:
+            assigned.pop(word, None)
+        return
+    args, _ = shell._unwrap(words, ROOT)  # pyright: ignore[reportPrivateUsage]
+    if not args:
+        return
+    name = os.path.basename(args[0])
+    if name in ("bash", "sh", "dash", "zsh", "ksh"):
+        if script := shell._script(args):  # pyright: ignore[reportPrivateUsage]
+            yield from _created(script)
+    elif name == "mkdir" and not {"--help", "--version"}.intersection(args):
+        options = True
+        targets = iter(args[1:])
+        for word in targets:
+            if options and word.startswith("-"):
+                if word == "--":
+                    options = False
+                elif word == "--mode" or re.fullmatch(r"-[pvZ]*m", word):
+                    next(targets, None)
+                continue
+            if match := _VAR.match(word):
+                key = match[1] or match[2]
+                if key not in assigned:
                     continue
-                if match := _VAR.match(word):
-                    key = match[1] or match[2]
-                    if key not in assigned:
-                        continue
-                    word = assigned[key] + word[match.end() :]
-                if word.startswith("/dev/shm/") and not re.search(
-                    r"[$*?{}]", word.split("/")[3]
-                ):
-                    yield word
+                word = assigned[key] + word[match.end() :]
+            if word.startswith("/dev/shm/") and not re.search(
+                r"[$*?{}]", word.split("/")[3]
+            ):
+                yield word
 
 
 def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
