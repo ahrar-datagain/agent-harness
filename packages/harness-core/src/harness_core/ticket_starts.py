@@ -136,7 +136,8 @@ def prepares(project: str) -> list[str]:
         shown = [n for n, one in enumerate(columns) if first & {*one["statuses"]}]
         if shown and not any(STEP in one["statuses"] for one in columns):
             columns.insert(shown[-1] + 1, {"name": STEP_NAME, "statuses": [STEP]})
-    colophon_tickets.call(["project", "apply", "-", "--json"], stdin=json.dumps(page))
+    # It reads a file here, and "-" is none to it.
+    colophon_tickets.call(["project", "apply", "/dev/stdin", "--json"], stdin=json.dumps(page))  # fmt: skip
     return new
 
 

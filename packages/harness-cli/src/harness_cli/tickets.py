@@ -119,7 +119,11 @@ def _starts(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
         ticket_writer.with_starts(config, lambda one: str(one.sets(project, None)))
         print(f"Tickets of {project} start no agent by themselves any more. Those that have one go on. The step in Colophon stays.")  # fmt: skip
         return 0
-    new_steps = ticket_starts.prepares(project)
+    try:
+        new_steps = ticket_starts.prepares(project)
+    except colophon_tickets.TicketCallError as exc:
+        print(f"Colophon hasn't taken the new step: {exc.reason or exc}")
+        return 1
     its = ticket_writer.with_starts(config, lambda one: _rules(project, one.sets(project, new) or ticket_starts.Rules()))  # fmt: skip
     if new_steps:
         print(f"Its tickets have a new step, \"{ticket_starts.STEP_NAME}\", that only a person can take at the screen of Colophon.")  # fmt: skip
