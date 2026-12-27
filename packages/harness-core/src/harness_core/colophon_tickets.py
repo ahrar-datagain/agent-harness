@@ -691,6 +691,11 @@ def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
         raise HarnessError("colophon_answer_unreadable") from None
 
 
+def run(args: Sequence[str], *, timeout: int = 20) -> subprocess.CompletedProcess[str]:
+    """One command as the person who is signed in, for whoever wants to read its words or only whether it went well."""
+    return _run_colophon(args, timeout=timeout)
+
+
 def whoami(*, binary: str | None = None, timeout: int = 8) -> ColophonStatus:
     """Read-only probe of Colophon CLI sign-in and ticket scopes."""
     exe = resolve_binary(binary)
@@ -1357,17 +1362,19 @@ def publish_folder(
     timeout: int,
     stopping: Stopping,
 ) -> subprocess.CompletedProcess[str]:
-    """Send a folder as one site, with a key of the caller's. No ``visibility`` keeps the site's access.
+    """Send a folder as one site, with a key of the caller's, and without one as the person who is signed in. No ``visibility`` keeps
+    the site's access, and no ``name`` its name.
 
     The program packs the folder beside it, not in the machine's temporary folder: if it is killed, its
     archive goes with the private copy it was made from.
     """
     # Written as one word: the program takes a name that starts with dashes for a flag of its own.
-    args = ["publish", str(folder), "--slug", slug, f"--name={name}"]
+    args = ["publish", str(folder), "--slug", slug, *[f"--name={name}"] * bool(name)]
     if visibility:
         args.extend(["--visibility", visibility])
-    own = {"COLOPHON_TOKEN": key, "COLOPHON_API": service_address()}
-    env = {**os.environ, **own, "TMPDIR": str(folder.parent)}
+    own = {"COLOPHON_API": service_address(), "TMPDIR": str(folder.parent)}
+    env = {name: said for name, said in os.environ.items() if name != "COLOPHON_TOKEN"}
+    env |= own | ({"COLOPHON_TOKEN": key} if key else {})
     return _run_colophon(args, timeout=timeout, env=env, stopping=stopping)
 
 

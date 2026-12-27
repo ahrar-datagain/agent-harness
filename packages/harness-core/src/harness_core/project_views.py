@@ -1,0 +1,562 @@
+"""What a person sees of a project goes out by itself: its map, the ways through it, the work and what is live.
+
+The bodies come from where they are worked out anyway: `harness where --parts` and `--ways`, and `work_graph`. Here is only when they go, and
+where to. The look that runs once a minute on every machine asks whether anything has happened (`look`), and begins a process of its own
+if so (`send`). For each project one machine sends, the one on which its lead works. Nothing goes out that says the same as before.
+
+Colophon takes each body by itself (`colophon project view put`). As long as the program there doesn't know that, all projects stand on one
+page, which the machine that writes the tickets publishes. That page is private, always: no setting and no answer makes another one of it."""
+
+import hashlib
+import json
+import re
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Collection, Generator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from pathlib import Path
+from typing import Any, Final, NamedTuple, cast
+
+from harness_core import (
+    colophon_tickets,
+    desk,
+    files,
+    fs,
+    leak,
+    older,
+    paths,
+    processes,
+    project_page,
+    screen,
+    stopping,
+    threads,
+    walks,
+    where,
+    who_hears,
+    work_graph,
+)
+from harness_core.errors import HarnessError
+from harness_core.neighbours import since
+from harness_core.walk_folder import Stop
+
+type Row = dict[str, Any]
+
+PAGE: Final = "project-map"
+PRIVATE: Final = "private"
+KEEP: Final = 5
+"""So many versions of the page stay. One goes out nearly every minute, and nobody reads an old one."""
+_UNKNOWN: Final = re.compile(r"\b404\b|\bnot[ _]found\b|\bunknown\b", re.I)
+UNKNOWN_S: Final = 6 * 3600
+"""So long a kind isn't sent again that Colophon doesn't know yet."""
+SLOW_S: Final = 600
+"""Who was at work when is told so often, if nothing else is new. The look runs so often as well when it sees nothing new: a commit on the
+main line isn't among what it sees."""
+MAP_S: Final = 3600
+"""After so long a map is made here, if something has landed and nobody has made one for it."""
+SHARE: Final = 20
+"""What took a minute isn't asked again before twenty of them are over, however often something lands."""
+WHOLE_S: Final = 600
+TOLD_S: Final = 3600
+"""So long it may fail before the lead hears of it."""
+_ASKED: Final = (("map", "--parts"), ("ways", "--ways"))
+_TIMES: Final = frozenset({"made", "since", "last", "at"})
+_NAMES: Final = frozenset({"name", "does", "says", "project", "main_files", "at", "reads", "changes", "outside", "by"})  # fmt: skip
+
+
+_BROKEN: Final = (HarnessError, OSError, LookupError, TypeError, ValueError)
+
+
+class Held(Stop):
+    """Nothing goes out until somebody has looked."""
+
+
+# ---- Which projects have a map ------------------------------------------------------------------------------------------
+
+
+class Project(NamedTuple):
+    """`repos` has the prefix of each repository in the map, and `of` the part of each file. `commits` is what the map was made of."""
+
+    name: str
+    root: Path
+    repos: dict[str, str]
+    of: dict[tuple[str, str], int]
+    commits: dict[str, str]
+    made: float = 0
+
+
+def projects(state: Path) -> list[Project]:
+    """Those of which somebody has drawn the map on this machine."""
+    homes = {repo: root for repo, root in older.repositories(state).items() if root.is_dir()}  # fmt: skip
+    found: list[Project] = []
+    for at in sorted((state / "where").glob("*[0-9a-f].json")):
+        with suppress(HarnessError, OSError, LookupError, TypeError, AttributeError):
+            kept = cast(Row, files.read_state(at))
+            name, commits = kept["project"], kept["commits"]
+            repos = {repo: prefix for repo, root in homes.items() for prefix in commits if (name, prefix) in ((root.name, ""), (root.parent.name, f"{root.name}/"))}  # fmt: skip
+            if not repos:
+                continue
+            part = {file: one["id"] for one in kept["parts"] for file in one["files"]}
+            of = {(repo, file[len(prefix) :]): id_ for repo, prefix in repos.items() for file, id_ in part.items() if file.startswith(prefix)}  # fmt: skip
+            first = homes[min(repos)]
+            # Of several repositories the map is that of the folder around them.
+            found.append(Project(name, first if "" in commits else first.parent, repos, of, commits, kept.get("made", 0)))  # fmt: skip
+    # A repository in the map of its whole project needs no second one, and one name is one project.
+    best: dict[str, Project] = {}
+    for one in sorted(found, key=lambda x: (-len(x.repos), -x.made)):
+        if not any(one.repos.keys() <= other.repos.keys() for other in best.values()):
+            best.setdefault(one.name, one)
+    return sorted(best.values())
+
+
+def parts(state: Path, repos: Collection[str]) -> dict[tuple[str, str], int]:
+    """The part of each file in the map of these repositories, if there is one."""
+    return next((one.of for one in projects(state) if one.repos.keys() & {*repos}), dict[tuple[str, str], int]())  # fmt: skip
+
+
+def _sends(world: desk.World, repos: Collection[str], writes: bool) -> bool:
+    """Whether this machine sends for a project: its lead works here, or nobody leads it and this one writes the tickets."""
+    leads = {who for repo in repos if (who := world.now((desk.PART, repo)))[0] != desk.PART}  # fmt: skip
+    return min(leads)[0] == world.here if leads else writes
+
+
+# ---- When ---------------------------------------------------------------------------------------------------------------
+
+
+def _folder(state: Path) -> Path:
+    return state / "views"
+
+
+def _digest(what: Any) -> str:
+    return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode()).hexdigest()[:16]  # fmt: skip
+
+
+def _signs(world: desk.World) -> str:
+    """All that says that something may have happened, without the clocks."""
+    works = sorted(who for who, state in world.states.items() if state in desk.WORKS)
+    said = [[*one[:9], one.at] for one in world.lines], [[*one[:7], one.over > 0] for one in world.asks]  # fmt: skip
+    marks = [(key, one.seen > 0, one.over > 0) for key, one in sorted(world.marks.items())]  # fmt: skip
+    return _digest([works, *said, marks, [row for _, row in world.readings.values()]])
+
+
+def look(state: Path, world: desk.World, now: float) -> None:
+    """Once a minute, from the look that runs anyway. It reads what lies there already, and begins a run only where something is new."""
+    from harness_core import ticket_writer
+
+    if not any((state / "where").glob("*.json")) or not _names(paths.resolve()):
+        return
+    at = _folder(state) / "looked.json"
+    before = cast(Row, files.read_state(at, default={}))
+    failed: Row = cast(Row, files.read_state(_folder(state) / "sent.json", default={})).get("failed") or {}  # fmt: skip
+    if now < failed.get("again", 0):
+        return
+    signs = _signs(world)
+    if before.get("signs") == signs and now - before.get("at", 0) < SLOW_S and not failed:  # fmt: skip
+        return
+    if not (ticket_writer.writes(state, world) or any(_sends(world, {repo}, False) for repo in older.repositories(state))):  # fmt: skip
+        return
+    files.ensure_private_dir(at.parent, base=state)
+    files.atomic_write(at, json.dumps({"signs": signs, "at": now}).encode())
+    processes.apart([sys.executable, "-m", "harness_cli", "desk", "graph", "--send"])
+
+
+# ---- What ---------------------------------------------------------------------------------------------------------------
+
+
+def _names(config: paths.HarnessPaths) -> bool:
+    """Whether this machine knows which names may not go out."""
+    private = leak.Denylist.load_optional(config.leak_denylist)
+    return bool(private and (private.literals() or private.regexes()))
+
+
+def _fit(body: Row) -> Row:
+    """A body without private names in what people read of it."""
+
+    def texts(what: Any, key: str = "") -> list[str]:
+        if isinstance(what, dict):
+            return [text for name, one in cast(Row, what).items() for text in texts(one, name)]  # fmt: skip
+        if isinstance(what, list):
+            return [text for one in cast(list[Any], what) for text in texts(one, key)]
+        return [what] if isinstance(what, str) and key in _NAMES else []
+
+    fine = work_graph.public(texts(body))
+
+    def clean(what: Any, key: str = "") -> Any:
+        if isinstance(what, dict):
+            return {name: clean(one, name) for name, one in cast(Row, what).items()}
+        if isinstance(what, list):
+            return [said for one in cast(list[Any], what) if (said := clean(one, key)) != "" or one == ""]  # fmt: skip
+        return fine.get(what, "") if isinstance(what, str) and key in _NAMES else what
+
+    return cast(Row, clean(body))
+
+
+def news(body: Row) -> tuple[str, str]:
+    """What a body says without all that only the clock changes, and the same with it, by steps of `SLOW_S`."""
+
+    def without(what: Any, step: int) -> Any:
+        if isinstance(what, list):
+            return [without(one, step) for one in cast(list[Any], what)]
+        if not isinstance(what, dict):
+            return what
+        row = cast(Row, what)
+        clock = {name for name, one in row.items() if name in _TIMES and isinstance(one, int | float)}  # fmt: skip
+        # Whether somebody has a turn right now changes with every answer.
+        clock |= {"state"} if "machine" in row and not step else set[str]()
+        kept = {name: without(one, step) for name, one in row.items() if name not in clock}  # fmt: skip
+        return kept | ({name: row[name] // step for name in clock - {"made", "state"}} if step else {})  # fmt: skip
+
+    return _digest(without(body, 0)), _digest(without(body, SLOW_S))
+
+
+def _due(before: Row, now: Sequence[str], at: float) -> bool:
+    """Whether it has to go out: something is new, or it's time to say again who was at work when."""
+    return before.get("news") != now[0] or before.get("slow") != now[1] and at - before.get("at", 0) >= SLOW_S - 30  # fmt: skip
+
+
+# ---- The maps -----------------------------------------------------------------------------------------------------------
+
+
+class _Maps:
+    """What `harness where` says of each program, laid down for the runs. To count what a large one has changed in a week takes a minute, so no
+    run waits for it."""
+
+    def __init__(self, config: paths.HarnessPaths, stop: stopping.Stopping) -> None:
+        self.config, self.stop, self.now = config, stop, time.time()
+        self.area = files.ensure_private_dir(_folder(config.state), base=config.state)
+        self.data = files.ensure_private_dir(self.area / "data", base=config.state)
+        self.kept = cast(Row, files.read_state(self.area / "maps.json", default={}))
+
+    def keeps(self) -> None:
+        files.atomic_write(self.area / "maps.json", json.dumps(self.kept).encode())
+
+    def all(self, its: Sequence[Project]) -> None:
+        for one in its:
+            with suppress(*_BROKEN):
+                self.map(one)
+            self.keeps()
+
+    def _asks(self, root: Path, what: str) -> Row:
+        """What `harness where` says of this program. A version that doesn't know the question has nothing to say."""
+        call = [sys.executable, "-m", "harness_cli", "where", what, "--json", "--repo", str(root)]  # fmt: skip
+        try:
+            done = self.stop.run(call, timeout=240, env=None)
+            said: Any = json.loads(done.stdout) if not done.returncode else None
+        except OSError, ValueError, subprocess.SubprocessError:
+            return {}
+        return cast(Row, said) if isinstance(said, dict) else {}
+
+    def map(self, one: Project) -> None:
+        """The map and the ways of the program for each new commit on the main line, once somebody has made the map for it. If nobody has for
+        an hour, it is begun from here."""
+        folder = files.ensure_private_dir(self.data / one.name, base=self.config.state)
+        kept: Row = self.kept.setdefault(one.name, {})
+        of: Row = kept.setdefault("of", {})
+        with suppress(HarnessError):
+            tips = [where.tip(repo) for repo, _ in where.repositories(one.root)]
+            due = [(kind, what) for kind, what in _ASKED if of.get(kind) != tips]
+            if not due:
+                return
+            if {*tips} != {*one.commits.values()}:
+                if kept.get("new") != tips:
+                    kept |= {"new": tips, "since": self.now}
+                waits = MAP_S if (folder / "map.json").is_file() else 0
+                if self.now - kept["since"] >= waits and self.now - kept.get("begun", 0) >= SLOW_S:  # fmt: skip
+                    kept["begun"] = self.now
+                    processes.apart([sys.executable, "-m", "harness_cli", "where", "--parts", "--repo", str(one.root)])  # fmt: skip
+                self.keeps()
+                return
+            waits = max(SLOW_S if kept.get("asked") == tips else 0, SHARE * kept.get("took", 0))  # fmt: skip
+            if self.now - kept.get("at", 0) < waits:
+                return
+            # Noted before, so that what doesn't answer isn't asked every minute.
+            kept |= {"asked": tips, "at": self.now}
+            self.keeps()
+            began = time.time()
+            for kind, what in due:
+                if body := self._asks(one.root, what):
+                    body = _fit({"format": 1, **{key: said for key, said in body.items() if key not in ("ok", "working", "named")}})  # fmt: skip
+                    files.atomic_write(folder / f"{kind}.json", json.dumps(body, ensure_ascii=False).encode())  # fmt: skip
+                    of[kind] = tips
+                    # So the next look begins a run, also if nothing else is new.
+                    (self.area / "looked.json").unlink(missing_ok=True)
+                    if kind == "map":
+                        # A part has another number in the next map. So whoever speaks of parts means the map that was sent last.
+                        rows = [[repo, path, id_] for (repo, path), id_ in one.of.items()]  # fmt: skip
+                        files.atomic_write(folder / "parts.list", json.dumps([body.get("commit", ""), rows]).encode())  # fmt: skip
+            kept["took"] = round(time.time() - began)
+
+
+# ---- One run ------------------------------------------------------------------------------------------------------------
+
+
+class _Run:
+    def __init__(self, config: paths.HarnessPaths, stop: stopping.Stopping) -> None:
+        self.config, self.stop, self.now = config, stop, time.time()
+        self.area = files.ensure_private_dir(_folder(config.state), base=config.state)
+        self.data = files.ensure_private_dir(self.area / "data", base=config.state)
+        self.sent = cast(Row, files.read_state(self.area / "sent.json", default={}))
+        self.said: list[str] = []
+        # The projects for which it's the turn of this machine.
+        self.its: list[Project] = []
+
+    def keeps(self) -> None:
+        files.atomic_write(self.area / "sent.json", json.dumps(self.sent).encode())
+
+    def bodies(self, one: Project, world: desk.World) -> dict[str, Row]:
+        folder = files.ensure_private_dir(self.data / one.name, base=self.config.state)
+        commit, rows = "", list[tuple[str, str, int]]()
+        with suppress(HarnessError, OSError, ValueError):
+            commit, rows = cast(tuple[str, list[tuple[str, str, int]]], files.read_state(folder / "parts.list", default=["", []]))  # fmt: skip
+        graph, _ = work_graph.whole(self.config.state, one.name, one.repos.keys(), {(repo, path): id_ for repo, path, id_ in rows}, world)  # fmt: skip
+        found: dict[str, Row] = {}
+        its = {"work": work_graph.work(graph) | ({"commit": commit} if commit else {}), "live": work_graph.live(self.config.state, graph)}  # fmt: skip
+        for kind, body in its.items():
+            files.atomic_write(folder / f"{kind}.json", json.dumps(body, ensure_ascii=False).encode())  # fmt: skip
+        for kind in ("map", "ways"):
+            if body := cast(Row, files.read_state(folder / f"{kind}.json", default={})):
+                found[kind] = body
+        return found | its
+
+    # --- to Colophon, each by itself
+
+    def puts(self, one: Project, key: str, bodies: Mapping[str, Row]) -> None:
+        before: Row = self.sent.setdefault("views", {}).setdefault(key, {})
+        failed: HarnessError | None = None
+        for kind, body in bodies.items():
+            last_: Row = before.get(kind, {})
+            if self.now < last_.get("again", 0) or not _due(last_, (is_ := news(body)), self.now):  # fmt: skip
+                continue
+            if kind == "map" and (places := self._places(one)):
+                body = {**body, "places": places}
+            at = self.area / "body.json"
+            files.atomic_write(at, json.dumps(body, ensure_ascii=False).encode())
+            try:
+                # harness: allow-loop-io five bodies at the most, and only those that say something new
+                colophon_tickets.call(["project", "view", "put", key, kind, "--file", str(at), "--json"], timeout=60)  # fmt: skip
+            except colophon_tickets.TicketCallError as exc:
+                # One that isn't taken stops none of the others.
+                if not _UNKNOWN.search(exc.reason):
+                    failed = failed or exc
+                    continue
+                if not last_.get("again"):
+                    self.said.append(f"{one.name}: Colophon doesn't know {kind} here yet ({exc.reason}).")  # fmt: skip
+                before[kind] = {**last_, "again": self.now + UNKNOWN_S}
+                self.keeps()
+                continue
+            before[kind] = {"news": is_[0], "slow": is_[1], "at": self.now}
+            self._went(one, f"in the project {key} of Colophon")
+            self.said.append(f"{one.name}: {kind} is in Colophon ({key}).")
+        if failed:
+            raise failed
+
+    def _places(self, one: Project) -> Row:
+        """Where the parts lie, so that they stay where a person knows them."""
+        with suppress(HarnessError, OSError):
+            project_page.draw(self.data, self.area / "index.html")
+            return cast(Row, files.read_state(self.data / one.name / "places.json", default={}))  # fmt: skip
+        return {}
+
+    def _went(self, one: Project, place: str) -> None:
+        self.sent.setdefault("projects", {})[one.name] = {"repos": [*one.repos], "at": self.now, "place": place}  # fmt: skip
+        self.keeps()
+
+    # --- to the one page
+
+    def page(self, its: Mapping[str, tuple[Project, Mapping[str, Row]]]) -> None:
+        is_ = [_digest(all_) for all_ in zip(*(news(body) for _, bodies in its.values() for _, body in sorted(bodies.items())), strict=True)]  # fmt: skip
+        before: Row = self.sent.setdefault("page", {})
+        if not _due(before, is_, self.now):
+            return
+        if "at" not in before and not all("map" in bodies for _, bodies in its.values()):  # fmt: skip
+            # The first page isn't one without maps, unless they don't come.
+            if self.now - before.setdefault("begun", self.now) < SLOW_S:
+                self.said.append(
+                    "The maps come first, and the page with the next look."
+                )
+                return
+        out = self.area / "out"
+        fs.owned_tree(out, root=self.config.state)
+        folder = files.ensure_private_dir(out / "site", base=self.config.state)
+        try:
+            project_page.draw(self.data, folder / "index.html")
+            url = self._publishes(folder, before.get("url", ""))
+        finally:
+            fs.owned_tree(out, root=self.config.state)
+        before |= {"news": is_[0], "slow": is_[1], "at": self.now, "url": url}
+        for one, _ in its.values():
+            self._went(one, f"at {url}")
+        self.said.append(f"{', '.join(its)}: {url}")
+        if before.get("keep") != KEEP:
+            done = colophon_tickets.run(["keep-versions", PAGE, str(KEEP), "--yes"], timeout=60)  # fmt: skip
+            if not done.returncode:
+                before["keep"] = KEEP
+        self.keeps()
+
+    def _publishes(self, folder: Path, was: str) -> str:
+        """Send the page, and see that nobody can open it who isn't signed in."""
+
+        def there() -> dict[str, str]:
+            return next((site for site in colophon_tickets.list_sites(timeout=30) if site["slug"] == PAGE), dict[str, str]())  # fmt: skip
+
+        site = there()
+        if was and site.get("url") != was:
+            raise Held(f"The page {was} isn't in the workspace that is signed in here, so nothing goes out. Which one is it? `colophon switch` says it.")  # fmt: skip
+        # Always with its access: if somebody deletes the page right now, Colophon would make one that others can open.
+        done = colophon_tickets.publish_folder(folder, PAGE, name="" if site else "Projects", visibility=PRIVATE, key="", timeout=120, stopping=self.stop)  # fmt: skip
+        if done.returncode:
+            raise Stop(f"Colophon hasn't taken the page: {colophon_tickets.ticket_reason(done.stderr or done.stdout)}")  # fmt: skip
+        url = site.get("url") or there().get("url", "")
+        if not url:
+            raise Stop("The page isn't in Colophon's list after it was sent.")
+        walks.Service(self.config, self.stop, signed_out=True).door(url, "index.html", (0, ""), "", everyone=False)  # fmt: skip
+        return url
+
+    # --- all of it
+
+    def all(self) -> None:
+        from harness_core import ticket_writer
+
+        state = self.config.state
+        world = desk.world(state, threads.machine())
+        writes = ticket_writer.writes(state, world)
+        direct = _takes_views()
+        on_page: dict[str, tuple[Project, Mapping[str, Row]]] = {}
+        failed: Exception | None = None
+        keys: set[str] = set()
+        for one in projects(state):
+            try:
+                if not (_sends(world, one.repos, writes) if direct else writes):
+                    continue
+                self.its.append(one)
+                key = _key(state, one) if direct else ""
+                if direct and (not key or key in keys):
+                    self.said.append(f"{one.name}: nobody has said which project of Colophon it is, so nobody sees it there.")  # fmt: skip
+                    continue
+                keys.add(key)
+                bodies = self.bodies(one, world)
+                if direct:
+                    self.puts(one, key, bodies)
+                else:
+                    on_page[one.name] = one, bodies
+            except _BROKEN as exc:
+                # What can't be read or sent of one project takes nothing from the others.
+                failed = failed or exc
+        if on_page:
+            self.page(on_page)
+        if failed:
+            raise failed
+
+
+def _key(state: Path, one: Project) -> str:
+    """Its project in Colophon: as somebody has said it for one of its repositories, or else the one whose tickets are worked on there most."""
+    from harness_core import ticket_starts, ticket_writer
+
+    homes = older.repositories(state)
+    if key := next((key for repo in sorted(one.repos) if (key := older.project(homes[repo]))), ""):  # fmt: skip
+        return key
+    # Tickets of one project are now and then worked on in the repository of another one. That doesn't make it theirs.
+    its = ticket_starts.leaves(ticket_writer.kept(state))
+    return next((key for key, repos in sorted(its.items()) if repos and repos[0] in one.repos), "")  # fmt: skip
+
+
+def _takes_views() -> bool:
+    """Whether the program of Colophon here can take each body by itself."""
+    done = colophon_tickets.run(["help", "project"], timeout=20)
+    return "project view put" in done.stdout
+
+
+def send(config: paths.HarnessPaths) -> list[str]:
+    """Send what is new, for every project whose turn it is here. Of two runs at once the second one ends."""
+    from harness_core import ticket_writer
+
+    if not _names(config):
+        return ["This machine has no list of private names, so nothing goes out from here."]  # fmt: skip
+    area = files.ensure_private_dir(_folder(config.state), base=config.state)
+    ticket_writer.prepares(config)
+    with stopping.listening() as stop:
+        # Whatever hangs, the next look can begin again.
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        with _alone(area / "send.lock") as mine:
+            if not mine:
+                return ["Another run sends right now."]
+            run = _Run(config, stop)
+            try:
+                run.all()
+                _ended(run, "")
+            except _BROKEN as exc:
+                _ended(run, _why(exc), held=isinstance(exc, Held))
+        # The next run can begin while this one still looks after the maps.
+        with _alone(area / "maps.lock") as mine:
+            if mine:
+                _Maps(config, stop).all(run.its)
+    return run.said or ["Nothing is new since the last time."]
+
+
+@contextmanager
+def _alone(lock: Path) -> Generator[bool]:
+    """Whether nobody else is at it. It has `WHOLE_S`, and then the process ends."""
+    with ExitStack() as held:
+        try:
+            held.enter_context(files.exclusive_lock(lock, timeout_s=0))
+        except HarnessError as exc:
+            if exc.code != "state_lock_busy":
+                raise
+            yield False
+            return
+        signal.alarm(WHOLE_S)
+        yield True
+        signal.alarm(0)
+
+
+def _why(exc: Exception) -> str:
+    if isinstance(exc, Stop):
+        return " ".join(exc.lines)
+    if isinstance(exc, colophon_tickets.TicketCallError):
+        return f"Colophon hasn't taken it: {exc.reason}"
+    return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+
+
+def _ended(run: _Run, why: str, *, held: bool = False) -> None:
+    """Note how it went. The lead hears of what has failed for an hour, or at once if only somebody can say how it goes on."""
+    before: Row = run.sent.get("failed") or {}
+    if not why:
+        run.sent.pop("failed", None)
+        run.keeps()
+        if before:
+            who_hears.matter(run.config.state, "views", "", "")
+        return
+    tries, began = before.get("tries", 0) + 1, before.get("since", run.now)
+    run.sent["failed"] = {"why": screen.line(why, 300), "since": began, "tries": tries, "again": run.now + min(60 * 2**tries, TOLD_S)}  # fmt: skip
+    run.keeps()
+    run.said.append(why)
+    if held or run.now - began >= TOLD_S:
+        who_hears.matter(run.config.state, "views", "PAGE", f"What people see of the projects doesn't go out: {screen.line(why, 200)}")  # fmt: skip
+
+
+def last(state: Path, repos: Collection[str], now: float) -> Row:
+    """The body `work` of this project as it was worked out here last, for whoever has no time to do it anew. Empty if it is older than two
+    looks, or if another machine does it."""
+    with suppress(HarnessError, OSError, AttributeError, TypeError, LookupError):
+        for one in projects(state):
+            if one.repos.keys() & {*repos}:
+                body = cast(Row, files.read_state(_folder(state) / "data" / one.name / "work.json", default={}))  # fmt: skip
+                return body if now - body.get("made", 0) < 2 * SLOW_S else {}
+    return {}
+
+
+def told(state: Path, repos: Collection[str], now: float, leads: bool = False) -> str:
+    """One line for whoever looks at the graph on the machine that sends it, and that is the one where its lead works (`leads`)."""
+    if leads and not _names(paths.resolve()):
+        return "People don't see it: this machine has no list of private names, so nothing goes out from here."  # fmt: skip
+    with suppress(HarnessError, OSError, AttributeError, TypeError, LookupError):
+        kept = cast(Row, files.read_state(_folder(state) / "sent.json", default={}))
+        rows = cast(list[Row], [*kept.get("projects", {}).values()])
+        one = next((row for row in rows if {*row["repos"]} & {*repos}), None)
+        failed: Row = kept.get("failed") or {}
+        if failed and (one or not rows):
+            return f"What people see of it doesn't go out since {since(now - failed['since'])}: {failed['why']}"  # fmt: skip
+        if one:
+            return f"People see it {one['place']}, sent {since(now - one['at'])} ago."
+    return ""

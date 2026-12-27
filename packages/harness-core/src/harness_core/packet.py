@@ -66,6 +66,9 @@ SILENT_S: Final = 180
 """A machine from which nothing has come for so long isn't asked. Each one that is awake is heard every minute."""
 QUIET_S: Final = 600
 """So long a machine is left alone that hasn't answered, so only one agent waits in vain."""
+BESIDE_S: Final = 1.5
+LEAVES_S: Final = 0.8
+"""So long a packet waits at most for who else is at work, and so long before its own time is over it goes without that."""
 BACK_S: Final = 1.0
 """So long before the end of that time the other machine is ready or says no: its answer has to come back as well."""
 WROTE_S: Final = 86_400
@@ -1001,6 +1004,35 @@ _PACKETS: Final = (
 run on another machine, and what it has built still lies in T3. So one of `_HEADS` always comes first."""
 
 
+def _beside(state: Path, who: Helper, piece: str, new: bool, until: float) -> Callable[[_Left], str]:  # fmt: skip
+    """Who works beside this piece, and who waits for it: at most five lines out of the graph of the work. It's looked up while the rest of the
+    packet is made, and the packet doesn't wait for it longer than it can."""
+    found: list[list[str]] = []
+
+    def looks() -> None:
+        from harness_core import project_views, work_graph
+
+        with suppress(HarnessError, OSError, sqlite3.Error, LookupError, TypeError, ValueError):  # fmt: skip
+            if not (repos := desk.works_in(Path(who.folder)) if who.folder else ()):
+                found.append([])
+                return
+            body = project_views.last(state, repos, time.time()) or work_graph.work(work_graph.look(state, repos=repos), inside=True)  # fmt: skip
+            ticket = piece if ticket_of.KEY.fullmatch(piece) else ""
+            found.append(work_graph.beside(body, (threads.machine(), who.thread), ticket, new=new))  # fmt: skip
+
+    look = threading.Thread(target=looks, daemon=True)
+    look.start()
+
+    def said(left: _Left) -> str:
+        look.join(max(0.0, min(BESIDE_S, until - LEAVES_S - time.monotonic()) if until else BESIDE_S))  # fmt: skip
+        if not found:
+            left.out("who else is at work beside it", "With `harness desk graph`")
+            return ""
+        return "\n".join([*found[0], "All of it: `harness desk graph`."]) if found[0] else ""  # fmt: skip
+
+    return said
+
+
 def _whose(one: Address) -> str:
     return one[1] if one[0] == threads.machine() else f"{one[1]} on the machine {one[0]}"  # fmt: skip
 
@@ -1014,13 +1046,14 @@ def first_line(thread: str, lead: Address | None = None, order: str = "") -> str
     return f'{_ANEW}What was before is in this same thread: t3_thread_read(threadId="{thread}").{rules}{leads}'
 
 
-def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str, lead: Address | None, wrote: Sequence[tuple[str, str]] = (), before: Piece | None = None) -> str:  # fmt: skip
+def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str, lead: Address | None, wrote: Sequence[tuple[str, str]] = (), before: Piece | None = None, until: float = 0) -> str:  # fmt: skip
     """The whole message: where the helper finds what was before, the message as it was sent, and the packet. The order of the piece is
     whole. Each of the other parts has room of its own, so none can take it from another one, and what is cut is named at the end.
     `before` is the piece that was handed in, when a new one begins. Every other moment is about the piece at hand."""
     from harness_core import words
 
     left, new = _Left(), which == NEW
+    others = _beside(config.state, who, piece.name, new, until)
     work = _worked(db, who)
     began, start = db.execute(_FIRST, (who.thread,)).fetchone() or ("", "")
     start = _T3_OWN.sub("", start or "").strip()
@@ -1043,6 +1076,7 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     but = {_spoken(one) for one in (text, order, start, old.order or "")}
     rooms = {True: _LAST_ONES} if new else {True: _LEADS, False: _OTHERS}
     parts["What has been decided, and by whom"] = _said(db, who, lead[1] if lead else "", old.since, but, wrote, left, rooms)  # fmt: skip
+    parts["What else is under way beside it"] = others(left)
     whole = f"Your order for this piece ({_clock(piece.since)})"
     if new:
         done = f"{line.get('unit') or threads.one_line(who.title, 90)}: {left.cut(str(line['text']), 90, 'messages cut short')}" if line else threads.one_line(who.title, 90)  # fmt: skip
@@ -1132,7 +1166,7 @@ def _anew(config: paths.HarnessPaths, to: str, text: str, sender: Address, now: 
         if which == NEW and (who.tokens is None or who.tokens < LONG):
             return _Made("", "short")
         piece = Piece(_named(text), _iso(now)) if which == NEW else old
-        said = build(config, db, who, piece, which, line, text, sender, wrote, old)
+        said = build(config, db, who, piece, which, line, text, sender, wrote, old, until)  # fmt: skip
     if letters(said) > LETTERS:
         return _Made("", "longer than T3 takes")
     if _asks(to):
@@ -1407,7 +1441,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
         if not lead and who.parent:
             lead = who.there or here, who.parent
         with _reader() as db:
-            said = build(config, db, who, piece, FOUND, line, came, lead)
+            said = build(config, db, who, piece, FOUND, line, came, lead, until=until)
         if letters(said) <= LETTERS and not _asks(who.thread):
             text = said
     finally:
