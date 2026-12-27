@@ -144,7 +144,11 @@ def inside(
                     )
                 counting.add(info.st_ino)
                 fd = os.open(
-                    at, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME
+                    at,
+                    os.O_RDONLY
+                    | os.O_DIRECTORY
+                    | os.O_NOFOLLOW
+                    | getattr(os, "O_NOATIME", 0),
                 )
                 try:
                     if not os.path.samestat(info, os.fstat(fd)):

@@ -6,17 +6,20 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from tests import t3_tables
 
 import harness_cli
 from harness_core import (
@@ -25,6 +28,7 @@ from harness_core import (
     disk_cleaners,
     disk_look,
     disk_night,
+    disk_shm,
     files,
     paths,
 )
@@ -693,3 +697,135 @@ def test_the_command_shows_before_it_removes(
     docker(temp, "exit 1")
     assert harness_cli.main(["disk", "clean", "--apply"]) == 1
     assert "Then it stopped: Docker" in capsys.readouterr().err
+
+
+# --- Shared memory ---------------------------------------------------------------------------------------------------
+
+
+def test_shared_creation_uses_the_command_at_birth(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the real run and step indexes. Later work and deleted files do not claim a folder."""
+    root = temp.root / "t3"
+    monkeypatch.setenv("T3CODE_HOME", str(root))
+    (root / "userdata").mkdir(parents=True)
+    now = datetime(2026, 12, 26, 12, tzinfo=UTC)
+    stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    command = (
+        'r=/dev/shm/a/sub; mkdir -m 750 -p "${r}" /dev/shm/b; '
+        'r=/dev/shm/c; mkdir --mode=700 "$r"; r=/dev/shm/d; mkdir -p -- ${r}/x; '
+        'echo "mkdir /dev/shm/fake"'
+    )
+    actions = [
+        dict(type="command_execution", input=command),
+        dict(type="file_change", fileName="/dev/shm/deleted/x", operation="delete"),
+        dict(type="file_change", fileName="/dev/shm/e/x", operation="create"),
+        dict(type="command_execution", input="mkdir /dev/shm/failed", exitCode=1),
+    ]
+    with contextlib.closing(sqlite3.connect(root / "userdata/statev2.sqlite")) as db:
+        t3_tables.make(db)
+        db.execute("INSERT INTO projection_projects(project_id) VALUES('p')")
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_threads(thread_id,project_id,updated_at) VALUES('maker','p',?)",
+            (stamp,),
+        )
+        db.execute(
+            "INSERT INTO orchestration_v2_projection_runs(run_id,thread_id,requested_at,completed_at) VALUES('r','maker',?,?)",
+            (stamp, stamp),
+        )
+        db.executemany(
+            """INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,run_id,type,status,updated_at,payload_json)
+            VALUES(?, 'maker', 'r', ?, 'completed', ?, ?)""",
+            [
+                (str(n), action["type"], stamp, json.dumps(action))
+                for n, action in enumerate(actions)
+            ],
+        )
+        db.commit()
+    born = {
+        f"/dev/shm/{key}": now.timestamp()
+        for key in (*"abcde", "deleted", "failed", "fake")
+    }
+    edits = disk_shm._edits(born, time.monotonic() + 10)  # pyright: ignore[reportPrivateUsage]
+    assert set(edits) == {(f"/dev/shm/{key}", "maker") for key in "abcde"}
+
+
+def test_shared_claims_during_a_daily_write(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import history_days, history_known, history_state, history_text
+
+    temp.file(temp.config.history_toml, 'time_zone = "UTC"\nreaders = ["any"]\n')
+    config = history_state.settings()
+    config.root.mkdir(parents=True)
+    state = history_state.State(
+        config.root / "state.json",
+        "UTC",
+        history_known.Known(config.secrets).save(),
+        run={"whole": True},
+    )
+    state.save()
+    now = datetime(2026, 12, 26, 12, tzinfo=UTC)
+    days = history_days.Days(config.root, config.zone)
+    text = "I made /dev/shm/a. I created /dev/shm/b, then left. I made /dev/shm/c on another-machine. I made /dev/shm/d/x."
+    doc = history_text.Doc(
+        "Work",
+        {"source": "T3", "thread": "maker"},
+        [history_text.Entry("123456abcdef", now, "Agent", text)],
+    )
+    temp.file(days.path(now.date(), "012345abcdef"), "damaged /dev/shm/x")
+    temp.file(days.path(now.date(), "abcdef012345"), history_text.render(doc).decode())
+    born = {f"/dev/shm/{key}": now.timestamp() for key in "abcd"}
+    with days.alone():
+        claims = disk_shm._said(born, time.monotonic() + 10, [])  # pyright: ignore[reportPrivateUsage]
+    assert set(claims) == {("/dev/shm/a", "maker"), ("/dev/shm/b", "maker")}
+    monkeypatch.setattr(disk_shm, "_births", Mock(return_value=born))
+    monkeypatch.setattr(disk_shm, "_said", Mock(return_value=claims))
+
+    def failed(*_: object) -> None:
+        raise sqlite3.OperationalError
+
+    monkeypatch.setattr(disk_shm, "_edits", failed)
+    folders: dict[str, dict[str, Any]] = {name: {} for name in born}
+    trouble: list[str] = []
+    disk_shm._makers(folders, time.monotonic() + 10, trouble)  # pyright: ignore[reportPrivateUsage]
+    assert trouble and not any(folders.values())
+
+
+def test_shared_notice_survives_a_reset_and_accounts_for_the_group(
+    temp: Temp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness_core import desk
+
+    now = temp.now()
+    state = temp.config.state
+    files.ensure_private_dir(disk.folder(temp.config))
+    monkeypatch.delattr(os, "O_NOATIME", raising=False)
+    rows: list[dict[str, Any]] = []
+    for n in range(7):
+        folder = temp.file(temp.root / str(n) / "file").parent
+        info = folder.stat()
+        content = disk_clean.inside(str(folder), False, now, 0, counting=set())
+        rows.append(
+            dict(
+                idle=True,
+                thread="maker",
+                path=str(folder),
+                device=info.st_dev,
+                inode=info.st_ino,
+                newest=content.last,
+                size=content.size,
+                born=info.st_ctime,
+            )
+        )
+    shared = {"at": now, "folders": rows}
+    disk_shm.note(state, shared)
+    notice = partial(disk_shm.notice, state, "maker", now, False)
+    assert not notice(10)
+    line = notice(1500)
+    assert "2 more" in line and "harness disk --owner maker" in line
+    disk_shm.note(state, shared)
+    assert not notice(1500)
+    monkeypatch.setattr(desk, "kept", Mock(return_value={"maker": rows}))
+    files.update_state(state / "disk/shm.json", lambda _: {})
+    assert not notice(1500)

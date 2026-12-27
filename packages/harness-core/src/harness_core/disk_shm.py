@@ -8,7 +8,7 @@ import stat
 import subprocess
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
 from itertools import batched
 from pathlib import Path
@@ -19,18 +19,11 @@ from harness_core.errors import HarnessError
 
 ROOT: Final = Path("/dev/shm")
 type Row = dict[str, Any]
-_START = r"""(?:^|[;&|(]|\b(?:ba)?sh\s+-[a-z]*c\s+['"])[ \t]*"""
-_PATH = r"""/dev/shm/[\w.-]+"""
-_ASSIGN = re.compile(
-    _START + rf"""(\w+)=['"]?({_PATH})['"]?(?=$|[\s;&])""", re.MULTILINE
-)
-_MADE = re.compile(
-    _START
-    + rf"""(?:/usr/bin/|/bin/)?mkdir\s+(?:-\S+\s+)*['"]?({_PATH}|\$\w+)(?=$|[\s/'";&|)])""",
-    re.MULTILINE,
-)
+_VAR = re.compile(r"^\$(?:\{(\w+)\}|(\w+))(?=/|$)")
 _MINE = re.compile(
-    r"""(?:^|[.!?]\s+)I (?:created|made) (?:the (?:folder|directory) )?[`'"]?(/dev/shm/[\w.-]+)/?(?=$|[\s'"`])""",
+    r"""(?:^|[.!?]\s+)I (?:created|made) (?:the (?:folder|directory) )?[`'"]?"""
+    r"""(/dev/shm/[\w.-]*[\w-])/?[`'"]?(?=[.,;:!?]?(?:\s|$))"""
+    r"""(?![,;]?\s+(?i:on|via|over|remotely|through|using ssh)\b)""",
     re.MULTILINE,
 )
 
@@ -67,7 +60,9 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
     }
 
 
-def _said(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
+def _said(
+    born: Mapping[str, float], until: float, trouble: list[str]
+) -> list[tuple[str, str]]:
     """Only a first-person claim within a day of creation. A brief or mere mention proves nothing."""
     from harness_core import history_days, history_state, history_text
     from harness_core.history_known import Known, Redactor
@@ -89,10 +84,17 @@ def _said(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
                 match = history_days.NAME.fullmatch(at.name)
                 if not match or match[2] in state.forgotten or match[1] != str(day):
                     continue
-                data = history_days.bytes_of(at)
-                if b"/dev/shm/" not in data:
+                try:
+                    data = history_days.bytes_of(at)
+                    if b"/dev/shm/" not in data:
+                        continue
+                    doc = history_text.parse(data, day, config.zone)
+                except FileNotFoundError:
+                    # Forgotten between listing the day and reading it.
                     continue
-                doc = history_text.parse(data, day, config.zone)
+                except HarnessError, OSError, ValueError:
+                    trouble.append("A daily text file could not be read")
+                    continue
                 thread = doc.about.get("thread")
                 if not thread or doc.about.get("source") != "T3":
                     continue
@@ -108,8 +110,65 @@ def _said(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
 
     answer = history_state.answer(config, read)
     if answer and answer[1]:
-        raise HarnessError("history_changing")
+        # The history reader already rechecked secrets and forgotten files. This flag means there may be gaps.
+        trouble.append("Daily text is being updated")
     return answer[0] if answer else []
+
+
+def _created(command: str) -> Iterator[str]:
+    """Literal mkdir targets in command order. Never evaluate a shell or use its output."""
+    from harness_core.guard import shell
+
+    if "mkdir" not in command or "/dev/shm/" not in command:
+        return
+    try:
+        commands, _ = shell._scan(command)  # pyright: ignore[reportPrivateUsage]
+    except shell.Unreadable, RecursionError:
+        return
+    assigned: dict[str, str] = {}
+    stack: list[dict[str, str]] = []
+    for words, op in commands:
+        if op in ("(", "$("):
+            stack.append(assigned.copy())
+        elif op == ")" and stack:
+            assigned = stack.pop()
+        if not words:
+            continue
+        if all(re.match(r"[a-zA-Z_]\w*=", w) for w in words):
+            for word in words:
+                key, _, value = word.partition("=")
+                assigned[key] = value
+            continue
+        if words[0] == "unset":
+            for word in words[1:]:
+                assigned.pop(word, None)
+            continue
+        args, _ = shell._unwrap(words, ROOT)  # pyright: ignore[reportPrivateUsage]
+        if not args:
+            continue
+        name = os.path.basename(args[0])
+        if name in ("bash", "sh", "dash", "zsh", "ksh"):
+            if script := shell._script(args):  # pyright: ignore[reportPrivateUsage]
+                yield from _created(script)
+        elif name == "mkdir" and not {"--help", "--version"}.intersection(args):
+            options = True
+            targets = iter(args[1:])
+            for word in targets:
+                if options and word.startswith("-"):
+                    if word == "--":
+                        options = False
+                    elif word == "--mode" or re.fullmatch(r"-[pvZ]*m", word):
+                        next(targets, None)
+                    continue
+                if match := _VAR.match(word):
+                    key = match[1] or match[2]
+                    if key not in assigned:
+                        continue
+                    word = assigned[key] + word[match.end() :]
+                if word.startswith("/dev/shm/") and not re.search(
+                    r"[$*?{}]", word.split("/")[3]
+                ):
+                    yield word
 
 
 def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
@@ -123,7 +182,7 @@ def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
             continue
         if step.get("type") == "file_change":
             changed = history_text.items_of(step.get("changes")) or [
-                {"path": step.get("fileName")}
+                {"path": step.get("fileName"), "operation": step.get("operation")}
             ]
             names = [
                 one.get("path")
@@ -134,14 +193,7 @@ def _edits(born: Mapping[str, float], until: float) -> list[tuple[str, str]]:
             command = step.get("input")
             if not isinstance(command, str) or re.search(r"\bssh\b", command):
                 continue
-            assigned = {m[1]: m for m in _ASSIGN.finditer(command)}
-            names = list[object]()
-            for call in _MADE.finditer(command):
-                word = call[1]
-                if not word.startswith("$"):
-                    names.append(word)
-                elif (value := assigned.get(word[1:])) and value.end() <= call.start():
-                    names.append(value[2])
+            names = list[object](_created(command))
         else:
             continue
         for name in names:
@@ -176,13 +228,17 @@ def _makers(folders: dict[str, Row], until: float, trouble: list[str]) -> None:
     if not born:
         return
     by: defaultdict[str, set[str]] = defaultdict(set)
-    for source, read in (("T3", _edits), ("daily text", _said)):
-        try:
-            for path, thread in read(born, until):
-                by[path].add(thread)
-        except (OSError, sqlite3.Error, HarnessError, ValueError) as exc:
-            why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-            trouble.append(f"Cannot check {source} ({why})")
+    source = "T3"
+    try:
+        claims = _edits(born, until)
+        source = "daily text"
+        claims.extend(_said(born, until, trouble))
+    except (OSError, sqlite3.Error, HarnessError, ValueError) as exc:
+        why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        trouble.append(f"Cannot check {source} ({why})")
+        return
+    for path, thread in claims:
+        by[path].add(thread)
     for path, names in by.items():
         if len(names) == 1:
             thread = next(iter(names))
@@ -310,8 +366,11 @@ def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     def take(old: Any) -> Row:
         nonlocal text
         rows: list[Row] = []
-        if 0 <= now - old["at"] < disk.DAY:
-            for row in old["due"].get(me, []):
+        # A reset or another delivery may have won the race with the unlocked read.
+        due = old.get("due", {})
+        at = old.get("at", 0)
+        if 0 <= now - at < disk.DAY:
+            for row in due.get(me, []):
                 try:
                     info = os.lstat(row["path"])
                 except OSError:
@@ -322,23 +381,28 @@ def notice(state: Path, me: str, now: float, begins: bool, room: int) -> str:
                 ) and info.st_ctime <= row["newest"]:
                     rows.append(row)
         if rows:
-            when = datetime.fromtimestamp(old["at"]).astimezone()
+            when = datetime.fromtimestamp(at).astimezone()
             names = screen.named([row["path"] for row in rows])
             size = sum(row["size"] for row in rows)
             line = (
                 f"At {when:%d %b %H:%M %Z}, {names} used {amount(size)} in memory with no sign of use for a day. "
                 "Check whether you still need this space. Nothing was removed."
             )
+            if len(rows) > 5:
+                command = (
+                    screen.command("harness disk --owner {}", me) or "harness disk"
+                )
+                line += f" See all folders with `{command}`."
             if len(line) > room:
                 return old
             text = line
-            old["told"].update(
+            old.setdefault("told", {}).update(
                 {
                     row["path"]: [row["inode"], row["born"], row["newest"]]
                     for row in rows
                 }
             )
-        old["due"].pop(me, None)
+        due.pop(me, None)
         return old
 
     files.update_state(path, take, timeout_s=0)
