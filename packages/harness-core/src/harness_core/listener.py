@@ -26,6 +26,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     files,
+    improve,
     inbox,
     leftovers,
     listener_checks,
@@ -224,6 +225,9 @@ class Asked:
     checked: list[listener_checks.Work] = field(
         default_factory=list[listener_checks.Work]
     )
+    # Whose thread it is, and what this step may show of the text that is being tried (`improve`).
+    thread: str = ""
+    window: improve.Window | None = None
     # Whether whoever asked has given up meanwhile.
     gone: Callable[[], bool] = bool
 
@@ -245,6 +249,7 @@ class Front:
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.told = said_once.Told(folder(config.state) / "told.json")
+        self.said = improve.Said(folder(config.state) / "texts.json")
         # Where each one works, and what was said there since a worker last wrote it down.
         self.of = dict[tuple[str, str], Row]()
         self.counts = list[Row]()
@@ -336,6 +341,10 @@ class Front:
                         and asked.event not in _APART
                     )
                     self.costs.part(row["part"], row["ms"], late)
+                    if "did" in row and asked.window:
+                        self.said.step(
+                            asked.window, row["did"], row["failed"], len(asked.body)
+                        )
                     for request in row.get("checks", []):
                         try:
                             work = self.checks.offer(request, asked.who)
@@ -407,7 +416,10 @@ class Front:
         )
         if self.waiting < CROWD:
             head["counts"], self.counts = self.counts, []
-        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone)  # fmt: skip
+        window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
+        if window:
+            head["looks"] = self.said.trial
+        asked = Asked(event, provider, limit, who, json.dumps(head).encode() + b"\n", body, gone=gone, thread=env.get("T3CODE_THREAD_ID") or identity, window=window)  # fmt: skip
         late = True
         checked = ""
         says_checks = limit.says and event not in _APART
@@ -477,6 +489,7 @@ class Front:
             texts, held = self.told.says(asked.who, texts, now, turn, room)
             if held:
                 self.late[asked.who] = [(now, *one) for one in held]
+            texts = self.said.lets(asked.who, asked.thread, texts, now)
             self.count(asked.who, texts)
         if asked.provider == "antigravity":
             # What was checked stands in a step of its own.
@@ -574,6 +587,8 @@ class Front:
                 with suppress(OSError, HarnessError):
                     self.costs.save()
                     self.told.save()
+                    self.said.follow(self.config.state)
+                    self.said.save()
                 # What hangs there can be gone in the same moment.
                 with suppress(OSError, HarnessError):
                     await asyncio.to_thread(leftovers.look, self.config.state)
@@ -616,6 +631,9 @@ class Front:
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
             self.of.pop(who, None)
+        # After an update nobody has asked yet, and all of them are still there.
+        if time.time() - self.began > LATE_KEPT_S:
+            self.said.tidy(self.last)
 
     async def change_over(self) -> bool:
         """Go on as the release that is installed now. It is tried first, so a broken one never takes the place of this."""
@@ -655,6 +673,7 @@ class Front:
         with suppress(OSError, HarnessError):
             self.costs.save()
             self.told.save()
+            self.said.save()
             texts = [[*who, *one] for who, rows in self.late.items() for one in rows]
             files.atomic_write(folder(self.config.state) / "late.json", json.dumps(texts).encode())  # fmt: skip
 
@@ -680,6 +699,9 @@ class Front:
         prepare_client(self.config, self.at)
         self.costs.load()
         self.told.load()
+        self.said.load()
+        with suppress(OSError, HarnessError):
+            self.said.follow(self.config.state)
         file = folder(self.config.state) / "late.json"
         with suppress(OSError, ValueError, HarnessError):
             # A release from before didn't name the part.

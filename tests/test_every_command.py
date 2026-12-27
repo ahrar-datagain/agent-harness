@@ -107,7 +107,10 @@ STEPS: Final[dict[str, list[_Step]]] = {
         ("leave shop", 0, "SHOP are left alone"),
         ("show SHOP-1", 1, "Nobody works on SHOP-1"),
     ],
-    "listener": [("status", 1, "The listener does not answer")],
+    "listener": [
+        ("status", 1, "The listener does not answer"),
+        ("texts", 0, "No day is over yet"),
+    ],
     "reader": [("", 0, "no turn has ended here")],
     "memory": [("find price", 0, "No note matched."), ("status", 0, "project notes")],
     "verify-changed": [("src/shop.py", 0, "verify: OK")],

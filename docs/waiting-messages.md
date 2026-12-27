@@ -102,6 +102,10 @@ its queue. If nobody works there, after a stop or an error, all of them count: i
 **Other machines get the number, the age, whether the thread was stopped and whether one of them would take it back to a
 provider it has left, never a text and never a sender.**
 
+Nobody hears of it at the start of a conversation any more: of 100 who did, three or four looked. **What nobody has read for an hour lies on one
+desk instead,** that of whoever leads the project of the thread, until it is read or dropped (`waiting.unread`, once an hour on the machine
+of the thread).
+
 ## Another hook that does the same
 
 Where a machine already has one, `host.toml` says where it keeps what it has shown:

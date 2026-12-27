@@ -28,10 +28,12 @@ from harness_core import (
     files,
     handed,
     handed_turns,
+    improve,
     migration_view,
     move_rest,
     neighbours,
     neighbours_clash,
+    neighbours_list,
     neighbours_place,
     older,
     own_changes,
@@ -60,6 +62,7 @@ from harness_core.neighbours_list import (
     REPOSITORY,
     SAME_S,
     SETTINGS,
+    TEXTS,
     THREADS,
     Asked,
     compare,
@@ -1198,13 +1201,21 @@ def _say_all(
     new |= {
         name: {}
         for name in before.keys()
-        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS}
+        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}
     }
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
         # New once a night. Every other look leaves it at that.
         if counted.get("until") and {**counted, "made": 0} != {**last, "made": 0}:
             new[NUMBERS] = counted
+    decided = False
+    with suppress(HarnessError, OSError, ValueError, LookupError, TypeError):
+        others = [one.said for one in neighbours_list.parts(db, TEXTS) if one.machine != here]  # fmt: skip
+        last = before.get(TEXTS, (0, {}))[1]
+        if said_ := improve.exchange(work.config.state, last, others, now):
+            new[TEXTS] = said_
+            # A text that is missed has to be back everywhere at once. What was only counted goes along some time.
+            decided = said_["decided"] != last.get("decided")
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
@@ -1253,9 +1264,8 @@ def _say_all(
     # That a step is ticked goes along with the next exchange as well.
     named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
     mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
-    news = bool(changed - {THREADS, HANDED, NUMBERS}) or mark != migration_view.kept(
-        db, "mark"
-    ).get("mark")
+    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS})
+    news = news or mark != migration_view.kept(db, "mark").get("mark")
     keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
     return news
 

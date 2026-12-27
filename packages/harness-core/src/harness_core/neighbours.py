@@ -693,16 +693,18 @@ def short(found: Row, now: float, always: bool = True) -> list[str]:
     )
     if found["trouble"] and always:
         out.append(found["trouble"])
-    if names:
+    if names and always:
         out.append(
             f"Threads on {migration_view.listed([*dict.fromkeys(names)])} may be missing here, {MORE}."
         )
     if waits := [*_by_peer(filter(_waits, found["overlaps"])).values()]:
-        first = "; ".join(
-            f"{called(things[0])}: {_where(things)}" for things in waits[:2]
-        )
+        from harness_core import threads
+
+        first, rest = waits[0], len(waits) - 1
+        with_ = threads.one_line(first[0]["title"], 50)
+        and_ = f", and with {rest} more" if rest else ""
         out.append(
-            f"Not settled yet with {len(waits)} thread(s) that change the same place: {first}. {MORE.capitalize()}."
+            f'Not settled yet: {first[0]["path"]} with "{with_}"{and_} ({MORE}).'
         )
     return out
 

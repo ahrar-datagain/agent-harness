@@ -1808,6 +1808,18 @@ def last_lead(state: Path, thread: str) -> Address | None:
     return neighbours.address(row[0]) if row else None
 
 
+def took_over(state: Path, thread: str, since: float) -> bool:
+    """Whether this thread has taken over somebody's desk since then. If nobody can say it now, it hasn't."""
+    mine = "\t".join((threads.machine(), thread))
+    with (
+        suppress(sqlite3.Error, HarnessError),
+        migration_view.opened(store(state), 0.1) as db,
+    ):
+        ask = "SELECT 1 FROM desk_heirs WHERE new = ? AND at >= ? LIMIT 1"
+        return bool(db and db.execute(ask, (mine, since)).fetchone())
+    return False
+
+
 def heir_of(mine: Address, heir: Address) -> str:
     other = f" --at {heir[0]}" if heir[0] != mine[0] else ""
     return f"Thread {heir[1]} leads in your place now. To lead again yourself: `harness desk take-over {heir[1]}{other}`."

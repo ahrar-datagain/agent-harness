@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
+    improve,
     listener,
     listener_checks,
     listener_cost,
@@ -289,7 +290,9 @@ def _show(config: paths.HarnessPaths) -> int:
 
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness listener", description=__doc__)
-    parser.add_argument("do", nargs="?", choices=("status", "stay"), default="status")
+    parser.add_argument(
+        "do", nargs="?", choices=("status", "texts", "stay"), default="status"
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument(
         "--findings",
@@ -317,6 +320,9 @@ def run(argv: Sequence[str]) -> int:
         # Without all that a command loads. This program stays for weeks.
         library = str(Path(listener.__file__).resolve().parents[1])
         os.execv(sys.executable, [sys.executable, "-I", "-S", "-c", listener.STAYS, library])  # fmt: skip
+    if args.do == "texts":
+        print("\n".join(improve.shown(config, time.time())))
+        return 0
     if args.json:
         at = listener.address(config.state)
         its = listener.answers(at) if at else None

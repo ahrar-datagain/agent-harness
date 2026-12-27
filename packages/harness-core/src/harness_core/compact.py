@@ -549,7 +549,7 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
         None,
     )
     if more:
-        lines.append("See all with `harness compact files`.")
+        lines.append("The rest: `harness compact files`.")
     return lines
 
 

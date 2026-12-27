@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 14
+DOOR: Final = 15
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -41,6 +41,8 @@ READ_BEFORE: Final = "read-before"
 """What readers have said, today and before. Only whoever asks for it reads these two. See `who_read`."""
 NUMBERS: Final = "numbers"
 """What each day has brought in each project (`numbers.days`). It is new once a night, and only whoever asks for it reads it."""
+TEXTS: Final = "texts"
+"""What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -638,6 +640,46 @@ def _numbers(said: Row) -> Row:
     }
 
 
+def _tried(said: Row) -> Row:
+    """How often a machine has said each of our texts, what came of the one that is being tried, and what was decided last."""
+    name = _texts(40)
+
+    def day(key: str) -> str:
+        if not _DAY.fullmatch(key):
+            raise ValueError("no day")
+        return key
+
+    def numbers(many: int) -> Callable[[Any], list[int]]:
+        def one(row: Any) -> list[int]:
+            if len(row) != many:
+                raise ValueError("no sums")
+            return [*map(_number, row)]
+
+        return one
+
+    def trial(row: Row) -> Row:
+        return {"name": name(row["name"]), "since": _time(row["since"])} if row else {}
+
+    def found(row: Any) -> list[Any]:
+        says, why, at, with_, without, words = row
+        return [name(says), _texts(80)(why), _time(at), numbers(2)(with_), numbers(2)(without), _number(words)]  # fmt: skip
+
+    def decided(row: Row) -> Row:
+        if not row:
+            return {}
+        return {"at": _time(row["at"]), "trial": trial(row["trial"]), "found": _table(row["found"], name, found)}  # fmt: skip
+
+    if not said:
+        return {}
+    return {
+        "days": _table(said["days"], day, lambda one: _table(one, name, numbers(2))),
+        "trial": trial(said["trial"]),
+        "sums": _list(said["sums"], lambda side: _list(side, numbers(6))),
+        "counted": _time(said["counted"]),
+        "decided": decided(said["decided"]),
+    }
+
+
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -659,6 +701,8 @@ def plain(name: str, said: Row) -> Row:
             }
         if name == NUMBERS:
             return _numbers(said)
+        if name == TEXTS:
+            return _tried(said)
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -994,7 +1038,7 @@ def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
         f"SELECT machine, name, number, at, said FROM parts WHERE name {'' if names else 'NOT'} IN (SELECT value FROM json_each(?))",
-        (json.dumps(names or (READ, READ_BEFORE, NUMBERS)),),
+        (json.dumps(names or (READ, READ_BEFORE, NUMBERS, TEXTS)),),
     ).fetchall():
         said, why = _known(name, raw)
         if why:

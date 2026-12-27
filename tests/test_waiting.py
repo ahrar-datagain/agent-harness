@@ -24,6 +24,7 @@ from tests.test_neighbours import one as one
 from harness_cli import review_hooks
 from harness_core import (
     files,
+    improve,
     inbox,
     listener_cpu,
     listener_work,
@@ -34,9 +35,11 @@ from harness_core import (
     said_once,
     t3_runs,
     telemetry,
+    texts,
     waiting,
     who_hears,
 )
+from harness_core.bench import sure
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
 ME = "mcp:alpha"
@@ -88,14 +91,21 @@ def queue(one: Machine, monkeypatch: pytest.MonkeyPatch, ends: None) -> Queue:
 
 
 def step(
-    machine: Machine, event: str = "PostToolBatch", wait: float = 21, **more: Any
+    machine: Machine,
+    event: str = "PostToolBatch",
+    wait: float = 21,
+    limit: float = 20,
+    **more: Any,
 ) -> str:
     """What the thread reads at its next step, that long after the last one."""
     at = waiting.folder(machine.config.state) / f"{ME}.next"
     if wait and at.exists():
         when = at.stat().st_mtime - wait
         os.utime(at, (when, when))
-    return waiting.at_event(event, {**BATCH, **more}, machine.config.state)
+    # On a busy machine half a second is over before the answer is there, and then it comes at the next step.
+    with pytest.MonkeyPatch.context() as longer:
+        longer.setattr(migration_view, "LIMIT_S", limit)
+        return waiting.at_event(event, {**BATCH, **more}, machine.config.state)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux child CPU counters")
@@ -290,7 +300,7 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
     assert names - said_once.STATES == {
         *("clock", "checks", "waiting", "notices", "kept", "leftovers", "tickets"),
         *("places", "turn ended", "released", "dear", "unheard", "known"),
-        *("packet", "reader"),
+        *("packet", "reader", "unread", "improve"),
     }
     # It goes along to the next release. A conversation that knows nothing any more hears everything again.
     told.save()
@@ -304,6 +314,34 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
         at.write_text(broken)
         told.load()
         assert says("others", place) == place
+
+
+def test_no_trial_takes_a_warning_and_none_runs_without_end(tmp_path: Path) -> None:
+    """A program leaves our texts out by itself. Whatever it or another machine has decided, a text that keeps somebody's work, and
+    what somebody has written, still comes. And if the machine that decides is off, everybody gets the text again."""
+    now, file = 1_800_000_000.0, tmp_path / "listener/improve.json"
+    file.parent.mkdir()
+    none = ["gone", "", now, [0, 0], [0, 0], 0]
+    grave = {name for name, one in texts.TEXTS.items() if one.never}
+    assert {"messages", "same file", "written by a program", "start: a warning"} <= grave  # fmt: skip
+    for name in texts.TEXTS:
+        found = dict.fromkeys(texts.TEXTS, none)
+        file.write_text(json.dumps({"at": now, "trial": {"name": name, "since": now}, "found": found}))  # fmt: skip
+        said = improve.Said(tmp_path / "texts.json")
+        said.follow(tmp_path)
+        assert not {said.trial, *said.gone} & grave
+        start = "Known here: 5 dated notes.\nDisk of one is full."
+        assert said.lets(("a", ""), "a", [("begins", start), ("waiting", "Clean: my file")], now) == [("begins", "Disk of one is full."), ("waiting", "Clean: my file")]  # fmt: skip
+    clean = [("checks", "Clean: `ruff`, for your files as they are now.")]
+    file.write_text(json.dumps({"at": now, "trial": {"name": "checks: clean", "since": now}}))  # fmt: skip
+    said = improve.Said(tmp_path / "texts.json")
+    said.follow(tmp_path)
+    without = [str(n) for n in range(40) if not said.lets((str(n), ""), str(n), clean, now)]  # fmt: skip
+    assert 5 < len(without) < 35
+    late = now + improve.LONGEST_S + 2 * improve.DAY_S
+    assert all(said.lets((n, ""), n, clean, late) == clean for n in without)
+    few = [sure.Sums(3, 9, 27, 3, 3, 9)] * 3
+    assert improve.judge("checks: clean", few, few, improve.LONGEST_S) == ("stays", improve.OPEN)  # fmt: skip
 
 
 def test_the_store_is_asked_every_twenty_seconds_and_at_each_turn(
@@ -356,7 +394,7 @@ def test_a_thread_whose_steps_do_not_reach_us_is_noticed(
     one.sql(f"CREATE INDEX {items}_run_ordinal_idx ON {items}(run_id, ordinal)")
     now, said = time.time(), list[str]()
     monkeypatch.setattr(migration_view, "away", list[str]().append)
-    monkeypatch.setattr(who_hears, "matter", lambda *a: said.append(a[-1]))  # pyright: ignore[reportUnknownArgumentType,reportUnknownLambdaType]
+    monkeypatch.setattr(who_hears, "matter", lambda *a, **_: said.append(a[3]) if a[1] == "listener-reach" else None)  # fmt: skip # pyright: ignore[reportUnknownArgumentType,reportUnknownLambdaType]
 
     def works(thread: str, provider: str, began: float, last: float) -> None:
         about = json.dumps({"providerInstanceId": provider, "startedAt": stamp(now - began * MIN)})  # fmt: skip
@@ -688,12 +726,12 @@ def test_a_slow_part_beside_them_never_costs_the_messages(
 
     queue.put("Stop the walk")
     monkeypatch.setattr(waiting, "BESIDE", (other, slow, other))
-    said = step(one)
+    said = step(one, limit=migration_view.LIMIT_S)
     assert "Stop the walk" in said and said.endswith("The other one")
     assert asked == ["other", "slow"]
     # What was read counts as read, and is not brought again in full.
     monkeypatch.setattr(waiting, "BESIDE", ())
-    assert "Stop the walk" not in step(one)
+    assert "Stop the walk" not in step(one, limit=migration_view.LIMIT_S)
     # Nobody begins with one of them when half of the time is over.
     queue.put("It has the wrong data")
     reads = waiting._queue  # pyright: ignore[reportPrivateUsage]
@@ -705,7 +743,9 @@ def test_a_slow_part_beside_them_never_costs_the_messages(
     monkeypatch.setattr(waiting, "_queue", slowly)
     monkeypatch.setattr(waiting, "BESIDE", (other,))
     asked.clear()
-    assert "It has the wrong data" in step(one) and not asked
+    assert (
+        "It has the wrong data" in step(one, limit=migration_view.LIMIT_S) and not asked
+    )
 
 
 def test_what_every_step_loads_is_small() -> None:

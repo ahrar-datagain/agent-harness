@@ -1,6 +1,6 @@
 # One listener for all hooks
 
-`harness listener` shows availability, time per step and cost by part. `harness doctor` and `harness machines` include the average.
+`harness listener` shows availability, time per step and cost by part, and `harness listener texts` [what each of our texts costs](#what-changes-nothing-goes-by-itself). `harness doctor` and `harness machines` include the average.
 The installed harness starts `harness-listener.service` on Linux or `agent-harness.listener` on macOS.
 Workers share loaded code and reopen replaced stores. Only local requests with the user's key reach them.
 
@@ -65,9 +65,63 @@ answer, at whichever event, and only then counts as told. A state that is longer
 line that comes twice. Three marks stand before a line where that isn't enough: `once` for an explanation, `EVERY` for what is to be
 said each time, and `about` for something that can go back to how it was. A program that prints by itself takes them out with `plain`.
 
+## What changes nothing goes by itself
+
+Every text of ours has a line in `harness_core/texts.py`: its name, what should go differently because of it, and what shows that in the
+next ten steps of whoever got it. `harness listener texts` shows what each costs a day on all machines, and what is known of it.
+
+**One text at a time is tried** (`harness_core/improve.py`), the dearest first. Every second thread goes without it, the same ones on all
+machines. In both halves the ten steps after the moment in which it came, or would have come, are looked at: did they have in them what
+the text is for, how many failed, and how much was read.
+
+| What is sure | What happens |
+| --- | --- |
+| No difference that matters, that is less than a third of what the text is for, after two days at least | It is gone for everybody within the hour. The next version takes out its code and its line |
+| Without it that happens less, more steps fail, or they read more | It is back for everybody within the hour, and stays. After 60 days it can be tried again |
+| Nothing after two weeks | It stays, also for 60 days |
+
+- **Sure means at every look,** because somebody looks every hour (`sure.always`). An interval that holds for one look finds something in
+  the end where nothing is. Threads are the cases, not steps, because the steps of one thread belong together.
+- **Never tried** is what says `never`: a message, a result or a verdict of somebody, the same file in two hands, a change that a program
+  would write over, lost commits, a full disk, other people's unsaved files. No decision can take these away, wherever it comes from. A text
+  without a line in `texts.py`, or without anything that would show that it helps, isn't tried either.
+- **A line is never taken along by the one above it,** unless that one says that the whole belongs to it.
+- **Which machine decides:** the one that keeps the commits of all, or the only one. The others say their sums, without threads and texts, and
+  take over what was decided last. If the one that decides is off for more than two weeks, everybody gets the text again.
+- **It costs** no model and no word to an agent. A step in a tried conversation costs 0.2 ms more. Whoever leads the harness gets one line for
+  a week in which something came out, with the numbers.
+- **Antigravity** doesn't tell every step, so its threads are not divided. They follow what was found with the others.
+- **A new wording is a new text.** Give it a new name, else the old answer holds for it.
+
+**How often it is wrong,** tried on 24 to 26 December 2026 in random order, 500 times for each of nine texts: a text that really helps, without
+which at least a third of its effect is missing, was taken away once in 7,500 times. One without any effect was gone after two to nine days in
+two of three cases, stayed for want of an answer in most others, and was kept by chance in 24 of 1,000. The clock, before and after it came,
+came out as "stays". The list of migrations came out as "not sure yet": in the same conversations somebody touched a migration in 18.8 % of the moments
+after it and in 15.5 % of the others, and only halves can say whether that is the list or the work.
+
+### What was counted by hand
+
+739,000 steps of these three days on three machines, each once. "With and without" is what the ten steps after a start had in them where the line
+stood there and where it didn't.
+
+| Text | With and without | What became of it |
+| --- | --- | --- |
+| The list of migrations at each step | a migration touched in 3.3 and 2.8 % of the steps, in 3.2 % when it came less | only for whoever has one in hand |
+| At a start: machines not reached, ahead and behind, who else works there, the board, work in hand | `harness radar` 3.2 and 3.0, 3.2 and 3.0, 2.9 and 3.7 %. The board 0.1 and 0.0, the ticket 0.3 % | gone there. `harness brief` has them |
+| At a start: messages that wait for somebody else | read by 3.6 % | on one desk, that of whoever leads the project (`waiting.unread`) |
+| Notes, and what was said | looked up in 1.6 and 0.2 %, 3.9 and 0.8 % | one line for both |
+| What the owner has said, not settled yet | 0.6 and 0.1 %, 3.5 and 2.7 % | shorter |
+| The clock | `date` by hand in 5.3 and 4.4 % of the steps before and after it came, Codex 10.3 and 6.4 % | stays |
+| Same place, another thread | that thread got a message in 3 % before and 20 % after | stays |
+| The rules for whoever leads, 1,383 words | 19 of 20 who got them at a start began nobody | only for whoever [leads now](shared-rules.md#whoever-leads-others) |
+| "Checks: clean" | checks by hand in 37 and 20 % after an edit | the first trial |
+
+A start has about 50 words of ours now instead of 200 to 260.
+
 ## A new check
 
 Register a function in `listener_work.PARTS` for each relevant provider. Put urgent answers first.
+Give its text a line in `texts.py`: what it is for, and what would show that it helps.
 Use the requesting agent's environment (`PASSES`) and keep per-session state outside the worker.
 New events need a deadline in `listener.LIMITS` (HTTP) or `ASKS` (Bash). List replaced entries in `harness_cli.listener.GONE`.
 A normal step waits up to 12 ms and a prompt up to 20 ms. Late text follows at the same agent's next step. Stuck workers are replaced after ten seconds.

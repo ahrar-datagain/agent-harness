@@ -473,8 +473,8 @@ it does not answer for is named as `not read`, and everything else is said.
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and
 each fetched byte costs one unit. The team count gets the configured allowance.
-At the limit, look for “Team board: open count not computed”. Other
-workspace warnings remain visible. Use `harness brief` for the full count or
+The count itself stands in `harness brief`, and a session doesn't get it at its start. At the limit, look there for “Team board: open count
+not computed”. Other workspace warnings remain visible. Use `harness brief` for the full count or
 `harness team catch-up` for your work. Explicit reads use no such limit.
 
 Use `harness doctor --workspace PATH` to measure current summary costs.

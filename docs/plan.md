@@ -428,8 +428,11 @@ releases.
 
 **What gets built:** a nightly run, small and alone. It makes one proposal, never two:
 
-1. **Leave a text out** whose next step is the same with and without it. It is switched off for every second thread until at least 200
-   steps of each half can be compared. No difference: it's removed, and the version goes out by itself.
+1. **Leave a text out** that changes nothing. **Built on 27 December:** each text has a name and a purpose, one at a time is left out for
+   every second thread, and the ten steps after it decide ([how](listener.md#what-changes-nothing-goes-by-itself)). It looks every hour and not every
+   night, because a harm has to end within the hour, and it is gone everywhere without waiting for a version. The version takes out the code.
+   Not a number of steps ends it but an interval that is right at every look: the same 200 steps can be one thread. The four numbers of piece 3
+   don't decide, because in two weeks no text moves them by more than chance.
 2. **Change a question or a sentence:** from the largest group of objections that occurs in at least two projects. Tried on the bench, on
    projects it doesn't come from, then for every second thread. It goes out by itself only if it makes nothing longer.
 3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
@@ -569,8 +572,12 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 05:20.** "It loads forty modules late, so it will mix old and new" was read from the code. Measured on a copy of the real stores, the way after `put` loaded none. But two other places did mix: the
   way back read its own code again from the new files, and a second version in the same run loaded the main ways only then. Follows: a danger found by reading is measured first, and then all places are looked
   at that have the same cause. And a test for it has to fail once without the repair: the first one here didn't.
+- **27 Dec, 05:20.** Six of ten lines at the start of a conversation changed nothing, and one that did had been taken out the day before: where it stood, agents looked up what was
+  said five times as often. Follows: with and without, before a text goes and before one comes. Days before and after don't tell it, because the work differs.
 - **27 Dec, 05:12.** The map's maker was ended by the clean-up as soon as an agent's command came back, so no map was ever made anew from there. Twenty at once had been tried, but started by a program, not by an agent. All
   19 places that start something in the background had the same fault. Follows: what goes on after a command is tried from an agent's own shell, and looked at once more afterwards.
+- **27 Dec, 05:00.** Counted by hand, our own texts cost twice as much as they did: when a conversation is summed up its record is copied, and every step stands there two or three
+  times. That is why earlier numbers of words and steps were too high. Follows: whoever counts from records counts each step once, by its time and its text.
 - **27 Dec, 04:45.** Four helpers were told a dozen times to settle with each other that they change the same place: it was this list, to which each of them adds a line. Follows: a notice about a clash
   knows the places where everybody only adds (`[neighbours] ignore`, now also one part of a file).
 - **27 Dec, 04:40.** The quick looks of the way out were right for the harness and would have stopped two of the first five other projects for nothing: for lint faults that were live already, and by

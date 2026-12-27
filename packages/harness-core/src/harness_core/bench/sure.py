@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 import random
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from itertools import combinations
-from typing import Final
+from typing import Final, NamedTuple, Self
 
 _Z: Final = 1.96
 _DRAWS: Final = 2000
@@ -56,3 +56,52 @@ def shuffled[T](before: Sequence[T], now: Sequence[T], value: Callable[[Sequence
             many += 1
             as_far += one - other >= seen if seen > 0 else one - other <= seen
     return (as_far if seen > 0 else -as_far) / many
+
+
+class Sums(NamedTuple):
+    """How often something was so, in cases that each were looked at many times: a thread, for example. Those of several machines add
+    up, and nobody can read a single case out of them."""
+
+    cases: int = 0
+    many: int = 0
+    many2: int = 0
+    got: int = 0
+    got2: int = 0
+    both: int = 0
+
+    @classmethod
+    def of(cls, cases: Iterable[tuple[int, int]]) -> Self:
+        """Out of how often each case was looked at, and what came of it."""
+        rows = [(n, got) for n, got in cases if n]
+        return cls(len(rows), sum(n for n, _ in rows), sum(n * n for n, _ in rows), sum(got for _, got in rows), sum(got * got for _, got in rows), sum(n * got for n, got in rows))  # fmt: skip
+
+    def plus(self, other: Sums) -> Sums:
+        return Sums(*(a + b for a, b in zip(self, other, strict=True)))
+
+    @property
+    def rate(self) -> float:
+        return self.got / self.many if self.many else 0.0
+
+    @property
+    def wide(self) -> float:
+        """The variance of the rate. What belongs to one case counts as one."""
+        if self.cases < 2:
+            return math.inf
+        rate = self.rate
+        off = self.got2 - 2 * rate * self.both + rate * rate * self.many2
+        return self.cases / (self.cases - 1) * max(off, 0.0) / self.many**2
+
+
+def always(one: Sums, other: Sums, matters: float) -> tuple[float, float]:
+    """The interval of ``other``'s rate less ``one``'s, however often somebody looks and whenever they stop. ``share`` and ``shuffled``
+    hold for one look: who looks every hour until something shows finds something in the end, also where nothing is.
+
+    It is narrowest for a difference that ``matters`` (a sequential test with a mixture, https://arxiv.org/abs/1512.04922)."""
+    wide, mix = one.wide + other.wide, matters * matters
+    if not math.isfinite(wide) or not mix:
+        return -math.inf, math.inf
+    # Where nothing has differed yet nothing is known, and an interval without width would be sure of it.
+    wide = max(wide, 1e-12)
+    half = math.sqrt(2 * wide * (wide + mix) / mix * (math.log(20) + math.log((wide + mix) / wide) / 2))  # fmt: skip
+    middle = other.rate - one.rate
+    return middle - half, middle + half

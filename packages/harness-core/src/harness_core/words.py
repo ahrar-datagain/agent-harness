@@ -1347,12 +1347,11 @@ def brief(state: Path, me: str, folder: Path, now: float) -> list[str]:
     here = [*_counts(held).values()]
     there = elsewhere(state, me, title, away)
     parts = [Count(*(sum(some) for some in zip(*here, strict=True)))] if here else []
-    out = [f"{_many(one)} here" for one in parts]
-    out += [f"{_many(row)} on {row['name']}" for row in there[:3]]
-    out += ["a list that came here cannot be read"] if unread else []
-    if not out:
+    if not (parts or there or unread):
         return []
-    return [f"What the owner has said: {'; '.join(out)}. If they ask what is open: `harness desk open`."]  # fmt: skip
+    many = sum(one.open for one in parts) + sum(row["open"] for row in there)
+    odd = " A list that came here cannot be read." if unread else ""
+    return [f"What the owner has said: {many} open, `harness desk open` has them.{odd}"]
 
 
 def _project(where: Mapping[str, Place], folder: Path) -> str:

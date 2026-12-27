@@ -7,18 +7,18 @@ Nothing here changes a note, an index file or what a command exits with.
 import os
 import time
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from harness_core import paths, radar, workspace_policy
+from harness_core import history_state, paths, radar, workspace_policy
 from harness_core.errors import HarnessError, render
 from harness_core.memory import folders, notes, stores
 
-HINT: Final = (
-    "Notes: {count} dated notes on what we know or decided here. Ask: `harness memory find QUESTION` and add five to ten "
-    "related words. Record: `harness memory add`."
-)
+HINT: Final = "Known here: {count} dated notes (`harness memory find` with five to ten related words){said}. Ask before you ask your user."  # fmt: skip
+SAID: Final = " and all that was said (`harness history find`)"
+"""Where a start had this line, agents looked there five times as often within ten steps as where it had none."""
 _LONG_S: Final = 86_400
 """Nobody has to look after a machine that was not asked for some hours: a laptop is often away."""
 WARN_SHARE: Final = 0.8
@@ -43,12 +43,11 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
         return ""
     if not (count := sum(number for _, number in counts)):
         return ""
-    copied = [
-        f" {number:,} of them are for all machines, from {origin.name}."
-        for origin, number in counts
-        if origin and number
-    ]
-    return HINT.format(count=f"{count:,}") + "".join(copied)
+    said = ""
+    with suppress(HarnessError):
+        if history_state.settings().may_read():
+            said = SAID
+    return HINT.format(count=f"{count:,}", said=said)
 
 
 def given(

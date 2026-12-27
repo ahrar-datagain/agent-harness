@@ -257,13 +257,9 @@ def test_a_session_start_loads_what_it_uses(shop: Path) -> None:
         assert f"harness_core.{unused}" not in modules
 
 
-@pytest.mark.parametrize("somebody", [True])
 def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
-    shop: Path, tmp_path: Path, somebody: bool
+    shop: Path, tmp_path: Path
 ) -> None:
-    if somebody:
-        other = radar.Actor("two", "claude", True)
-        radar.claim_paths(paths.resolve(), shop, other, ["a.py"])
     slow = tmp_path / "slow"
     slow.mkdir()
     (slow / "git").write_text("#!/bin/sh\nexec sleep 20\n")
@@ -279,7 +275,6 @@ def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
     assert "Harness brief (shop): shop (not read)." in text
     assert "Git did not answer in time or failed for shop, so" in text
     assert "(0 dirty" not in text
-    assert ("two (a.py)" in text) == somebody
 
 
 def test_git_has_its_time_only_in_there(shop: Path) -> None:

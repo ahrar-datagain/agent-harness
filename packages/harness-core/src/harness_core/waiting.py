@@ -7,6 +7,7 @@ Nothing here changes T3's store. What a message says is shown to its own thread 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -1040,6 +1041,43 @@ def brief(rows: Collection[Row], now: float, most: int = 3) -> list[str]:
             f"{len(found) - most} more threads have messages waiting: harness radar."
         )
     return out
+
+
+_DESK_S: Final = 3600
+"""Whatever has waited for so long is read by nobody who works."""
+
+
+def unread(state: Path, now: float) -> None:
+    """What nobody reads on this machine lies on one desk, that of whoever leads the project, until it is read or dropped. Everybody
+    who began a conversation there was told of it before, and in 97 of 100 cases nobody looked."""
+    from harness_core import who_hears
+
+    here, look = threads.machine(), threads.look(now)
+    if not here or not look:
+        return
+    roots, of = {one.id: one.root for one in look.threads}, dict[str, list[Row]]()
+    queues = neighbours.overview(state, [], now).get("queues", [])
+    for row in late([row for row in queues if row["environment"] == here], now):
+        if (root := roots.get(row["thread"])) and now - row["at"] > _DESK_S:
+            of.setdefault(root, []).append(row)
+    file = state / "waiting/unread.json"
+    told = cast(list[str], files.read_state(file, default=[]))
+    # harness: allow-loop-io the projects of this machine in which a message has waited for an hour, a few at most
+    for root in sorted({*of, *told}):
+        why = ""
+        if rows := of.get(root):
+            one, n = rows[0], len(rows) - 1
+            since_ = time.strftime("%d %b %H:%M UTC", time.gmtime(one["at"]))
+            also = f" The same with {n} more: `harness radar`." if n else ""
+            why = (
+                f'Nobody reads what waits for "{threads.one_line(one["title"], 50)}" since {since_}. Read it, then pass it on or drop it: '
+                f"{_call('list', threadId=one['thread'])}.{also}"
+            )
+        part = f"unread.{hashlib.sha256(root.encode()).hexdigest()[:8]}"
+        who_hears.matter(state, part, "UNREAD MESSAGES", why, folder=Path(root))
+    if [*of] != told:
+        file.parent.mkdir(0o700, exist_ok=True)
+        files.atomic_write(file, json.dumps([*of]).encode())
 
 
 # ---- The hook -----------------------------------------------------------------------------------------------------------

@@ -326,11 +326,13 @@ def _begins(ask: Ask) -> str:
     with suppress(Exception):
         # An installer that ended too early has left something out.
         installation.finish(paths.resolve())
+    # What a model has learned ends before the day on which it works, and it searches for what was new then.
+    year = f"In a web search, name the year: {time.gmtime().tm_year}."
     with repository.within(radar.START_S / 2):
-        if ask.provider == "antigravity":
-            return radar.acp_context(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)  # fmt: skip
-        brief = radar.context(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)  # fmt: skip
-        if ask.payload.get("source") != "compact":
+        says = radar.acp_context if ask.provider == "antigravity" else radar.context
+        brief = says(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)
+        brief = "\n".join(filter(None, (brief, year)))
+        if ask.provider == "antigravity" or ask.payload.get("source") != "compact":
             return brief
         from harness_core import compact
 
@@ -429,6 +431,22 @@ def _known(ask: Ask) -> str:
 
 _WHERE: Final = ("session_id", "conversationId", "cwd")
 """What of a question says where its text belongs, in the record of what conversations are filled with."""
+
+
+def _unread(ask: Ask) -> str:
+    """Once an hour: messages of this machine that nobody reads, for the desk of whoever leads there."""
+    from harness_core import waiting
+
+    waiting.unread(ask.state, time.time())
+    return ""
+
+
+def _improves(ask: Ask) -> str:
+    """Once an hour: what of our own texts changes nothing, over all machines."""
+    from harness_core import improve, paths
+
+    improve.look(paths.resolve(), time.time())
+    return ""
 
 
 def _counted(ask: Ask) -> str:
@@ -531,6 +549,8 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("unheard", _unheard),
             ("known", _known),
             ("packet", _counted),
+            ("unread", _unread),
+            ("improve", _improves),
         )
     },
 }
@@ -656,6 +676,12 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         if more.get("go_on"):
             # The turn has not ended.
             break
+    if tried := head.get("looks"):
+        from harness_core import improve
+
+        began = _spent()
+        did, failed = improve.seen(tried, calls(ask))
+        says({"part": "tried", "ms": round(_spent() - began, 3), "did": did, "failed": failed})  # fmt: skip
     if counts := cast(list[Row], head.get("counts") or []):
         # The front knows what it has said of all that. Whoever asks here doesn't wait for this.
         says({"ready": True})

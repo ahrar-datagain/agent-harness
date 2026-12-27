@@ -89,8 +89,10 @@ time, so nothing of an older file is lost. A file that is a link is left alone a
 Their rules stand in a file of their own, and the harness says them into the conversation by itself: at its beginning and again after each
 summary, on all three providers. A helper to which only its lead writes never gets them.
 
-- **Who leads is known from T3, not guessed** (`rules_lead.py`): a person has typed in the thread, or it has begun a helper of T3. A helper
-  that the provider runs inside a turn makes nobody a lead.
+- **Who leads is known from T3, not guessed** (`rules_lead.py`): in the last 24 hours a person has typed in the thread, it has begun a helper of
+  T3 or taken over a desk, or one of its helpers still works. That counts over a summary and over a hand-over. A helper that the
+  provider runs inside a turn makes nobody a lead.
+- **Whoever led once and works alone since** gets them again as they begin the next helper.
 - **A thread that begins its first helper in the middle of its work** gets them with the answer to that call.
 - **They go first, and whole.** Claude cuts at 10,000 letters, so what doesn't fit beside them comes [with the next answer](listener.md#nothing-is-said-twice).
 - **Outside of T3** nobody says them. For that, and if ever they don't come, the top of each provider's file says who needs them and where

@@ -2133,8 +2133,9 @@ def build_brief(
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if data.get("checkout", "root") == "root":
-        # The lead works there. Whoever has a worktree is told of its own.
-        news += waiting.brief(data["everywhere"].get("queues", []), time.time())
+        # The lead works there. Whoever has a worktree is told of its own. What nobody reads lies on a desk (`waiting.unread`).
+        if not advisory:
+            news += waiting.brief(data["everywhere"].get("queues", []), time.time())
         news += pulls.brief(
             config.state,
             data["pull_requests"],
@@ -2198,7 +2199,7 @@ def build_brief(
         else Path(str(data["workspace"])).name
     )
     ws_tag = Path(str(data["workspace"])).name
-    if data.get("checkout", "root") != "root":
+    if data.get("checkout", "root") not in ("root", f"worktree:{ws_tag}"):
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
     if silent:
@@ -2207,7 +2208,9 @@ def build_brief(
             "missing here. `harness brief` looks again."
         )
     lines.extend(reminders)
-    if issues:
+    # At a start nobody did anything about these, the peers, the board, the work in hand or a machine that wasn't reached: it was the
+    # same with and without them (docs/listener.md). Whoever asks gets them.
+    if issues and not advisory:
         lines.append(
             "Workspace: "
             + ", ".join(
@@ -2242,7 +2245,7 @@ def build_brief(
             for m in active_migs[:3]
         )
         lines.append(f"Reserved migrations: {mg_str}.")
-    if peers:
+    if peers and not advisory:
         peer_bits: list[str] = []
         for p in peers[:4]:
             sample_files = ", ".join(p["paths"][:3])
@@ -2259,14 +2262,15 @@ def build_brief(
         )
     if team:
         fwd = "auto-forward ON" if team["delivery"] else "forwarding manual"
-        lines.append(
-            f"Team board: {team['name']} g{team['generation']} ({team['open_tasks']} open, {fwd})."
-        )
+        if not advisory:
+            lines.append(
+                f"Team board: {team['name']} g{team['generation']} ({team['open_tasks']} open, {fwd})."
+            )
         for dec in cast(list[dict[str, Any]], team["decisions"])[:2]:
             lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
-    elif data.get("team_deferred"):
+    elif data.get("team_deferred") and not advisory:
         lines.append(TEAM_DEFERRED)
-    if work_summary and work_summary.get("active_count"):
+    if work_summary and work_summary.get("active_count") and not advisory:
         unsync = (
             f", {work_summary['unsynced']} pending sync"
             if work_summary.get("unsynced")
