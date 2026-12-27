@@ -147,6 +147,10 @@ person, with the reason.
 | Old faults in groups, one agent for each group, from the board | 26 Dec | works, stays: a known fault is [a line in its ticket](readings.md#known-faults) and nowhere else |
 | One vault for all machines and providers | 25 Dec | works, stays |
 | Stopped means stopped | 26 Dec | works, stays |
+| One look says which machine is empty, partly used or full, with memory, processor, disk space and how busy the disk is | 27 Dec | 12 |
+| Lead, captain, writer: somebody who only decides and hands out, somebody for each subject, somebody for each piece | 27 Dec | 13. We work like that since 27 Dec |
+| No sentence that stands in every message to an agent | 27 Dec | gone from the rules the same day, and from the program with 9 |
+| All of this for every project that is there, not for the harness alone | 21, 22, 27 Dec | 10 and 11: the picture of the program comes by itself in every project |
 
 ## The pieces
 
@@ -653,10 +657,45 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 **When it goes:** if nobody has opened a ticket or the starting page for 60 days. That a ticket starts an agent goes if nobody has marked one for 30.
 
+### 12. Which machine is empty, partly used or full
+
+**For what:** whoever hands out work has to know where there is room. On 27 December the main server stood at a load of 34 with 18 processors while another machine had 13 of 14 idle, and the list of machines said it in nine blocks
+of text, three machines twice, two without a number, and none with a word for it. The person: "knowing what is full, partial and empty and how much memory, cpu, diskspace and other meterics like I/O".
+
+**What it does:** one table, the emptiest first, with one word for each machine: empty, partly, full, away. Beside it stands what decides the word, who works there, and what still fits there. It comes by itself to whoever leads, right
+before they start somebody. The choice of a machine by a program goes by the same word, so there is one judgement. What counts is how long somebody waits, not how much is used: a processor at 100 % with nobody waiting is fine.
+
+**From others:** Slurm shows thousands of machines [with these words](https://man.archlinux.org/man/sinfo.1.en): idle, mixed, allocated, down with a reason.
+
+**Where:** [room](room.md) has the numbers, and `places.py` makes the choice. Ticket HARNESS-38.
+
+**How we see that it helps:** the last thirty starts played again: how many went to a full machine while another was empty. **When it goes:** if nobody has started anything on a second machine for 30 days.
+
+### 13. Lead, captain, writer
+
+**For what:** one lead who talked with the person, handed out, read every difference and put every piece on the line had 14 pieces in hand on 27 December, and finished ones waited for them for up to half an hour. The person's words
+came in between.
+
+**What it does:** the lead decides and hands out. A captain owns a subject from the plan to the running version, with their own writers, and tells the lead one line: live, stuck, or a question. A writer has one piece. Whoever
+begins gets the page of their role by itself, and what they hand in reaches the right desk. It works with two agents as well as with forty.
+
+**From others:** agents of equal rank with one shared list blocked each other. Planners, planners for parts below them, and workers who know nothing of each other lasted ([Cursor](https://cursor.com/blog/scaling-agents),
+[a year later](https://cursor.com/blog/self-driving-codebases)). One more role that did everything was overloaded there, and went.
+
+**Where:** `leading.py` and `who_hears.py` know who stands over whom, [the graph](graph.md) shows it. Ticket HARNESS-39.
+
+**How we see that it helps:** how long a finished piece waits until it is on the line, and how many lines reach the lead in a day, before and after. **When it goes:** if a project's captains hand in less in two weeks than its lead did alone.
+
 ## Learned while building
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 16:30.** Two pieces were each read, green and right. Put together they would have kept the listener from starting on every machine: one had brought two new parts, and the other a list in which every part must stand. The walk of
+  the main ways on both together found it in four minutes. Follows: what is tried is the version that goes out, never each piece alone.
+- **27 Dec, 15:56.** Every message to an agent in the middle of its work began with a sentence that told it to hold on to the older order where the two differed. The person had said in November that new words don't cancel old
+  ones, and an agent had made the opposite of a correction out of it. It ran for five weeks. Follows: what is added to a person's words is marked as added, and a sentence that goes into every message is read once a month by somebody who asks what it does.
+- **27 Dec, 15:12.** The page for people waited half a day for a yes to its picture, while the data for it was there. The person: "why wasn't it drawn why isn't it live". Follows: a first page with real data goes live, private, and the
+  person says there what should be different.
 - **27 Dec, 15:10.** The person asked for the seventeenth time in three days why there are so many tests. 336 test files had become 69, with 4,112 cases in them: one sentence of theirs, "at most 100 files", had been
   taken for the order, and "collections of tests that somebody has to keep" under [What we don't build](#what-we-dont-build) for a line about others. In 29 versions the tests had stopped two, both for no reason. They are gone now, and
   the main ways stay. Follows: an order is carried out when what it is for is there, not when its number fits.
@@ -1014,7 +1053,7 @@ vault, and one version for all machines at once. A piece above may use them. Non
 
 - A reader of the agent's steps. Tried, no better than a coin.
 - The ready-made drift model. It is good, but its licence forbids business use.
-- More rules, more roles, more documents, more lists. If something goes wrong twice, the question is which part lets it happen.
+- More rules, more documents, more lists. No fourth role beside lead, captain and writer. If something goes wrong twice, the question is which part lets it happen.
 - Collections of tests that somebody has to keep.
 - Cutting or clearing what a tool has returned. The person doesn't want it.
 - Texts that warn of loops. 0 of 1,264 next steps in Codex and 0 of 32 in Claude changed.
