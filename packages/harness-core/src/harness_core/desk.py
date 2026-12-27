@@ -231,6 +231,9 @@ _STATE: Final = f"""
     SELECT r.status FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
      WHERE r.thread_id = ? AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1
 """
+_CLOSED: Final = f"""
+    SELECT j.value, ({_STATE.replace("= ?", "= j.value")}) FROM json_each(?) j
+"""
 _CAME: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? ORDER BY m.updated_at DESC LIMIT 200
@@ -1248,6 +1251,21 @@ def state_of(world_: World, who: Address) -> str:
             row = db.execute(_STATE, (who[1],)).fetchone()
             return str(row[0]) if row else ""
     return ""
+
+
+def closed(world_: World, some: Collection[Address]) -> dict[Address, str]:
+    """The same of all threads of this machine among these that no list has, in one question. The others aren't in it."""
+    if not world_.fresh:
+        from harness_core import who_hears
+
+        who_hears.fresh(world_)
+    known = (world_.moving, world_.states, world_.rested)
+    ids = sorted(who[1] for who in some if who[0] == world_.here and not any(who in one for one in known))  # fmt: skip
+    found = {(world_.here, id_): "" for id_ in ids}
+    with suppress(HarnessError), _t3() as db:
+        for id_, state in db.execute(_CLOSED, (json.dumps(ids),)) if ids else ():
+            found[world_.here, id_] = str(state or "")
+    return found
 
 
 def held(world_: World, who: Address) -> str:

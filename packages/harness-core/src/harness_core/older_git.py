@@ -301,6 +301,28 @@ def deleted(repo: Path, live: str, days: int) -> set[str]:
     return names - {os.fsdecode(one) for one in now}
 
 
+def files_of(repo: Path, commits: Collection[str]) -> dict[str, list[str]]:
+    """The files that each of these commits changes."""
+    if not commits:
+        return {}
+    raw = parity.read(repo, "log", "--no-walk=unsorted", "--name-only", "--no-renames", "-z", "--format=%x01%H", *commits)  # fmt: skip
+    found: dict[str, list[str]] = {}
+    for block in raw.split(b"\x01")[1:]:
+        commit, *names = block.split(b"\0")
+        found[commit.decode("ascii").strip()] = [os.fsdecode(name) for one in names if (name := one.strip(b"\n"))]  # fmt: skip
+    return found
+
+
+def line_of(repo: Path, live: str, most: int) -> list[tuple[str, float, set[str]]]:
+    """The last commits of the live line itself, the newest first: when each was written, and the files that it changes there."""
+    raw = parity.read(repo, "log", "--first-parent", "-m", "-n", str(most), "--name-only", "--no-renames", "-z", "--format=%x01%H%x00%ct%x00", live)  # fmt: skip
+    found: list[tuple[str, float, set[str]]] = []
+    for block in raw.split(b"\x01")[1:]:
+        commit, when, *names = block.split(b"\0")
+        found.append((commit.decode("ascii"), float(when), {os.fsdecode(name) for one in names if (name := one.strip(b"\n"))}))  # fmt: skip
+    return found
+
+
 class Repairs(NamedTuple):
     of: dict[str, tuple[str, bool]]
     """The repair of each fault that has one, and whether it is live."""

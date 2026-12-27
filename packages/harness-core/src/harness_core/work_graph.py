@@ -8,9 +8,9 @@ Each store is read once, and Git is asked once for each repository, however many
 holds something back. All other links are hints."""
 
 import re
-import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
+    colophon_tickets,
     desk,
     files,
     goes_on,
@@ -56,9 +57,16 @@ nobody goes on with it as it is, and it is only counted."""
 _STANDS, _ENOUGH, _DAYS, _COMMITS = 0.5, 10, 30, 40
 """Of the lines that a piece has added so many stand on the main line if it has landed, whoever has put it together anew. Of 40 hand-ins of one
 day those that had landed had 63 % and more, all others 9 % and less. A few lines are no proof, and of a long piece the last commits say it."""
+_LINE: Final = 300
+"""So many commits of the main line are looked through for when a piece got there."""
+_UNSEEN: Final = "unseen"
 LINES: Final = 60
 _LETTERS: Final = 90
 _NAME: Final = 60
+_KEYS, _NAMED = 200, 8
+"""So many tickets are asked about at once, and of so many that wait it's named what for."""
+_ASKS, _GROUPS, _TROUBLE = 8, 6, 5
+"""So many questions, groups of resting threads and machines without news stand on one screen, and the rest is counted."""
 _MOST: Final = 3
 """So many pieces that change the same place are named for each, those with the most in common first."""
 _MODEL: Final = re.compile(r"\b(codex|claude|gemini|gpt|opus|sonnet|haiku|astra|fable|neon)\b", re.I)  # fmt: skip
@@ -103,6 +111,8 @@ class Unit:
     now: bool = True
     # Whether its thread has just ended a turn and nobody has said why.
     rests: bool = False
+    # Which tickets have to be done before its own, in words.
+    needs: str = ""
     parts: list[int] = field(default_factory=list[int])
 
 
@@ -179,16 +189,22 @@ class _Look:
         # Who has changed something that isn't on the published line yet.
         self.holds = {threads.follow(world.moves, who) for (id_, _), by in (self.files.changes if self.files else {}).items() if id_ in self.repos for who in by}  # fmt: skip
         self.above: dict[str, list[str]] = {}
+        # The commits of its own that each hand-in has, and where they are.
+        self.own: dict[str, tuple[str, Path, list[str]]] = {}
         # Hand-ins that name what was the tip of the line before them: they bring no commit, and are done when somebody says so.
         self.bare: set[str] = set()
         # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
+        self.closed: dict[Address, str] | None = None
         self.old: list[str] = []
         self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
         self.landed: set[str] = set()
-        # On the line, but not in what runs. And whether the project says how that is seen.
+        # On the line, but not in what runs.
         self.goes: set[str] = set()
-        self.sees = False
+        # On the line where nobody can say here what runs.
+        self.unseen: set[str] = set()
+        # When each hand-in came onto the line.
+        self.came: dict[str, float] = {}
         # What went into a later hand-in of the same thread.
         self.went_in: set[str] = set()
         self._git()
@@ -223,10 +239,17 @@ class _Look:
             found[who] = name or who[1][-8:]
         return found
 
+    def how(self, address: Address) -> str:
+        """How a thread is. Those that no list has any more are asked about once, all of them together."""
+        if self.closed is None:
+            some = {who for who, _ in self.hands} | {threads.follow(self.world.moves, one.reader) for one in self.reads.readings if one.reader[1]}  # fmt: skip
+            self.closed = desk.closed(self.world, self.its | some)
+        return self.closed[address] if address in self.closed else desk.state_of(self.world, address)  # fmt: skip
+
     def who(self, address: Address) -> Who:
         world = self.world
         title, seen = world.titles.get(address, ("", 0.0))
-        state, last = desk.state_of(world, address), max(world.last.get(address, 0.0), seen)  # fmt: skip
+        state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
         kinds = {ask.kind for ask in self.asks.get(address, ())}
         hangs = state == "failed" or kinds & {desk.STUCK, desk.STOPPED, desk.LIMIT}
         works = state in desk.WORKS and state != threads.WAITS or state == "queued"
@@ -303,18 +326,24 @@ class _Look:
                 # Whoever hands in several pieces often puts the earlier ones anew into a later one.
                 later = self._later(hands, full)
                 own = self._own(there & above.keys())
+                self.own |= {name: (repo, runs.repo, own[one]) for name, one in full.items() if one in own}  # fmt: skip
                 pairs = {(part, new) for one, its in own.items() for new in (runs.line, *later.get(one, ())) for part in its if len(above[part]) < 2}  # fmt: skip
                 has = self._asks_git(runs.repo, runs.line, pairs)
                 # Where the project says how to see what runs, being on the line is only half the way.
                 waits = parity.outside(runs.repo, there, [runs.tip]) if runs.sees and runs.tip and runs.tip != runs.line else {}  # fmt: skip
-                self.sees |= runs.sees
+                landed: dict[str, list[str]] = {}
                 for name, one in full.items():
                     if one and (one not in above or _stands(has, own[one], runs.line)):
                         self.landed.add(name)
+                        landed[name] = own.get(one) or [one]
+                        if runs.sees and not runs.tip:
+                            self.unseen.add(name)
                         if one in waits and one not in above:
                             self.goes.add(name)
                     elif any(_stands(has, own.get(one, ()), new) for new in later.get(one, ())):  # fmt: skip
                         self.went_in.add(name)
+                handed = {hand.tip: hand.when for hand in hands.values() if hand.tip in landed}  # fmt: skip
+                self.came |= _came(runs.repo, runs.line, was, {name: (landed[name], when) for name, when in handed.items()})  # fmt: skip
 
     def _asks_git(self, repo: Path, line: str, pairs: Collection[tuple[str, str]]) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
         """What `stands_there` says of two commits holds as long as there are commits, so Git is asked for the new ones only. A look that
@@ -373,7 +402,7 @@ class _Look:
     def units(self) -> list[Unit]:
         found: list[Unit] = []
         for who in sorted(self.its | {who for who, _ in self.hands}):
-            if who == self.lead or who in self.world.done:
+            if who == self.lead:
                 continue
             if self._only_reads(who):
                 continue
@@ -396,7 +425,7 @@ class _Look:
         if self._goes(key):
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):  # fmt: skip
-            return hand.when, "" if self.sees else desk.LIVE
+            return self.came.get(hand.tip, hand.when), _UNSEEN if hand.tip in self.unseen else desk.LIVE  # fmt: skip
         if mark and taken and line and line.ready:
             return mark.first or mark.over, ""
         return 0.0, ""
@@ -409,7 +438,9 @@ class _Look:
 
     def _of(self, address: Address) -> list[Unit]:
         """The pieces of one thread: what it works on now, and what it has handed in and isn't live yet."""
-        who, open_ = self.who(address), address in self.world.states
+        who = self.who(address)
+        # A helper that has done its task is over. What it has handed in isn't.
+        open_ = address in self.world.states and address not in self.world.done
         name = self.names.get(address, "")
         mine = {unit: hand for (one, unit), hand in self.hands.items() if one == address}  # fmt: skip
         left = {unit: hand for unit, hand in mine.items() if hand.tip not in self.went_in and not self._finished((address, unit))[0]}  # fmt: skip
@@ -429,7 +460,7 @@ class _Look:
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
         began = self.world.began.get(address, 0.0)
-        state = desk.state_of(self.world, address)
+        state = self.how(address)
         works = state in desk.WORKS or state == "queued"
         # Whoever has handed something in and rests has nothing else in hand, unless they have said something else since.
         if mine and not (line and line.when > handed) and not (works and began > handed):  # fmt: skip
@@ -508,7 +539,7 @@ class _Look:
             return one
         if read and read.state == readings.OPEN:
             reader = self.world.now(read.reader) if read.reader[1] else None
-            works = reader and desk.state_of(self.world, reader) in desk.WORKS
+            works = reader and self.how(reader) in desk.WORKS
             one.state, one.since = READING, read.began or read.when
             one.next, one.by = "the verdict", f"its reader, {read.model}" if read.model else "its reader"  # fmt: skip
             one.why = "" if works else "its reader isn't at work right now" if reader else "its reader hasn't begun"  # fmt: skip
@@ -546,17 +577,18 @@ class _Look:
         one.since = min(begun, default=0.0) or self.world.began.get(who.address, 0.0) or who.last  # fmt: skip
         steps: Sequence[tuple[str, bool]] = [(text, bool(done)) for text, done in its["steps"]] if its else ()  # fmt: skip
         ahead = next((text for text, done in steps if not done), "")
-        state = desk.state_of(self.world, who.address)
+        state = self.how(who.address)
         one.by = name
         if ahead:
-            done = sum(done for _, done in steps)
-            one.next = f"step {done + 1} of {len(steps)}: {threads.one_line(ahead, _LETTERS)}"  # fmt: skip
+            number = next(n for n, (_, done) in enumerate(steps, 1) if not done)
+            one.next = f"step {number} of {len(steps)}: {threads.one_line(ahead, _LETTERS)}"  # fmt: skip
         else:
             one.next = "hands it in"
         shift, rest = self.rests.get(who.address, (0.0, None))
         works = state in desk.WORKS and state != threads.WAITS or state == "queued"
         if state == threads.WAITS:
-            one.state, one.why, one.by = WAITS, "a question or a click in its conversation", "the person"  # fmt: skip
+            one.state, one.why = WAITS, "a question or a click in its conversation"
+            one.next, one.by = "an answer", "the person"
         elif works:
             pass
         elif rest and rest["until"] and rest["until"] + shift > self.now:
@@ -569,7 +601,7 @@ class _Look:
             one.next, one.by = "goes on, or is closed", self.called(one.lead or self.lead)  # fmt: skip
         else:
             one.state, one.since = WAITS, who.last
-            one.why = f"it rests since {since(self.now - who.last)}"
+            one.why = "it rests"
             one.next, one.by = f"goes on with {one.next}" if ahead else "goes on, or is closed", self.called(one.lead or self.lead)  # fmt: skip
             one.rests = True
         return self._asked(one, self.asks.get(who.address, ()))
@@ -578,7 +610,9 @@ class _Look:
         """What its thread has asked, or why it has stopped, goes before all else."""
         for ask in sorted(asks, key=lambda x: x.when, reverse=True):
             if ask.kind == desk.RESTS and one.rests:
-                one.why = f"it rests since {since(self.now - one.who.last)}, and said last: {threads.one_line(ask.text, _LETTERS)}"  # fmt: skip
+                one.why = (
+                    f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
+                )
             if ask.kind == desk.RESTS or only and ask.unit != only:
                 continue
             to = self.called(self.world.now(ask.lead) if ask.lead[1] else one.lead or self.lead)  # fmt: skip
@@ -606,6 +640,26 @@ def _tips(repo: Path, ref: str) -> dict[str, float]:
     rows = [row.split("\0") for row in log.decode(errors="replace").splitlines() if "@{" in row]  # fmt: skip
     # The newest stands first, so the first time is the one that stays.
     return {oid: float(when.rpartition("@{")[2].rstrip("}")) for oid, when in rows}
+
+
+def _came(repo: Path, line: str, was: Mapping[str, float], pieces: Mapping[str, tuple[Sequence[str], float]]) -> dict[str, float]:  # fmt: skip
+    """When each of these pieces came onto the line: with the first commit there after its hand-in that has most of its files, whoever has put
+    it together. By the log of the line if that goes back so far, which says when it got there and not when it was written."""
+    if not pieces:
+        return {}
+    rows = older_git.line_of(repo, line, _LINE)
+    at = {commit: n for n, (commit, *_) in enumerate(rows)}
+    moves = [(at[tip], when) for tip, when in was.items() if tip in at]
+    its = older_git.files_of(repo, {one for own, _ in pieces.values() for one in own})
+    found: dict[str, float] = {}
+    for name, (own, handed) in pieces.items():
+        its_ = {path for one in own for path in its.get(one, ())}
+        # The oldest of those that have the most.
+        best = max(((len(its_ & paths_), n) for n, (commit, when, paths_) in enumerate(rows) if commit in own or when >= handed), default=(0, 0))  # fmt: skip
+        if best[0]:
+            there = min((when for n, when in moves if n <= best[1]), default=rows[best[1]][1])  # fmt: skip
+            found[name] = max(there, handed)
+    return found
 
 
 def _stands(has: Mapping[tuple[str, str], tuple[int, int]], own: Iterable[str], there: str) -> bool:  # fmt: skip
@@ -696,39 +750,60 @@ def _same(
     return found
 
 
+def _where(look: _Look, units: Sequence[Unit], of: Mapping[tuple[str, str], int]) -> None:  # fmt: skip
+    """In which parts of the program each piece is, first the one that has most of its files (`of`: the part of each file). What isn't
+    published yet says it, and of a piece that was handed in its own commits."""
+    found: defaultdict[str, Counter[int]] = defaultdict(Counter)
+    now = {unit.who.address: unit.id for unit in units if unit.now}
+    for place, by in look.files.changes.items() if look.files else ():
+        if (part := of.get(place)) is not None:
+            for who in {now[one] for who in by if (one := threads.follow(look.world.moves, who)) in now}:  # fmt: skip
+                found[who][part] += 1
+    commits: defaultdict[tuple[str, Path], defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))  # fmt: skip
+    for unit in units:
+        if its := look.own.get(unit.tip):
+            for commit in its[2]:
+                commits[its[0], its[1]][commit].add(unit.id)
+    for (repo, folder), whose in commits.items():
+        # harness: allow-loop-io one question for each of the few repositories of a project
+        with suppress(HarnessError, OSError):
+            for commit, paths_ in older_git.files_of(folder, whose).items():
+                for path in paths_:
+                    if (part := of.get((repo, path))) is not None:
+                        for id_ in whose[commit]:
+                            found[id_][part] += 1
+    for unit in units:
+        unit.parts = [part for part, _ in found[unit.id].most_common(_MOST)]
+
+
 def _today(now: float) -> float:
     return datetime.fromtimestamp(now).astimezone().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()  # fmt: skip
 
 
-def needs(state: Path) -> dict[str, list[str]]:
-    """Which tickets each ticket needs, as whoever writes the tickets on this machine has read it there last."""
-    from harness_core import ticket_writer
-
-    with suppress(sqlite3.Error, OSError, HarnessError):
-        return {key: its for key, one in ticket_writer.kept(state).items() if key[:1] != "\t" and (its := one.get("needs"))}  # fmt: skip
-    return {}
-
-
-def held_back(graph: Graph, needed: Mapping[str, Sequence[str]], done: Collection[str]) -> None:  # fmt: skip
-    """The one link that holds something back: `needed` are the tickets that each ticket needs. It is over as soon as the other one is `done`."""
+def held_back(graph: Graph, needed: Mapping[str, Sequence[str]]) -> None:
+    """The one link that holds something back: `needed` has each ticket that waits for others, and which ones aren't done yet."""
     of: defaultdict[str, list[Unit]] = defaultdict(list)
     for unit in graph.units:
         of[unit.ticket].append(unit)
-    for key in list(of):
-        if not (first := [other for other in needed.get(key, ()) if other not in done]):
-            continue
-        idle = [other for other in first if other not in of]
-        why = f"needs {', '.join(first)}" + (f", and nobody works on {', '.join(idle)}" if idle else "")  # fmt: skip
-        for unit in of[key]:
-            graph.links += [Link(unit.id, one.id, NEEDS, f"{key} says that {one.ticket} comes first") for other in first for one in of.get(other, ())]  # fmt: skip
-            if unit.state == READY:
-                unit.state = WAITS
+    for key, first in needed.items():
+        for unit in of.get(key, ()):
+            its = [
+                one for other in first for one in of.get(other, ()) if one is not unit
+            ]
+            graph.links += [Link(unit.id, one.id, NEEDS, f"{key} says that {one.ticket} comes first") for one in its]  # fmt: skip
+            unit.needs = f"needs {', '.join(first) or 'another ticket'} first"
+            idle = [other for other in first if other not in of]
+            why = unit.needs + (f", and nobody works on {', '.join(idle)} here" if idle else "")  # fmt: skip
             unit.why = f"{why} · {unit.why}" if unit.why else why
+            if unit.state == READY:
+                unit.state, unit.next = WAITS, f"lands once {', '.join(first) or 'the other ticket'} is done"  # fmt: skip
+                unit.by = its[0].name if its else "nobody yet"
 
 
-def look(state: Path, project: str = "", repos: Collection[str] = ()) -> Graph:
-    """The graph as it stands now. With `repos` the project of these repositories, else the one that is called so in T3."""
-    world = desk.world(state, threads.machine())
+def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None) -> Graph:  # fmt: skip
+    """The graph as it stands now. With `repos` the project of these repositories, else the one that is called so in T3. Who has the map of the
+    program gives the part of each file along (`of`), and then each piece says where it is."""
+    world = world or desk.world(state, threads.machine())
     its = _Look(state, world, project, repos)
     named = Counter(world.projects[who] for who in its.its)
     graph = Graph(project or next((name for name, _ in named.most_common(1)), ""), world.at)  # fmt: skip
@@ -739,14 +814,18 @@ def look(state: Path, project: str = "", repos: Collection[str] = ()) -> Graph:
     graph.units = [unit for unit in units if unit not in quiet]
     graph.old = sorted({*its.old})
     graph.links = _links(its, graph.units)
+    if of:
+        _where(its, graph.units, of)
     _inherit(graph)
     _helpers(graph)
     graph.lead = its.who(its.lead) if its.lead else None
-    begins, told = _today(world.at), dict[str, float]()
+    begins, told, unseen = _today(world.at), dict[str, float](), list[str]()
     for key in its.lines:
         when, how = its._finished(key) if key in its.hands else (0.0, "")  # pyright: ignore[reportPrivateUsage]  # fmt: skip
         if how == desk.LIVE:
             told[key[1]] = max(when, told.get(key[1], 0.0))
+        elif how == _UNSEEN and when >= begins:
+            unseen.append(key[1])
     graph.before = sorted(told.items(), key=lambda one: -one[1])
     graph.live = [(name, at) for name, at in graph.before if at >= begins]
     graph.repos = its.repos
@@ -760,11 +839,62 @@ def look(state: Path, project: str = "", repos: Collection[str] = ()) -> Graph:
             graph.waits.append(Wait(unit.id, f"{unit.name} waits for {unit.why}", unit.since, unit.who.link))  # fmt: skip
     if world.trouble:
         graph.trouble.append(world.trouble)
-    if unseen := [unit.name for unit in graph.units if not unit.now and unit.tip in its.missing]:  # fmt: skip
-        graph.trouble.append(f"Whether these have landed can't be seen on this machine, it doesn't have their commits: {', '.join(unseen[:8])}{f' and {len(unseen) - 8} more' if len(unseen) > 8 else ''}")  # fmt: skip
+    if unseen:
+        graph.trouble.append(f"On the main line since today, and nobody can say on this machine whether it runs: {_some(unseen, 8)}")  # fmt: skip
+    if missing := [unit.name for unit in graph.units if not unit.now and unit.tip in its.missing]:  # fmt: skip
+        graph.trouble.append(f"Whether these have landed can't be seen on this machine, it doesn't have their commits: {_some(missing, 8)}")  # fmt: skip
     machines = {unit.who.address[0] for unit in graph.units}
     graph.trouble += [f"{world.told.get(one, (one,))[0]}: {why}" for one in sorted(machines) if (why := world.machines.get(one))]  # fmt: skip
     return graph
+
+
+def _tickets(keys: Collection[str], names: bool) -> tuple[dict[str, str], dict[str, list[str]], str]:  # fmt: skip
+    """What these tickets are called, which of them wait for others that aren't done, and why Colophon doesn't say it if it doesn't. Two
+    questions for all of them at once, and one more for each that waits, to say what for."""
+    good = [key for key in sorted(keys) if colophon_tickets.PROJECT_KEY_RE.fullmatch(key.rpartition("-")[0])][:_KEYS]  # fmt: skip
+    if not good:
+        return {}, {}, ""
+    these = f"key IN ({', '.join(good)})"
+
+    def asks(what: str) -> list[Row]:
+        return colophon_tickets.call(["issue", "list", what, "--all", "--json"], timeout=8) or []  # fmt: skip
+
+    def first(key: str) -> list[str]:
+        links: list[Row] = colophon_tickets.call(["issue", "view", key, "--json"], timeout=8)["links"]["items"]  # fmt: skip
+        return [str(one["issue"]["key"]) for one in links if (one["type"], one["direction"]) == ("blocks", "inward") and one["issue"].get("status_category") != "done"]  # fmt: skip
+
+    called: dict[str, str] = {}
+    faults = (HarnessError, LookupError, TypeError, OSError)
+    with ThreadPoolExecutor(4) as pool:
+        named, held = pool.submit(asks, these) if names else None, pool.submit(asks, f"{these} AND blocked()")  # fmt: skip
+        if named:
+            # Without an answer their keys have to do.
+            with suppress(*faults):
+                called = {str(row["key"]): threads.one_line(row["summary"], 80) for row in named.result()}  # fmt: skip
+        try:
+            waits = [str(row["key"]) for row in held.result() if row["status_category"] != "done"]  # fmt: skip
+        except faults:
+            return called, {}, "Colophon doesn't say right now which tickets have to wait for others"  # fmt: skip
+        needed: dict[str, list[str]] = {key: [] for key in waits}
+        # That a ticket waits is certain. What for is only named.
+        for key, one in [(key, pool.submit(first, key)) for key in waits[:_NAMED]]:
+            with suppress(*faults):
+                needed[key] = one.result()
+    return called, needed, ""
+
+
+def whole(state: Path, project: str, repos: Collection[str], of: Mapping[tuple[str, str], int] | None = None, world: desk.World | None = None, *, names: bool = False) -> tuple[Graph, dict[str, str]]:  # fmt: skip
+    """The graph with what the tickets say of each other, and with `names` what they are called."""
+    graph = look(state, project, repos, of, world)
+    called, needed, why = _tickets({unit.ticket for unit in graph.units if unit.ticket}, names)  # fmt: skip
+    if why:
+        graph.trouble.append(why)
+    held_back(graph, needed)
+    return graph, called
+
+
+def _some(names: Sequence[str], most: int) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")  # fmt: skip
 
 
 def _inherit(graph: Graph) -> None:
@@ -816,13 +946,15 @@ def lines(graph: Graph, tickets: Mapping[str, str], most: int = LINES) -> list[s
     out = [head]
     if lead:
         out.append(f"Led by {desk.unit_of(lead.title) or lead.address[1][-8:]} on {lead.machine}, {lead.state}, last {since(now - lead.last)} ago")  # fmt: skip
-    out += [f"! {why}" for why in graph.trouble]
+    # Whatever there is too much of is counted, so that all of it stays one screen.
+    asks, crowd, blind = (max(n, most - LINES) for n in (_ASKS, _GROUPS, _TROUBLE))
+    out += [f"! {why}" for why in graph.trouble[:blind]]
+    if len(graph.trouble) > blind:
+        out.append(f"! and {len(graph.trouble) - blind} more that nobody can say right now")  # fmt: skip
     out.append(f"Waits for the person: {len(graph.waits) or 'nothing'}")
-    out += [
-        f"  ? {wait.asks}"
-        + (f" (since {since(now - wait.since)})" if wait.since else "")
-        for wait in graph.waits
-    ]
+    out += [f"  ? {wait.asks}" + (f" (since {since(now - wait.since)})" if wait.since else "") for wait in graph.waits[:asks]]  # fmt: skip
+    if len(graph.waits) > asks:
+        out.append(f"  … and {len(graph.waits) - asks} more: `harness desk open`")
     names = {unit.id: unit.name for unit in graph.units}
     states = {unit.id: unit.state for unit in graph.units}
     more: defaultdict[str, list[str]] = defaultdict(list)
@@ -835,7 +967,8 @@ def lines(graph: Graph, tickets: Mapping[str, str], most: int = LINES) -> list[s
                 0, f"after {names[link.other]}, which {_IS[states[link.other]]}"
             )
         elif link.kind == NEEDS:
-            more[link.one].insert(0, f"needs {names.get(link.other, link.other)}")
+            # `why` has it with the ticket already.
+            continue
         else:
             more[link.one].append(f"part of {names[link.other]}")
     # One line for each lets a lead see all of them. Whatever room is left goes to the reasons of those that need somebody first.
@@ -863,12 +996,15 @@ def lines(graph: Graph, tickets: Mapping[str, str], most: int = LINES) -> list[s
     for unit in sorted(resting, key=lambda unit: -unit.since):
         whom[unit.by].append(unit)
     rest = ["Rest, and somebody says how they go on or closes them"] if whom else []
-    for by, its in sorted(whom.items(), key=lambda one: -len(one[1])):
+    ranked = sorted(whom.items(), key=lambda one: -len(one[1]))
+    for by, its in ranked[:crowd]:
         some = ", ".join(f"{unit.name} {since(now - unit.since)}" for unit in its[:6])
         whose = (
             (desk.unit_of(lead.title) if lead else "") or by if by == "its lead" else by
         )
         rest.append(f"  {whose}: {len(its)} ({some}{', …' if len(its) > 6 else ''})")
+    if len(ranked) > crowd:
+        rest.append(f"  … and {sum(len(its) for _, its in ranked[crowd:])} with {len(ranked) - crowd} others")  # fmt: skip
     tail = [*rest, f"Live today: {len(graph.live) or 'nothing'}" + (": " + ", ".join(f"{name} {desk.clock(at)[:5]}" for name, at in graph.live[:8]) if graph.live else "") + (f" and {len(graph.live) - 8} more" if len(graph.live) > 8 else "")]  # fmt: skip
     if graph.silent:
         some = ", ".join(desk.unit_of(who.title) for who in graph.silent[:6])
@@ -891,7 +1027,8 @@ def _row(unit: Unit, more: Sequence[str], now: float, short: bool) -> list[str]:
     if short:
         # What only repeats the state goes first.
         why = unit.why if unit.state in (WAITS, STUCK) and not unit.rests and unit.now else ""  # fmt: skip
-        return [f"{head} · {then}" + (f" · {threads.one_line(why, 70)}" if why else "")]
+        # Nobody may take a piece in without seeing that another one comes first.
+        return [f"{head} · {then}" + (f" · {unit.needs}" if unit.needs else f" · {threads.one_line(why, 70)}" if why else "")]  # fmt: skip
     if unit.why:
         then += f" · because {unit.why}" if unit.state in (WAITS, STUCK) else f" · {unit.why}"  # fmt: skip
     if more:
@@ -902,7 +1039,7 @@ def _row(unit: Unit, more: Sequence[str], now: float, short: bool) -> list[str]:
 # ---- As data ------------------------------------------------------------------------------------------------------------
 
 
-def _public(texts: Collection[str]) -> dict[str, str]:
+def public(texts: Collection[str]) -> dict[str, str]:
     """These texts without the words that have a private name or a key in them. All in one look, however many they are, and a text that is
     still not fit to be seen after that isn't among them."""
     from harness_core import leak
@@ -926,7 +1063,7 @@ def _public(texts: Collection[str]) -> dict[str, str]:
 
 def work(graph: Graph) -> Row:
     """The body `work` of the views of a project. No private name goes into it."""
-    fine = _public([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits])  # fmt: skip
+    fine = public([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits])  # fmt: skip
 
     def say(text: str, other: str = "") -> str:
         return fine.get(text, other)
@@ -979,12 +1116,14 @@ def live(state: Path, graph: Graph) -> Row:
                 break
             last = next((one for one in reversed(live_runs.runs(paths.resolve(state_dir=str(state)), runs.repo)) if one.new == runs.tip and one.seen_at), None)  # fmt: skip
             if last:
-                away = {**last.away, **{name: f"it still has {at[:9]}" for name, at in last.places.items() if at != runs.tip}}  # fmt: skip
-                found |= {"since": round(last.seen_at), "on": sum(at == runs.tip for at in last.places.values()), "of": len(last.places) + len(last.away)}  # fmt: skip
-                found["rest"] = "; ".join(f"{name}: {threads.one_line(why, 80)}" for name, why in away.items())  # fmt: skip
+                has, all_ = sum(at == runs.tip for at in last.places.values()), len(last.places) + len(last.away)  # fmt: skip
+                found |= {"since": round(last.seen_at), "on": has, "of": all_}
+                # Which places those are, and what a command said there, stays with us.
+                away = {"still has the version before": len(last.places) - has, "can't be seen right now": len(last.away)}  # fmt: skip
+                found["rest"] = ", ".join(f"{n} {what}" for what, n in away.items() if n)  # fmt: skip
             break
     ahead = [unit for state_ in (GOING, READY, READING, REPAIR) for unit in graph.units if unit.state == state_]  # fmt: skip
-    fine = _public([*(unit.name for unit in ahead), *(name for name, _ in graph.before)])  # fmt: skip
+    fine = public([*(unit.name for unit in ahead), *(name for name, _ in graph.before)])  # fmt: skip
     found["next"] = [{"name": fine.get(unit.name, unit.ticket), "state": unit.state, "since": round(unit.since)} for unit in ahead]  # fmt: skip
     found["before"] = [{"name": fine[name], "at": round(at)} for name, at in graph.before if name in fine][:_BEFORE]  # fmt: skip
     return found
