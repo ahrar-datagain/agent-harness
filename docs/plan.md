@@ -644,78 +644,88 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 ## Learned while building
 
-- **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on nucleus belong to their project. Follows:
-  before a store goes, ask old and new the same question for every folder that is in use, with a control that has to show a difference.
-- **27 Dec, 11:35.** A module that nobody imports can still be needed: a hook entry on some machine starts it by its name (`ticket_gate`, `team_gate`), and refuses
-  every step without it. Follows: before a module goes, look for its name in what earlier versions wrote into settings, too.
-
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 13:45.** Three pieces in which several write to one record (a ticket, a Stop, a version) came back from their readers two and three times, each time with new grave faults, although every repair was right.
+  The lead had read two of them whole and had nothing against them. Follows: such a piece gets a program that plays random days against its rules, before anybody reads it, and it first has to find the known faults
+  on the commit before. [TigerBeetle](https://tigerbeetle.com/blog/2026-08-20-protocol-aware-dst) works like that, and [Datadog](https://www.datadoghq.com/blog/ai/agentic-property-based-testing-with-ephyra.md) found
+  535 unknown faults that way in 26 programs with good tests.
+- **27 Dec, 13:20.** All calls of all commands were counted. The old way of a work item, 4,400 lines, had had no user since the desk came two days before, and nobody had said so. Follows: the order for a new part names what
+  it takes the place of, and that goes as soon as the new one has carried the work for two days.
+- **27 Dec, 13:15.** A check before a push knew a lead only while one of their turns was running. A release takes ten minutes in the background, and it was refused in the 93 seconds between two turns. Follows: what somebody may
+  do is asked by who they are, never by what they happen to be doing in that moment.
+- **27 Dec, 13:08.** A trial on a copy of our stores had put itself into six services and a hook of two machines: the start of a conversation finishes a half installation by itself, and took the copy for one. Follows: a
+  trial with a store of its own may start nothing but a local Git, and nothing of ours installs for a second store.
+- **27 Dec, 13:05.** The disk of a machine had been measured in gigabytes, and what hurt most wasn't on that list: one search for a file name over the whole disk read little and made more than half of all requests for
+  sixteen minutes, and every read of T3 waited 50 ms. Follows: a disk is measured in requests and in how long each waits, and once more after your own work has stopped. 31 % became 5 % that way.
 - **27 Dec, 13:05.** Two pieces were green, each by itself, and together one file was 36 lines longer than allowed. The quick look before a version stopped it, and nobody was disturbed. Follows: whoever hands
   in on top of an older line looks once at the two together, and the look before a version is what holds when somebody forgot.
-- **27 Dec, 12:50.** The lead had read a piece whole and had nothing against it. A reader of another provider then found six grave faults, and all six broke three rules: what stands there now is the truth, a list
-  belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
-- **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
-  if the one needs the other.
-- **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
-  everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
-- **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
-  such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
-- **27 Dec, 12:10.** T3 told leads 620 times in three days that a helper was "cancelled" which worked on, and one of them told the owner that it had been stopped. Our own text had asked
-  the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
-- **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
-  because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
-- **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
-  agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
-- **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
-  other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
-- **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
-  read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 13:00.** What we put around a message was found again by its headings, and an order with the same heading in it was cut there. Sent once more, it would have had no restriction any more. Follows: where
   somebody's text ends inside ours, a length in our own part says it. A word can't, and a length beside their text can't either, because both can be copied with it. And what
   another machine has to understand stays as the version before knows it.
+- **27 Dec, 12:52.** T3 puts a thread to rest in the second in which its turn ends, and what the thread had begun came to its lead instead of to itself. Follows: ask who put it to rest. What a program does by itself is nobody's
+  wish.
+- **27 Dec, 12:50.** The lead had read a piece whole and had nothing against it. A reader of another provider then found six grave faults, and all six broke three rules: what stands there now is the truth, a list
+  belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
+- **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
+  such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
+- **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
+  if the one needs the other.
 - **27 Dec, 12:15.** T3 can be told that its report of a finished helper isn't needed, and one trial showed that nobody then reads it twice. On a day of real ends 25 of 60 late ones had more turns in the same round,
   whose answers would have been lost with it. Follows: whatever keeps a message from somebody is tried on the days that have gone wrong, not on one that went well.
+- **27 Dec, 12:10.** T3 told leads 620 times in three days that a helper was "cancelled" which worked on, and one of them told the owner that it had been stopped. Our own text had asked
+  the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
+- **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
+  everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
+  read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
+- **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on one machine belong to their project. Follows:
+  before a store goes, ask old and new the same question for every folder that is in use, with a control that has to show a difference.
+- **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
+  other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
+- **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
+  because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
+- **27 Dec, 11:35.** A module that nobody imports can still be needed: a hook entry on some machine starts it by its name (`ticket_gate`, `team_gate`), and refuses
+  every step without it. Follows: before a module goes, look for its name in what earlier versions wrote into settings, too.
+- **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
+  agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
+- **27 Dec, 11:15.** "All tools of T3 have this name there" stood beside a hook for Gemini, and one tool has another. So the rules for leads would have come a turn late, and no test could see
+  it. Follows: with which names a provider calls a tool is read in the program that offers it, not in our own comment.
 - **27 Dec, 11:10.** One machine nearly stood still, and the largest single program on it was one of ours: to keep 2 GB of a store in memory it read and took apart 186,000 messages every two minutes. To touch
   the same pages costs a sixth. Follows: whatever runs all the time says what it costs in the hour, and it does only the part that is needed for its purpose.
 - **27 Dec, 11:05.** Our own call for the tickets of one project had listed those of every project for weeks. The other program took an option that it doesn't have without a word. Follows: a command that gets a word it
   has no use for stops with an error before it reads or writes anything. And whoever builds on an answer looks once whether it is the answer to their question.
+- **27 Dec, 11:00.** "You have 8 seconds" was counted by the other machine from its own start, two seconds late, so it could still send when the asker had long gone on. And "done" anywhere in a message counted as a
+  hand-in, also in "phase 1 is done, now phase 2". Follows: whoever gets a time limit from another machine says first when it began, and what begins somebody's conversation anew needs a sign that can't be there
+  in the middle of the work. A word is none, but a word as the last thing that was done is one.
+- **27 Dec, 10:55.** The reader told an agent "they wrote: install it now", out of "Wait, don't install it now", because it looked for the words and not for the sentence, in every message and not in
+  one. Follows: whoever quotes somebody names the message, and quotes the whole sentence. A second, small question that only looks for what speaks against it removed more wrong lines than any wording.
 - **27 Dec, 10:50.** A new limit for full machines would have turned away 54 of the 232 real starts of the last day. After it was tried on them it was 12, and each is told why. Follows: before a limit becomes a wall,
   a whole real day is played through it.
-- **27 Dec, 10:47.** Two branches had raised a shared number to the same next value, and Git put that together without a clash. Follows: what several branches add to is a list with one line for each of them,
-  never a number. Then two new lines clash, or both stay.
-- **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
-  a state of its own, beside working and being finished.
-- **27 Dec, 09:40.** A default that pointed into the home folder was worked out when the file was loaded, so a trial with a home of its own still wrote into the real one. Follows: where something lies is asked at the
-  moment of use, and a trial is watched once for what it writes outside of its own folder.
-- **27 Dec, 11:15.** "All tools of T3 have this name there" stood beside a hook for Gemini, and one tool has another. So the rules for leads would have come a turn late, and no test could see
-  it. Follows: with which names a provider calls a tool is read in the program that offers it, not in our own comment.
-- **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
-  first trial, and only what they say goes into the hand-in.
-- **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
-  measured afterwards takes only what was there at the time, or says what it couldn't take out.
 - **27 Dec, 10:50.** One setting of Git was told to every agent at its start, 299 times on one day, and it took a day until somebody changed it. Most of what a start said about the harness lay on the right desk
   already. Follows: before a line goes into a start, ask who can act on it. If it isn't whoever begins, it goes to that desk once and not into the start.
-- **27 Dec, 10:40.** The new rule for who leads named ten writers more, because Claude's own small helpers have threads in T3 as well. And of two cases that seemed to prove the fault only one did. Follows: a new
-  rule runs over all real threads before it goes in, and whoever is new in it is looked at by name.
+- **27 Dec, 10:50.** A person's own rules were replaced on every machine, and each of them said "nobody has changed them": the copy was kept, and the line for it was left out because it was the first time.
+  Follows: what makes room for something of a person's is said in the place where they look, above all the first time.
+- **27 Dec, 10:50.** A program took a rule for outdated because of a file that had never been there, and to find out it asked each word for its help, which starts some of them. Follows: only what was seen
+  there once can be gone, and a word is asked only where a command has others below it.
+- **27 Dec, 10:50.** One question over 96 rules found one pair the first time, three the next, and others the third time. Follows: such a question is asked again until an answer brings nothing new.
+- **27 Dec, 10:47.** Two branches had raised a shared number to the same next value, and Git put that together without a clash. Follows: what several branches add to is a list with one line for each of them,
+  never a number. Then two new lines clash, or both stay.
+- **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
+  first trial, and only what they say goes into the hand-in.
 - **27 Dec, 10:42.** The new question who has room left out four of our six machines, because they had said "no agents of others". Their own writers would have got no reader at all, and every test was green: each had a machine that takes
   everybody. Follows: before a new way takes the place of an old one, ask it once with the real settings of every machine.
+- **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
+  measured afterwards takes only what was there at the time, or says what it couldn't take out.
+- **27 Dec, 10:40.** The new rule for who leads named ten writers more, because Claude's own small helpers have threads in T3 as well. And of two cases that seemed to prove the fault only one did. Follows: a new
+  rule runs over all real threads before it goes in, and whoever is new in it is looked at by name.
+- **27 Dec, 10:40.** A made-up case failed five times, and the model was right: "hold until tomorrow" was over by the calendar of the day of the trial. Follows: a trial on older moments says what time it is.
 - **27 Dec, 10:36.** Whoever has named no reader was to get one by itself. Of 40 real hand-ins like that only 6 needed one. Follows: before a rule begins something by itself, hold it against 40 real cases. If they can't be told apart, ask
   once.
+- **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
+  a state of its own, beside working and being finished.
 - **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
   went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
-- **27 Dec, 10:12.** Everything on one machine was slow for a day, and what agents wrote came up to 40 minutes late. The one program that all of it goes through was at a full processor, and two thirds of its
-  work were 143 finished pull requests of one thread: whoever opens that thread asks for all of them again. That had also used up the hourly limit at GitHub for our own versions. Follows: if everybody waits, ask
-  first what the one program does that all of them need. And a list that only grows needs somebody who takes the finished ones off.
-- **27 Dec, 10:05.** "A ticket starts its agent" had 4,087 green tests and failed at its first use, because the other program doesn't take a page from "-". Only the stand-in in the tests did. Follows: whoever talks to
-  another program does it once with that program itself before the hand-in, as a dry run where there is one.
-- **27 Dec, 09:53.** A Stop that a person had pressed was lost because only the newest turn was asked. A message had begun a turn, that one failed at once, and the newest turn then said "no account" and no longer
-  "stopped". So 33 agents were woken. Follows: what a person has decided is a record of its own, and nobody reads it off the last thing that happened.
-- **27 Dec, 09:32.** Ten pieces had their steps in files of their helpers, and a person who opened the ticket saw "No to-dos yet". Follows: what a person is to see is filled from what agents do anyway, in the place
-  where that person looks.
-- **27 Dec, 09:26.** The next version of T3 rewrites all old messages when it starts: 20 minutes from a cold disk, 2 with the messages in memory, and it gives up after 30. Follows: before a program with a large store
-  is updated, its conversion is timed on the real one, read only.
-- **27 Dec, 09:20.** A script that went to another machine over standard input stopped in its middle, because a command in it had read the rest. Follows: in such a script every command gets `</dev/null`.
 - **27 Dec, 10:25.** "Of 100 changes 8 had to be repaired" was wrong for the largest project, it is 38, and for the harness 51 instead of 30. A repair in the same push as its fault had
   never counted, so whoever pushed seldom looked good. Days with one large push looked best of all. Follows: a number about work is tried once with the same history at another pace. If it changes with that, it counts the pace.
 - **27 Dec, 10:25.** The sample that "nobody has seen" had been seen: the part had only moved into another file. Follows: what has to stay unseen is kept by what was seen, not by who says that they are new.
@@ -723,20 +733,22 @@ The newest first. One or two lines each: what happened, and what follows for the
   weighs them back at the end.
 - **27 Dec, 10:25.** An outside reader's repair for the hours would have made them wrong: they took the time of a commit for the time it went out, and a release of 313 had waited for 20 hours. The finding was right, the
   repair wasn't. Follows: a finding and its repair are checked apart from each other.
-- **27 Dec, 10:50.** A person's own rules were replaced on every machine, and each of them said "nobody has changed them": the copy was kept, and the line for it was left out because it was the first time.
-  Follows: what makes room for something of a person's is said in the place where they look, above all the first time.
-- **27 Dec, 10:50.** A program took a rule for outdated because of a file that had never been there, and to find out it asked each word for its help, which starts some of them. Follows: only what was seen
-  there once can be gone, and a word is asked only where a command has others below it.
-- **27 Dec, 10:50.** One question over 96 rules found one pair the first time, three the next, and others the third time. Follows: such a question is asked again until an answer brings nothing new.
-
-- **27 Dec, 11:00.** "You have 8 seconds" was counted by the other machine from its own start, two seconds late, so it could still send when the asker had long gone on. And "done" anywhere in a message counted as a
-  hand-in, also in "phase 1 is done, now phase 2". Follows: whoever gets a time limit from another machine says first when it began, and what begins somebody's conversation anew needs a sign that can't be there
-  in the middle of the work. A word is none, but a word as the last thing that was done is one.
-- **27 Dec, 10:55.** The reader told an agent "they wrote: install it now", out of "Wait, don't install it now", because it looked for the words and not for the sentence, in every message and not in
-  one. Follows: whoever quotes somebody names the message, and quotes the whole sentence. A second, small question that only looks for what speaks against it removed more wrong lines than any wording.
-- **27 Dec, 10:40.** A made-up case failed five times, and the model was right: "hold until tomorrow" was over by the calendar of the day of the trial. Follows: a trial on older moments says what time it is.
+- **27 Dec, 10:12.** Everything on one machine was slow for a day, and what agents wrote came up to 40 minutes late. The one program that all of it goes through was at a full processor, and two thirds of its
+  work were 143 finished pull requests of one thread: whoever opens that thread asks for all of them again. That had also used up the hourly limit at GitHub for our own versions. Follows: if everybody waits, ask
+  first what the one program does that all of them need. And a list that only grows needs somebody who takes the finished ones off.
+- **27 Dec, 10:05.** "A ticket starts its agent" had 4,087 green tests and failed at its first use, because the other program doesn't take a page from "-". Only the stand-in in the tests did. Follows: whoever talks to
+  another program does it once with that program itself before the hand-in, as a dry run where there is one.
+- **27 Dec, 09:53.** A Stop that a person had pressed was lost because only the newest turn was asked. A message had begun a turn, that one failed at once, and the newest turn then said "no account" and no longer
+  "stopped". So 33 agents were woken. Follows: what a person has decided is a record of its own, and nobody reads it off the last thing that happened.
+- **27 Dec, 09:40.** A default that pointed into the home folder was worked out when the file was loaded, so a trial with a home of its own still wrote into the real one. Follows: where something lies is asked at the
+  moment of use, and a trial is watched once for what it writes outside of its own folder.
+- **27 Dec, 09:32.** Ten pieces had their steps in files of their helpers, and a person who opened the ticket saw "No to-dos yet". Follows: what a person is to see is filled from what agents do anyway, in the place
+  where that person looks.
 - **27 Dec, 09:30.** A helper repaired what a reader had found, and then told nobody: the conversation that knew its lead's thread was over, and the packet didn't name it. Follows: a trial of a new beginning runs until
   the helper has handed in again, not only until it has begun.
+- **27 Dec, 09:26.** The next version of T3 rewrites all old messages when it starts: 20 minutes from a cold disk, 2 with the messages in memory, and it gives up after 30. Follows: before a program with a large store
+  is updated, its conversion is timed on the real one, read only.
+- **27 Dec, 09:20.** A script that went to another machine over standard input stopped in its middle, because a command in it had read the rest. Follows: in such a script every command gets `</dev/null`.
 - **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on
   a machine with room and 69 here. Follows: a time limit is only there so that nothing hangs for ever. It is an answer about whoever was busy, never one about the work.
 - **27 Dec, 09:20.** The packet came for 3 of 231 messages from another machine, and the machine was only the first of four reasons: T3 puts each delegated thread away at once and names its lead elsewhere,
@@ -748,10 +760,10 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 09:00.** A version that was green everywhere stayed all the same: one step of it builds the package on the machine that everybody uses, in at most 60 seconds, and that machine was full. The lead was then
   asked to accept something that nobody had looked at. It was the third step of this kind in one night. Follows: when a step fails because a machine is busy, all steps with a fixed time or a fixed machine are looked
   through at once, and "nobody could look" never reads like "it is held".
-- **27 Dec, 08:55.** Somebody tried on the live program what they were only to read about, and the command was gone for everybody for some seconds. Two others asked T3's whole store of 50 GB a question that ran for five
-  minutes. Follows: a reader's order says at its top what must not be tried where, and what can exchange the live program asks who calls it.
 - **27 Dec, 09:00.** Who leads a project was worked out from what lay open on desks, and named the lead of a part with 33 lines, and for the harness the lead of another project. Four other signs were
   held against eleven days, and none was right on all of them. Follows: what somebody knows for certain is said once and shown. A program that works it out is wrong on just the days on which it changes.
+- **27 Dec, 08:55.** Somebody tried on the live program what they were only to read about, and the command was gone for everybody for some seconds. Two others asked T3's whole store of 50 GB a question that ran for five
+  minutes. Follows: a reader's order says at its top what must not be tried where, and what can exchange the live program asks who calls it.
 - **27 Dec, 08:50.** A version took nine minutes, and in five and a half of them it was only watched while the next one lay there. Follows: what waits for the end of something
   is prepared while that lasts, and only the last step waits. And it is thrown away with what it was to follow, or it would go out against something that isn't there any more.
 - **27 Dec, 08:50.** A person stopped the agent of a ticket, marked the ticket again, and nothing happened: what we send wakes nobody whom somebody has stopped, and that rule was right until then. Each step had
