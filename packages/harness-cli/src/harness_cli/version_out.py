@@ -1,5 +1,5 @@
-"""How our own versions go live: `harness release put COMMIT` checks, packs, publishes and brings one onto every machine of host.toml at
-the same time. `seen`, `look` and `back` are what `[live]` asks for beside it.
+"""How our own versions go live: `harness release put COMMIT` has one checked and packed wherever there is room, publishes it and brings it
+onto every machine of host.toml at the same time. `seen`, `look` and `back` are what `[live]` asks for beside it.
 
 What is tried is what is installed: one package of wheels, checksums and skills. Each machine builds its program from it, compares it
 with the one it has and goes back by itself (`version_there`). One that is off holds nothing up and gets the next version."""
@@ -20,13 +20,15 @@ from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Final, NamedTuple, cast
 
-from harness_cli import release_check, version_check
+from harness_cli import private_list, release_check, version_check
 from harness_cli.release_check import STEP_S, execute, late
 from harness_core import (
     calm_git,
     files,
+    leak,
     machines,
     neighbours,
     paths,
@@ -45,6 +47,7 @@ _THERE: Final = Path(version_there.__file__).read_bytes()
 """Read together with this program, because `put` exchanges the files of both."""
 KEPT: Final = 5
 """So many versions with their package and their logs stay here."""
+_PACKAGE, _WHY = "package.tgz", "NO PACKAGE "
 BRANCHES: Final = "version/"
 """Each version has one of its own at the remote, only for as long as its pull request needs it."""
 
@@ -144,32 +147,21 @@ def _does(call: Sequence[str], at: Path, env: Mapping[str, str] | None = None, l
         raise Nobody(f"{what} came to no end in {limit_s / 60:.0f} minutes") from None
 
 
-def tree(root: Path, commit: str, at: Path) -> Path:
-    """The files of this commit with an environment of their own, in which the version itself runs."""
-    at.mkdir(parents=True)
-    packed = execute(["git", "-C", str(root), "archive", "--format=tar", commit], at, dict(os.environ))  # fmt: skip
-    with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
-        tar.extractall(at, filter="data")
-    _does(["uv", "--no-config", "sync", "-q", "--frozen", "--no-dev", "--python", sys.executable], at, _env())  # fmt: skip
-    return at
-
-
 def _env(home: Path | None = None) -> dict[str, str]:
     env = version_there.clean(home or Path.home())
     return env | {"UV_CACHE_DIR": os.environ.get("UV_CACHE_DIR") or str(Path.home() / ".cache/uv")}  # fmt: skip
 
 
-def pack(work: Path, commit: str) -> bytes:
+def pack(tree: Path, work: Path, commit: str, wheels: Sequence[Path]) -> bytes:
     """What goes to each machine: our wheels, what they need from others by the lock and its checksums, and the skills."""
-    at, out, home = work / "tree", work / "out", work / "home"
+    out, home = work / "out", work / "home-of-skills"
     (out / "wheels").mkdir(parents=True)
     home.mkdir(mode=0o700)
-    uv = ["uv", "--no-config"]
-    _does([*uv, "build", "-q", "--all-packages", "--wheel", "--out-dir", str(out / "wheels")], at, _env())  # fmt: skip
-    (out / "wheels/.gitignore").unlink(missing_ok=True)
-    _does([*uv, "export", "-q", "--frozen", "--all-packages", "--no-dev", "--no-emit-workspace", "--format", "requirements-txt", "-o", str(out / "needs.txt")], at, _env())  # fmt: skip
-    pin = hashlib.sha256((at / "skills/manifest.json").read_bytes()).hexdigest()
-    _does([str(at / ".venv/bin/harness"), "skills", "bundle", "--release-root", str(at), "--revision", commit, "--pin", pin], at, _env(home))  # fmt: skip
+    for one in wheels:
+        shutil.copy(one, out / "wheels")
+    _does(["uv", "--no-config", "export", "-q", "--frozen", "--all-packages", "--no-dev", "--no-emit-workspace", "--format", "requirements-txt", "-o", str(out / "needs.txt")], tree, _env())  # fmt: skip
+    pin = hashlib.sha256((tree / "skills/manifest.json").read_bytes()).hexdigest()
+    _does([sys.executable, "-m", "harness_cli", "skills", "bundle", "--release-root", str(tree), "--revision", commit, "--pin", pin], tree, _env(home))  # fmt: skip
     data = version_there.data(home)
     (out / "package.json").write_text(json.dumps({"commit": commit, "pin": pin}))
     packed = io.BytesIO()
@@ -192,6 +184,49 @@ def tried(work: Path, commit: str, package: bytes) -> None:
         raise (Nobody if b'"word": "late"' in done.stdout else Stopped)(why)
 
 
+def make(tree: Path, commit: str, to: Path) -> int:
+    """In a copy of the version, on whichever machine has room (`_made`): build its package, look at what came out, and try it. The copy
+    does it with its own program, so a new part of the package needs no version before it that knows it."""
+    with TemporaryDirectory(ignore_cleanup_errors=True) as temp:
+        work = Path(temp)
+        try:
+            wheels, lib = release_check.build(tree, work, offline=False)
+            rules = leak.Ruleset.local(private_list.read()[0])
+            if hits := [hit for one in wheels for hit in leak.scan_archive(rules, one, path=one.name).hits]:  # fmt: skip
+                raise Stopped(f"The leak scan of the package: {hits[0].render()}")
+            if not release_check.resources_match(tree / release_check.CORE, lib / "harness_core"):  # fmt: skip
+                raise Stopped("The core package lacks the budgets of the skills.")
+            release_check.observe(tree, lib, work)
+            package = pack(tree, work, commit, wheels)
+            tried(work, commit, package)
+        except (Stopped, Nobody, HarnessError, subprocess.SubprocessError) as exc:
+            why = _last(exc.stderr or b"") if isinstance(exc, subprocess.CalledProcessError) else str(exc)  # fmt: skip
+            print(f"{_WHY}{'a step came to no end' if late(exc) else why}")
+            return AGAIN if isinstance(exc, Nobody) or late(exc) else 1
+    (to / _PACKAGE).write_bytes(package)
+    return 0
+
+
+def _made(check: version_check.Check) -> bytes:
+    """The package, from whoever had room to make it."""
+    to = check.at / "made"
+    shutil.rmtree(to, ignore_errors=True)
+    size = ["--cores", "2", "--memory", "3", "--bring", str(to)]
+    its = check.run("package", "auto", size, ["uv", "run", "--no-sync", "harness", "release", "make", check.commit])  # fmt: skip
+    said = (check.at / "package.log").read_text(errors="replace").splitlines()
+    why = next((x.removeprefix(_WHY) for x in reversed(said) if x.startswith(_WHY)), its.get("reason") or "no report")  # fmt: skip
+    if its.get("outcome") != "finished" or its["exit_code"] == AGAIN:
+        raise Nobody(f"the package: {why}")
+    if its["exit_code"]:
+        raise Stopped(f"The package can't be made: {why}")
+    try:
+        return (to / _PACKAGE).read_bytes()
+    except FileNotFoundError:
+        raise Nobody("the package did not come back") from None
+    finally:
+        shutil.rmtree(to, ignore_errors=True)
+
+
 # --- put, seen, look, back ------------------------------------------------------------------------------------------
 
 
@@ -207,9 +242,9 @@ def _kept(file: Path) -> Row:
     return cast(Row, files.read_state(file, default={}))
 
 
-def _released(root: Path, commit: str, live: str, work: Path, accept: str) -> None:
-    """The version itself says whether anything that is to be published must not be."""
-    looks = [str(work / "tree/.venv/bin/harness"), "release", "check", "--base", live, "--candidate", commit, "--json"]  # fmt: skip
+def _released(root: Path, commit: str, live: str, accept: str) -> None:
+    """Whether anything that is to be published must not be. The private names and the whole history are only here."""
+    looks = [sys.executable, "-m", "harness_cli", "release", "check", "--source", "--base", live, "--candidate", commit, "--json"]  # fmt: skip
     done = subprocess.run([*looks, *(["--accept", accept] if accept else [])], cwd=root, env=_env(), capture_output=True, text=True, timeout=2 * STEP_S)  # fmt: skip
     said = cast(Row, json.loads(done.stdout or "{}"))
     if said.get("verdict") == "pass":
@@ -225,23 +260,11 @@ def _released(root: Path, commit: str, live: str, work: Path, accept: str) -> No
 
 
 def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes:
-    """The package, once everything that could be wrong with this commit has been looked at. The check runs elsewhere meanwhile."""
-    work = at / "work"
-    shutil.rmtree(work, ignore_errors=True)
+    """The package, once everything that could be wrong with this commit has been looked at. All of it at once, and what needs a
+    processor on whichever machine has room."""
     check = version_check.Check(root, commit, live, at)
-
-    def packs() -> bytes:
-        try:
-            tree(root, commit, work / "tree")
-            _released(root, commit, live, work, accept)
-            package = pack(work, commit)
-            tried(work, commit, package)
-            return package
-        finally:
-            version_there.gone(work)
-
-    with ThreadPoolExecutor(1) as beside:
-        packed = beside.submit(packs)
+    with ThreadPoolExecutor(2) as beside:
+        source, made = beside.submit(_released, root, commit, live, accept), beside.submit(_made, check)  # fmt: skip
         said = check.verdict()
         if said.word == version_check.NONE:
             print(f"No result ({said.why[0]}), so once more.", flush=True)
@@ -250,7 +273,8 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
     # What is red stays red, also if somebody else could say nothing.
     if said.word == version_check.RED:
         raise Stopped(f"{said.word}: {said.why[0]}")
-    package = packed.result()
+    source.result()
+    package = made.result()
     if said.word != version_check.GREEN:
         raise Nobody(f"{said.word}: {said.why[0]}")
     files.atomic_write(at.parent / "skipped.json", json.dumps(check.skipped()).encode())
@@ -309,7 +333,7 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "") ->
     stays.load("harness_core", "harness_cli")
     store = _store(config)
     at = files.ensure_private_dir(store / commit[:12], base=config.state)
-    last, kept = store / "last.json", at / "package.tgz"
+    last, kept = store / "last.json", at / _PACKAGE
     accept, trouble = _kept(store / "accepted.json").get(commit, ""), ""
     try:
         live = _commit(root, "refs/remotes/origin/main")
@@ -414,6 +438,8 @@ def run(argv: Sequence[str]) -> int:
     goes = those.add_parser("back", help="The version of before, everywhere or in one place.")  # fmt: skip
     goes.add_argument("place", nargs="?", default="")
     goes.add_argument("--to", default="", metavar="COMMIT")
+    makes = those.add_parser("make", help="In a copy of a version: its package, tried once, into $HARNESS_OUT.")  # fmt: skip
+    makes.add_argument("commit")
     accept = those.add_parser("accept", help="The lead takes what the release check holds, as it is.")  # fmt: skip
     accept.add_argument("commit")
     accept.add_argument("digest")
@@ -430,6 +456,8 @@ def run(argv: Sequence[str]) -> int:
             print(exc)
             return 1
     root = Path.cwd()
+    if args.action == "make":
+        return make(root, args.commit, Path(os.environ["HARNESS_OUT"]))
     commit = _commit(root, args.commit)
     if args.action == "accept":
         file = _store(config) / "accepted.json"

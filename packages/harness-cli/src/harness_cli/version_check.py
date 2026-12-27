@@ -44,7 +44,7 @@ class Check:
         self.root, self.commit, self.live, self.at = root, commit, live, folder
 
     def run(self, name: str, on: str, size: Sequence[str], command: Sequence[str]) -> Row:  # fmt: skip
-        """One run on a machine that has room, and its report. Empty if there is none that can be read."""
+        """One run in a copy of this version on a machine that has room, and its report. Empty if there is none that can be read."""
         file = self.at / f"{name}.json"
         file.unlink(missing_ok=True)
         call = [sys.executable, "-m", "harness_cli", "run", "--on", on, "--commit", self.commit, "--for", "release", "--wait", "20m", "--limit", "10m", "--disk", "1", "--label", f"{self.commit[:8]} {name}", *size, "--report", str(file), "--", *command]  # fmt: skip

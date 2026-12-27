@@ -9,6 +9,7 @@ import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -699,9 +700,8 @@ def out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(version_out, "everywhere", everywhere)
     monkeypatch.setattr(version_out, "ask", ask)
     monkeypatch.setattr(version_check.Check, "verdict", verdict)
-    for name in ("tree", "_released", "tried"):
-        monkeypatch.setattr(version_out, name, nothing)
-    monkeypatch.setattr(version_out, "pack", package)
+    monkeypatch.setattr(version_out, "_released", nothing)
+    monkeypatch.setattr(version_out, "_made", package)
     monkeypatch.setattr(version_there, "has", has)
     return it
 
@@ -716,16 +716,16 @@ def test_what_is_not_green_goes_nowhere(out: dict[str, Any]) -> None:
 
 
 def test_a_check_without_an_answer_holds_nothing_and_asks_nobody(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    program = tmp_path / "tree/.venv/bin/harness"
-    program.parent.mkdir(parents=True)
+    program = tmp_path / "python"
+    monkeypatch.setattr(sys, "executable", str(program))
 
     def says(**said: object) -> str:
         program.write_text(f"#!/bin/sh\necho '{json.dumps(said)}'\n")
         program.chmod(0o755)
         with pytest.raises((version_out.Nobody, version_out.Stopped)) as why:
-            version_out._released(tmp_path, "a" * 40, "b" * 40, tmp_path, "")  # pyright: ignore[reportPrivateUsage]
+            version_out._released(tmp_path, "a" * 40, "b" * 40, "")  # pyright: ignore[reportPrivateUsage]
         return f"{why.type.__name__}: {why.value}"
 
     assert says(verdict="unchecked", error="unavailable", digest=None).startswith("Nobody")  # fmt: skip
@@ -735,6 +735,14 @@ def test_a_check_without_an_answer_holds_nothing_and_asks_nobody(
     held = says(verdict="hold", holds=["Remove the flagged output."], digest=None)
     assert held.startswith("Stopped") and "accept" not in held
     assert "accept aaaaaaaaaaaa 1234" in says(verdict="hold", holds=["Look."], digest="1234")  # fmt: skip
+    # The same for the package, which another machine makes.
+    check = version_check.Check(tmp_path, "a" * 40, "b" * 40, tmp_path)
+    for code, why in ((1, version_out.Stopped), (live.AGAIN, version_out.Nobody), (0, version_out.Nobody)):  # fmt: skip
+        (tmp_path / "package.log").write_text("NO PACKAGE it lacks a file\n")
+        its = {"outcome": "finished", "exit_code": code}
+        monkeypatch.setattr(check, "run", Mock(return_value=its))
+        with pytest.raises(why):
+            version_out._made(check)  # pyright: ignore[reportPrivateUsage]
 
 
 def test_it_goes_back_by_its_own_code_when_its_files_are_exchanged(

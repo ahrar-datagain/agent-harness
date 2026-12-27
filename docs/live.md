@@ -93,7 +93,9 @@ aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONT
 - **The pull request** has the titles and texts of the commits, and a branch of its own that goes again once `main` is there. If it can't be opened, the version goes out all the same,
   and the lead hears why. If `main` itself can't move forward, nothing is sent.
 
-- **The check** is the [release check](release-check.md), a trial in an empty home, the rules and all tests in 60 parts on every machine that takes runs. Red is
+- **The check** is the [release check](release-check.md), the rules, all tests in 60 parts on every machine that takes runs, and the package, which is built, looked at and tried in an
+  empty home. All of it at once and wherever there is room: on a machine with room the package takes 10 seconds, and on a busy one more than a minute. Only what needs the history and the
+  private names stays on the machine that sends. Red is
   red, and a run without a result is never green. A red test counts as unsteady only if nothing near it has changed, at most three are red, and it then passes
   three times alone and once more among those it ran with.
 - **A step that took too long says nothing about the version,** only about whoever was busy then. So it isn't held, no lead is asked for anything, and it is tried again

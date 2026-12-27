@@ -113,7 +113,9 @@ def execute(
             process.wait()
 
 
-def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
+def build(
+    tree: Path, work: Path, *, offline: bool = True
+) -> tuple[tuple[Path, ...], Path]:
     """Build from the export and install alongside it, outside all source paths."""
     wheel_dir, environment = work / "wheels", work / "environment"
     env = {
@@ -128,8 +130,8 @@ def build(tree: Path, work: Path) -> tuple[tuple[Path, ...], Path]:
         )
         if k in os.environ
     }
-    env.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never", UV_NO_PROGRESS="1")
-    uv = ["uv", "--offline", "--no-config"]
+    env.update(UV_PYTHON_DOWNLOADS="never", UV_NO_PROGRESS="1")
+    uv = ["uv", *["--offline"] * offline, "--no-config"]
     python = ["--python", sys.executable]
     execute(
         [
@@ -497,6 +499,12 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
     report["retry"] = (
         "Validate the candidate with harness skills validate and check the package version."
     )
+    if args.source:
+        findings.extend(hit.render() for hit in scan_outputs(policy, tree, ()))
+        if findings and not holds:
+            holds.append("Remove the flagged output and rebuild.")
+        stage("outputs")
+        return
     release = None
     try:
         version = tomllib.loads((tree / "pyproject.toml").read_text())["project"][
@@ -602,6 +610,11 @@ def run(argv: Sequence[str]) -> int:
     )
     parser.add_argument("--candidate", default="HEAD")
     parser.add_argument("--accept", metavar="DIGEST")
+    parser.add_argument(
+        "--source",
+        action="store_true",
+        help="only what needs the history and the private names, without building anything",
+    )
     parser.add_argument("--json", action="store_true")
     try:
         args = parser.parse_args(argv)
