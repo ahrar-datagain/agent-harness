@@ -696,6 +696,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   ones, and an agent had made the opposite of a correction out of it. It ran for five weeks. Follows: what is added to a person's words is marked as added, and a sentence that goes into every message is read once a month by somebody who asks what it does.
 - **27 Dec, 15:12.** The page for people waited half a day for a yes to its picture, while the data for it was there. The person: "why wasn't it drawn why isn't it live". Follows: a first page with real data goes live, private, and the
   person says there what should be different.
+- **27 Dec, 16:30.** Eleven names in the machine list reached eight machines. Two accounts can answer for one computer and have different rules for starting work.
+  Count the computer once by the identity it reports and keep both answers when choosing where a job may go.
 - **27 Dec, 15:10.** The person asked for the seventeenth time in three days why there are so many tests. 336 test files had become 69, with 4,112 cases in them: one sentence of theirs, "at most 100 files", had been
   taken for the order, and "collections of tests that somebody has to keep" under [What we don't build](#what-we-dont-build) for a line about others. In 29 versions the tests had stopped two, both for no reason. They are gone now, and
   the main ways stay. Follows: an order is carried out when what it is for is there, not when its number fits.

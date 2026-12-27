@@ -279,14 +279,24 @@ def paused(config: paths.HarnessPaths) -> bool:
 
 
 def look(
-    config: paths.HarnessPaths, size: Size = LEAST, needs: Sequence[str] = ()
+    config: paths.HarnessPaths,
+    size: Size = LEAST,
+    needs: Sequence[str] = (),
+    *,
+    table: bool = False,
 ) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
     full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
+    if table:
+        from harness_core import machine_sample
+
+        full["host"] = machine_sample.report(config)
     try:
         return Room(config, needs=needs).view(size) | full
     except HarnessError as error:
+        if table and error.code == "room_no_manager":
+            return {"unreachable": error.code, "obstacle": error.code} | full
         if error.code != "room_not_set":
             raise
         return {"not_set": proposal(config), "obstacle": error.code} | full

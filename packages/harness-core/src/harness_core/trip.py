@@ -134,6 +134,7 @@ CODE: Final = (
     "fs",
     "host",
     "listener_cost",
+    "machine_sample",
     "parts",
     "paths",
     "processes",
@@ -370,6 +371,7 @@ def _code() -> bytes:
     """
     here = Path(__file__).parent
     files = {f"{name}.py": (here / f"{name}.py").read_bytes() for name in CODE}
+    files["machine_sample.toml"] = (here / "machine_sample.toml").read_bytes()
     if not content.committed(here, files) and not _released(here, files):
         raise HarnessError("trip_code_changed", detail={"instead": "commit_it"})
     packed = io.BytesIO()
@@ -624,6 +626,8 @@ def look(
     size: Size = LEAST,
     needs: Sequence[str] = (),
     can: Sequence[str] = (),
+    *,
+    table: bool = False,
 ) -> dict[str, Any]:
     """Who has room there, who waits and what is idle. Raises `Gone` if it does not answer.
 
@@ -631,6 +635,8 @@ def look(
     """
     asked = [size.cores, size.memory, size.disk]
     job = {"look": asked, "silence": SILENCE_S, "tools": [*needs], "can": [*can]}
+    if table:
+        job["table"] = True
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
@@ -1217,7 +1223,12 @@ def _answer(
             tools.first(
                 [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
             )
-            return look_here(paths.resolve(), Size(*job["look"]), job["can"])
+            return look_here(
+                paths.resolve(),
+                Size(*job["look"]),
+                job["can"],
+                table=job.get("table") is True,
+            )
         except HarnessError as error:
             # A Mac gives nothing to runs, and its disk can be full all the same.
             full = disk_said.told(paths.resolve(), keep=False)

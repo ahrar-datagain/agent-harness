@@ -1,5 +1,6 @@
 """host.toml: what one machine says about itself. Each part belongs to the module that reads it."""
 
+import math
 import os
 import stat
 import tomllib
@@ -14,6 +15,7 @@ from harness_core.errors import HarnessError
 PARTS: Final = (
     "helpers",
     "listener",
+    "machine_table",
     "machines",
     # Of an older version. Model versions are followed on every machine now, and a file that still has it stays valid.
     "model_versions",
@@ -76,6 +78,55 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
     ):
         raise _invalid("listener_checks_need_project_paths_and_a_command_or_tools")
     return found
+
+
+def machine_cutoffs(config: paths.HarnessPaths) -> dict[str, Any]:
+    """Partly, then full. CPU and waits rise, free GiB falls. Only a table reads these settings."""
+    from harness_core import listener_cost
+
+    try:
+        raw = tomllib.loads(Path(__file__).with_name("machine_sample.toml").read_text())
+        settings_ = settings(config)
+    except HarnessError, OSError, ValueError:
+        return {"cutoff_error": "cannot read machine thresholds"}
+    raw["t3_main"][1] = listener_cost.T3_BUSY
+    room = settings_.get("room", {})
+    if not isinstance(room, dict):
+        return {"cutoff_error": "invalid room settings"}
+    # Use the whole host, not the CPU subset of a particular worker pool.
+    for field, setting in (
+        ("cpu_pct", "keep_idle_cores"),
+        ("memory_free_gb", "keep_free_memory_gb"),
+        ("disk_free_gb", "keep_free_disk_gb"),
+        ("disk_wait", "max_disk_wait"),
+    ):
+        reserve: Any = cast(dict[str, Any], room).get(setting, 0)
+        if type(reserve) not in (int, float) or not 0 < reserve < math.inf:
+            continue
+        partly, full = raw[field]
+        try:
+            if field == "cpu_pct":
+                reserve = 100 * (1 - reserve / (os.cpu_count() or 1))
+            raw[field] = [partly * reserve / full, reserve]
+        except OverflowError:
+            return {"cutoff_error": f"invalid room.{setting}"}
+    custom: object = settings_.get("machine_table", {})
+    if not isinstance(custom, dict):
+        return {"cutoff_error": "machine_table must be a table"}
+    for key, pair in cast(dict[str, Any], custom).items():
+        if key not in raw:
+            return {"cutoff_error": "unknown machine_table setting"}
+        raw[key] = pair
+    for key, pair in raw.items():
+        error = {"cutoff_error": f"invalid machine_table.{key} thresholds"}
+        if not isinstance(pair, list) or len(cast(list[Any], pair)) != 2:
+            return error
+        a, b = cast(list[Any], pair)
+        if any(type(v) not in (int, float) or not 0 <= v < math.inf for v in (a, b)):
+            return error
+        if not (a > b if key.endswith("_gb") else a < b <= 100):
+            return error
+    return {"cutoffs": raw}
 
 
 def _check(entry: object) -> bool:

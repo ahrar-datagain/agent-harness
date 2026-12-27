@@ -1,0 +1,11 @@
+# Machine table defaults, in the same units as the sample. Override individual
+# pairs under [machine_table] in host.toml. These do not grant any run capacity.
+# Lightly used hosts had 0–12% CPU use and under 2% disk waits. The busiest
+# sustained CPU waits were over 25%. Use the local room reserves where set.
+cpu_pct = [20, 95]
+cpu_wait = [10, 25]
+memory_wait = [0.5, 2]
+disk_wait = [2, 10]
+memory_free_gb = [8, 4]
+disk_free_gb = [20, 10]
+t3_main = [60, 85]

@@ -1,16 +1,91 @@
 # Room for heavy commands
 
 `harness run` starts a command once this machine has room for it. Agents that
-share a machine need not ask each other for a turn. `harness machines` shows
-who has room, who waits and what is idle, and [which version of the harness is where](release-check.md#which-version-is-where).
+share a machine need not ask each other for a turn.
 
-The T3 line shows the share of one processor used by the server's main thread over the last two to three
+## Which machine has room
+
+`harness machines` lists the emptiest machines first. Read **Why** for the
+measurement that decided the state. **Runs** shows how many heavy commands
+are running or what holds them up. An idle machine can have runs paused,
+no `[room]` settings (`unset`), or no service manager. The table grants no
+permission to send a job or a checkout.
+
+| State | What the machine reported |
+| --- | --- |
+| empty | All four main measurements are known and below the first level of use. |
+| partly | A first limit was reached, or a main measurement or its limits are unknown. |
+| full | At least one resource reached the second level, even if another is unknown. |
+| away | No current answer. At 300 seconds old a reading expires and its numbers disappear. |
+
+CPU is the percentage used across the whole machine, including processors
+outside the set reserved for runs. RAM and disk show available GiB. I/O is
+the percentage of the last minute in which at least one task waited for I/O.
+CPU and memory waits can also decide the state where the kernel measures them.
+A question mark means unknown. Missing CPU use or core count, RAM, disk
+space or I/O wait prevents an `empty` reading. T3 and the other waits
+contribute when known. The command reuses the listener's latest reading.
+If it has no recent CPU reading, it measures the host twice, 0.2 seconds apart.
+
+| Measurement | Partly | Full |
+| --- | ---: | ---: |
+| CPU used | ≥20% | ≥95% |
+| Free memory | <8 GiB | <4 GiB |
+| Free disk | <20 GiB | <10 GiB |
+| I/O wait | >2% | >10% |
+| CPU wait | >10% | >25% |
+| Memory wait | >0.5% | >2% |
+| T3 main thread | >60% | >85% |
+
+These are the defaults. Where `[room]` sets a positive reserve of idle
+cores, free memory or free disk, or a maximum disk wait, that sets the
+corresponding full boundary. The first boundary moves in the same proportion.
+For example, a disk reserve of 40 GiB puts the first boundary at 80 GiB.
+
+The machine supplies its limits. To override a pair for this machine, put
+it under `[machine_table]` in its `host.toml`. The first number is the
+boundary for `partly`, the second for `full`. For example, these settings
+mark less than 16 GiB of free memory as partly used and less than 8 GiB as
+full. I/O wait over 4% counts as partly used and over 10% as full.
+
+```toml
+[machine_table]
+memory_free_gb = [16, 8]
+disk_wait = [4, 10]
+```
+
+Use descending pairs for `memory_free_gb` and `disk_free_gb`. The percentages
+`cpu_pct`, `cpu_wait`, `memory_wait`, `disk_wait` and `t3_main` go up.
+CPU use counts at the boundary. Waits and T3 count above it. Ties within a
+state favour the machine with more room before the next limit. These settings
+change only the report. The rules for [starting runs](#what-a-machine-gives)
+and [placing agents](neighbours.md) still apply.
+
+The command asks every name in `[machines]`, even one that takes no runs from
+this checkout, and only the [helpers allowed here](#allow-a-machine). Names
+that report the same machine identity for this boot share a row. Without
+that identity each name stands alone. The latest host reading counts, with
+the tightest limits of the answering accounts. Different run statuses are
+separated by `/`. Each account keeps its own permissions.
+
+- `harness machines --details` adds disk and network rates, disk latency,
+  each name's runs, waiting list, pause, warnings, setup instructions,
+  trip counts and [versions](release-check.md#which-version-is-where).
+- `harness machines --json` keeps schema 1 and its `machines` list by name,
+  `trips`, `unknown` and `versions`. The additional `table` is the same ordered
+  list as in the terminal. Each row includes `aliases`, `state`, `reason`,
+  the time `at` in Unix seconds and numeric measurements, with `null` for unknown.
+  The `host` reading in each answer is separate from `machine`, which describes
+  the processors available to runs.
+
+**T3** shows the share of one processor used by the server's main thread over the last two to three
 minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.
 After a restart, a long gap or a missing reading, the figure is unknown. Over 85% counts as busy for
 placement of helpers and independent readers. A missing figure leaves that choice to the other readings.
 An overload or its end triggers an update. While the overload lasts, the listener renews the warning
 about once a minute. Other measurements travel with the next ordinary update.
-Machines reporting neither measurement omit this line. Heavy commands keep their own admission rules.
+For several accounts the table shows the busiest current main thread and the largest write log.
+The details omit the T3 line on machines reporting neither measurement.
 
 The same line shows the size of the write-ahead log. Above 256 MiB the listener samples SQLite read locks.
 The machine report names the program and process ID of the longest observed reader still holding a lock.
@@ -22,9 +97,10 @@ under `t3` on each machine. Shared offers contain the load, reading time and log
 harness machines --set-up      # once on each machine, see "What a machine gives"
 harness run --cores 4 --memory 6 --disk 2 --limit 20m --for hand-in -- uv run pytest -q
 harness machines
+harness machines --details
 ```
 
-It needs Linux with systemd and a user service manager that answers. Without
+Starting a run needs Linux with systemd and a user service manager that answers. Without
 one it refuses with `room_no_manager` and starts nothing.
 
 **What it holds is the command and all processes that stay within its run.** Not
@@ -43,7 +119,7 @@ that somebody moves out of the run, and whatever is started without `harness run
 | `--disk GB` | 1 | Disk space it will need where it starts. **This is only counted, not enforced**: a command that writes more is not stopped. |
 | `--for` | `check` | `release` goes first, then `hand-in`, then `check`, and last `look`: what no one has started by hand, such as a look after each edit. Otherwise a `look` is like a `check`. Within one purpose, first come, first served. |
 | `--wait TIME` | `1h` | How long to wait for room. `0s` asks once. |
-| `--label TEXT` | none | Shown by `harness machines`. Every user of the machine can read it, so keep private names out. |
+| `--label TEXT` | none | Shown by `harness machines --details`. Every user of the machine can read it, so keep private names out. |
 | `--report FILE` | none | A new file for the outcome as JSON. An empty one says nothing about the run: the caller was ended, or the report could not be written. It never passes a gate. |
 
 The command gets your folder, environment, file mode mask and the processors you
@@ -63,7 +139,7 @@ service cannot be told, as in some containers, nothing starts.
 | 75 | `no_room` | It never ran. `reason` says what was missing at the end. | No result. Ask again later. |
 | 124 | `timed_out` | Ended at `--limit`. | Fails, or runs again with more time. |
 | 130 | `cancelled` | You ended `harness run`, for example with Ctrl-C, and nothing of it is left. | No result. |
-| 70 | `cancelled` | You ended it, and nobody has seen its end. Something may still run. | No result. Look with `harness machines`. |
+| 70 | `cancelled` | You ended it, and nobody has seen its end. Something may still run. | No result. Look with `harness machines --details`. |
 | 137 | `out_of_memory` | Ended because it needed more than `--memory`. | Fails, or runs again with more memory. |
 | 70 | `lost` | It may have run in part and there is no result. | **No result, neither passed nor failed.** Start it again. |
 | 70 | `not_started` | The command never began. With `--on`, once the content is there, [that is only said](#what-an-answer-is-worth). | No result. Correct what `reason` names. |
@@ -110,7 +186,7 @@ What does not fit together is no outcome, whoever says it. Then the run is `lost
 ## What a machine gives
 
 The limit belongs to the machine, and no caller can raise it. **Until a machine
-has said what runs may take, nothing runs there.** `harness machines` then shows
+has said what runs may take, nothing runs there.** `harness machines --details` then shows
 the lines for `host.toml` in the user's harness config folder
 (`~/.config/agent-harness` unless you moved it), filled in with a quarter of that
 machine. `harness machines --set-up` writes them if there is no such file yet.
@@ -276,7 +352,7 @@ Add `-n 0` at the end of the command, which also undoes an `-n` in the project's
 settings. For more speed, use `--parts`.
 
 **When the connection drops, the run ends.** On a machine that you have named, nothing is repeated on its own.
-`harness machines` shows how the trips of the last 30 days ended.
+`harness machines --details` shows how the trips of the last 30 days ended.
 
 ### Programs and preparations that a run needs
 
@@ -456,7 +532,7 @@ releases and `--parts` always use a fresh copy without the store.
 **With `--prepare` an automatic check uses the store only for transfer.** It gets a fresh folder
 with its own Git objects and runs every preparation there. The report lists preparation time
 under `prepare`. The answer can return with `cleanup` set to `pending` and `removed` false.
-The machine reserves disk while removal is running. `harness machines` lists a failed
+The machine reserves disk while removal is running. `harness machines --details` lists a failed
 removal with its path. Leftovers use disk but hold no reservation. The next trip in the same
 location clears folders that have no lock holder or live service.
 
@@ -667,7 +743,7 @@ group for as long as the run does. So an empty one is no run that is about to wo
 
 **"Everything" means that nobody starts until it is over**, however old it is:
 nobody can say what it takes, and it may be needed. Everybody in line is told so
-with `run_unknown`. `harness machines`, and whoever runs out of patience, names the
+with `run_unknown`. `harness machines --details`, and whoever runs out of patience, names the
 machine and the service, says why and since when, and gives the one command that
 ends it. As soon as nobody is in its group any more, all goes on by itself. Only a
 run in another place has to be ended by a person.
@@ -749,7 +825,7 @@ done before you start it again.
   same ones. No run gives way to work outside of the service manager, such as a
   login session over SSH. On a machine whose service manager has a higher weight
   than its sessions, the session got 1 of 10 seconds of a core they shared.
-  `harness machines` says so on such a machine. Set `only_on_cpus` and `max_load`
+  `harness machines --details` says so on such a machine. Set `only_on_cpus` and `max_load`
   there.
 - Runs end when the user's service manager ends. Without lingering
   (`loginctl enable-linger`) that is the last sign-out.

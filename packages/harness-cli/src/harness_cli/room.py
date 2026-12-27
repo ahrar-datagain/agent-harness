@@ -27,6 +27,7 @@ from harness_core import (
     handed,
     host,
     listener_cost,
+    machine_table,
     newest,
     parts,
     paths,
@@ -817,10 +818,18 @@ def _finish(done: Outcome) -> int:
 def machines(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="harness machines",
-        description="Show who has room, who waits and what is idle, here and on the machines of host.toml.",
+        description="Show the emptiest machines first and the measurement behind each state.",
         allow_abbrev=False,
     )
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
+        "--json", action="store_true", help="table and all reports by name"
+    )
+    output.add_argument(
+        "--details",
+        action="store_true",
+        help="also show each name's runs, queue, pause, warnings, settings and versions",
+    )
     parser.add_argument(
         "--set-up",
         action="store_true",
@@ -836,21 +845,42 @@ def machines(argv: Sequence[str]) -> int:
         repo = content.top(Path.cwd())
     if repo:
         others |= machines_.helpers(config, repo)
-    with ThreadPoolExecutor(len(others) + 1) as pool:
-        asked = {name: pool.submit(_look, row) for name, row in others.items()}
-        views = {machines_.HERE: room.look(config)}
+    destinations = trip.together(
+        {name: machines_.reach(row) for name, row in others.items()}
+    )
+    with ThreadPoolExecutor() as pool:
+        asked = {
+            name: pool.submit(_look, machine) for name, machine in destinations.items()
+        }
+        views = {machines_.HERE: room.look(config, table=True)}
         views |= {name: answer.result() for name, answer in asked.items()}
-    ends, unknown = machines_.ends(config), machines_.unknown(config)
-    has = versions.view(config, time.time())
+    now = time.time()
+    table = machine_table.rows(views, now)
+    unknown = machines_.unknown(config)
+    if not args.json:
+        _table(table)
+        if not (args.details or args.set_up):
+            for warning in unknown:
+                print(warning)
+            print(
+                "harness machines --details shows runs, warnings, settings and versions by name."
+            )
+            return 0
+        print()
+    ends, has = machines_.ends(config), versions.view(config, now)
     if args.json:
         rows = [{"name": name, **view} for name, view in views.items()]
-        said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown, "versions": has}  # fmt: skip
+        said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown, "versions": has, "table": table}  # fmt: skip
         print(json.dumps(said))
         return 0
     for name, view in views.items():
         if others:
             print(f"--- {name}")
-        if "unreachable" in view:
+        if sample := view.get("host"):
+            _host(sample)
+        if "unreachable" in view and "host" in view:
+            print(f"Runs unavailable: {view['unreachable']}")
+        elif "unreachable" in view:
             print(f"No answer: {view['unreachable']}")
         elif "not_set" in view:
             print("Nothing runs here yet. Its host.toml needs all of these lines:\n")
@@ -873,15 +903,72 @@ def machines(argv: Sequence[str]) -> int:
     return 0
 
 
-def _look(row: Mapping[str, Any]) -> dict[str, Any]:
+def _look(machine: trip.Machine) -> dict[str, Any]:
     try:
-        return trip.look(machines_.reach(row))
+        return trip.look(machine, table=True)
     except trip.Gone as gone:
         return {"unreachable": f"connection_{gone}"}
+    except OSError as error:
+        return {"unreachable": f"connection_{type(error).__name__}"}
+
+
+def _table(table: Sequence[machine_table.Row]) -> None:
+    def number(value: float | None) -> str:
+        return "?" if value is None else f"{value:.2f}".rstrip("0").rstrip(".")
+
+    lines = [["Machine", "State", "CPU%", "Cores", "RAM free", "Disk free", "I/O%", "T3%", "WAL MiB", "Runs", "Why"]]  # fmt: skip
+    for row in table:
+        wal = row["t3_wal"]
+        lines.append(
+            [
+                ",".join(row["aliases"]),
+                row["state"],
+                number(row["cpu_pct"]),
+                number(row["cores"]),
+                number(row["memory_free_gb"]),
+                number(row["disk_free_gb"]),
+                number(row["disk_wait"]),
+                number(row["t3_main"]),
+                number(wal / (1 << 20) if wal is not None else None),
+                row["runs"],
+                row["reason"],
+            ]
+        )
+    widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
+    for line in lines:
+        print(
+            "  ".join(
+                cell.rjust(width) if 2 <= i <= 8 else cell.ljust(width)
+                for i, (cell, width) in enumerate(zip(line, widths, strict=True))
+            ).rstrip()
+        )
+    print("Free space in GiB. I/O is time stalled in the last minute. ? means unknown.")
+
+
+def _host(sample: Mapping[str, Any]) -> None:
+    """Additional host counters, also where there is no run manager."""
+
+    def value(key: str, divisor: int = 1) -> str:
+        raw = sample.get(key)
+        return "?" if raw is None else f"{raw / divisor:.4g}"
+
+    if problem := sample.get("cutoff_error"):
+        print(problem)
+    print(
+        f"Host: {value('idle_cores')} cores idle, load {value('load')}, "
+        f"CPU wait {value('cpu_wait')}%, memory wait {value('memory_wait')}%"
+    )
+    print(
+        f"Disk read/write {value('read_bps', 1 << 20)}/{value('write_bps', 1 << 20)} MiB/s, "
+        f"latency {value('latency_ms')} ms, "
+        f"network in/out {value('receive_bps', 1 << 20)}/{value('send_bps', 1 << 20)} MiB/s"
+    )
 
 
 def _t3(report: Mapping[str, Any]) -> None:
     main, wal = report.get("t3_main"), report.get("t3_wal")
+    if main is None and wal is None:
+        return
     used = f"{main:.1f}%" if main is not None else "unknown"
     size = f"{wal / (1 << 20):.1f} MiB" if wal is not None else "unknown"
     line = f"T3 main thread {used}, write log {size}"
@@ -901,6 +988,8 @@ def _show(view: Mapping[str, Any]) -> None:
     most, taken, now = view["ceiling"], view["taken"], view["machine"]
     for said in view["blocked"]:
         print(f"Blocked: {said}")
+    if view.get("obstacle") and not view["paused"]:
+        print(f"New runs wait: {_text(view['obstacle'])}")
     only = view["only_on_cpus"]
     where = f"Processors {only}, for runs" if only else "The machine"
     print(
@@ -908,10 +997,14 @@ def _show(view: Mapping[str, Any]) -> None:
         f"{taken['memory_gb']:g} of {most['memory_gb']:g} GB memory, "
         f"{taken['disk_gb']:g} of {most['disk_gb']:g} GB disk taken"
     )
+    wait = (
+        f"somebody waited for the disk in {now['disk_wait']:g} % of the last minute"
+        if view.get("host", now).get("disk_wait") is not None
+        else "disk wait unknown"
+    )
     print(
         f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
-        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free, "
-        f"somebody waited for the disk in {now['disk_wait']:g} % of the last minute"
+        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free, {wait}"
     )
     share = view["against_sessions"]
     if share is not None and share > 1 and not only:

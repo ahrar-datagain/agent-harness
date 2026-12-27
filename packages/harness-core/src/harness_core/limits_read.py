@@ -208,6 +208,7 @@ def tend(config: paths.HarnessPaths) -> None:
     """The listener's periodic look, even without a T3 client. Never wait in the front or a hook."""
     from harness_core import (
         listener_cost,
+        machine_sample,
         machines,
         migration_view,
         neighbours,
@@ -221,6 +222,8 @@ def tend(config: paths.HarnessPaths) -> None:
     try:
         if not (here := threads.machine()) or neighbours_meet.second(state):
             return
+        with suppress(OSError, ValueError, HarnessError):
+            machine_sample.tend(config)
         with suppress(OSError, ValueError, HarnessError):
             write_log.sample(state)
         with neighbours.opened(state) as db:
