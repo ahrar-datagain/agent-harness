@@ -113,6 +113,7 @@ class Stays(NamedTuple):
             "StartLimitIntervalSec=0\n\n[Service]\n"
             f"ExecStart={harness} {self.command}\n{environment()}"
             "Restart=always\nRestartSec=5\n"
+            # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
             f"Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax={self.memory}\n\n"
             "[Install]\nWantedBy=default.target\n"
         )

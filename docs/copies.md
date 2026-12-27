@@ -231,4 +231,4 @@ about 10 MB in a second.
 
 Measured on 27 December 2026 on a busy machine with 29 repositories, 1,048 pieces of unfinished work and a copy of 3 GB: the first run
 took 43 minutes with 36 minutes of processor time, and the next one, with everything read once, 4 minutes with 2. Both stayed under
-400 MB of memory. The timer lets a run take six hours and 4 GB, at the lowest priority.
+400 MB of memory. The timer lets a run take six hours and 4 GB, at the lowest CPU priority.

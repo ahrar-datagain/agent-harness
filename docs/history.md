@@ -165,7 +165,7 @@ first morning if waiting does not help: if a part of the text cannot be opened o
 the list of known secrets is lost, or if T3 stores its messages in another shape.
 `harness doctor` says the same, and also when the timer is off or old. Nothing is sent to anybody.
 
-The timer belongs to the systemd of this user. It has the lowest priority and a limit of two hours. If T3
+The timer belongs to the systemd of this user. It has the lowest CPU priority and a limit of two hours. If T3
 is busy, the run ends with status 75 and is tried again after 20 minutes, three times. With another
 scheduler, such as launchd on a Mac, call `harness history write` once a night. If it isn't kept up, session start says so there too.
 

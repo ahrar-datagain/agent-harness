@@ -20,6 +20,7 @@ def units() -> dict[str, str]:
     service = (
         f"{_MARK}\n[Unit]\nDescription=Harness: bring the board up to date\n\n[Service]\nType=oneshot\n"
         f"ExecStart={harness} desk board publish --due\n{user_timer.environment()}"
+        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=1G\nTimeoutStartSec=5min\n"
     )
     timer = (

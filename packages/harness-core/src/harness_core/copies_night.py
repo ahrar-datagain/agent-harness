@@ -35,6 +35,7 @@ def units() -> dict[str, str]:
         "# A held machine ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
         f"ExecStart={quoted(str(harness))} copies write --gives-way\n{environment()}"
+        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         # A first run that is cut off begins again from nothing. It has read some gigabytes for the better part of an hour.
         "TimeoutStartSec=6h\n"

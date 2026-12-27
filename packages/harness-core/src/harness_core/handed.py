@@ -86,9 +86,8 @@ OLD_S: Final = 86_400
 STOP_S: Final = 30
 GIVES_WAY: Final = "app-handed.slice"
 WEIGHTS: Final = ("CPUWeight=5", "IOWeight=5")
-"""All that is handed out on a machine is one group, and gives way to those who work there: T3 gives all its agents together 10,
-and a service of its own has 100. Five jobs with 5 each would still get more than twice as much as the agents. The weight for the
-disk only counts where Linux lets the services of a user share it, and most systems don't."""
+"""T3's slice has a CPU weight of 10. Five jobs with 5 each would get more than twice that, so they share one slice.
+IOWeight needs the io controller delegated to the user's manager and weights enabled on the disk. See docs/disk.md."""
 ANSWER_S: Final = 60
 TAIL: Final = 8192
 HIDDEN: Final = "looks like a password, so it stays there"

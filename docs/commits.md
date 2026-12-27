@@ -150,7 +150,7 @@ The names were last put together 5 hours ago, so that Git stays fast.
 ```
 
 **Once a night the place does two things by itself**, between one and four o'clock by its own clock. It begins after a visit,
-in the background, at the lowest priority, and does one repository after another:
+in the background, at the lowest CPU priority, and does one repository after another:
 
 1. **It puts the names together in one file.** A visit writes a file for each name, and with 50,000 of those the start of a
    session took 2.3 seconds instead of 1.0. In one file it took 1.2. That is about the names below `refs/shared` only. All

@@ -438,7 +438,7 @@ for a session.
 ## What it costs
 
 A hook reads one small file and notes which folder was edited. One process on each machine looks for all threads, in the
-background and with the lowest priority. It reads the repository that was edited, and with it one folder that nobody has
+background and with the lowest CPU priority. It reads the repository that was edited, and with it one folder that nobody has
 named for a while: that of a running thread after a minute, of the others after ten. The rules of a project are read again
 after ten minutes.
 

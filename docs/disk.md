@@ -179,11 +179,22 @@ about 500 MB can come.
 
 ## What it costs
 
-A look is one process at the lowest priority. It took 48 seconds for 2.9 million files on a busy machine and ends after 20
+The timer uses one process at the lowest CPU priority. A look took 48 seconds for 2.9 million files on a busy machine and ends after 20
 minutes at the latest. It runs between 1 and 6 at night by the clock of the machine, the first one too, and by day only if it was
 missed for three days. It doesn't begin while somebody holds the `pause_file` of [`[room]`](room.md), and never beside another
 look. Kept are 30 days of readings and the sums of 60 looks, below `~/.local/state/agent-harness/disk/`. A session start reads
 two small files, and takes a reading of its own only if the last one is an hour old.
+
+### When disk priority works
+
+The timers ask systemd for `IOSchedulingClass=idle`. To see whether the [Linux disk scheduler](https://docs.kernel.org/block/ioprio.html)
+honors that request, read `/sys/block/DEVICE/queue/scheduler` for the disk that holds the files. The name in brackets is active.
+Both `[bfq]` and `[mq-deadline]` honor the request. With `[none]`, the job competes with other work for disk access as usual.
+
+For [work handed out](handed-out.md), the harness asks systemd for `IOWeight=5` on the whole group. Linux must give the
+user's service manager the [`io` controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#io-interface-files) and
+enable weight-based sharing on the device. Without the controller, `systemctl` can still show the requested weight even
+though the group has no `io.weight` file.
 
 ## What it doesn't do
 

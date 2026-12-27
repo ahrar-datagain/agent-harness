@@ -191,6 +191,7 @@ def units() -> dict[str, str]:
         "# A busy source ends the run with 75: again after 20 minutes, three times.\n"
         "StartLimitIntervalSec=12h\nStartLimitBurst=4\n\n[Service]\nType=oneshot\n"
         f"ExecStart={quoted(str(harness))} history write --gives-way\n{environment()}"
+        # The bfq and mq-deadline schedulers honor idle I/O. A disk with [none] ignores it.
         "Nice=19\nIOSchedulingClass=idle\nCPUWeight=1\nMemoryMax=4G\n"
         "TimeoutStartSec=2h\nTimeoutStopSec=3min\n"
         # 1 is a run that ended with something to look at, 2 a wrong command. Neither gets better by itself.
