@@ -256,7 +256,7 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
     # A person or an agent who settles a thread takes it out of both. T3 does that by itself as well, in the middle of the work.
     state = world.states.get(who, world.rested.get(who))
     if state is None:
-        came = _known(world).came.get(who, 0)
+        came = max(_known(world).came.get(who, 0), world.alive.get(who, 0))
         room = 0 if machine == world.here else ROOM_S
         if came and world.listed.get(machine, world.at) < came + room:
             return UNKNOWN, "It is new there, and its machine hasn't said yet how it is"
@@ -523,7 +523,8 @@ def fresh(world: World) -> bool:
     then may wait for a person by now. False, if T3 can't say it."""
     here, now = world.here, time.time()
     # Whoever was open a moment ago, or has come since then, may be at rest by now. The list knows all others.
-    lately = [who for who, at in _known(world).came.items() if at > world.listed.get(here, 0)]  # fmt: skip
+    last = world.listed.get(here, 0)
+    lately = [who for table in (_known(world).came, world.alive) for who, at in table.items() if at > last]  # fmt: skip
     known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}  # fmt: skip
     look, world.fresh = threads.look(now), True
     if look is None or look.trouble or look.machine != here:

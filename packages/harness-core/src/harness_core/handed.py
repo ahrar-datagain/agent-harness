@@ -429,6 +429,12 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
     for row in jobs:
         add(here, row, 0)
     found.out, found.heard[here] = {one.id: one for one in out}, now
+    # By our clock, as `when`. The machine of one that still runs says it by its own.
+    began = [((here, one.thread), one.begun) for one in out]
+    began += [(job.giver, job.begun + job.when - job.ended) for job in found.jobs.values() if job.ended]  # fmt: skip
+    alive = found.board.alive
+    for giver, at in began:
+        alive[giver] = max(alive.get(giver, 0), at)
     return found
 
 

@@ -303,6 +303,8 @@ class World:
     # How the last turn ended of each thread that T3 has settled by itself. It isn't open, but nobody has closed it, so what it
     # has out still comes back to it.
     rested: dict[Address, str] = field(default_factory=dict[Address, str])
+    # When a thread has last handed something out. It was there then, whatever an older list says.
+    alive: dict[Address, float] = field(default_factory=dict[Address, float])
     # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
     led: dict[Address, Address] = field(default_factory=dict[Address, Address])
     # When that was noted.

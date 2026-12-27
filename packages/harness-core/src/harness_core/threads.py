@@ -31,7 +31,6 @@ _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
 _LINKS: Final = "peer_environment_links"
-_EVENTS: Final = "orchestration_events"
 _RECEIPTS: Final = "orchestration_command_receipts"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(
@@ -145,22 +144,24 @@ _LINKED: Final = f"""
      WHERE coalesce(many, '[]') <> '[]' OR one IS NOT NULL
 """
 # T3 settles a thread by itself as well: a child once its result is there, and each one that was begun from another machine whenever
-# a turn of it ends. The thread doesn't say who it was. The number of T3's own command does, and T3 goes by that itself. Whoever
-# settles such a thread afterwards leaves one more event.
-_OWN: Final = f"""FROM {_RECEIPTS} c WHERE c.command_id > 'server:auto-settle:' || t.thread_id || ':'
-                        AND c.command_id < 'server:auto-settle:' || t.thread_id || ';' AND c.status = 'accepted'"""
+# a turn of it ends. The thread doesn't say who it was. The last order to settle it does: T3 has one of its own for that. T3 deletes
+# its events after some days, but keeps what came of each order.
 _BY_T3: Final = f"""{_json("t", "settledOverride")} = 'settled' AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
-         AND coalesce({_json("t", "handoff.state")}, '') <> 'departed' AND EXISTS (SELECT 1 {_OWN})
-         AND NOT EXISTS (SELECT 1 FROM {_EVENTS} e INDEXED BY idx_orchestration_events_agent_stream_sequence
-                          WHERE e.stream_id = t.thread_id AND e.application_event_version = 2 AND e.aggregate_kind = 'thread'
-                            AND e.sequence > (SELECT max(c.result_sequence) {_OWN}) AND e.event_type = 'thread.settled')"""
+         AND coalesce({_json("t", "handoff.state")}, '') <> 'departed'
+         AND (SELECT c.command_type FROM {_RECEIPTS} c INDEXED BY idx_orch_command_receipts_aggregate
+               WHERE c.aggregate_kind = 'thread' AND c.aggregate_id = t.thread_id AND c.status = 'accepted'
+                 AND c.command_type IN ('thread.settle', 'thread.auto-settle')
+               ORDER BY c.result_sequence DESC LIMIT 1) = 'thread.auto-settle'"""
 _PUT_TO_REST: Final = _which(
     f"t.thread_id IN (SELECT value FROM json_each(?)) AND {_BY_T3}"
 )
-# Of the children only those that somebody asks for. They are the many, and their lead has what they did.
+# Of the children only those that somebody asks for. They are the many, and their lead has what they did. A lead whom a person has settled
+# has thousands of orders, so the number that T3 gives to its own says first whether it ever was T3.
 _LATELY: Final = f"""
     SELECT t.thread_id FROM {_THREADS} t
      WHERE {_json("t", "settledOverride")} = 'settled' AND {_json("t", "updatedAt")} >= ? AND coalesce({_json("t", "lineage.relationshipToParent")}, '') <> 'subagent'
+       AND EXISTS (SELECT 1 FROM {_RECEIPTS} c WHERE c.command_id > 'server:auto-settle:' || t.thread_id || ':'
+                      AND c.command_id < 'server:auto-settle:' || t.thread_id || ';')
 """
 _QUOTES: Final = str.maketrans('`"', "''")
 TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
@@ -282,6 +283,12 @@ def _going() -> set[str]:
     return going
 
 
+def _leaves(one: Thread, handoff: object, going: Collection[str]) -> Thread:
+    """Whoever rests only until a click moves them waits for a person."""
+    waits = one.state in RESTS and (one.id in going or handoff in ("pending", "departing"))  # fmt: skip
+    return one._replace(state=WAITS) if waits else one
+
+
 def look(since: float) -> Look | None:
     """All of it at one moment, with the messages since then. None if there is no T3 here."""
     if not (here := machine()):
@@ -313,10 +320,7 @@ def look(since: float) -> Look | None:
                 moved[row[0]] = (machine_, thread), str(about[0] or "")
                 left[row[0]] = _seconds(row[6])
             continue
-        one = _thread(row, about)
-        if one.state in RESTS and (one.id in going or state in ("pending", "departing")):  # fmt: skip
-            one = one._replace(state=WAITS)
-        found.append(one)
+        found.append(_leaves(_thread(row, about), state, going))
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
     heard: dict[tuple[str, Address], float] = {}
@@ -334,13 +338,12 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
         return []
     columns: dict[str, Mapping[str, str]] = {
         **_COLUMNS,
-        _RECEIPTS: {"command_id": "TEXT", "status": "TEXT", "result_sequence": "INTEGER"},
-        _EVENTS: {
-            **dict.fromkeys(("stream_id", "aggregate_kind", "event_type"), "TEXT"),
-            **dict.fromkeys(("sequence", "application_event_version"), "INTEGER"),
+        _RECEIPTS: {
+            **dict.fromkeys(("command_id", "aggregate_kind", "aggregate_id"), "TEXT"),
+            **{"command_type": "TEXT", "status": "TEXT", "result_sequence": "INTEGER"},
         },
-    }  # fmt: skip
-    indexes = {**_INDEXES, "idx_orchestration_events_agent_stream_sequence": ("stream_id", "sequence")}  # fmt: skip
+    }
+    indexes = {**_INDEXES, "idx_orch_command_receipts_aggregate": ("aggregate_kind", "aggregate_id")}  # fmt: skip
     functions = ("coalesce", "json_extract", "json_valid", "max")
     with suppress(OSError, sqlite3.Error, HarnessError), t3_runs.table_reader(columns, indexes, functions=functions, queries=("open",)) as db:  # fmt: skip
         its = {*names}
@@ -348,7 +351,15 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
             begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
-        return [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
+        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())  # fmt: skip
+        found: list[Thread] = []
+        for row in rows:
+            one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))
+            # Somebody can stop it also after its last turn has ended by itself. T3 still calls that turn completed.
+            if (stop := stops.get(one.id)) and stop.at:
+                one = one._replace(state="interrupted", last=max(one.last, stop.at))
+            found.append(_leaves(one, json.loads(row[5] or "[null]")[0], going))
+        return found
     return []
 
 

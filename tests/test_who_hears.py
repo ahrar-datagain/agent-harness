@@ -432,6 +432,13 @@ def test_c19_who_is_newer_than_the_list_is_not_settled(how: str) -> None:
     assert [*who_hears.of(after, X).passed] == [(FAR, "settled")]
 
 
+def test_c19_whoever_has_handed_something_out_since_the_list_was_there_then() -> None:
+    """Else the end of a short run would go to its lead, and count as read there, before any list has its thread."""
+    more: dict[str, Any] = {"led": {L: B}, "states": {B: "running"}, "alive": {L: 5000.0}}  # fmt: skip
+    before, after = (world(listed={"m1": at}, **more) for at in (4900.0, 5001.0))
+    assert who_hears.return_to(before, L) == L and who_hears.return_to(after, L) == B
+
+
 def test_c19_whoever_is_known_for_long_is_settled_though_somebody_writes_to_them_now() -> None:  # fmt: skip
     """What counts is when it was heard first that they are there, or each line would make them new again."""
     lines = [line(X, FAR, 5000), line(K, FAR, 9000)]
