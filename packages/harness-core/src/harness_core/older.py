@@ -4,9 +4,9 @@ The line in the ticket is the only place. It holds how grave a fault is, where i
 of it, and all of that is read back from there. A machine keeps a word about a fault only until the one that writes the tickets says that it
 has it. A word is a fault that was found, that it is none, that somebody has repaired it, or that it belongs into another ticket."""
 
-import json
 import re
 import sqlite3
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -51,8 +51,6 @@ _DAY: Final = 86_400
 
 NAMELESS: Final = "a piece without a name"
 FOUND, NO, MENDED, GROUP, GONE = "found", "no", "mended", "group", "gone"
-WAS: Final = "was"
-"""What stood in the list that each machine had before. It adds what its line doesn't say, and is no new find."""
 
 READY, LIVE, NONE, OVER, BACK = "ready", "live", "none", "over", "back"
 """How a fault stands, beside open: repaired but not live, live, no fault, gone by a reader's word, and repaired once but back."""
@@ -300,7 +298,12 @@ def short(word: Word) -> Row:
 
 def told(part: Row) -> dict[str, Word]:
     """The words of a machine that aren't on a ticket yet. A newer version can say more than this one knows."""
-    return {key: Word(**{name: row[name] for name in Word._fields if name in row}) for key, row in part.get("out", {}).items()}  # fmt: skip
+    found: dict[str, Word] = {}
+    for key, row in part.get("out", {}).items():
+        # Until 27 December 2026 each machine had a list of its own. What stood in it is called "was".
+        its: Row = {**row, "kind": FOUND, "told": True} if row["kind"] == "was" else row
+        found[key] = Word(**{name: its[name] for name in Word._fields if name in its})
+    return found
 
 
 def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[[Any], str]], time_: Callable[[Any], float]) -> Row:  # fmt: skip
@@ -344,6 +347,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
         },
         "board": {
             "list": board.get("list") is True,
+            **({"turn": board["turn"] is True} if "turn" in board else {}),
             **({"had": each("had", time_, board)} if "had" in board else {}),
             "open": each("open", open__, board),
             "who": each("who", address, board),
@@ -374,35 +378,67 @@ def has_list() -> bool:
 def everywhere(state: Path) -> Row:
     """What this machine tells the others: its words that aren't on a ticket yet, and which repairs its Git has. If it writes the tickets,
     also which words it has, which faults are open and who has them."""
-    own = kept(state, "out", "mends", "read")
+    own = kept(state, "out", "mends")
     board: Row = {}
     trouble: list[str] = []
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
-        board = {"list": True, **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
-    return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble} | (before(state) if own["read"].get("beside") else {})  # fmt: skip
-
-
-def before(state: Path) -> Row:
-    """The list of the version before, for as long as the one that writes still has that version, also after somebody has gone back to it.
-    It would take the lines of a machine that doesn't tell its list any more off the tickets."""
-    with migration_view.opened(state / "older" / "older.sqlite3", 1) as db, suppress(sqlite3.Error):  # fmt: skip
-        # harness: allow-loop-io two tables
-        return {kind: {id_: json.loads(row) for id_, row in db.execute(f"SELECT id, fields FROM {table}")} for kind, table in (("faults", "older"), ("groups", "older_groups"))} if db else {}  # fmt: skip
-    return {}
+        board = {"list": True, "turn": noted.get("turn") is True, **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
+    return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble}  # fmt: skip
 
 
 def parts(state: Path, world: desk.World) -> dict[str, Row]:
-    """What each machine says of faults, the one first that writes."""
+    """What each machine says of faults, the one first that writes, or that has taken in something last."""
     all_ = {**world.older, world.here: everywhere(state)}
-    lists = sorted(name for name in all_ if all_[name].get("board", {}).get("list"))
+
+    def last(name: str) -> tuple[bool, float, str]:
+        board: Row = all_[name].get("board") or {}
+        return not board.get("turn"), -max(board.get("had", {}).values(), default=0), name  # fmt: skip
+
+    lists = sorted((name for name in all_ if all_[name].get("board", {}).get("list")), key=last)  # fmt: skip
     return {name: all_[name] for name in [*lists, *sorted(all_.keys() - lists)]}
 
 
+_SET_UP_S: Final = 3600
+TAKES_S: Final = 900
+STOPS_S: Final = 600
+"""After so long without a word another machine takes over. Whoever hears too few of the others has stopped before that."""
+
+
 def writer(state: Path, world: desk.World) -> str:
-    """The one machine that writes tickets: the first of those that know which names may not go out."""
-    return next((name for name, part in parts(state, world).items() if part.get("board", {}).get("list")), "")  # fmt: skip
+    """The one machine that writes tickets, or nothing if there is none right now. Only one can that knows which names may not go out.
+
+    Whoever has begun goes on for as long as it is heard. After that the first of the others takes over. Two halves that don't hear each
+    other would both do it, so where several can, only one goes on that hears more than half of all machines. What each has heard last
+    goes from one to the next, so a single broken line separates nobody."""
+    all_ = parts(state, world)
+    lists = sorted(name for name in all_ if all_[name].get("board", {}).get("list"))
+    heard = {**world.listed, world.here: world.at}
+    awake = [name for name in lists if world.at - heard.get(name, 0) < TAKES_S]
+    if not awake:
+        return ""
+    if lists[0] in awake and "turn" not in all_[lists[0]]["board"]:
+        # A version from before 27 December 2026 asks nobody, and the first of all writes.
+        return lists[0]
+    name = next((name for name in awake if all_[name]["board"].get("turn")), awake[0])
+    if name == world.here and len(lists) > 1:
+        near = sum(world.at - at < STOPS_S for at in heard.values())
+        # Of two machines the first one goes on alone.
+        if 2 * near < len(heard) + (name != lists[0]):
+            return ""
+    return "" if name == world.here and len(heard) == 1 and _new(state) else name
+
+
+def _new(state: Path) -> bool:
+    """Whether this machine was set up beside others just now, so that it can't know yet who writes. One that only does runs says
+    nothing for good, so this ends after an hour."""
+    from harness_core import machines
+
+    with suppress(HarnessError, sqlite3.Error), neighbours.opened(state) as db:
+        first = db.execute("SELECT min(first) FROM machines").fetchone()[0] if db else None  # fmt: skip
+        return time.time() - (first or 0) < _SET_UP_S and bool(machines.load(paths.resolve()))  # fmt: skip
+    return False
 
 
 class Open(NamedTuple):
@@ -429,10 +465,8 @@ def open_(state: Path, world: desk.World) -> list[Open]:
     found = {key: Open(key, *row) for key, row in first.get("open", {}).items()}
     had = first.get("had", {})
     words = [word for part in all_.values() for key, word in told(part).items() if key not in had]  # fmt: skip
-    for word in sorted(
-        words, key=lambda word: (word.kind not in (FOUND, WAS), word.at)
-    ):
-        if word.kind in (FOUND, WAS) and word.id not in found:
+    for word in sorted(words, key=lambda word: (word.kind != FOUND, word.at)):
+        if word.kind == FOUND and word.id not in found:
             found[word.id] = Open(word.id, word.weight, cut(word.what, 120), word.repo, word.path, word.line, word.place, "", word.commit)  # fmt: skip
         elif word.kind == MENDED and word.id in found:
             found[word.id] = found[word.id]._replace(commit=word.commit)
@@ -466,7 +500,7 @@ def over(state: Path, world: desk.World, mends: Row, now: float) -> set[str]:
     gone |= {id_ for id_, (_, live) in mends.get("of", {}).items() if live}
 
     def old(word: Word) -> bool:
-        found = word.kind in (FOUND, WAS)
+        found = word.kind == FOUND
         return now - word.at > (_DAY if found else 7 * _DAY) and (not found or word.id in gone)  # fmt: skip
 
     return {key for key, word in own.items() if key in had or old(word)}

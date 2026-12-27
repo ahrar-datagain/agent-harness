@@ -412,20 +412,18 @@ def _stretch(
 
 
 class Page(NamedTuple):
-    """A page as it stands now, and whose it is. `since` is when it was named first, if that was only now: how old its lines are
-    then, nobody has seen."""
+    """A page as it stands now, when it was written, and whose it is."""
 
     path: str
     at: float
     text: str
     who: Address
-    since: float | None
 
 
 _PAGE: Final = re.compile(r"(?<![\w./~-])(?:file://)?((?:~|/[\w@.+-]+)(?:/[\w@.+-]+)+\.md)\b")  # fmt: skip
 _PAGE_SIZE: Final = 2 << 20
 WATCHED_S: Final = 3 * 86_400
-"""So long a page is looked at again after somebody has named it."""
+"""So long a page is looked at again after somebody has named it. One that wasn't written since then is no news."""
 
 
 def pages(
@@ -436,7 +434,6 @@ def pages(
 
     Whoever asks keeps `kept` with their cursor: by path whose it is, when it was named last, how it looked, and whether that is
     sure. Messages come with it only if ".md" is among their marks."""
-    first: dict[str, float] = {}
     for one in sorted(said, key=lambda one: one.at):
         for path in dict.fromkeys(_PAGE.findall(one.text)):
             # A folder can have two names.
@@ -449,7 +446,6 @@ def pages(
             # An order names a page before it is there. Then it is of whoever got the order, and else of whoever sends it in.
             who = one.reader if there else (here, one.thread)
             if path not in kept:
-                first[path] = one.at
                 kept[path] = [*who, 0.0, "", False]
             row = kept[path]
             # Sure is only an order for it, and an answer with it. Whoever passes it on or announces it has it only until then.
@@ -462,12 +458,12 @@ def pages(
     for path, row in kept.items():
         try:
             stat = os.stat(path)
-            mark = f"{stat.st_mtime_ns} {stat.st_size}"
+            mark = f"{stat.st_size} {stat.st_mtime_ns}"
             if stat.st_size > _PAGE_SIZE:
                 failed += 1
             elif mark != row[3]:
                 text = Path(path).read_text(errors="replace")
-                found.append(Page(path, stat.st_mtime, text, (row[0], row[1]), first.get(path)))  # fmt: skip
+                found.append(Page(path, stat.st_mtime, text, (row[0], row[1])))
                 row[3] = mark
         except FileNotFoundError, NotADirectoryError:
             continue

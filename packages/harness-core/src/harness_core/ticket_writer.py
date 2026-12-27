@@ -116,6 +116,13 @@ def writes(state: Path, world: desk.World) -> bool:
     return bool(world.here) and older.writer(state, world) == world.here
 
 
+def turn(state: Path, writes_: bool, now: float) -> None:
+    """Note for all machines whether this one writes. One that begins reads all tickets anew: another may have written since it did."""
+    row: Row = kept(state).get(FAULTS, {})
+    if (row.get("turn") is True) != writes_:
+        keeps(state, {FAULTS: {**row, "turn": writes_} | ({"asked": 0} if writes_ else {})}, now)  # fmt: skip
+
+
 def prepares(config: paths.HarnessPaths) -> None:
     """The conversation and the agent of whoever has started this process aren't those of what it writes."""
     os.environ.pop("COLOPHON_CONVERSATION", None)
@@ -145,6 +152,10 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
     prepares(config)
     try:
         with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60 if pages else 0):  # fmt: skip
+            world = desk.world(config.state, threads.machine())
+            turn(config.state, mine := writes(config.state, world), now)
+            if not mine:
+                return {}
             run = Run(config, now)
             run.hears(pages)
             return run.all(only)
@@ -243,8 +254,6 @@ class Run:
         return found
 
     def all(self, only: Collection[str]) -> dict[str, str]:
-        if not writes(self.state, self.world):
-            return {}
         projects = self.projects() & {*only} if only else self.projects()
         of = self.kept[_OF] = ticket_facts.remembers(self.world, self.kept.get(_OF, {}))
         facts = ticket_facts.gather(self.state, self.world, of, self.kept, self.now)

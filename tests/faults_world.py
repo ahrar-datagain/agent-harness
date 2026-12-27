@@ -1,0 +1,124 @@
+"""A program with known faults, what readers say of it, and its tickets in Colophon. For `test_board.py`."""
+
+import json
+import time
+from dataclasses import asdict
+from functools import partial
+from typing import Any, Final
+
+import pytest
+from tests.test_neighbours import Machine
+
+from harness_core import (
+    colophon_tickets,
+    desk,
+    live,
+    neighbours,
+    neighbours_list,
+    older,
+    older_read,
+    older_take,
+    paths,
+    ticket_writer,
+)
+
+
+def says(what: Any, *_: object) -> Any:
+    return what
+
+
+class Tickets:
+    """Some tickets in Colophon. It takes no change to an old version, and never the ID of a removed line again."""
+
+    def __init__(self) -> None:
+        self.all, self.writes, self.away = dict[str, dict[str, Any]](), 0, False
+        self.lost = False
+        """The next call arrives, and its answer doesn't."""
+
+    def call(self, args: list[str], *, stdin: str = "", **_: Any) -> Any:
+        what, of = " ".join(args[:2]), dict(zip(args, args[1:], strict=False))
+        if self.away:
+            raise colophon_tickets.TicketCallError("colophon_call_failed", "It doesn't answer.")  # fmt: skip
+        if what in ("issue create", "work update"):
+            key = f"GARDEN-{len(self.all) + 1}" if what == "issue create" else args[2]
+            at = self.all.setdefault(key, {"key": key, "version": 0, "items": {}, "summary": "Faults", "status": "todo", "status_category": "todo", "labels": ["older-faults"], "client_ref": of.get("--client-ref"), "transitions": []})  # fmt: skip
+            assert int(of.get("--if-version", 0)) == at["version"]
+            self.writes, at["version"] = self.writes + 1, at["version"] + 1
+            for item in json.loads(stdin or "[]"):
+                at["items"][item["id"]] = {"note": None, "state": "open", **at["items"].get(item["id"], {}), **item}  # fmt: skip
+            if self.lost:
+                self.lost = False
+                raise colophon_tickets.TicketCallError("colophon_call_failed", "The answer was cut off.")  # fmt: skip
+            return {**at, "issue_version": at["version"]}
+        if what == "issue list":
+            return [*self.all.values()]
+        at = self.all.get(args[2] if len(args) > 2 else "", {})
+        its = [dict(item) for item in at.get("items", {}).values()]
+        return {**at, "issue_version": at.get("version"), "items": its, "todos": [], "next": None, "person": {}, "context": {}, "history": [], "artifacts": []}  # fmt: skip
+
+    def lines(self) -> list[tuple[str, bool]]:
+        return [(item["title"], item["state"] == "done") for at in self.all.values() for item in at["items"].values() if item["kind"] == "todo"]  # fmt: skip
+
+
+class Garden:
+    """A program with known faults, what readers say of it, and its tickets."""
+
+    def __init__(self, on: Machine, patch: pytest.MonkeyPatch) -> None:
+        on.here()
+        self.on, self.found, self.now = on, Tickets(), time.time()
+        self.state, self.world = paths.resolve().state, desk.World("here", self.now)
+        first = on.git("rev-list", "--max-parents=0", "HEAD")
+        patch.setattr(colophon_tickets, "call", self.found.call)
+        patch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
+        patch.setattr(ticket_writer, "writes", partial(says, True))
+        patch.setattr("harness_core.older_board._Board.kind", partial(says, ("bug", False, "")))  # fmt: skip
+        patch.setattr(older, "repositories", partial(says, {first: on.root}))
+        patch.setattr(older, "project", partial(says, "GARDEN"))
+        patch.setattr(older, "has_list", lambda: True)
+        patch.setattr(desk, "world", partial(says, self.world))
+        patch.setattr(neighbours, "begin", partial(says, None))
+
+    def commit(self, text: str, body: str, main: bool = True) -> str:
+        (self.on.root / "sum.py").write_text(f"def total(rows):\n{body}")
+        self.on.git("add", "sum.py")
+        self.on.git("commit", "-q", "-m", text)
+        if main:
+            self.on.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        return self.on.git("rev-parse", "HEAD")
+
+    def says(self, text: str, who: str = "a", minutes: int = 0) -> list[str]:
+        """A reader on another machine has said this. Returns the numbers of its faults."""
+        said = older_read.Said((who, "t"), self.now + minutes * 60, "", text, str(self.on.root), "report")  # fmt: skip
+        words, wrong = older_take.take(self.state, self.world, [said], self.now)
+        assert words and not wrong
+        self.tells(who, *words)
+        return [word.id for word in words]
+
+    def tells(self, who: str, *words: older.Word) -> None:
+        part = self.world.older.setdefault(who, {"out": {}, "mends": {}, "board": {}, "trouble": []})  # fmt: skip
+        part["out"] |= {neighbours_list.digest(older.short(word)): json.loads(json.dumps(older.short(word))) for word in words}  # fmt: skip
+
+    def looks(self, minutes: int) -> list[tuple[str, bool]]:
+        at = self.now + minutes * 60
+        older.keeps(self.state, at, mends=older_take.repairs(self.state, self.world, at))  # fmt: skip
+        ticket_writer.bring(paths.resolve(), at, pages=[])
+        return self.found.lines()
+
+    def ran(self, *versions: tuple[str, str, str, float]) -> None:
+        """What was seen running of it, so far: the one before, the version, what became of it and when."""
+        all_ = [asdict(live.Run(new[:6], old, new, at, state=state, seen_at=at)) for old, new, state, at in versions]  # fmt: skip
+        file = live._store(paths.resolve(), self.on.root)  # pyright: ignore[reportPrivateUsage]
+        file.write_text(json.dumps({"runs": all_}))
+
+
+@pytest.fixture
+def garden(one: Machine, monkeypatch: pytest.MonkeyPatch) -> Garden:
+    return Garden(one, monkeypatch)
+
+
+SUM: Final = "    seen = len(rows)\n    return sum(rows)\n"
+MENDED: Final = "    seen = len(rows)\n    return sum(row for row in rows if row > 0)\n"
+
+
+def fault(what: str, base: str, weight: str = "HIGH") -> str:
+    return f"## OLDER\n\n### {weight}: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"

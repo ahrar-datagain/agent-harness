@@ -42,6 +42,7 @@ from harness_core.neighbours_list import digest
 from harness_core.older import (
     BACK,
     FOUND,
+    GONE,
     GROUP,
     LIVE,
     MENDED,
@@ -49,7 +50,6 @@ from harness_core.older import (
     NONE,
     OVER,
     READY,
-    WAS,
     WEIGHTS,
     Fault,
     Word,
@@ -159,7 +159,9 @@ class _Board:
         if not 0 <= self.now - self.row.get("asked", 0) < _HOUR:
             self.hour, self.row["called"] = True, {}
             for repo, root in self.run.repos.items():
-                self.row["names"][root.name] = [repo, older.project(root) or self.called(root.name)]  # fmt: skip
+                self.label(
+                    repo, root.name, older.project(root) or self.called(root.name)
+                )
             rows = self.lists(f"labels = {LABEL}")
             rows |= self.named(({*known} or self.finds()) - rows.keys())
             self.reads(rows)
@@ -268,7 +270,7 @@ class _Board:
                     continue
                 self.run.fails(self.row["bad"].setdefault(name, {}), why := ticket_writer.reason(exc))  # fmt: skip
                 away = why if ticket_writer.unreachable(exc) else ""
-        had |= {key: self.now for key, word in words if (its := took.get(key)) is not None and bad.isdisjoint(its) and (later.isdisjoint(its) or word.kind in (FOUND, WAS, GROUP))}  # fmt: skip
+        had |= {key: self.now for key, word in words if (its := took.get(key)) is not None and bad.isdisjoint(its) and (later.isdisjoint(its) or word.kind in (FOUND, GROUP))}  # fmt: skip
         self.saves()
         return not again
 
@@ -296,13 +298,34 @@ class _Board:
 
         its = (word.what, word.path, word.place, word.also, word.day, word.came)
         what, path, place, also, day, came = map(clean, its)
-        return Fault(word.id, word.weight, what, word.name, path, word.line, place, also, day, came, self.piece(word), clean(word.known), READY if word.commit else "", word.commit[:12], by=clean(word.by))  # fmt: skip
+        return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), READY if word.commit else "", word.commit[:12], by=self.by(word))  # fmt: skip
+
+    def by(self, word: Word) -> str:
+        """Who says it. A reader whose name may not go out is still one."""
+        mine = {"repos": [word.repo]}
+        name, *rest = (
+            word.by.rsplit(", ", 2) if self.run.private(mine, word.by) else (word.by,)
+        )
+        return ", ".join(["a reader with a private name" if rest else name, *(part for part in rest if not self.run.private(mine, part))])  # fmt: skip
+
+    def label(self, repo: str, name: str, project: str = "") -> str:
+        """What a repository is called on the tickets: like its folder, unless that is a private name or another one is called so already.
+        It is told by that, so once given it stays."""
+        names: dict[str, list[str]] = self.row["names"]
+        name = " ".join(re.split(r"[\s,:]+", name))
+        if not repo or not name:
+            return ""
+        if not (label := next((label for label, (id_, _) in names.items() if id_ == repo), "")):  # fmt: skip
+            private = self.run.private({"repos": [repo]}, name)
+            label = f"a repository {repo[:6]}" if private else name if name not in names else f"{name} {repo[:6]}"  # fmt: skip
+        names[label] = [repo, project or (names[label][1] if label in names else "")]
+        return label
 
     def project(self, word: Word) -> str:
         """The project in Colophon: that of its repository, or else the one that is called like the project of the reader in T3."""
         if word.project in self.projects:
             return word.project
-        if found := self.row["names"].get(word.name, ("", ""))[1]:
+        if found := next((its[1] for its in self.row["names"].values() if its[0] == word.repo), ""):  # fmt: skip
             return found
         return self.called(word.project)
 
@@ -321,12 +344,15 @@ class _Board:
         return word.piece if ticket_of.KEY.fullmatch(word.piece) else ""
 
     def takes(self, word: Word) -> set[str] | None:
-        """Put one word in, and say which tickets it has changed. None if it has to wait: nobody knows its fault or its project yet."""
-        if word.kind in (FOUND, WAS) and not self.project(word):
+        """Put one word in, and say which tickets it has changed. None if it has to wait: nobody knows its fault or its project yet, or only
+        a newer version knows what it means."""
+        if word.kind not in (FOUND, NO, MENDED, GROUP, GONE):
+            return None
+        if word.kind == FOUND and not self.project(word):
             return None
         said = self.fault(word)
         hit = self.find(said)
-        if word.kind in (FOUND, WAS):
+        if word.kind == FOUND:
             return self.found(word, said, hit)
         if not hit:
             return set() if self.now - word.at > _DAY else None
@@ -383,7 +409,7 @@ class _Board:
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)  # fmt: skip
         ticket.now[one.id] = one
-        if word.kind == FOUND and not word.told:
+        if not word.told:
             self.new[one.id] = one, word
         return {ticket.key}
 
@@ -396,7 +422,9 @@ class _Board:
         if one.id != old.id and one.id not in old.ids and len(old.ids) < 100:
             adds["ids"] = f"{old.ids}, {one.id}".strip(", ")
         new = old._replace(**adds)
-        if word.kind == WAS or one.by in old.by:
+        # A page that somebody passes on is no second reader of it: written in the same minute, with the same name.
+        page = ", ".join(one.by.rsplit(", ", 2)[1:])
+        if one.by in old.by or (".md" in page and page in old.by):
             return new
         if WEIGHTS.index(one.weight) < WEIGHTS.index(old.weight):
             new = new._replace(weight=one.weight)
@@ -689,8 +717,8 @@ class _Board:
         row = self.row
         row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}  # fmt: skip
         for word in (word for part in self.parts.values() for word in older.told(part).values()):  # fmt: skip
-            if word.name and word.repo and word.name not in row["names"]:
-                row["names"][word.name] = [word.repo, self.project(word)]
+            if word.name and word.repo:
+                self.label(word.repo, word.name, self.project(word))
         open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]  # fmt: skip
         row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, one.of if one.how == READY else "", one.ids] for ticket, one in open_}  # fmt: skip
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}  # fmt: skip

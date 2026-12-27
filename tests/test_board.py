@@ -7,14 +7,15 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
-from dataclasses import asdict
+from collections.abc import Callable, Generator, Mapping
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, Final
+from typing import Any
 
 import pytest
+from tests.faults_world import MENDED, SUM, Garden, fault
+from tests.faults_world import garden as garden
 from tests.test_desk import Desk, launched
 from tests.test_desk import later as later
 from tests.test_neighbours import Machine
@@ -762,101 +763,34 @@ def test_a_ticket_that_a_person_marks_gets_one_agent_and_only_one(
 # ---- Known faults -------------------------------------------------------------------------------------------------------
 
 
-class Tickets:
-    """Some tickets in Colophon. It takes no change to an old version, and never the ID of a removed line again."""
+def test_a_report_that_only_the_last_message_names_is_taken_once_and_names_no_private_folder(
+    garden: Garden, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    base = garden.commit("Begin", SUM)
+    page = tmp_path / "REPORT.md"
+    page.write_text("IS IT THAT: part\n\n" + fault("a cancelled order still counts in the total", base))  # fmt: skip
+    last = older_read.Said(("here", "r"), garden.now + 1, "", f"It is all in {page}.", str(garden.on.root), thread="r")  # fmt: skip
+    monkeypatch.setattr(older_read, "messages", partial(_says, ([last], {})))
+    for minutes in (1, 2):
+        older_take.look(garden.state, garden.world, garden.now + 60 * minutes)
+        [word] = older.told(older.everywhere(garden.state)).values()
 
-    def __init__(self) -> None:
-        self.all, self.writes, self.away = dict[str, dict[str, Any]](), 0, False
-        self.lost = False
-        """The next call arrives, and its answer doesn't."""
+    def private(_: ticket_writer.Run, _mine: Mapping[str, Any], text: str) -> bool:
+        return word.name in text and "/" not in text
 
-    def call(self, args: list[str], *, stdin: str = "", **_: Any) -> Any:
-        what, of = " ".join(args[:2]), dict(zip(args, args[1:], strict=False))
-        if self.away:
-            raise colophon_tickets.TicketCallError("colophon_call_failed", "It doesn't answer.")  # fmt: skip
-        if what in ("issue create", "work update"):
-            key = f"GARDEN-{len(self.all) + 1}" if what == "issue create" else args[2]
-            at = self.all.setdefault(key, {"key": key, "version": 0, "items": {}, "summary": "Faults", "status": "todo", "status_category": "todo", "labels": ["older-faults"], "client_ref": of.get("--client-ref"), "transitions": []})  # fmt: skip
-            assert int(of.get("--if-version", 0)) == at["version"]
-            self.writes, at["version"] = self.writes + 1, at["version"] + 1
-            for item in json.loads(stdin or "[]"):
-                at["items"][item["id"]] = {"note": None, "state": "open", **at["items"].get(item["id"], {}), **item}  # fmt: skip
-            if self.lost:
-                self.lost = False
-                raise colophon_tickets.TicketCallError("colophon_call_failed", "The answer was cut off.")  # fmt: skip
-            return {**at, "issue_version": at["version"]}
-        if what == "issue list":
-            return [*self.all.values()]
-        at = self.all.get(args[2] if len(args) > 2 else "", {})
-        its = [dict(item) for item in at.get("items", {}).values()]
-        return {**at, "issue_version": at.get("version"), "items": its, "todos": [], "next": None, "person": {}, "context": {}, "history": [], "artifacts": []}  # fmt: skip
-
-    def lines(self) -> list[tuple[str, bool]]:
-        return [(item["title"], item["state"] == "done") for at in self.all.values() for item in at["items"].values() if item["kind"] == "todo"]  # fmt: skip
-
-
-class Garden:
-    """A program with known faults, what readers say of it, and its tickets."""
-
-    def __init__(self, on: Machine, patch: pytest.MonkeyPatch) -> None:
-        on.here()
-        self.on, self.found, self.now = on, Tickets(), time.time()
-        self.state, self.world = paths.resolve().state, desk.World("here", self.now)
-        first = on.git("rev-list", "--max-parents=0", "HEAD")
-        patch.setattr(colophon_tickets, "call", self.found.call)
-        patch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
-        patch.setattr(ticket_writer, "writes", partial(_says, True))
-        patch.setattr("harness_core.older_board._Board.kind", partial(_says, ("bug", False, "")))  # fmt: skip
-        patch.setattr(older, "repositories", partial(_says, {first: on.root}))
-        patch.setattr(older, "project", partial(_says, "GARDEN"))
-        patch.setattr(older, "has_list", lambda: True)
-        patch.setattr(desk, "world", partial(_says, self.world))
-        patch.setattr(neighbours, "begin", partial(_says, None))
-
-    def commit(self, text: str, body: str, main: bool = True) -> str:
-        (self.on.root / "sum.py").write_text(f"def total(rows):\n{body}")
-        self.on.git("add", "sum.py")
-        self.on.git("commit", "-q", "-m", text)
-        if main:
-            self.on.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        return self.on.git("rev-parse", "HEAD")
-
-    def says(self, text: str, who: str = "a", minutes: int = 0) -> list[str]:
-        """A reader on another machine has said this. Returns the numbers of its faults."""
-        said = older_read.Said((who, "t"), self.now + minutes * 60, "", text, str(self.on.root), "report")  # fmt: skip
-        words, wrong = older_take.take(self.state, self.world, [said], self.now)
-        assert words and not wrong
-        self.tells(who, *words)
-        return [word.id for word in words]
-
-    def tells(self, who: str, *words: older.Word) -> None:
-        part = self.world.older.setdefault(who, {"out": {}, "mends": {}, "board": {}, "trouble": []})  # fmt: skip
-        part["out"] |= {neighbours_list.digest(older.short(word)): json.loads(json.dumps(older.short(word))) for word in words}  # fmt: skip
-
-    def looks(self, minutes: int) -> list[tuple[str, bool]]:
-        at = self.now + minutes * 60
-        older.keeps(self.state, at, mends=older_take.repairs(self.state, self.world, at))  # fmt: skip
-        ticket_writer.bring(paths.resolve(), at, pages=[])
-        return self.found.lines()
-
-    def ran(self, *versions: tuple[str, str, str, float]) -> None:
-        """What was seen running of it, so far: the one before, the version, what became of it and when."""
-        all_ = [asdict(live.Run(new[:6], old, new, at, state=state, seen_at=at)) for old, new, state, at in versions]  # fmt: skip
-        file = live._store(paths.resolve(), self.on.root)  # pyright: ignore[reportPrivateUsage]
-        file.write_text(json.dumps({"runs": all_}))
-
-
-@pytest.fixture
-def garden(one: Machine, monkeypatch: pytest.MonkeyPatch) -> Garden:
-    return Garden(one, monkeypatch)
-
-
-SUM: Final = "    seen = len(rows)\n    return sum(rows)\n"
-MENDED: Final = "    seen = len(rows)\n    return sum(row for row in rows if row > 0)\n"
-
-
-def _fault(what: str, base: str, weight: str = "HIGH") -> str:
-    return f"## OLDER\n\n### {weight}: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"
+    monkeypatch.setattr(ticket_writer.Run, "private", private)
+    ticket_writer.bring(paths.resolve(), garden.now + 180, pages=[])
+    assert len(garden.found.lines()) == 1 and "sum.py:3" in str(garden.found.all)
+    assert f"{word.name}, " not in str(garden.found.all)
+    [open_] = older.open_(garden.state, garden.world)
+    assert open_.repo == word.repo, "whoever opens the file hears of it all the same"
+    # Somebody passes the page on. The next reader has a name that may not go out.
+    passed, other = (word._replace(by=f"{name}, {word.by.partition(', ')[2]}") for name in ("HELPER", word.name))  # fmt: skip
+    older.says(garden.state, garden.now, [passed, other._replace(by=other.by[:-11])])
+    ticket_writer.bring(paths.resolve(), garden.now + 360, pages=[])
+    said = str(garden.found.all)
+    assert "HELPER" not in said and "again a reader with a private name, " in said
+    assert "left out here" not in said, said
 
 
 def test_what_a_person_says_of_a_fault_stays_and_a_lost_answer_makes_no_second_line(
@@ -865,23 +799,23 @@ def test_what_a_person_says_of_a_fault_stays_and_a_lost_answer_makes_no_second_l
     base = garden.commit("Begin", SUM)
     what = "a cancelled order still counts in the total"
     # Called no fault in the look that opens its ticket, and found again by another reader days later.
-    [id_] = garden.says(_fault(what, base))
+    [id_] = garden.says(fault(what, base))
     garden.tells("a", older.Word(older.NO, garden.now, id_, what="It is meant so"))
     for minutes in (1, 2, 90):
         assert [done for _, done in garden.looks(minutes)] == [True]
-    garden.says(_fault(what, base), "b", 3 * 1440)
+    garden.says(fault(what, base), "b", 3 * 1440)
     assert [done for _, done in garden.looks(3 * 1440)] == [True]
     [ticket] = garden.found.all.values()
     [line] = [item for item in ticket["items"].values() if item["kind"] == "todo"]
     assert "This was no fault: It is meant so" in line["note"]
     # Another one is renamed, and Colophon's answer to what a reader adds to it gets lost.
     other = "an order without rows ends the program with an error"
-    garden.says(_fault(other, base), "a", 4 * 1440)
+    garden.says(fault(other, base), "a", 4 * 1440)
     garden.found.lost = True
     assert len(garden.looks(4 * 1440)) == 2
     [line] = [item for item in ticket["items"].values() if other in item["title"]]
     line["title"], ticket["version"] = "Empty orders", ticket["version"] + 1
-    garden.says(_fault(other, base, "CRITICAL"), "b", 5 * 1440)
+    garden.says(fault(other, base, "CRITICAL"), "b", 5 * 1440)
     garden.found.lost = True
     for minutes in (5 * 1440, 5 * 1440 + 61, 5 * 1440 + 130):
         assert sorted(garden.looks(minutes))[0] == ("Empty orders", False)
@@ -889,12 +823,49 @@ def test_what_a_person_says_of_a_fault_stays_and_a_lost_answer_makes_no_second_l
     assert len(garden.found.lines()) == 2 and "How grave: CRITICAL" in note, note
 
 
+def test_only_one_machine_writes_also_when_one_sleeps_or_is_cut_off(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.here()
+    state, now = paths.resolve().state, time.time()
+
+    def writer(me: str, ago: dict[str, int], writes: str = "", old: str = "", lists: str = "ab") -> str:  # fmt: skip
+        """Whom this one takes for the writer, if it heard the others so many minutes ago."""
+        its: dict[str, Any] = {}
+        for name in (me, *ago):
+            turn = {} if name in old else {"turn": name in writes}
+            its[name] = {"board": {"list": True, "had": {}, **turn} if name in lists else {}}  # fmt: skip
+        monkeypatch.setattr(older, "everywhere", partial(_says, its.pop(me)))
+        return older.writer(state, desk.World(me, now, older=its, listed={name: now - 60 * m for name, m in ago.items()}))  # fmt: skip
+
+    assert [writer(me, {name: 0 for name in "abc" if name != me}) for me in "abc"] == ["a"] * 3  # fmt: skip
+    # The first one sleeps. Another takes over after a while, and goes on when the first is there again.
+    assert writer("b", dict(a=14, c=0), "a") == "a" == writer("c", dict(a=14, b=0), "a")
+    assert writer("b", dict(a=16, c=0), "a") == "b"
+    assert writer("c", dict(a=16, b=0), "ab") == "b"
+    assert writer("a", dict(b=0, c=0), "b") == "b" == writer("b", dict(a=0, c=0), "b")
+    # Cut off from all others it stops before another one begins, and one that hears nobody never begins.
+    assert writer("a", dict(b=9, c=9), "a") == "a"
+    assert not writer("a", dict(b=11, c=11), "a")
+    assert not writer("b", dict(a=16, c=16), "")
+    assert writer("b", dict(a=11, c=0), "a") == "a"
+    # Where only one can, it goes on alone. The version before asks nobody, so nobody writes beside it.
+    assert writer("a", dict(b=99, c=99), "a", lists="a") == "a"
+    assert writer("b", dict(a=0, c=0), "b", old="a") == "a"
+    # One that was set up just now hears of the others first.
+    set_up = older._new  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(older, "_new", partial(_says, True))
+    assert not writer("b", {}) and writer("b", dict(c=0)) == "b"
+    monkeypatch.setattr(older, "_new", set_up)
+    assert writer("b", {}) == "b", "a machine without others"
+
+
 def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
     garden: Garden,
 ) -> None:
     (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
     base = garden.commit("Begin", SUM)
-    [id_] = garden.says(_fault("a cancelled order still counts in the total", base))
+    [id_] = garden.says(fault("a cancelled order still counts in the total", base))
     garden.looks(1)
     fix = garden.commit(f"Leave out what is cancelled\n\nMends: {id_}", MENDED)
     [root] = older.repositories(garden.state).values()
@@ -919,7 +890,7 @@ def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
     garden.ran((base, base, live.LIVE, at), (base, fix, live.LIVE, at + 90))
     assert stands(350) == (True, False, True)
     # Gone in a version that isn't here yet: nobody can say that it runs.
-    [other] = garden.says(_fault("an order without rows ends the program", base), "a", 400)  # fmt: skip
+    [other] = garden.says(fault("an order without rows ends the program", base), "a", 400)  # fmt: skip
     garden.looks(400)
     garden.tells("b", older.Word(older.GONE, at, other, base="f" * 40, repo=[*older.repositories(garden.state)][0], by="B"))  # fmt: skip
     assert sorted(done for _, done in garden.looks(410)) == [False, True]
@@ -932,7 +903,7 @@ def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_liv
     base = garden.commit("Begin", SUM)
     # Two readers report it in the same minute, on two machines, and Colophon doesn't answer.
     for machine, what in (("a", "a cancelled order still counts in the total"), ("b", "the total still counts an order that was cancelled")):  # fmt: skip
-        garden.says(_fault(what, base), machine)
+        garden.says(fault(what, base), machine)
     found.away = True
     assert not looks(1)
     found.away = False

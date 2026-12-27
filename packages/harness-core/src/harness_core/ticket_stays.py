@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -141,6 +142,8 @@ def _stays(config: paths.HarnessPaths) -> None:
 def look(state: Path, world: desk.World, now: float) -> None:
     """Start it if nobody else has. Where systemd keeps it on, it is there already."""
     if not ticket_writer.writes(state, world):
+        with contextlib.suppress(HarnessError, sqlite3.Error):
+            ticket_writer.turn(state, False, now)
         return
     with contextlib.suppress(HarnessError), _alone(paths.resolve(), 0):
         migration_view.away("from harness_core.ticket_stays import stay; stay(20)")

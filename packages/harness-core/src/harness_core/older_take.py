@@ -2,9 +2,7 @@
 
 What a reader names is never dropped. If nobody finds the place, the fault still gets its line, with the place as the reader wrote it."""
 
-import json
 import re
-import sqlite3
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
@@ -34,7 +32,7 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.neighbours_list import digest
-from harness_core.older import FOUND, GONE, MENDED, NO, WAS, Row, Word
+from harness_core.older import FOUND, GONE, Row, Word
 from harness_core.older_read import Finding, Said
 
 MARKS: Final = (f"## {readings.OLDER}", f"## {readings.SAME_DAY}", "READY ", ".md")
@@ -54,20 +52,18 @@ def look(state: Path, world: desk.World, now: float) -> None:
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
         read: Row = older.kept(state, "read")["read"]
         new: list[Word] = []
-        if "cursor" not in read:
-            new, read["from"] = hands_over(state, read, now), now
-        its = older.parts(state, world)
-        read["beside"] = "had" not in its[by]["board"] if (by := older.writer(state, world)) else False  # fmt: skip
-        if now - read.get("from", now) > KEPT_S / 2 and not read["beside"]:
-            for one in ("older/older.sqlite3", "older/board.sqlite3", "same-day/points.sqlite3"):  # fmt: skip
-                (state / one).unlink(missing_ok=True)
-        said, read["cursor"] = older_read.messages(world.here, read["cursor"], now, MARKS)  # fmt: skip
+        if read.pop("from", None):
+            # The lists of the version before are on the tickets by now, on all machines.
+            for one in ("older/older", "older/board", "same-day/points"):
+                for end in ("", "-wal", "-shm"):
+                    (state / f"{one}.sqlite3{end}").unlink(missing_ok=True)
+        said, read["cursor"] = older_read.messages(world.here, read.get("cursor", {}), now, MARKS)  # fmt: skip
         texts = [one for one in said if not one.first]
         pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
         # A page can lie anywhere, so it belongs to the project of whoever wrote it.
         roots = {one.reader: one.root for one in said if one.root}
-        # Of a page that was there before anybody here looked nobody knows how old its lines are.
-        texts += [Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if one.since is None and _ANSWERS.search(one.text)]  # fmt: skip
+        # A finished report is named once, in the last message, and never changed again. An old one is only named to be read.
+        texts += [Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)]  # fmt: skip
         found, odd = take(state, world, texts, now)
         new += _fresh(read, found, now)
         _odd(state, world, read, odd, now)
@@ -274,51 +270,3 @@ def repairs(state: Path, world: desk.World, now: float) -> Row:
             if id_ in faults and (id_ not in of or one[1] > of[id_][1]):
                 of[id_] = one
     return {"of": of, "repos": asked} | {kind: sorted({one for last in asked.values() for one in last.get(kind, ())}) for kind in ("back", "away")}  # fmt: skip
-
-
-# ---- From the version before ----------------------------------------------------------------------------------------------
-
-
-def hands_over(state: Path, read: Row, now: float) -> list[Word]:
-    """Once, when a machine gets this version: what its old store holds goes out as words, by the same numbers. What stands on a ticket
-    already is found there, so nothing comes twice. The reading goes on from where the old one stopped."""
-    old = state / "older" / "older.sqlite3"
-    read["cursor"] = {"at": now - 86_400}
-    found: list[Word] = []
-    names = {repo: (root.name, older.project(root)) for repo, root in older.repositories(state).items()}  # fmt: skip
-    with migration_view.opened(old, 1) as db:
-        if db:
-            with suppress(sqlite3.Error):
-                kept = migration_view.kept(db, "older").get("older", {})
-                read["cursor"] = kept.get("cursor") or read["cursor"]
-                groups = {id_: json.loads(row) for id_, row in db.execute("SELECT id, fields FROM older_groups")}  # fmt: skip
-                for id_, row in db.execute("SELECT id, fields FROM older"):
-                    said = {name: value for name, (_, value) in json.loads(row).items()}
-                    found += _was(id_, said, groups, names, now)
-    with migration_view.opened(state / "same-day" / "points.sqlite3", 1) as db:
-        points: dict[str, Row] = migration_view.kept(db, "read").get("read", {}).get("points", {}) if db else {}  # fmt: skip
-    rows: list[tuple[Word, Finding, list[str]]] = []
-    for one in points.values():
-        said = (
-            f"## {readings.SAME_DAY}\n- {one['weight']}: {one['piece']}: {one['what']}"
-        )
-        for its in older_read.parse(said).faults if not one["gone"] else ():
-            word = Word(WAS, one["at"], weight=one["weight"], what=its.what, path=its.path, line=its.line, day=its.day, piece=one["piece"], by=one["source"], who=one["reader"], project=one["project"], told=True)  # fmt: skip
-            rows.append((word, its, [*names]))
-    return found + _placed(rows, older.repositories(state))
-
-
-def _was(id_: str, said: Row, groups: Row, names: Mapping[str, tuple[str, str]], now: float) -> list[Word]:  # fmt: skip
-    """One record of the old store. A machine that hadn't found the fault itself has only what it changed about it."""
-    found: list[Word] = []
-    at = said.get("over") or said.get("at") or now
-    if "what" in said and said.get("state") not in ("closed", "not"):
-        ticket = groups.get(said.get("group", ""), {}).get("ticket", (0, ""))[1]
-        by = f"{said.get('unit') or 'a reader'}, {clock(said['at'])}" + f" ({said['source']})" * bool(said.get("source"))  # fmt: skip
-        name, project = names.get(said["repo"], ("", ""))
-        found.append(Word(WAS, said["at"], id_, said["weight"], said["what"], said["repo"], name, said["path"], said["line"], said.get("place", ""), said.get("also", ""), said.get("day", ""), said.get("came", ""), known=said.get("repair", ""), base=said.get("base", ""), by=by, who=said["reader"], project=project, ticket=ticket, told=True))  # fmt: skip
-    if said.get("state") == "not":
-        found.append(Word(NO, at, id_, what=said.get("why", "") or "nobody has said why"))  # fmt: skip
-    elif said.get("commit"):
-        found.append(Word(MENDED, at, id_, commit=said["commit"]))
-    return found
