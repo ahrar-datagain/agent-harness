@@ -47,8 +47,8 @@ PART: Final = "part"
 PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}  # fmt: skip
 """What of the harness itself can have a lead of its own. `take_over` keeps who that is, as if the part were a thread before
 them. So it reaches every machine, and goes along with a move and a hand-over."""
-OURS: Final = frozenset(("OUR MACHINES", "THE HARNESS", "OUR CHECKS", "THE VAULT", "THE INSTALLATION"))  # fmt: skip
-"""What a matter of the harness itself is called (`who_hears.matter`). No thread stands behind it that could read an answer."""
+_THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
+"""How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 NOTICED: Final = "harness:noticed:"
 """One writer per machine. A mark is keyed by sender and unit, without the machine. These reports expire with
 the last complaint, however old the first telling is."""
@@ -1133,6 +1133,11 @@ def open_ask(world_: World, lead: Address, id_: str) -> Ask:
     if not found:
         raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}. `harness desk` shows what is.")  # fmt: skip
     return found
+
+
+def ours(ask: Ask) -> bool:
+    """Whether the harness has said it itself. Then no thread stands behind it that could read an answer."""
+    return not _THREAD.match(ask.sender[1])
 
 
 def _itself(line: Line) -> str:

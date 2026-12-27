@@ -412,7 +412,7 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     text = desk.clean(opts.text, "the answer", more=rest)
     desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
-    if ask.unit in desk.OURS:
+    if desk.ours(ask):
         out = "The harness has said that itself. It says it again only if something about it changes."
     elif held:
         out = f"{ask.unit} {held}"
