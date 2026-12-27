@@ -93,6 +93,8 @@ class _Known:
     whole: set[Address] = field(default_factory=set[Address])
     # A report could be the only record of --to before assignments were stored separately.
     reports: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    # A fresh look can disprove the last report that redirected a line or question.
+    redirected: bool = False
     leads: dict[Address, Address] = field(default_factory=dict[Address, Address])
     # A reply from an inherited desk to the writer must not be mistaken for a new parent.
     inherited: set[tuple[Address, Address]] = field(
@@ -237,7 +239,11 @@ def _known(world: World) -> _Known:
             found.read[name] = max(found.read.get(name, 0), mark.seen)
     found.desks.update(_now(world, lead) for lead in found.leads.values())
     found.desks.update(_now(world, lead) for lead in world.led.values())
-    found.desks.update(_now(world, one.lead) for one in (*world.lines, *world.asks))
+    for one in (*world.lines, *world.asks):
+        original = one.original or one.lead
+        found.desks.add(_now(world, original))
+        if one.lead != original:
+            found.redirected = True
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
     found.desks.update(_now(world, x.lead) for x in world.words)
     return found
@@ -394,8 +400,10 @@ def brought(world: World, x: Address, lead: Address, when: float, asks: bool = F
 
 def bring(world: World) -> None:
     """Recompute the delivery view after a move or a fresh look. Keep the written addresses as evidence."""
-    if not world.words and not _known(world).reports:
-        return
+    if not world.words:
+        known = _known(world)
+        if not known.reports and not known.redirected:
+            return
 
     def deliver[T: (Line, Ask)](one: T) -> T:
         original = one.original or one.lead
