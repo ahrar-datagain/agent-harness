@@ -43,6 +43,8 @@ _ALIKE: Final = 0.75
 """So many of the words of the shorter title stand in the other one. Of 445 real faults 21 pairs at one function had that, and each pair was
 one fault. Below it began those that are only neighbours."""
 _LETTERS: Final = 255
+WAIT_S: Final = 5.0
+"""So long a question waits while somebody writes there. No step of an agent asks this."""
 
 _DAY: Final = 86_400
 
@@ -260,7 +262,7 @@ def store(state: Path) -> Path:
 
 
 def kept(state: Path, *names: str) -> Row:
-    with migration_view.opened(store(state), 0.25) as db:
+    with migration_view.opened(store(state), WAIT_S) as db:
         found = migration_view.kept(db, *names) if db else {}
     return {name: found.get(name) or {} for name in names}
 
@@ -341,7 +343,7 @@ def writes(state: Path) -> Row:
     """What the program that writes the tickets has noted for all machines. Empty on all but one."""
     from harness_core import ticket_writer
 
-    with migration_view.opened(ticket_writer.store(state), 0.25) as db:
+    with migration_view.opened(ticket_writer.store(state), WAIT_S) as db:
         name = ticket_writer.FAULTS
         return migration_view.kept(db, name).get(name, {}) if db else {}
 
