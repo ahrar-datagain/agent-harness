@@ -99,7 +99,6 @@ _SAY_YES, _SAY_NO = "Yes, it may go live", "No, leave it as it is"
 _WENT: Final = ("Went back", "COULD NOT GO BACK")
 _STEP: Final = re.compile(r"^([\w@.+-]+: )?STEP ")
 _NOT_GONE: Final = "Nobody could go one of its main ways, so nobody has seen it work"
-_BACK_AGAIN: Final = re.compile(r"This reverts commit ([0-9a-f]{40})")
 _MENDS: Final = re.compile(r"^Mends: *(LIVE-[0-9a-f]{6})\b", re.MULTILINE)
 # Words, colours and layout go live without a reader.
 _LOOKS_ONLY: Final = frozenset(".md .rst .txt .css .scss .sass .less .svg .png .jpg .jpeg .webp .gif .ico .woff .woff2".split())  # fmt: skip
@@ -400,7 +399,10 @@ def _line(root: Path, how: Plan) -> str:
 
 def _mended(bad: Run, since: Mapping[str, _Commit], all_: Collection[str]) -> bool:
     """Whether something that came after a version that went back says that it repairs it, or takes one of its commits back."""
-    return any(bad.key in _MENDS.findall(one.text) or not {*_BACK_AGAIN.findall(one.text)}.isdisjoint(all_) for one in since.values())  # fmt: skip
+    from harness_core import older_git
+
+    back = tuple({name for one in since.values() for name in older_git.reverts(one.text)})  # fmt: skip
+    return any(bad.key in _MENDS.findall(one.text) for one in since.values()) or any(one.startswith(back) for one in all_)  # fmt: skip
 
 
 def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: float, by_hand: bool = False) -> Ready:  # fmt: skip

@@ -17,7 +17,9 @@ COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 _MENDS: Final = re.compile(
     r"^Mends:[ \t]+([0-9a-f]{8}(?:[ \t]+[0-9a-f]{8})*)[ \t]*$", re.M
 )
-_BACK: Final = re.compile(r"^This reverts commit ([0-9a-f]{40,64})\b", re.M)
+_BACK: Final = re.compile(r"^This reverts commits? ((?:[0-9a-f]{7,64}\b(?:,? and |, )?)+)", re.M)  # fmt: skip
+_DAYS_S: Final = 60 * 86_400
+"""So far back is looked for what names a repair or takes something back."""
 _HEAD: Final = re.compile(
     r"^\s*(?:export (?:default )?)?(?:pub )?(?:async )?(?:class|def|func|fn|function|interface|struct|trait|module|enum)\b"
 )
@@ -29,7 +31,7 @@ _ENOUGH, _SHORT = 5, 11
 ONCE: Final = 100
 """So many commits are compared in one look. 239 of the largest repository took 11 seconds, and a look has 30 for all."""
 AWAY: Final = 500
-"""So many commits of versions that went back are told at the most. One version has about ten."""
+"""So many commits are told at the most of versions that went back, and of what was taken back by hand. One version has about ten."""
 
 
 class Version(NamedTuple):
@@ -158,18 +160,44 @@ def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tup
     if not heads:
         return {}, set()
     revisions = [*heads, *(["^" + skip] if skip else [])]
-    raw = parity.read(repo, "log", "--no-show-signature", "--stdin", "--grep=^Mends:", "--grep=^This reverts commit ", f"--since=@{int(since)}", "--format=%H%n%B%x00", data=lines(revisions))  # fmt: skip
+    raw = parity.read(repo, "log", "--no-show-signature", "--stdin", "--grep=^Mends:", "--grep=^This reverts commits\\? ", f"--since=@{int(since)}", "--format=%H%n%B%x00", data=lines(revisions))  # fmt: skip
     result: dict[str, str] = {}
     back: set[str] = set()
     for block in raw.decode(errors="replace").split("\0"):
         oid, _, body = block.strip().partition("\n")
         # The newest stands first, so what was taken back is known by the time its repair comes.
         if oid not in back:
-            back |= {*_BACK.findall(body)}
+            back |= _brought(repo, reverts(body))
             for row in _MENDS.findall(body):
                 for key in row.split():
                     result.setdefault(key, oid)
     return result, back
+
+
+def reverts(text: str) -> set[str]:
+    """The commits that a message takes back, each as long as it is written there. By hand many write only the first characters."""
+    return {one for its in _BACK.findall(text) for one in re.findall("[0-9a-f]{7,64}", its)}  # fmt: skip
+
+
+def _brought(repo: Path, names: Collection[str]) -> set[str]:
+    """These commits, and of a merge everything that came in with it."""
+    full = {*who_has.commits_of(repo, sorted(names))} - {""} if names else set[str]()
+    # harness: allow-loop-io once for each commit that was taken back, two in the largest repository in 60 days
+    return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))  # fmt: skip
+
+
+def taken_back(repo: Path, version: str, now: float) -> set[str]:
+    """What was taken back in this version and hasn't come again since."""
+    return _mends(repo, [version], now - _DAYS_S)[1]
+
+
+def alike(repo: Path, commit: str, others: Collection[str]) -> bool:
+    """Whether one of these few commits is the same one, or the same change under another number."""
+    [full] = who_has.commits_of(repo, [commit])
+    if not full or full in others:
+        return bool(full)
+    ids = parity._patch_ids(repo, [full, *sorted(others)]).decode().split()  # pyright: ignore[reportPrivateUsage]
+    return full in ids and ids.count(ids[ids.index(full) - 1]) > 1
 
 
 def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
@@ -255,7 +283,7 @@ def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faul
     """The repair of each of these faults, by the commit that somebody has named for it, if any. A `Mends:` on a branch or on the main line
     says that there is a repair, and only the version that runs says that the fault is gone (`runs`, as `running` knows it, and `gone` are
     those that went back). `checked` is what was asked before of the same one."""
-    since = now - 60 * 86_400
+    since = now - _DAYS_S
     live, back = _mends(repo, [runs], since)
     heads = [end for ref, end in version.refs.items() if ref.startswith("refs/heads/") or shared.named(ref)]  # fmt: skip
     working, _ = _mends(repo, [*heads, version.tip], since, runs)
@@ -281,7 +309,7 @@ def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faul
             of[key] = live.get(key) or oid, key in live
     here_ = [one for one in who_has.commits_of(repo, sorted(gone)) if one] if gone and runs else []  # fmt: skip
     away = parity.outside(repo, here_, [runs]) if here_ else {}
-    return Repairs(of, done, sorted(back), more, sorted(away)[:AWAY])
+    return Repairs(of, done, sorted(back)[:AWAY], more, sorted(away)[:AWAY])
 
 
 def contains(repo: Path, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:

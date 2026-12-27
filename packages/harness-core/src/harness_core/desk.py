@@ -1197,7 +1197,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         tips = {*full.values()} - {""}
         if not runs or not tips or not (live := older_git.version(repo).tip):
             continue
-        out = _on(repo, tips, live, now)
+        out = {oid for oid in _on(repo, tips, live, now) if not running.taken_back(repo, oid, live)}  # fmt: skip
         there = _on(repo, out, runs.tip, now) if runs.sees and runs.tip else set[str]() if runs.sees else out  # fmt: skip
         says = [(x, LIVE if oid in there else LANDED) for x, oid in full.items() if oid in out]  # fmt: skip
         # If a verdict brings it back after that, it stays.

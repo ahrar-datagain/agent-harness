@@ -889,11 +889,26 @@ def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
     assert stands(280) == (False, True, False)
     garden.ran((base, base, live.LIVE, at), (base, fix, live.LIVE, at + 90))
     assert stands(350) == (True, False, True)
+    # Taken back by hand, with a short number, and what was said of it before doesn't hold. The second time it comes and goes with a merge.
+    out = garden.commit(f"Take it out\n\nThis reverts commit {fix[:9]}.", SUM)
+    garden.ran((base, fix, live.LIVE, at + 90), (fix, out, live.LIVE, at + 120))
+    assert running.since(running.of(garden.state, root), fix, (at + 90, fix[:9])) == (0.0, "")  # fmt: skip
+    assert stands(360) == (False, False, False)
+    fix = garden.commit(f"Leave it out again\n\nMends: {id_}", MENDED, main=False)
+    tree = garden.on.git("rev-parse", "HEAD^{tree}")
+    merge = garden.on.git("commit-tree", tree, "-p", out, "-p", fix, "-m", "Bring it")
+    garden.on.git("reset", "-q", "--hard", merge)
+    garden.on.git("update-ref", "refs/remotes/origin/main", merge)
+    garden.ran((base, out, live.LIVE, at + 120), (out, merge, live.LIVE, at + 150))
+    assert stands(370) == (True, False, True)
+    last = garden.commit(f"Take that out\n\nThis reverts commit {merge}, a merge, to go on.", SUM)  # fmt: skip
+    garden.ran((base, merge, live.LIVE, at + 150), (merge, last, live.LIVE, at + 180))
+    assert stands(380) == (False, False, False)
     # Gone in a version that isn't here yet: nobody can say that it runs.
     [other] = garden.says(fault("an order without rows ends the program", base), "a", 400)  # fmt: skip
     garden.looks(400)
     garden.tells("b", older.Word(older.GONE, at, other, base="f" * 40, repo=[*older.repositories(garden.state)][0], by="B"))  # fmt: skip
-    assert sorted(done for _, done in garden.looks(410)) == [False, True]
+    assert sorted(done for _, done in garden.looks(410)) == [False, False]
 
 
 def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(

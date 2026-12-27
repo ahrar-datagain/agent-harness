@@ -78,6 +78,8 @@ def since(
     as long as it runs, because old versions and the log of Git are forgotten."""
     if not runs.tip:
         return 0.0, ""
+    if before[0] and taken_back(runs.repo, commit, runs.tip, before[1]):
+        return 0.0, ""
     if runs.sees:
         names = [name for name, at in runs.versions if at]
         if before[1] and (any(name.startswith(before[1]) for name in names) or before[0] < runs.versions[1][1]):  # fmt: skip
@@ -88,6 +90,25 @@ def since(
     elif before[0]:
         return before
     return _since(runs.repo, runs.ref, runs.versions[0][0] if runs.sees else runs.line, commit)  # fmt: skip
+
+
+def taken_back(repo: Path, commit: str, version: str, after: str = "") -> bool:
+    """Whether this version has the work and has taken it back, by the number of the commit or by that of the same change there. With
+    `after` only what was taken back since that version is asked for."""
+    late = _back(repo, version) - (_back(repo, after) if after else frozenset())
+    return bool(late) and _gone(repo, commit, version, late)
+
+
+@lru_cache(maxsize=256)
+def _back(repo: Path, version: str) -> frozenset[str]:
+    [full] = who_has.commits_of(repo, [version])
+    return frozenset(older_git.taken_back(repo, full, time.time()) if full else ())
+
+
+@lru_cache(maxsize=1024)
+def _gone(repo: Path, commit: str, version: str, late: frozenset[str]) -> bool:
+    # To look through the whole line takes a second, and is only needed to see whether the same change has come once more since.
+    return older_git.alike(repo, commit, late) and older_git.publication(repo, version, {commit}).get(commit, "") in late  # fmt: skip
 
 
 @lru_cache(maxsize=1024)
@@ -119,7 +140,7 @@ def _since(repo: Path, ref: str, version: str, tip: str) -> tuple[float, str]:
 def _in(repo: Path, tip: str, line: str) -> bool:
     """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it has added."""
     if not parity.outside(repo, {tip}, [line]):
-        return True
+        return tip not in _back(repo, line)
     base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
     if not base:
         return False

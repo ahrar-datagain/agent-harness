@@ -245,6 +245,7 @@ how grave it is, the note keeps that.
 | says [how to see what runs](live.md) | once a version that has it was seen running and stayed. On the main line it only waits, and on a machine that brings nothing out nothing is live |
 | says nothing of it | as soon as it stands on the live line of the repository |
 | either way | never while its repository or the commit isn't here. Then the line stays as it is |
+| either way | not any more once a later commit there says `This reverts commit …`, with the whole number or its first characters. Of a merge everything goes that came in with it |
 
 A repair of a line of which nobody knows the repository is looked up in every repository of its project.
 
