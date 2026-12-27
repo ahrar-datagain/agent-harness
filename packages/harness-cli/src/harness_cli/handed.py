@@ -14,6 +14,7 @@ from harness_core import (
     desk,
     handed,
     handed_turns,
+    in_hand,
     paths,
     screen,
     threads,
@@ -230,6 +231,10 @@ def run(argv: Sequence[str]) -> int:
         result, out = {"ok": False, "code": exc.code, "message": said}, [said]
     except handed.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
+        if exc.code == "handed_unknown":
+            its = in_hand.beside(paths.resolve().state, [opts.name], Path.cwd(), time.time())  # fmt: skip
+            result |= {"ok": bool(its) and opts.action == "show", "is": its}
+            out += its
     except (OSError, sqlite3.Error, HarnessError) as exc:
         said = getattr(exc, "said", "") or f"It can't be read or written right now ({getattr(exc, 'code', type(exc).__name__)})."  # fmt: skip
         result, out = {"ok": False, "code": "handed_unavailable", "message": said}, [said]  # fmt: skip

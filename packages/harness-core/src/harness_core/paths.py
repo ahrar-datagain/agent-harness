@@ -38,9 +38,11 @@ __all__ = [
     "RootTier",
     "check_socket_path",
     "current_platform",
+    "look_as_an_agent",
     "resolve",
     "root_tier",
     "safe_name",
+    "search_path",
     "t3_home",
 ]
 
@@ -111,6 +113,20 @@ def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -
     if configured:
         return Path(configured)
     return (home if home is not None else _home(source)) / ".t3"
+
+
+def search_path(home: Path) -> str:
+    """Where the shell of every agent looks for a program, whichever provider it is from. A login shell finds more."""
+    return f"{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def look_as_an_agent() -> None:
+    """A plain ssh, a timer and a service have a shorter path than an agent. What theirs lacks goes behind it, for each program
+    that this process starts by its bare name and for what that one starts in turn. Only the command itself does this."""
+    had = os.environ.get("PATH", "")
+    more = [one for one in search_path(_home(os.environ)).split(":") if one not in had.split(os.pathsep) and os.path.isdir(one)]  # fmt: skip
+    if more:
+        os.environ["PATH"] = os.pathsep.join([*filter(None, [had]), *more])
 
 
 def _xdg(env: Mapping[str, str], var: str, default: Path | None) -> Path | None:

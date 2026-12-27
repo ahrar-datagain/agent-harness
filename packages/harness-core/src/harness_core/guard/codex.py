@@ -23,6 +23,13 @@ _PROXIES = tuple(
 )
 
 
+class NotHere(OSError):
+    """There is no Codex on this machine, so nobody can be asked and nothing is worth a wait."""
+
+    def __str__(self) -> str:
+        return "the program `codex` isn't here, neither on the PATH nor in ~/.local/bin"
+
+
 def listing(home: Path, *, timeout: float = 15) -> dict[str, Any]:
     return listings(home, [Path.cwd()], timeout=timeout)[0]
 
@@ -36,11 +43,13 @@ def listings(
 ) -> list[dict[str, Any]]:
     """One native query across all requested workspaces, including nested repositories. `alone` it knows nothing but `home`:
     not the folder of whoever asks, no other home, and no way out of this machine."""
+    if not (program := shutil.which("codex")):
+        raise NotHere
     # https://learn.chatgpt.com/docs/app-server — initialize once, then hooks/list.
     deadline = time.monotonic() + timeout
     with (
         subprocess.Popen(
-            ["codex", "app-server", "--listen", "stdio://"],
+            [program, "app-server", "--listen", "stdio://"],
             # Hook inspection needs local configuration only. Keep provider
             # startup from fetching remote plugin catalogs through Git.
             env={

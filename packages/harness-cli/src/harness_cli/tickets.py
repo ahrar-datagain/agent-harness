@@ -7,11 +7,13 @@ import argparse
 import json
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 from harness_core import (
     colophon_tickets,
     desk,
     handed,
+    in_hand,
     older,
     paths,
     threads,
@@ -152,7 +154,9 @@ def run(argv: Sequence[str]) -> int:
     does = parser.add_subparsers(
         dest="do", metavar="{show,leave,take,start,stop,starts,hold,go}"
     )
-    show = does.add_parser("show", help="what would stand on this ticket now")
+    show = does.add_parser(
+        "show", help="what would stand on this ticket now, or what any other number is"
+    )
     show.add_argument("key", metavar="ABC-12")
     leave = does.add_parser("leave", help="write nothing on the tickets of this project until somebody takes it back")  # fmt: skip
     leave.add_argument("project", metavar="ABC")
@@ -191,6 +195,10 @@ def run(argv: Sequence[str]) -> int:
         print(no.said)
         return 1
     if args.do == "show":
+        if not colophon_tickets.ISSUE_KEY_RE.fullmatch(args.key.strip().upper()):
+            found, rows = in_hand.instead(config.state, [args.key], Path.cwd(), now)
+            print("\n".join(rows))
+            return 0 if found else 1
         return _show(config, _key(args.key), now)
     if args.do in ("leave", "take"):
         project = _project(args.project)

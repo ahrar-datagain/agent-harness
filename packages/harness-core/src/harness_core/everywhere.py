@@ -198,8 +198,7 @@ def here(row: Row, me: str) -> bool:
 
 
 def search_path(config: paths.HarnessPaths) -> str:
-    """Where the shell of every agent looks, whichever provider it is from. A login shell finds more."""
-    return f"{config.home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    return paths.search_path(config.home)
 
 
 def look(config: paths.HarnessPaths, row: Row) -> tuple[str, str]:

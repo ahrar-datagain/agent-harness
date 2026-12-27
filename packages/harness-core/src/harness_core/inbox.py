@@ -74,7 +74,8 @@ def record_texts(
         workspace = radar.resolve_workspace(Path(data.get("cwd") or os.getcwd()))
         actor = radar.Actor(label, "hook", False)
         kind = "hook_busy" if skipped_busy else "hook_text"
-        rows = [dict(kind=kind, rule=hook, count=size) for hook, size in sizes]
+        # The clock speaks after every step. As events of their own its words were three quarters of all telemetry, so it has one a day.
+        rows = [dict(kind=kind, rule=hook, count=size, one=hook == "clock") for hook, size in sizes]  # fmt: skip
         telemetry.record_many(config, workspace, actor, rows, strict=True)
     except Exception:
         print("Harness hook text count unavailable.", file=sys.stderr)

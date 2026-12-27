@@ -59,6 +59,8 @@ unavailable, incomplete or unverified. Read all provider results.
 workspace. `harness stats --json` lists each retained session and hook
 under `hook_text`. Use `--all` to include other workspaces. One addition
 is one hook response with text, including any associated system message.
+The clock speaks after every step, so it has one row for each conversation
+and day, which counts how often it spoke and adds up its characters.
 When Scale cannot acquire its state lock, it stays quiet and records one
 `skipped_busy` event. A skip contributes zero additions and zero characters.
 The report estimates one token per four characters. Local telemetry

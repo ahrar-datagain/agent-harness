@@ -17,6 +17,7 @@ from harness_core import (
     board,
     desk,
     goes_on,
+    in_hand,
     parity,
     paths,
     threads,
@@ -29,6 +30,9 @@ from harness_core.errors import HarnessError
 from harness_core.neighbours import since
 from harness_core.threads import Address
 
+_SAY = """harness desk say "What holds now, in one sentence"
+       harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..."
+       harness desk say --word "Question?" --until-then "What I do\""""
 _ABOUT = """\
 As an agent:
   harness desk say "What holds now, in one sentence"            a report, which waits for a break
@@ -109,6 +113,12 @@ def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Addre
 
 
 _FILE = "What needs more goes into a file: --file PATH."
+_UNIT, _FILES = 60, 200
+_ASKS = {
+    desk.WORD: "the question",
+    desk.STUCK: "why you are stuck",
+    desk.DONT: "what must not happen",
+}
 _CLAIMS = {
     "asked": "the original request word for word, or 'nobody asked for it, because ...'",
     "seen": "what you used, where, when, and what came out",
@@ -117,64 +127,99 @@ _CLAIMS = {
 }
 
 
-def _hand_in(opts: argparse.Namespace) -> dict[str, str]:
+_MOST = {"asked": desk.LETTERS, "seen": desk.LETTERS, "not_done": 160, "different": 160}
+
+
+class _Texts:
+    """Looks at every text of a command before one is refused. So a refusal names all that has to change, and nobody asks five times."""
+
+    def __init__(self) -> None:
+        self.no: list[desk.No] = []
+        self.refused = False
+        self.form = ""
+        """The command once more, with room for what is missing. Not where a text was refused: it can be one that looks like a password."""
+
+    def __call__(self, text: str, what: str, most: int = desk.LETTERS, more: str = "", *, literal: bool = False) -> str:  # fmt: skip
+        return self.sees(lambda: desk.clean(text, what, most, more, literal=literal), "")  # fmt: skip
+
+    def sees[T](self, look: Callable[[], T], otherwise: T) -> T:
+        try:
+            return look()
+        except desk.No as exc:
+            self.no.append(exc)
+            self.refused = True
+            return otherwise
+
+    def lacks(self, code: str, said: str) -> None:
+        self.no.append(desk.No(code, said))
+
+    def settles(self) -> None:
+        if self.no:
+            said = [*(one.said for one in self.no), *([self.form] if self.form and not self.refused else [])]  # fmt: skip
+            raise desk.No(self.no[0].code, "\n".join(dict.fromkeys(said)))
+
+
+def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
     """Read the writer's sentences, or print the form with the missing answers empty."""
     answers: dict[str, str] = {}
+    missing: list[str] = []
     for name, what in _CLAIMS.items():
         text: str = getattr(opts, name)
-        literal = name in ("asked", "seen")
-        answers[name] = (
-            desk.clean(text, what, desk.LETTERS if literal else 160, literal=literal)
-            if text and (not opts.ready or threads.one_line(text))
-            else ""
-        )
-    missing = [name for name, text in answers.items() if not text]
+        if text and (not opts.ready or threads.one_line(text)):
+            answers[name] = texts(text, what, _MOST[name], literal=name in ("asked", "seen"))  # fmt: skip
+        else:
+            answers[name] = ""
+            missing.append(name)
     if opts.ready and missing:
         flags = ", ".join(f"--{name.replace('_', '-')}" for name in missing)
         args = [
             f"--{name.replace('_', '-')}={value}"
-            for name, value in (vars(opts) | answers).items()
+            for name, value in (vars(opts) | dict.fromkeys(missing, "")).items()
             if name not in ("action", "ready", "json", "text")
             and (value or name in missing)
         ]
         command = ["harness", "desk", "say", "--ready", *args, "--", opts.text]
         if opts.json:
             command.insert(3, "--json")
-        raise desk.No(
+        texts.form = shlex.join(command)
+        texts.lacks(
             "desk_missing_claims",
             f"Missing {flags}. Fill in the empty answers. For --asked, quote the request or explain why nobody asked. "
-            f"For the other answers, use 'nothing' when it fits.\n{shlex.join(command)}",
+            f"For the other answers, use 'nothing' when it fits.",
         )
     return answers
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    claims = _hand_in(opts)
+    texts = _Texts()
+    claims = _hand_in(opts, texts)
     asked, seen = claims["asked"], claims["seen"]
     unchecked, different = claims["not_done"], claims["different"]
-    given = desk.address(opts.at or mine[0], opts.to) if opts.to else None
-    title, lead = _lead(state, mine, given)
     asks: dict[str, tuple[str, str]] = {}
-    then = desk.clean(opts.until_then, "what you do until then", more=_FILE) if opts.until_then else ""  # fmt: skip
+    then = texts(opts.until_then, "what you do until then", more=_FILE) if opts.until_then else ""  # fmt: skip
     for kind in desk.KINDS:
         if said := getattr(opts, kind):
             asks[kind] = (
-                desk.clean(said, "it", more=_FILE),
+                texts(said, _ASKS[kind], more=_FILE),
                 "" if kind == desk.DONT else then,
             )
-    if desk.WORD in asks and not then:
-        raise desk.No(
+    if desk.WORD in asks and not opts.until_then:
+        texts.lacks(
             "desk_until_then",
             'Say what you do until you have the answer: --until-then "...". Wait only if it can\'t be undone.',
         )
     if not opts.text and (opts.ready or any(claims.values()) or opts.file):
-        raise desk.No("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
-    people = board.fits(opts.people) if opts.people else ""
-    if not opts.text and not asks and not people:
-        raise desk.No("desk_empty", 'Say what holds now: harness desk say "..."')
-    unit = desk.clean(opts.unit or desk.unit_of(title) or mine[1], "the unit", 60)
-    text = desk.clean(opts.text, "the line", more=_FILE) if opts.text else ""
-    file = desk.clean(opts.file, "the file", 200) if opts.file else ""
+        texts.lacks("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
+    people = texts.sees(lambda: board.fits(opts.people), "") if opts.people else ""
+    if not opts.text and not asks and not opts.people:
+        texts.lacks("desk_empty", 'Say what holds now: harness desk say "..."')
+    text = texts(opts.text, "the line", more=_FILE) if opts.text else ""
+    file = texts(opts.file, "the file", _FILES) if opts.file else ""
+    unit = texts(opts.unit, "the unit", _UNIT) if opts.unit else ""
+    given = texts.sees(lambda: desk.address(opts.at or mine[0], opts.to), None) if opts.to else None  # fmt: skip
+    texts.settles()
+    title, lead = _lead(state, mine, given)
+    unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
     branch, tip = _branch() if text else ("", "")
     other = people and board.describe(state, mine, unit, people, now)
     if not text and not asks:
@@ -494,22 +539,19 @@ def run(argv: Sequence[str]) -> int:
     )
     cli.add_argument("--json", action="store_true")
     sub = cli.add_subparsers(dest="action")
-    say = sub.add_parser("say", allow_abbrev=False, help="tell your lead what holds")
-    say.add_argument("text", nargs="?", default="")
+    say = sub.add_parser("say", allow_abbrev=False, help="tell your lead what holds", usage=_SAY, epilog=f"Every other text has at most {desk.LETTERS} letters.")  # fmt: skip
+    say.add_argument("text", nargs="?", default="", help="what holds now, in one sentence")  # fmt: skip
     say.add_argument("--ready", action="store_true", help="it is handed in")
-    say.add_argument("--unit", default="", help="if not the name of this thread")
-    say.add_argument("--people", default="", metavar="SENTENCE", help="what it is good for, in plain words, for the board")  # fmt: skip
-    say.add_argument("--asked", default="", metavar="SENTENCE", help=_CLAIMS["asked"])
-    say.add_argument("--seen", default="", metavar="SENTENCE", help=_CLAIMS["seen"])
-    say.add_argument("--not-done", "--unchecked", default="", metavar="SENTENCE", help=_CLAIMS["not_done"])  # fmt: skip
-    say.add_argument(
-        "--different", default="", metavar="SENTENCE", help=_CLAIMS["different"]
-    )
-    say.add_argument("--file", default="", metavar="PATH", help="where more stands")
-    say.add_argument("--word", default="", metavar="QUESTION")
+    say.add_argument("--unit", default="", help=f"if not the name of this thread (at most {_UNIT} letters)")  # fmt: skip
+    say.add_argument("--people", default="", metavar="SENTENCE", help=f"what it is good for, in plain words, for the board (at most {board.SAID})")  # fmt: skip
+    for name, what in _CLAIMS.items():
+        also = ("--unchecked",) if name == "not_done" else ()
+        say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=f"{what} (at most {_MOST[name]})")  # fmt: skip
+    say.add_argument("--file", default="", metavar="PATH", help=f"where more stands (at most {_FILES})")  # fmt: skip
+    say.add_argument("--word", default="", metavar="QUESTION", help="you need your lead's word. With --until-then")  # fmt: skip
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")
-    say.add_argument("--stuck", default="", metavar="WHY")
-    say.add_argument("--dont", default="", metavar="WHAT")
+    say.add_argument("--stuck", default="", metavar="WHY", help="you can't go on")
+    say.add_argument("--dont", default="", metavar="WHAT", help="it must not happen yet, or is wrong")  # fmt: skip
     say.add_argument("--to", default="", metavar="THREAD", help="your lead, once")
     say.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
     close = sub.add_parser("close", allow_abbrev=False, help="take something back")
@@ -572,6 +614,10 @@ def run(argv: Sequence[str]) -> int:
         result, out = does[opts.action](opts, state, mine, now)
     except desk.No as exc:
         result, out = {"ok": False, "code": exc.code, "message": exc.said}, [exc.said]
+        if exc.code in ("desk_no_line", "desk_not_open", "desk_not_yours"):
+            names = opts.units if opts.action == "take" else getattr(opts, "ids", None) or [opts.id]  # fmt: skip
+            out += in_hand.beside(state, names, Path.cwd(), now)
+            result["is"] = out[1:]
     except (OSError, sqlite3.Error, HarnessError) as exc:
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
         said = f"The desk can't be read or written right now ({name}). Write to your lead with `t3_thread_send`."

@@ -8,11 +8,12 @@ engineering decisions are driven by measured outcomes:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, cast
@@ -96,7 +97,7 @@ def _only(conn: sqlite3.Connection, those: str, there: int, most: int) -> int:
     """Take the oldest of `those` away until there are only so many."""
     if there <= most:
         return 0
-    ask = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind {those} ? ORDER BY id ASC LIMIT ?)"
+    ask = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE kind {those} ? ORDER BY ts, id LIMIT ?)"
     return conn.execute(ask, (TOOK, there - most)).rowcount
 
 
@@ -121,6 +122,15 @@ def prune(config: paths.HarnessPaths, *, now: int | None = None) -> int:
         return 0
 
 
+def _only_row(workspace: str, thread: str, ts: int, event: Mapping[str, Any]) -> int:
+    """A number below zero, which SQLite never gives by itself."""
+    day = str(ts // 86_400)
+    name = "\n".join(
+        (workspace, thread, day, str(event["kind"]), str(event.get("rule", "")))
+    )
+    return -1 - (int.from_bytes(hashlib.sha256(name.encode()).digest()[:8]) >> 2)
+
+
 def record_many(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -130,7 +140,10 @@ def record_many(
     now: int | None = None,
     strict: bool = False,
 ) -> None:
-    """Persist a batch of telemetry events in a single O(1) SQLite transaction."""
+    """Persist a batch of telemetry events in a single O(1) SQLite transaction.
+
+    An event with ``one`` has a single row for each thread, workspace and day, whose ``ok`` says how often it came and whose ``count`` is
+    the sum. Its number is made of these names, so no index is needed to find it, and a report leaves out the days it wasn't asked for."""
     if not events:
         return
     ws = workspace.resolve()
@@ -139,6 +152,9 @@ def record_many(
     ts = int(time.time()) if now is None else now
     rows = [
         (
+            _only_row(ws_id, actor.thread_id, int(ev.get("ts", ts)), ev)
+            if ev.get("one")
+            else None,
             int(ev.get("ts", ts)),
             ws_id,
             ws_name,
@@ -155,19 +171,24 @@ def record_many(
         for ev in events
     ]
     try:
-        timeout = 0.05 if rows[0][5] in ("hook_text", "hook_busy") else 2.0
+        timeout = 0.05 if rows[0][6] in ("hook_text", "hook_busy") else 2.0
         with open_db(config, write=True, timeout=timeout) as conn:
             assert conn is not None
+            ones = {row[0] for row in rows if row[0]}
+            ask = "SELECT COUNT(*) FROM events WHERE id IN (SELECT value FROM json_each(?))"  # fmt: skip
+            had = conn.execute(ask, (json.dumps([*ones]),)).fetchone()[0] if ones else 0
             conn.executemany(
                 """INSERT INTO events(
-                     ts, workspace_id, workspace_name, thread_id, provider,
+                     id, ts, workspace_id, workspace_name, thread_id, provider,
                      kind, ok, duration_ms, rule, path, count, meta
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, ok = ok + 1, count = count + excluded.count""",
                 rows,
             )
             max_row = conn.execute("SELECT MAX(id) FROM events").fetchone()
             max_id = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
-            if max_id > 0 and (max_id % _PRUNE_STRIDE) < len(rows):
+            # A row with a number of its own doesn't move the highest one on. It begins once a day for each thread, so each looks itself.
+            if len(ones) > had or (max_id > 0 and max_id % _PRUNE_STRIDE < sum(not row[0] for row in rows)):  # fmt: skip
                 _prune_conn(conn, now=ts)
     except HarnessError, OSError, sqlite3.Error:
         if strict:
@@ -348,11 +369,11 @@ def summarize(
         hook_text = [
             dict(row)
             for row in conn.execute(
-                "SELECT thread_id AS session, rule AS hook, SUM(kind='hook_text') AS additions, "
+                "SELECT thread_id AS session, rule AS hook, SUM(CASE kind WHEN 'hook_text' THEN ok ELSE 0 END) AS additions, "
                 "SUM(kind='hook_busy') AS skipped_busy, SUM(count) AS characters, "
                 "(SUM(count)+3)/4 AS estimated_tokens "
                 f"FROM events WHERE {base_where} AND kind IN ('hook_text','hook_busy') "
-                "GROUP BY thread_id, rule ORDER BY MAX(id) DESC",
+                "GROUP BY thread_id, rule ORDER BY MAX(ts) DESC, MAX(id) DESC",
                 base_params,
             )
         ]

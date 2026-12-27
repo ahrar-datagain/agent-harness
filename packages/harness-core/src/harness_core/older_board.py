@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
-from itertools import batched, count
+from itertools import batched, count, islice, zip_longest
 from typing import Any, Final
 
 from harness_core import (
@@ -113,6 +113,12 @@ class Ticket:
     def shut(self) -> bool:
         return self.row["category"] == "done"
 
+    @property
+    def newest(self) -> tuple[bool, str, int]:
+        """What sorts tickets by time: an open one is newer than each that is closed, and of two closed ones the one that closed later."""
+        number = self.key.rpartition("-")[2]
+        return not self.shut, self.row.get("ended", ""), int(number) if number.isdecimal() else 0  # fmt: skip
+
     def open(self) -> list[Fault]:
         return [one for one in self.now.values() if not one.done]
 
@@ -126,7 +132,7 @@ class _Board:
     def __init__(self, run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:  # fmt: skip
         self.run, self.state, self.now, self.who = run, run.state, run.now, who
         self.row: Row = run.kept.setdefault(FAULTS, {})
-        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "alone", "open", "who"):  # fmt: skip
+        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "alone", "open", "who", "past"):  # fmt: skip
             self.row.setdefault(name, {})
         self.parts = older.parts(run.state, run.world)
         self.projects: list[str] = run.place.get("projects", [])
@@ -187,7 +193,7 @@ class _Board:
 
     def lists(self, asked: str) -> dict[str, Row]:
         rows: list[Row] = colophon_tickets.call(["issue", "list", asked, "--all", "--limit", "200", "--json"], timeout=90)  # fmt: skip
-        return {row["key"]: {"version": row["version"], "category": row["status_category"], "summary": row["summary"], "ref": row.get("client_ref") or "", "group": LABEL in (row.get("labels") or ()), "parent": row.get("parent") or ""} for row in rows}  # fmt: skip
+        return {row["key"]: {"version": row["version"], "category": row["status_category"], "summary": row["summary"], "ref": row.get("client_ref") or "", "group": LABEL in (row.get("labels") or ()), "parent": row.get("parent") or "", "ended": row.get("resolved_at") or ""} for row in rows}  # fmt: skip
 
     def named(self, keys: Collection[str]) -> dict[str, Row]:
         found: dict[str, Row] = {}
@@ -244,6 +250,17 @@ class _Board:
                     if one.shut:
                         # Nothing can be written there any more. It is only found again by the new name.
                         one.was[id_] = one.was[id_]._replace(repo=label)
+
+    def stands(self) -> dict[str, tuple[Ticket, Fault]]:
+        """The one line of each fault that counts, those of the newest tickets first. A fault gets a second line when it comes back after
+        its ticket has closed, because Colophon takes nothing in a closed one, and the old line says for good what held on that day. So an
+        open line counts first, then the one that knows of more repairs that didn't hold, then the one of the newer ticket."""
+        its: dict[str, tuple[Ticket, Fault]] = {}
+        for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
+            for one in ticket.now.values():
+                if one.id not in its or _knows(ticket, one) > _knows(*its[one.id]):
+                    its[one.id] = ticket, one
+        return its
 
     # ---- What has been said ----------------------------------------------------------------------------------------------
 
@@ -377,7 +394,8 @@ class _Board:
             to = self.group(ticket.project, word.group, word.cause) if word.group else self.there.get(word.ticket)  # fmt: skip
             if not to or to.shut or old.done:
                 return set()
-            to.now.setdefault(old.id, old._replace(item=""))
+            if all(one.id != old.id for one in to.open()):
+                to.now[old.id] = old._replace(item="")
             its = [one for one in self.there.values() if old.id in one.now and one is not to and not one.shut]  # fmt: skip
             for one in its:
                 del one.now[old.id]
@@ -400,9 +418,10 @@ class _Board:
         return {ticket.key}
 
     def find(self, word: Word, one: Fault) -> tuple[Ticket, Fault] | None:
-        """Where the same fault stands already. Its own number goes first, and an open ticket before a closed one. Many projects have a file of
-        the same name. So of a report that doesn't know its repository only what stands in its own project can be the same."""
-        its = [(ticket, old) for ticket in sorted(self.there.values(), key=lambda t: (t.shut, t.key)) for old in ticket.now.values()]  # fmt: skip
+        """Where the same fault stands already, by the line that counts. Its own number goes first, and an open ticket before a closed one.
+        Many projects have a file of the same name. So of a report that doesn't know its repository only what stands in its own project can
+        be the same."""
+        its = sorted(self.stands().values(), key=lambda at: (at[0].shut, at[0].key))
         project = self.project(word)
         mine = {project, *(key.rpartition("-")[0] for key in (word.ticket, one.piece))} - {""}  # fmt: skip
         here = [(t, old) for t, old in its if t.project in mine or (old.repo and old.repo == one.repo)]  # fmt: skip
@@ -531,13 +550,13 @@ class _Board:
                     of[id_] = commit[:12], live
             back |= {commit[:12] for commit in part.get("back", ())}
             away |= {commit[:12] for commit in part.get("away", ())}
-        many = Counter(id_ for ticket in self.there.values() for id_ in ticket.now)
+        stands = self.stands()
         for ticket in [*self.there.values()]:
             for id_, one in [*ticket.now.items()]:
                 its = [of[name] for name in (id_, *one.ids.split(", ")) if name in of and of[name][0] not in one.past]  # fmt: skip
                 commit, live = max(its, key=lambda one: one[1], default=("", 0))
-                new = one
-                if one.done and one.how == LIVE and many[id_] == 1 and (one.of in back or self.undone(one)):  # fmt: skip
+                new, counts = one, stands[id_][0] is ticket
+                if one.done and one.how == LIVE and counts and (one.of in back or self.undone(one)):  # fmt: skip
                     new = _opens(one, f"its repair {one.of} was taken back")
                 elif (
                     one.done and one.how == LIVE and one.of in away and not ticket.shut
@@ -554,7 +573,7 @@ class _Board:
                     new = one._replace(how=READY, of=commit)
                 if new != one and not ticket.shut:
                     ticket.now[id_] = new
-                elif new != one and not new.done:
+                elif new != one and not new.done and counts:
                     self.like(ticket.project, one).now[id_] = new._replace(item="")
 
     def undone(self, one: Fault) -> bool:
@@ -761,7 +780,7 @@ class _Board:
                 del told[project]
 
     def notes(self) -> None:
-        """What every machine has to know: which of its words stand there, which faults are open, and who has each ticket."""
+        """What every machine has to know: which of its words stand there, which faults are open and which are over, and who has each ticket."""
         out = {key for part in self.parts.values() for key in part.get("out", {})}
         row = self.row
         row["had"] = {key: at for key, at in row["had"].items() if key in out or self.now - at < _DAY}  # fmt: skip
@@ -770,12 +789,23 @@ class _Board:
                 self.label(word.repo, word.name, self.project(word))
         open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]  # fmt: skip
         row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, one.of if one.how == READY else "", one.ids] for ticket, one in open_}  # fmt: skip
+        row["past"] = self.over()
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}  # fmt: skip
         alone: Collection[str] = self.run.place.get("alone", ())
         for key, who in row["who"].items():
             # Elsewhere the one who keeps the tickets in step with the work writes this.
             if key.rpartition("-")[0] in alone and self.row["tickets"][key]["group"]:
                 self.holds(key, (who[0], who[1]))
+
+    def over(self) -> Row:
+        """What became of the faults that are over, the newest tickets first. Each project has the same room, so a large one doesn't push a
+        small one out."""
+        by = defaultdict[str, Row](dict)
+        for ticket, one in self.stands().values():
+            if one.done:
+                by[ticket.project][one.id] = [ticket.key, one.how, older.cut(one.of, 120), one.ids]  # fmt: skip
+        in_turn = (one for each in zip_longest(*(its.items() for its in by.values())) for one in each if one)  # fmt: skip
+        return dict(islice(in_turn, older.MOST_PAST))
 
     def holds(self, key: str, who: Address) -> None:
         talk = self.run.talk(who)
@@ -796,6 +826,11 @@ class _Board:
 
 def _name(key: str) -> str:
     return f"{FAULTS} {key}"
+
+
+def _knows(ticket: Ticket, one: Fault) -> tuple[bool, int]:
+    """How much of its fault a line knows. `past` only grows from one line to the next."""
+    return not (ticket.shut or one.done), len(one.past)
 
 
 def _other(project: str, id_: str) -> str:

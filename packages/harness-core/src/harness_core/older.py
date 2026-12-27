@@ -38,6 +38,8 @@ MENDS: Final = re.compile(
 )
 ID: Final = re.compile(r"[0-9a-f]{8}")
 COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
+MOST_PAST: Final = 1000
+"""So many faults that are over every machine knows. Further back only the tickets have them."""
 LINES: Final = 40
 """Outside a function two places count as one if they are no further apart."""
 _ALIKE: Final = 0.75
@@ -364,6 +366,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
             **({"had": each("had", time_, board)} if "had" in board else {}),
             "open": each("open", open__, board),
             "who": each("who", address, board),
+            "past": each("past", lambda row: [texts(400)(x) for x in row], board),
         }
         if board
         else {},
@@ -397,7 +400,7 @@ def everywhere(state: Path) -> Row:
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
-        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
+        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who", "past")}}  # fmt: skip
     return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble}  # fmt: skip
 
 
@@ -480,6 +483,29 @@ class Open(NamedTuple):
     commit: str
     """The repair that isn't live yet."""
     ids: str = ""
+
+    @property
+    def numbers(self) -> tuple[str, ...]:
+        """Its number, and those of other reports about the same fault."""
+        return self.id, *filter(None, self.ids.split(", "))
+
+
+class Past(NamedTuple):
+    """One that is over, for whoever still has its number in hand: what became of it, and on which ticket the rest stands."""
+
+    id: str
+    ticket: str
+    how: str
+    of: str
+    ids: str = ""
+
+    numbers = Open.numbers
+
+
+def past(state: Path, world: desk.World) -> list[Past]:
+    """Those of the newest tickets, up to `MOST_PAST`. A machine with an older version that writes the tickets doesn't say it."""
+    board: Row = [*parts(state, world).values()][0].get("board", {})
+    return [Past(key, *row) for key, row in board.get("past", {}).items()]
 
 
 def open_(state: Path, world: desk.World) -> list[Open]:

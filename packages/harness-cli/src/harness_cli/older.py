@@ -11,6 +11,7 @@ from typing import Any
 
 from harness_core import (
     desk,
+    in_hand,
     neighbours,
     older,
     older_read,
@@ -18,7 +19,6 @@ from harness_core import (
     older_told,
     paths,
     threads,
-    ticket_of,
     who_has,
 )
 from harness_core.neighbours import Row
@@ -27,6 +27,11 @@ from harness_core.older import GROUP, MENDED, NO, WEIGHTS, Open, Word
 from . import pieces
 
 type Answer = tuple[Row, list[str]]
+_USAGE = """harness older ABC-12                      the open faults of a ticket, with their numbers
+       harness older 1a2b3c4d                    one of them, or what became of it
+       harness older mended 1a2b3c4d --commit COMMIT
+       harness older no 1a2b3c4d "WHY IT IS NO FAULT"
+       harness older [--json]                    all that is open"""
 
 
 def _list(state: Path, world: desk.World) -> Answer:
@@ -56,19 +61,27 @@ def _list(state: Path, world: desk.World) -> Answer:
 
 
 def _show(state: Path, world: desk.World, what: str) -> Answer:
-    its = [one for one in older.open_(state, world) if what in (one.id, one.ticket)]
+    its = [one for one in older.open_(state, world) if one.ticket == what or what in one.numbers]  # fmt: skip
     if not its:
-        raise desk.No("older_none", f"No open fault has the number {what}, and no ticket with this key has one.")  # fmt: skip
+        found, rows = in_hand.instead(state, [what], Path.cwd(), time.time())
+        if not found:
+            raise desk.No("older_none", "\n".join(rows))
+        return {"faults": [], "is": rows}, rows
     its.sort(key=lambda one: (WEIGHTS.index(one.weight), one.path, one.line))
     rows = [f"{older_told.line(one)} ({one.path}, {one.ticket or 'on no ticket yet'})" for one in its]  # fmt: skip
     return {"faults": [one._asdict() for one in its]}, rows
 
 
 def _known(state: Path, world: desk.World, ids: Sequence[str]) -> list[Open]:
-    there = {one.id: one for one in older.open_(state, world)}
-    if odd := [id_ for id_ in ids if id_ not in there]:
-        raise desk.No("older_unknown", f"No open fault has the number {', '.join(odd)}. `harness older KEY` shows the numbers of a ticket.")  # fmt: skip
-    return [there[id_] for id_ in ids]
+    if not all(id_.strip() for id_ in ids):
+        raise desk.No("older_unknown", "One of the numbers is empty, so nothing is changed. Perhaps a variable has nothing in it.")  # fmt: skip
+    its = older.open_(state, world)
+    there = {id_: next((one for one in its if id_ in one.numbers), None) for id_ in ids}
+    if odd := [id_ for id_, one in there.items() if not one]:
+        _, rows = in_hand.instead(state, odd, Path.cwd(), time.time())
+        raise desk.No("older_unknown", "\n".join([f"No open fault has the number {', '.join(odd)}.", *rows, "`harness older KEY` shows the numbers of a ticket."]))  # fmt: skip
+    # Two numbers may have become one fault.
+    return list({one.id: one for one in there.values() if one}.values())
 
 
 def _answer(args: argparse.Namespace) -> Answer:
@@ -131,7 +144,8 @@ def run(argv: Sequence[str]) -> int:
     first = next((word for word in argv if not word.startswith("-")), "")
     parser.add_argument("--json", action="store_true")
     if first not in verbs:
-        parser.add_argument("what", nargs="?", default="", metavar="KEY or ID", help="The open faults of a ticket, or one of them.")  # fmt: skip
+        parser.usage = _USAGE
+        parser.add_argument("what", nargs="?", default="", metavar="KEY or ID", help="The open faults of a ticket, or one of them. Of one that is over: what became of it.")  # fmt: skip
         parser.epilog = f"Also: harness older {' | '.join(verbs)}, each with --help."
         parser.set_defaults(verb="")
     else:
@@ -147,8 +161,8 @@ def run(argv: Sequence[str]) -> int:
             one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
             adds(one)
     args = parser.parse_args(argv)
-    if not args.verb and args.what and not (older.ID.fullmatch(args.what) or ticket_of.KEY.fullmatch(args.what)):  # fmt: skip
-        parser.error(f"{args.what} is neither a ticket nor the number of a fault")
+    if not args.verb and args.what and not in_hand.is_one(args.what):  # fmt: skip
+        parser.error(f"{args.what} is neither a ticket nor a number")
     try:
         data, out = _answer(args)
     except (desk.No, *pieces.FAILS, *neighbours.broken()) as exc:

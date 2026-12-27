@@ -357,6 +357,9 @@ def manage(
                 opts.action,
                 getattr(opts, "dry_run", False),
             )
+        except codex.NotHere as exc:
+            print(f"Nobody can say whether they are approved: {exc}. {PUT_IT_THERE}")
+            good = False
         except PROBLEMS:
             print(
                 "Incomplete. Check agent settings, ownership, previous edits and the provider CLI."
@@ -427,6 +430,9 @@ LATER: Final = "Whoever began a thread hears ten minutes later that its turn has
 _TRUST: Final = {"trusted": "", "managed": "", "untrusted": "new", "modified": "new"}
 
 
+PUT_IT_THERE: Final = "Install Codex there, or put its program in ~/.local/bin."
+
+
 class CodexHooks(NamedTuple):
     """What Codex itself says of the entries in its file. `rows` is None where nobody knows, and `why` says why it reads none
     of them."""
@@ -435,6 +441,8 @@ class CodexHooks(NamedTuple):
     """For each place, such as `post_tool_use:0:0`, whether a person has to approve it, and whether it is switched on."""
     off: bool = False
     why: str = ""
+    gone: str = ""
+    """Set where there is no Codex to be asked. It won't answer later either."""
 
 
 def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
@@ -453,6 +461,8 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
         # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
         wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
         wrong += [str(x["message"]) for x in said.get("errors", [])]
+    except codex.NotHere as exc:
+        return CodexHooks(gone=str(exc))
     except (*PROBLEMS, KeyError, TypeError, AttributeError):
         return CodexHooks()
     return CodexHooks(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
@@ -538,7 +548,7 @@ def _for_a_person(
     elif says.off and there:
         text.append("All hooks are switched off in Codex.")
     elif rows is None:
-        text.append("Codex didn't say whether they are approved.")
+        text.append(f"Nobody can say whether they are approved: {says.gone}." if says.gone else "Codex didn't say whether they are approved.")  # fmt: skip
     if (says.why or says.off) and there:
         silent = [*entries]
     if unseen:
@@ -556,7 +566,7 @@ def _for_a_person(
     waits = bool(differ or gone or new or (says.off and there))
     if not broken and not waits:
         if rows is None:
-            return Check("agents", code, "unknown", " ".join(text), "See it in Codex under /hooks.", note=True)  # fmt: skip
+            return Check("agents", code, "unknown", " ".join(text), PUT_IT_THERE if says.gone else "See it in Codex under /hooks.", note=True)  # fmt: skip
         if not off:
             text.append("All of them are approved in Codex.")
         return Check("agents", code, "ok", " ".join(text))
@@ -841,8 +851,9 @@ def _cards(
     if target.provider in ASKS_A_PERSON:
         add += ", then approve them in Codex under /hooks"
     if why is None:
-        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: it didn't say whether the hook for it is approved.{apart}"  # fmt: skip
-        return check("unknown", text, "See it in Codex under /hooks.")
+        because = says().gone
+        text = f"Nobody knows whether {name} can read what a person types into a card that it opens: {because or "it didn't say whether the hook for it is approved"}.{apart}"  # fmt: skip
+        return check("unknown", text, PUT_IT_THERE if because else "See it in Codex under /hooks.")  # fmt: skip
     text = f"{name} CAN READ what a person types into a card that it opens, although it is to get no value (never in vault.toml): {why}.{apart}"  # fmt: skip
     return check("you", text, f"Type no password there until this is put right. Run {add}.")  # fmt: skip
 

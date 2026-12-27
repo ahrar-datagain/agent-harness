@@ -187,6 +187,8 @@ def enter(
         says = (
             approval() if approval else review_hooks.ask_codex(config, home.path.parent)
         )
+        if says.gone:
+            return f"nobody can say which are approved, because {says.gone}"
         if says.why:
             return "Codex cannot read its hooks file"
         if says.off:
@@ -250,10 +252,13 @@ def check(
         wanted = _wanted(config, home)
         new = [ev for ev, asks in wanted.items() if _change(config, home.path, "listener", ev, asks).status != "current"]  # fmt: skip
         old = [f"{one} {ev}" for one, ev in GONE[home.provider] if _change(config, home.path, one, ev, _old(home.provider, one, ev), remove=True).existing]  # fmt: skip
-        waits = _not_approved(config, home.path, wanted, approval()) if home.provider in review_hooks.ASKS_A_PERSON and not new else []  # fmt: skip
+        says = approval() if home.provider in review_hooks.ASKS_A_PERSON and not new else review_hooks.CodexHooks()  # fmt: skip
+        waits = _not_approved(config, home.path, wanted, says) if home.provider in review_hooks.ASKS_A_PERSON and not new else []  # fmt: skip
     except (*PROBLEMS, HarnessError) as exc:
         return say("you", f"{home.name} listener: {review_hooks.why(exc)}.", "Review these settings.")  # fmt: skip
     if waits is None:
+        if says.gone:
+            return say("unknown", f"Nobody can say which hooks of {home.name} are approved: {says.gone}.", review_hooks.PUT_IT_THERE, note=True)  # fmt: skip
         return say("unknown", f"{home.name} doesn't say which hooks are approved.", "See it in Codex under /hooks.", note=True)  # fmt: skip
     if waits:
         text = f"{home.name} has a new entry of the harness for {', '.join(waits)} and runs it once a person has approved it."

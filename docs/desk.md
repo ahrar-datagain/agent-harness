@@ -44,7 +44,8 @@ harness desk                                                      # what your le
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
   desk. If a reader has the next move, you still get the call for the reader.
 - `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
-- 300 letters at most. What needs more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
+- 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
+  more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
   An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
 - If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.

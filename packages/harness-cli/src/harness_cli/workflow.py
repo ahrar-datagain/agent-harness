@@ -1020,6 +1020,10 @@ def _run_work(
 
     cli = argparse.ArgumentParser(
         prog="harness work",
+        usage="""harness work show ABC-12                      a ticket, or what any other number is that you have in hand
+       harness work place "WHAT IT IS" --files PATH ...    before a thread is opened: who has it already, and which machine has room
+       harness work add FILE                         put what was found into the ticket where it belongs
+       harness work [-h] [--workspace WORKSPACE] [--project PROJECT] [--json] COMMAND ...""",
         description="Unified work-item lifecycle backed by Colophon (with offline local cache & leak gating).",
     )
     cli.add_argument("--workspace", type=Path, default=None)
@@ -1271,7 +1275,24 @@ def _run_work(
     actor = radar.current_actor()
     action = opts.action or "status"
     parsed.update(action=action, json=as_json, workspace=ws)
-    if ticket := _ticket_to_show(config, ws, actor, opts):
+    try:
+        ticket = _ticket_to_show(config, ws, actor, opts)
+    except HarnessError as exc:
+        name = str(getattr(opts, "target", "") or "")
+        if exc.code != "work_item_not_found" or action != "show" or not name.strip():
+            raise
+        from harness_core import in_hand
+
+        found, rows = in_hand.instead(config.state, [name], Path.cwd(), time.time())
+        if not found and _kept_around(ws):
+            raise
+        if as_json:
+            its = {"ok": True, "is": rows}
+            print(json.dumps(its) if found else _refusal_object(exc.code, "\n".join(rows)))  # fmt: skip
+        else:
+            print("\n".join(rows))
+        return 0 if found else 2
+    if ticket:
         text = _ticket_call(
             action,
             as_json,

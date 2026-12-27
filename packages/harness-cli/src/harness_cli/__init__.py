@@ -8,6 +8,7 @@ from contextlib import suppress
 from importlib import import_module
 from io import TextIOWrapper
 
+from harness_core import paths
 from harness_core.errors import HarnessError, value_free_main
 
 from . import gone
@@ -235,7 +236,13 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    given = sys.argv[1:] if argv is None else argv
+    if argv is None:
+        given = sys.argv[1:]
+        # Without a home folder the command itself says so.
+        with suppress(HarnessError):
+            paths.look_as_an_agent()
+    else:
+        given = argv
     for stream in (sys.stdout, sys.stderr):
         # The name of a file need not be UTF-8, and printing it must not end the command.
         if isinstance(stream, TextIOWrapper):

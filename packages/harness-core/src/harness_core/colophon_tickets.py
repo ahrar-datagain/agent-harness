@@ -625,7 +625,9 @@ def _no_program() -> tuple[str, dict[str, str]]:
     nothing there. Every other build looked nowhere, and names what allows a program on purpose.
     """
     if _is_installed_release():
-        return "colophon CLI not found on PATH", {"reason": "not_on_path"}
+        return "colophon CLI not found on PATH or in ~/.local/bin", {
+            "reason": "not_on_path"
+        }
     return PROGRAM_NOT_NAMED, {
         "reason": "program_not_named",
         "name_it_with": "HARNESS_COLOPHON_BIN",

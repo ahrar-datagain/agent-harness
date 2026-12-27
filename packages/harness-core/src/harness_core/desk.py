@@ -1015,16 +1015,20 @@ def clean(
     """One line that may go to all machines. `more` says where the rest belongs, which each command knows for itself."""
     from harness_core import credential_text
 
-    if literal and text and not text.isprintable():
-        raise No("desk_multiline", f"Keep {what} on one printable line.")
-    said = text if literal else threads.one_line(text, most + 1)
+    said = text if literal else threads.one_line(text, len(text) + 1)
     if not said.strip():
         raise No("desk_empty", f"Say {what} in a few words.")
-    if len(said) > most:
-        raise No("desk_too_long", f"Keep {what} to {most} letters. {more}".strip())
+    # All that is wrong with it at once, so nobody comes back for each.
+    wrong: list[No] = []
     # Only what clearly is one. "A wrong password is refused" is an ordinary sentence here.
     if any(found.sure for found in credential_text.find(said)):
-        raise No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out.")  # fmt: skip
+        wrong.append(No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out."))  # fmt: skip
+    if literal and not text.isprintable():
+        wrong.append(No("desk_multiline", f"Keep {what} on one printable line."))
+    if len(said) > most:
+        wrong.append(No("desk_too_long", f"Keep {what} to {most} letters, it has {len(said)}. {more}".strip()))  # fmt: skip
+    if wrong:
+        raise No(wrong[0].code, "\n".join(one.said for one in wrong))
     return said
 
 

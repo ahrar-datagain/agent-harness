@@ -10,11 +10,21 @@ is completed.
 instead of the number shows the ticket of that item, and without either it is the ticket of your own item. With `--json` it is data.
 `harness work context TICKET`, with nothing but the number, answers the same.
 
+### A number that you have in hand
+
+A ticket, a known fault, a reading, a line of a desk, something handed out, a commit or an older work item: **ask at whichever door you are.**
+`harness work show`, `tickets show`, `older`, `desk answer` and `close`, `handed` and `radar who --commit` all say what it is, what became
+of it and what to call. A fault that is over says how: repaired, none, or one with another. The call that only looks ends well then, except
+`radar who --commit`, which a script asks whether a commit is here. One that would change something still refuses. If nobody here knows
+the number, that is said too, with the call that searches what was said. All of it is `harness_core/in_hand.py`. A new door asks there and
+has no list of its own.
+
 ## Which ticket program runs
 
 The harness runs the ticket program that is named: by `HARNESS_COLOPHON_BIN`, or by the `binary` argument
 of a Python call. Only the installed release (the one `~/.local/bin/harness` points to) also looks for
-`colophon` on the path.
+`colophon` on the path. A service, a timer and a command over ssh have a shorter path than an agent, so the command itself puts behind it
+what is missing, `~/.local/bin` first (`paths.look_as_an_agent`). That holds for every program that it starts, `codex` and `gh` as well.
 
 Every other build finds no ticket program by itself: a checkout or a worktree run with `uv run harness`,
 an export of a tree, a wheel in a test or CI environment. It answers as where the program is not installed.

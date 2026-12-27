@@ -402,6 +402,8 @@ def reconcile(
         if ready and target.provider == "codex":
             try:
                 ready, text = codex_report(doc, home, target)
+            except codex.NotHere as exc:
+                ready, text = False, f"registered, but {exc}"
             except ERRORS:
                 ready, text = False, "registered, native trust check unavailable"
         ok, seen = observed(home, target, doc, events)

@@ -474,11 +474,16 @@ def run_radar(argv: Sequence[str]) -> int:
             known |= {*(there["got"] or ())}
             found["unknown"] = [one for one in found["unknown"] if one not in known]
             open_ |= bool(there["why"] or there["unread"] or there["shut"])
+        if found["unknown"]:
+            from harness_core import in_hand
+
+            found["is"] = in_hand.beside(config.state, found["unknown"], ws, time.time())  # fmt: skip
         if as_json:
             print(json.dumps(screen.data({"workspace": str(ws), **found})))
         else:
             lines = who_has.lines_of(found)
-            print("\n".join(lines + (shared_get.lines_of(there, ws) if there else [])))
+            lines += shared_get.lines_of(there, ws) if there else []
+            print("\n".join(lines + found.get("is", [])))
         missing = (
             found["unknown"] or opts.get and not (there and {*words} <= {*there["got"]})
         )

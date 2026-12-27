@@ -48,7 +48,7 @@ def unit() -> str:
 
 
 def _agent() -> bytes:
-    env = {"PATH": f"{paths.resolve().home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}  # fmt: skip
+    env = {"PATH": paths.search_path(paths.resolve().home)}
     return plistlib.dumps(
         {
             "Label": LABEL,
