@@ -169,7 +169,8 @@ _ASKED: Final = f"""
        AND {_json("i", "requestId")} = r.runtime_request_id
      WHERE r.thread_id = k.value
 """
-# A report is nearly always the last message of the subagent. Then the subagent's own text has it.
+# A report is nearly always the last message of the subagent. Then the subagent's own text has it, unless T3 marks that message as
+# thinking aloud: such a message is left out there.
 _REPORTED: Final = f"""
     SELECT s.thread_id, s.subagent_id, s.completed_at, {_json("s", "result", "title")},
            EXISTS(SELECT 1 FROM {_MESSAGES} m
@@ -177,6 +178,7 @@ _REPORTED: Final = f"""
                          SELECT n.message_id FROM {_MESSAGES} n INDEXED BY {_MESSAGES}_thread_created_idx
                           WHERE n.thread_id = s.child_thread_id AND s.child_thread_id IN ({_LIVE})
                           ORDER BY n.created_at DESC, n.message_id DESC LIMIT 5)
+                     AND instr(m.message_id, '{history_rules.REASONING}') = 0
                      AND {_json("m", "text")} = {_json("s", "result")})
       FROM json_each(?1) k CROSS JOIN {_SUBAGENTS} s
      WHERE s.thread_id = k.value AND s.completed_at IS NOT NULL
