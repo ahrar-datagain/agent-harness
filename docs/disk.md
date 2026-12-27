@@ -66,8 +66,8 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 | `Somebody has to act now` | Less than the floor is free. Or it will be within 12 hours, and it was not as low in the three days before. The pace is that of the stretch between two readings in which the least went, of the last three. Each is 50 minutes or longer. So copies that come and go for an hour or two are no news, and with fewer stretches nothing is said. One stretch of three hours or more, in which nobody has read the disk, is enough by itself. If it goes so fast that half an hour is left, it is said in any case |
 | `Soon` | At the middle rate of the last three days it is too full in 5 days |
 
-- **First at the start of every session on that machine,** and in `harness brief`. When somebody has to act now, the line asks
-  the session to tell its user. It comes on top of the ten lines of a brief, so nothing else is cut off for it.
+- **First at the start of every session on that machine, if somebody has to act now.** Then the line asks the session to tell its user.
+  What is only `Soon` stands in `harness brief`, and once on the desk of whoever leads the machines. It comes on top of the ten lines of a brief, so nothing else is cut off for it.
 - **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
 - **At the start of sessions on the other machines,** if somebody has to act now and no session on that machine was told so for a
   day. Only whoever works in the main folder of a project is told, and only they count: a session in a worktree and a helper
@@ -95,7 +95,7 @@ harness disk cleaned old-scratch --gone       # this program is no more
 ```
 
 `--could` is what it has left, though its rules would let it go. `harness disk` lists all of them with their last run and the day on
-which each last removed something. Somebody hears of one at the start of a session, if
+which each last removed something. Whoever leads the machines hears of one, if
 
 - it has left a gigabyte or more in three of its runs and for at least a day, and each time removed less than a tenth of that and
   less than a gigabyte,

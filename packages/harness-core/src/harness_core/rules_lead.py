@@ -1,8 +1,8 @@
 """Who leads others, and the rules that only they need: the harness says them into their conversation by itself.
 
-Whoever leads is known from T3 and never guessed from a text: in the last day a person has typed in the thread, it has begun a helper,
-or it has taken over a lead's desk, or one of its helpers still works. A helper to which only its lead writes never gets them. Whoever
-led once and works alone since gets them again with the next helper that they begin: of 20 conversations that had them at a start, 19
+Whoever leads is known from T3 and never guessed from a text: in the last day a person has typed in the thread, it has begun a helper
+or a thread of its own, or it has taken over a lead's desk, or one of those it began was still at work. A helper to which only its lead
+writes never gets them. Whoever led once and works alone since gets them again with the next helper that they begin: of 20 conversations that had them at a start, 19
 began nobody. What was said before in the same conversation goes out again in `said_once`, so this is asked at each beginning and doesn't
 need to remember anything."""
 
@@ -39,7 +39,9 @@ _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
     _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id"),
 }
-# A helper that the provider itself runs inside a turn makes nobody a lead: it reads the file of its provider and nothing else.
+# A helper that the provider itself runs inside a turn makes nobody a lead: it reads the file of its provider and nothing else. So T3
+# calls its thread.
+_INSIDE: Final = "thread:subagent:"
 _ITS, _SINCE = "json_extract(its.value, '$[0]')", "json_extract(its.value, '$[1]')"
 _LEADS: Final = f"""
     SELECT {_ITS} FROM json_each(?) its
@@ -52,7 +54,23 @@ _LEADS: Final = f"""
 
 def leads(state: Path, thread: str, now: float) -> bool:
     """Whether this thread leads now."""
-    return thread in leading(state, {thread: now})
+    return thread in leading(state, {thread: now}) or _began(state, thread, now)
+
+
+def _began(state: Path, thread: str, now: float) -> bool:
+    """Whether a thread that this one has begun, and that is no child of it in T3, was begun or at work in the last day, on whichever
+    machine. T3 has that only in the first message of each. The desk has it for all, and knows who has taken over since."""
+    if not (here := threads.machine()):
+        return False
+    world, me = desk.glimpse(state, here), (here, thread)
+    return any(
+        now - max(world.last.get(one, 0), world.noted.get(one, 0)) < LEADS_S
+        for one, lead in world.led.items()
+        if lead != desk.NOBODY
+        and one != me
+        and not one[1].startswith(_INSIDE)
+        and world.now(lead) == me
+    )
 
 
 def leading(state: Path, at: Mapping[str, float]) -> set[str]:

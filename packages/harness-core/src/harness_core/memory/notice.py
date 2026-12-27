@@ -25,9 +25,9 @@ WARN_SHARE: Final = 0.8
 """An index file or a note is worth a warning from this share of its limit on."""
 
 
-def hint(config: paths.HarnessPaths, workspace: Path) -> str:
+def hint(config: paths.HarnessPaths, workspace: Path, warns: bool = True) -> str:
     """The one line of a session's start and of a handoff, or nothing. It holds nothing from a note. A policy table that is
-    not valid is said here and stops neither of the two."""
+    not valid is said here if it `warns`, and stops neither of the two."""
     try:
         mine = given(config, workspace, stores.caller())
         # Every session waits for this. It counts names and shows none, so the quick look at them is enough.
@@ -36,7 +36,7 @@ def hint(config: paths.HarnessPaths, workspace: Path) -> str:
             for store in mine
         ]
     except HarnessError as exc:
-        if exc.code.startswith("workspace_policy"):
+        if warns and exc.code.startswith("workspace_policy"):
             return "Notes warning · " + render(exc)
         return ""  # `find` says what is wrong, to whoever asks
     except OSError:

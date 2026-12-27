@@ -8,7 +8,8 @@ nothing() {
 }
 case $event in
     SessionStart | PreToolUse) wait=15 ;;
-    Stop) [ "$provider" = antigravity ] && wait=12.5 || wait=4.5 ;;
+    # The bash of a Mac takes whole seconds only. With any other number it waits for nothing at all.
+    Stop) [ "$provider" = antigravity ] && wait=13 || wait=5 ;;
     PreCompact) wait=3 ;;
     *) (( BASH_VERSINFO[0] >= 4 )) && wait=0.25 ;;
 esac

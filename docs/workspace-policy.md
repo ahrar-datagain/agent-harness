@@ -194,4 +194,4 @@ A malformed file, an unknown option in a recognized table or an invalid
 value stops submission, completion, `land-check`, consultation and UI commands
 with exit 1. Correct the reported key or line and retry. A newer top-level
 table produces a warning so different harness versions can coexist.
-Radar reports policy problems at session start and remains advisory.
+Whoever leads the project has it on their desk once, and `harness brief` and radar name it. An agent hears it from the command that refuses.

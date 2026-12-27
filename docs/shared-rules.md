@@ -93,7 +93,7 @@ Their rules stand in a file of their own, and the harness says them into the con
 summary, on all three providers. A helper to which only its lead writes never gets them.
 
 - **Who leads is known from T3, not guessed** (`rules_lead.py`): in the last 24 hours a person has typed in the thread, it has begun a helper of
-  T3 or taken over a desk, or one of its helpers still works. That counts over a summary and over a hand-over. A helper that the
+  T3 or a thread of its own, on whichever machine, or taken over a desk, or one of those was still at work. That counts over a summary and over a hand-over. A helper that the
   provider runs inside a turn makes nobody a lead.
 - **Whoever led once and works alone since** gets them again as they begin the next helper.
 - **A thread that begins its first helper in the middle of its work** gets them with the answer to that call.

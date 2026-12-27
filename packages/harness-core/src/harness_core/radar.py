@@ -2024,7 +2024,32 @@ def _policy_warning(error: str) -> str:
     )
 
 
-def _model_reminders(config: paths.HarnessPaths) -> list[str]:
+def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
+    """What is wrong with the settings of this folder, or with what is kept for it, by what it is about. Every agent that begins there
+    could be told, and none of them has set it. So it goes to whoever leads there, once, with the hourly look."""
+    from harness_core import clash_left, workspace_policy
+
+    found: dict[str, str] = {}
+    with workspace_policy.command_scope(shape_only=True, report_warnings=False):
+        try:
+            found["policy"] = workspace_policy.validate(workspace)
+        except HarnessError as exc:
+            found["policy"] = " ".join(_policy_warning(str(exc)).split())
+        if unread := [
+            f"{what} ({at})" for what, at in _unread_around(config, workspace)
+        ]:
+            found["around"] = (
+                f"What is kept for the folder around can't be read: {', '.join(unread)}."
+            )
+        if _task_summaries(config, workspace, None).get("team_error"):
+            found["board"] = "The team board can't be read."
+    # harness: allow-loop-io one question for each repository of the folder
+    for repo in discover_repos(workspace):
+        found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
+    return {about: text for about, text in found.items() if text}
+
+
+def model_reminders(config: paths.HarnessPaths) -> list[str]:
     """Notice and judge new versions. Say what changed, then what waits, each once."""
     from harness_core import catalog, line_versions, version_news, version_trials
 
@@ -2056,12 +2081,15 @@ def build_brief(
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Produce a compact (<10 lines) situational brief for session start. Without `numbers` it has no migrations."""
+    """Produce a compact (<10 lines) situational brief. Without `numbers` it has no migrations.
+
+    The start of a session (`advisory`) has only what is this agent's own. What is about the harness, its settings, the machine or
+    everybody's open things goes once to whoever leads that (`harness_cli.hourly`), and whoever asks for a brief gets it too."""
     data = snapshot(
         config,
         workspace,
         self_thread=self_thread,
-        include_scratch=True,
+        include_scratch=not advisory,
         compare_topics=False,
         use_scratch_cache=use_scratch_cache,
         advisory=advisory,
@@ -2084,6 +2112,13 @@ def build_brief(
     repos = cast(list[dict[str, Any]], data["repos"])
     any_behind = any(r.get("upstream_behind") for r in repos)
     unclaimed = int(data["unclaimed_dirty_count"])
+    if advisory:
+        own = owner_ids(self_thread or "")
+        collisions = [
+            c for c in collisions if any(h["thread_id"] in own for h in c["holders"])
+        ]
+        active_locks = [lk for lk in active_locks if lk["owner_thread"] in own]
+        stuck_threads, stale_wts, unclaimed = [], [], 0
 
     from harness_core import neighbours, parity, pulls, waiting, words
     from harness_core.errors import render
@@ -2093,11 +2128,11 @@ def build_brief(
     )
 
     reminders: list[str] = [*data["lost_commits"]]
-    if work_summary:
+    if work_summary and not advisory:
         reminders.extend(work_summary.get("waiting_tickets", []))
-    if data.get("team_error"):
+    if data.get("team_error") and not advisory:
         reminders.append("Team board open count unavailable.")
-    if data["around_missing"]:
+    if data["around_missing"] and not advisory:
         unread = ", ".join(data["around_missing"])
         reminders.append(
             f"Not readable, so missing here: what is kept for the folder around: {unread}."
@@ -2105,19 +2140,23 @@ def build_brief(
     issues = cast(list[dict[str, Any]], data["leftovers"]["issues"])
     policy_error = next((i for i in issues if parity.is_config_error(i["code"])), None)
     if policy_error:
-        reminders.extend(_policy_warning(policy_error["message"]).splitlines())
+        if not advisory:
+            reminders.extend(_policy_warning(policy_error["message"]).splitlines())
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
     # Files left in another checkout are for whoever works there. `harness radar` has them.
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
     # Every other command of Git fails here until then.
     reminders += parity.own_damage(data["leftovers"])
 
-    from harness_core import disk_said, history_night, host
+    from harness_core import disk, disk_said, history_night, host, rules_lead
 
-    if wrong := host.trouble(config):
+    if not advisory and (wrong := host.trouble(config)):
         reminders.append(wrong)
-    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief.
+    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief. One that will be
+    # full in some hours stops nobody yet.
     data["disk"] = disk_said.told(config, now)
+    if advisory and disk.ASKS not in data["disk"]:
+        data["disk"] = ""
     full = [data["disk"]]
     if data.get("checkout", "root") == "root":
         # Of other machines only whoever leads hears, in one line.
@@ -2129,10 +2168,15 @@ def build_brief(
     full = [*filter(None, full)]
     reminders[:0] = full
 
-    reminders += data["clash_memories"]
+    if not advisory:
+        reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
-    if data.get("checkout", "root") == "root":
+    leads = not advisory
+    if advisory and self_thread:
+        with suppress(OSError, HarnessError, ValueError, sqlite3.Error):
+            leads = rules_lead.leads(config.state, self_thread, time.time())
+    if leads and data.get("checkout", "root") == "root":
         # The lead works there. Whoever has a worktree is told of its own. What nobody reads lies on a desk (`waiting.unread`).
         if not advisory:
             news += waiting.brief(data["everywhere"].get("queues", []), time.time())
@@ -2143,26 +2187,28 @@ def build_brief(
             time.time(),
             once=advisory,
         )
-    try:
-        news += words.brief(
-            *(config.state, os.environ.get("T3CODE_THREAD_ID", "")),
-            *(workspace, time.time()),
-        )
-    except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
-        news.append("The owner's words · " + render(exc))
-    try:
-        if kept_up := history_night.line():
-            news.append(kept_up)
-    except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
-        news.append("History warning · " + render(exc))
-    models = _model_reminders(config)
-    news.extend(models if len(models) < 4 else models[:2])
-    if len(models) > 3:
-        news.append(f"{len(models) - 2} more about model versions: harness roster")
+    if leads:
+        try:
+            news += words.brief(
+                *(config.state, os.environ.get("T3CODE_THREAD_ID", "")),
+                *(workspace, time.time()),
+            )
+        except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
+            news += [] if advisory else ["The owner's words · " + render(exc)]
+    if not advisory:
+        try:
+            if kept_up := history_night.line():
+                news.append(kept_up)
+        except (OSError, HarnessError, ValueError, sqlite3.Error) as exc:
+            news.append("History warning · " + render(exc))
+        models = model_reminders(config)
+        news.extend(models if len(models) < 4 else models[:2])
+        if len(models) > 3:
+            news.append(f"{len(models) - 2} more about model versions: harness roster")
 
     from harness_core.memory import notice
 
-    if not policy_error and (asking := notice.hint(config, workspace)):
+    if not policy_error and (asking := notice.hint(config, workspace, not advisory)):
         news.append(asking)
 
     silent = {r["repo"] for r in data["leftovers"]["repos"] if r.get("unread")}
@@ -2202,7 +2248,7 @@ def build_brief(
     if data.get("checkout", "root") not in ("root", f"worktree:{ws_tag}"):
         ws_tag = f"{ws_tag} ({data['checkout']})"
     lines.append(f"Harness brief ({ws_tag}): {repo_str}.")
-    if silent:
+    if silent and not advisory:
         lines.append(
             f"Git did not answer in time or failed for {', '.join(sorted(silent))}, so branch and uncommitted files are "
             "missing here. `harness brief` looks again."
@@ -3136,10 +3182,6 @@ def context(
         from harness_core import workspace_policy
 
         with workspace_policy.command_scope(shape_only=True, report_warnings=False):
-            try:
-                warning = workspace_policy.validate(ws)
-            except HarnessError as exc:
-                return "\n".join(filter(None, (came, _policy_warning(str(exc)))))
             brief_text, found = build_brief(
                 cfg,
                 ws,
@@ -3151,12 +3193,7 @@ def context(
             )
             if not helper:
                 shown(cfg, found)
-            return "\n".join(
-                filter(
-                    None,
-                    (came, f"Warning: {warning}" if warning else "", brief_text),
-                )
-            )
+            return "\n".join(filter(None, (came, brief_text)))
 
     if event != "PostToolUse":
         return ""

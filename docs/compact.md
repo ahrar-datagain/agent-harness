@@ -15,6 +15,9 @@ Claude Code and Codex get the thread title, thread ID, environment ID and lead a
    and T3 may have deleted older edit records.
    Claims and another writer's changes cannot add a path to this list.
 
+If Git doesn't answer for a checkout, the list says which `git` command has what is missing. What T3 or the harness could not find out
+otherwise stands only in the answer of `harness compact files`.
+
 `*` means Git sees uncommitted changes at that path now. In a shared checkout another writer
 may have changed the same file since. Check the diff before committing. `?` means status unknown.
 

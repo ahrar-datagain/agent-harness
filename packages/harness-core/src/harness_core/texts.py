@@ -65,9 +65,9 @@ TEXTS: Final[dict[str, Text]] = {
     "start: the owner's words": Text("begins", "What the owner has said: ", "A question for what is open gets the whole list", r"harness desk (?:open|words|note)"),
     "start: the year": Text("begins", "In a web search", "Searches find what is new", r"(?:earch|brave)[^\n]*\b20\d\d\b"),
     "start: not settled": Text("begins", "Not settled yet", "Two that change the same place still talk about it", r"t3_thread_(?:send|read)|harness radar"),
-    "start: your own files": Text("begins", r"Uncommitted in|Committed by|Edits recorded|No recorded edits|Checkout unknown", "After a summary nobody searches for their own work", whole=True),
+    "start: your own files": Text("begins", r"Uncommitted in|Committed by|Edits recorded|No uncommitted files|Missing here: your|Checkout unknown", "After a summary nobody searches for their own work", whole=True),
     "start: who you are": Text("begins", r"You are \"|Thread |Lead: ", "Messages go to the right thread", never="nothing else says it to them: who they are, and who leads them"),
-    "start: a warning": Text("begins", "", "What can hurt somebody now is known", never=GRAVE + "lost commits, a full disk, somebody's unsaved files"),
+    "start: a warning": Text("begins", "", "What can hurt this agent's work now is known", never=GRAVE + "lost commits, a full disk, somebody's unsaved files"),
 }  # fmt: skip
 """By name. What can be `never` left out says why."""
 

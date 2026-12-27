@@ -12,6 +12,7 @@ import sqlite3
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import redirect_stderr, redirect_stdout, suppress
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -26,6 +27,7 @@ from harness_core import (
     neighbours_meet,
     noticed,
     paths,
+    radar,
     t3_runs,
     threads,
     used_up,
@@ -46,6 +48,7 @@ MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
+_MODELS: Final = "t3.line_versions"
 _QUESTIONS: Final = (late.ASKS, "rules.rules.")
 """How the code of a line begins that asks something. All others say that something doesn't work."""
 
@@ -55,6 +58,8 @@ class Line(NamedTuple):
     # The part of the harness that it is about (`desk.PARTS`). Without one it is for whoever leads the harness.
     about: str
     text: str
+    # The project that it is about, for whoever leads that.
+    folder: Path | None = None
 
 
 def tell() -> None:
@@ -93,7 +98,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
         for one in found.values():
             kind = desk.WORD if one.code.startswith(_QUESTIONS) else desk.STUCK
             unit = "OUR MACHINES" if one.about else "THE HARNESS"
-            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
+            if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):  # fmt: skip
                 told[one.code] = one.text
     # As if this one had been earlier, for `tell` and for the listener.
     at = now - SOON_S + SETTLED_S if slept else now
@@ -123,18 +128,24 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
-    """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first."""
+    """All that somebody has to do, as it goes onto a desk. What can be put right by itself comes first. No agent hears any of it at
+    its start: it is about the harness, a machine or the settings of a project, and not about their work."""
     everywhere.put_right(config)
     rules_bring.put_right(config)
+    # New versions of models are judged here. What came of it stands in the doctor's answer.
+    radar.model_reminders(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
     with redirect_stdout(said), redirect_stderr(io.StringIO()):
         onboarding.run("doctor", ["--json"])
     here, since = threads.machine(), time.time() - late.WEEK_S
     open_ = late.said(config).get(here, {}).get("threads", {})
     used = _used([id_ for id_, one in open_.items() if one["last"] > since])
-    for one in json.loads(said.getvalue())["checks"]:
+    # The daily text of what was said is one for the whole machine. The doctor looks at it only for a folder.
+    kept = [asdict(one) | {"section": MACHINES} for one in onboarding.history_checks()]
+    for one in cast(list[dict[str, Any]], [*json.loads(said.getvalue())["checks"], *kept]):  # fmt: skip
         code, step = str(one["code"]), str(one["next"])
-        if one["state"] not in ("you", "fix") or one["note"] or one["section"] in ("checkout", "workspace"):  # fmt: skip
+        news = code == _MODELS and one["note"]
+        if one["state"] not in ("you", "fix") or one["note"] and not news or one["section"] in ("checkout", "workspace"):  # fmt: skip
             continue
         # The vault says that itself, on its own machine and only after an hour.
         if code == "t3.vault":
@@ -146,7 +157,7 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith("rules.") else MACHINES  # fmt: skip
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
-        if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
+        if news or code.startswith((used_up.ACCOUNT, versions.BEHIND)):
             # Every machine knows it, and it isn't about that one. Whoever leads the harness acts on it, so theirs says it.
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
@@ -167,6 +178,11 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         room = desk.LETTERS - len(step) - 1
         text = f"On {at}: {one['message']}"
         yield Line(_id(code), about, f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}")  # fmt: skip
+    # harness: allow-loop-io once an hour, for the projects that T3 has here
+    for id_, root in threads.for_work()[0]:
+        if Path(root).is_dir():
+            for kind, text in radar.troubles(config, Path(root)).items():
+                yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))  # fmt: skip
 
 
 def _id(code: str) -> str:

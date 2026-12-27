@@ -71,7 +71,7 @@ trial does not offer the effort that the work asks for, the version in use does 
 too, and the answer says why.
 
 If T3's list cannot be read, the last one that could be read counts. No new version is
-noticed then, and every session start and doctor say so. What is known goes on being
+noticed then, and doctor and `harness brief` say so. What is known goes on being
 judged, and a trial goes on.
 
 ```sh
@@ -88,7 +88,7 @@ harness roster noted MARK
 - `versions` shows for each line what is in use and why, what is on trial with what it
   still lacks, what failed, and what people decided, with their reasons.
 - `upgrade` syncs the record of runs, looks, and says what it found. Run it every few
-  hours. A session start looks too, but does not sync, and it waits for nobody.
+  hours. The hourly look looks too, but does not sync, and it waits for nobody.
 - `use` puts a version into use now. **It stays until a person ends that**, also while T3
   does not list it: then another one answers until it is back. Newer ones are tried beside
   it. One that passes is said, with the command to take it and the command to let the rule
@@ -121,9 +121,9 @@ that T3 lists, as before.
 
 ### How you hear of a change
 
-Nothing is sent. Every session start has one line for each version that passed its trial
+No agent hears it at its start. Whoever leads the harness gets one line for each version that passed its trial
 or failed. It says what was found, then what is in use now, and then the commands that
-work. The session is asked to tell its user. `versions` and doctor show the same line. It
+work. `versions`, doctor and `harness brief` show the same line. It
 stays until a person decides anything about that model line, for at most seven days. Only
 the outcome is said: a version that passed and then failed is one line.
 
@@ -148,7 +148,7 @@ of its own, so an old command takes no newer line away. What lasts comes back af
 That every version of a line was left cannot be taken away, because every launch on that
 line is refused until somebody has settled it. A time in the future takes no line away.
 
-If no sync has read everything for more than a day, the session start says that no version
+If no sync has read everything for more than a day, the desk of whoever leads the harness says that no version
 is judged, and what settles it.
 
 ### What a look finds out
@@ -250,7 +250,7 @@ The next session that can write finds the same and writes it.
 
 **If the record cannot be read**, each line gives the newest version that T3 lists, as
 before there was a record. Nothing is written and nothing new is tried. A version that the
-owner left can be served then, so every session start, doctor, `roster`, `resolve`,
+owner left can be served then, so `harness brief`, doctor, `roster`, `resolve`,
 `advise` and a team launch say so, with what helps. If it cannot be opened, look at the
 disk and at the rights of its folder. If it is damaged, move the folder away to begin anew.
 

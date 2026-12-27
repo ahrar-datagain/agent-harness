@@ -614,20 +614,12 @@ def test_invalid_policy_in_session_context(tmp_path: Path, provider: str) -> Non
     proc = _run_hook_subprocess(str(handler["command"]), payload, env)
     assert proc.returncode == 0
     assert "sensitive-value" not in proc.stdout + proc.stderr
-    assert "workspace_policy_invalid" in proc.stdout, (
-        provider,
-        proc.stdout,
-        proc.stderr,
-    )
-    reply = json.loads(proc.stdout)
-    if acp:
-        text = reply["injectSteps"][0]["systemMessage"]["systemMessage"]
-    else:
-        assert reply["hookSpecificOutput"]["hookEventName"] == "SessionStart"
-        text = reply["hookSpecificOutput"]["additionalContext"]
+    # None of the agents that begin there has set it, so none of them hears it. Whoever leads the project does.
+    assert "workspace_policy" not in proc.stdout
+    text = radar.troubles(paths.resolve(env), ws)["policy"]
+    assert "sensitive-value" not in text and "\n" not in text
     assert "file=.harness.toml" in text
     assert "key=review.cross_provider_review" in text and "reason=expected_bool" in text
-    assert 1 <= len(text.splitlines()) <= 2
     assert all(word in text for word in ("landing", "consult", "UI", "work done"))
 
 

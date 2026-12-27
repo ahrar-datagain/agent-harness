@@ -18,7 +18,7 @@ harness desk open --word 3fa2     # all of one word
 harness desk open --words 20      # the last 20 of this thread, also from before anybody kept this
 ```
 
-It answers in any thread of the project. An agent that the owner asks tells them the list in plain words. A session begins
+It answers in any thread of the project. An agent that the owner asks tells them the list in plain words. The session of whoever leads begins
 with one line about it if anything is open. **The list stays on the machine of its thread.** Any other machine says how
 much is open, and in which thread the list is.
 

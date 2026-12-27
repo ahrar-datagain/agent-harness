@@ -81,8 +81,7 @@ comes again later.
 
 ## How agents come upon it
 
-Where there are settings, every session begins with one line: that there is such a text, up
-to which night, and the command to search it. The [general rules](shared-rules.md) can tell agents who see it to look
+Where there are settings, every session begins with one line: that there is such a text, and the command to search it. The [general rules](shared-rules.md) can tell agents who see it to look
 there before they ask a person again. Without settings nothing is said, and nothing to an agent that
 [`readers`](#its-settings) leaves out.
 
@@ -159,15 +158,15 @@ the right to read it, and run `harness history write`.
 
 ## Is it kept up?
 
-Each answer names the last good night. If none went well for 26 hours, the line at session start says why.
-After the second night it asks the session to tell its user, because Claude deletes on its own. It asks on the
+Each answer names the last good night. If none went well for 26 hours, whoever leads the harness has the reason on their desk,
+once, and `harness brief` says it. From the second night on it asks to tell a person, because Claude deletes on its own. It asks on the
 first morning if waiting does not help: if a part of the text cannot be opened or something else changed it, if
 the list of known secrets is lost, or if T3 stores its messages in another shape.
 `harness doctor` says the same, and also when the timer is off or old. Nothing is sent to anybody.
 
 The timer belongs to the systemd of this user. It has the lowest CPU priority and a limit of two hours. If T3
 is busy, the run ends with status 75 and is tried again after 20 minutes, three times. With another
-scheduler, such as launchd on a Mac, call `harness history write` once a night. If it isn't kept up, session start says so there too.
+scheduler, such as launchd on a Mac, call `harness history write` once a night. If it isn't kept up, that is said there too.
 
 ## What the text may hold
 

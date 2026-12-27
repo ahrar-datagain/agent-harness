@@ -15,7 +15,8 @@ shop: Git fills in earlier answers to clashes by itself, and nobody has set that
 false` ends it for all its worktrees, and `true` instead of `false` keeps it.
 ```
 
-`harness radar`, the brief at the start of a session and `harness doctor --workspace PATH` say so until somebody has decided.
+`harness radar`, `harness brief` and `harness doctor --workspace PATH` say so until somebody has decided, and whoever leads the project has it on
+their desk once.
 Nothing has to be deleted. With `true` the line goes away as well.
 
 **Why it matters:**

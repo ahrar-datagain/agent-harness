@@ -257,7 +257,7 @@ def test_a_session_start_loads_what_it_uses(shop: Path) -> None:
         assert f"harness_core.{unused}" not in modules
 
 
-def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
+def test_a_git_that_does_not_answer_costs_two_words_and_not_the_whole_brief(
     shop: Path, tmp_path: Path
 ) -> None:
     slow = tmp_path / "slow"
@@ -273,7 +273,7 @@ def test_a_git_that_does_not_answer_costs_one_line_and_not_the_whole_brief(
     assert time.monotonic() - began < 15
     assert not wrong
     assert "Harness brief (shop): shop (not read)." in text
-    assert "Git did not answer in time or failed for shop, so" in text
+    assert "Git did not answer" not in text
     assert "(0 dirty" not in text
 
 

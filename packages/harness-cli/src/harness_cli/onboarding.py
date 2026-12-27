@@ -325,7 +325,7 @@ def _notes_checks(ws: Path, config: paths.HarnessPaths) -> list[Check]:
     ]
 
 
-def _history_checks() -> list[Check]:
+def history_checks() -> list[Check]:
     """The daily text and its timer, only where they are set up."""
     from harness_core import history_night
 
@@ -1045,7 +1045,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
 
     checks.append(ui_policy_check(ws))
-    checks.extend(_history_checks())
+    checks.extend(history_checks())
     checks.extend(_disk_checks())
     checks.extend(_copies_checks(config))
     checks.extend(_notes_checks(ws, config))

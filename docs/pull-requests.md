@@ -21,7 +21,7 @@ GitHub was asked meanwhile: what was seen yesterday may be repaired today.
 | Only the lead | None of these |
 
 **The lead sees all of a project** in `harness radar`, each with who hears of it. `harness brief` has the first three, in
-the main folder of the project only, because the lead works there. At the start of a session each thread there reads
+the main folder of the project only, because the lead works there. At the start of a session whoever leads there reads
 the same one once a day. `harness radar pulls` has each of them.
 
 **What is older than 60 days stands in one line together, with the number.** Nobody does something about each of them, and

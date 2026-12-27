@@ -11,13 +11,13 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
-| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds |
+| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
-| T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations |
+| T3 Antigravity | `PreInvocation` | Say the lessons that an order lacks. Deliver messages and queued advice. Check the initial prompt and migrations. Who leads is looked up at the first call of a turn only |
 | All | `Stop`, also Claude `StopFailure` | Notify the caller. In a thread in which a person has written, [read the end in their place](reader.md). A reader that ends with `FIX` is held until its writer [has the findings](compact.md#a-piece-begins-with-a-small-conversation), mostly 2 to 3 seconds |
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
@@ -45,6 +45,23 @@ SessionEnd and five for the rest. Releases keep these entries stable. Until all 
 commands remain. The next install or `harness doctor --fix` clears their slots without shifting other approvals.
 Start a fresh Codex session.
 
+Whole seconds only stand in that client, because the Bash of a Mac refuses any other number and then waits for nothing.
+
+## What an agent hears
+
+Only what it needs for its own work. **Nothing about the harness itself:** not its health, not its settings, not how full a machine will be
+in some hours, and no count of open things that are somebody else's. That goes to [whoever has to act](desk.md), once, with the
+[hourly look](everywhere.md), and stands in `harness brief`, `harness radar` and `harness doctor` for whoever asks. The start of a
+conversation has one gate for it, `radar.build_brief(advisory=True)`.
+
+| At a start | Who hears it |
+| --- | --- |
+| Where you are, a missing commit, your checkout damaged, a disk that is full now, clashes and file collisions of your own, your own locks, notes and what was said | whoever begins |
+| How much of what the owner said is open, forgotten pull requests, another machine's full disk | only whoever [leads now](shared-rules.md#whoever-leads-others) |
+| `.harness.toml` or the board can't be read, Git fills in answers to clashes unasked | whoever leads that project, once |
+| `host.toml`, new versions of models, the nightly text, a disk that will be full soon, a clean-up that leaves too much | whoever leads the harness or the machines, once |
+| Files left in `/dev/shm`, old worktrees, uncommitted files of others, threads that are stuck, locks of others | nobody. It is in `harness radar` |
+
 ## Nothing is said twice
 
 Every text of a hook leaves through one place, `Front.reply`, on all three providers. There `said_once` remembers for each
@@ -53,7 +70,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 
 | Kind | Which | What is said |
 | --- | --- | --- |
-| How something stands | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else |
+| How something stands, and [no count of what isn't yours](#what-an-agent-hears) | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else, but none and some are: "0 red", "1 red" and "0 red" again are said each time |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | The time | `clock` | At the start of a turn, and after five minutes |
 
@@ -63,7 +80,9 @@ and hands over to the next release. If that can't be read, everything is said. A
 doesn't count as told: it comes with the next step.
 
 **One answer has at most 9,500 letters,** because Claude puts a longer one into a file that nobody reads. What doesn't fit comes with the next
-answer, at whichever event, and only then counts as told. A state that is longer than that alone goes out in several.
+answer, at whichever event, and only then counts as told. A state that is longer than that alone goes out in several. **What has happened
+goes first,** then how something stands, and [the places of an order](where.md#beside-an-order-it-stands-by-itself) last. So a message or a
+red check never waits because of something long.
 
 **A new part counts as something that has happened** until it stands in `STATES`, because a message that is swallowed costs more than a
 line that comes twice. Three marks stand before a line where that isn't enough: `once` for an explanation, `EVERY` for what is to be
@@ -89,6 +108,8 @@ the text is for, how many failed, and how much was read.
 - **Never tried** is what says `never`: a message, a result or a verdict of somebody, the same file in two hands, a change that a program
   would write over, lost commits, a full disk, other people's unsaved files. No decision can take these away, wherever it comes from. A text
   without a line in `texts.py`, or without anything that would show that it helps, isn't tried either.
+- **What a trial leaves out counts as not said** and takes no room from others. It comes once the trial is over and the text stays. Until
+  then it isn't asked for at each step, so both halves have the same moments.
 - **A line is never taken along by the one above it,** unless that one says that the whole belongs to it.
 - **Which machine decides:** the one that keeps the commits of all, or the only one. The others say their sums, without threads and texts, and
   take over what was decided last. If the one that decides is off for more than two weeks, everybody gets the text again.
@@ -121,6 +142,21 @@ stood there and where it didn't.
 | "Checks: clean" | checks by hand in 37 and 20 % after an edit | the first trial |
 
 A start has about 50 words of ours now instead of 200 to 260.
+
+**What went on 27 December, and why.** These are the lines of 24 hours on one machine where most agents work, 98 conversations. Nobody did
+anything with them:
+
+| Line at a start | A day | What is now |
+| --- | --- | --- |
+| Git fills in earlier answers to clashes | 299 times, 10,166 words. It took a day until somebody ended it | one line to whoever leads the project |
+| File collision | 491 times, 8,476 words, of 18 threads that would hear it now 16 hold none of the files | only to whoever holds one |
+| Disk will be full in some hours | 145 times, 5,234 words | only if it is full now |
+| What the owner has said: … open | 516 times, 14,608 words before it was shortened, 85 conversations | only to whoever leads |
+| Files left in `/dev/shm` | 61 times, 488 words | gone |
+| "No recorded edits to show", "Commit history unavailable" after a summary | 53 times, 1,007 words | which `git` command has it, or nothing |
+| T3's list of models can't be used | 5 times on another machine | one line to whoever leads the harness |
+
+For the same 24 threads a start has 59 words now instead of 87. What stands there is where they are, how to ask, and who changes the same place.
 
 ## What a conversation begins with
 

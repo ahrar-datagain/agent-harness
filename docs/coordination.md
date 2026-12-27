@@ -468,7 +468,7 @@ work open. Use `release` for completed work.
 
 A new session waits at most 15 seconds for its summary. Git gets half of the 15. A repository that
 it does not answer for is named as `not read`, and everything else is said.
-`harness brief` looks again.
+`harness brief` looks again and says more.
 
 Automatic summaries have a per-workspace setting, `session_step_budget`.
 The default allowance is 1,200,000 units. Each sampled SQLite step and
@@ -484,7 +484,7 @@ positive integer. More distinct decision records can cost much more than
 the same number of tasks sharing one decision. A larger allowance can
 make session starts slower.
 
-“Team board open count unavailable” means a read failed, for example
+“Team board open count unavailable” in `harness brief` means a read failed, for example
 because the ledger layout is unsupported. Do not treat it as zero.
 `team_graph_cycle` means prerequisites form a cycle. `team_graph_missing`
 means an input task or required task event is missing. Have the lead

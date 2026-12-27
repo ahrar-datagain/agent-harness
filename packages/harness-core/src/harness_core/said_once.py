@@ -6,13 +6,17 @@ of it is said once, and again when it says something else. Times, ages and count
 that has just happened, such as somebody's message, a result or a verdict. It is said as it is, always: two of them can read the
 same, and whoever it comes from has already noted that it was handed over.
 
+What has happened goes before how something stands, and what is only a help goes last: if not all fits into one answer, a message or a
+red check is never what waits.
+
 It begins anew where the agent knows nothing of it any more: in a new conversation and after a summary. If what is kept can't be
 read, everything is said."""
 
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
@@ -27,6 +31,8 @@ STATES: Final = frozenset(
 ) | {"same file"}
 """The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
 something costs a few words, and to swallow a message costs the message."""
+HELPS: Final = frozenset({"where"})
+"""Long, and nobody misses it for a step."""
 CLOCK: Final = "clock"
 CLOCK_S: Final = 300
 """So long an agent knows how late it is."""
@@ -37,6 +43,8 @@ EVERY: Final = "\x01"
 ABOUT: Final = "\x03"
 """Behind what a line is about. Such a line is compared with the last one about the same, and not with all that were said: what
 clashed, then didn't, and clashes again is said three times."""
+_OUT: Final = "-"
+"""Before what is kept of a line that a trial has left out (`improve`). It counts as not said as soon as the trial is over."""
 KEPT_S: Final = 2 * 86_400
 """After so long without a word a conversation has everything told anew."""
 SILENT: Final = "antigravity:"
@@ -60,13 +68,28 @@ _COUNTS: Final = re.compile(
 ticket, a line."""
 
 
+def _some(found: re.Match[str]) -> str:
+    """None and some are not the same: "0 red" and "1 red" say something else. Of files not yet committed whoever has them knows."""
+    none = not found[0].strip("0.,") and not found.string.startswith(
+        " dirty", found.end()
+    )
+    return "0" if none else "#"
+
+
 def core(line: str) -> str:
     """A line without what changes by itself."""
-    return " ".join(_COUNTS.sub("#", _TIMES.sub("#", line)).split())
+    return " ".join(_COUNTS.sub(_some, _TIMES.sub("#", line)).split())
 
 
 def _mark(line: str) -> str:
     return hashlib.blake2s(core(line).encode(), digest_size=8).hexdigest()
+
+
+def _about(line: str) -> str:
+    """What a line is about that doesn't say so itself: the same words with any number. So what gets worse, better and worse again is
+    said each time."""
+    said = " ".join(_COUNTS.sub("#", _TIMES.sub("#", line)).split())
+    return hashlib.blake2s(said.encode(), digest_size=8).hexdigest()
 
 
 @dataclass
@@ -82,11 +105,12 @@ class _Heard:
         """Whether it hasn't been told this line. From now on it has."""
         topic, _, said = line.rpartition(ABOUT)
         mark = _mark(said)
-        key = _mark(topic) if topic else mark
+        key = _mark(topic) if topic else _about(said)
         # One that is still so stays among the latest.
-        known = self.lines.pop(key, None) == mark
-        self.lines[key] = mark
-        return not known
+        known = self.lines.pop(key, None)
+        left_out = known == _OUT + mark
+        self.lines[key] = known if known and left_out else mark
+        return known != mark and not left_out
 
 
 class Told:
@@ -108,12 +132,15 @@ class Told:
         now: float,
         turn: bool,
         room: float = float("inf"),
+        size: Callable[[Text], int] = lambda one: len(one[1]),
     ) -> tuple[list[Text], list[Text]]:
         """What of these is to be said now, and what no longer fits into so many letters. That doesn't count as told. At the
-        beginning of a turn the time always is said."""
+        beginning of a turn the time always is said. `size` is how much of a text really goes out."""
         heard = self._heard(who, now)
         out: list[Text] = []
-        rest = [one for text in texts for one in _pieces(*text, room)]
+        rest = [
+            one for text in sorted(texts, key=_waits) for one in _pieces(*text, room)
+        ]
         while rest:
             part, text = rest[0]
             if part == CLOCK:
@@ -122,16 +149,35 @@ class Told:
             else:
                 before = heard.lines.copy()
                 said = _left(heard, part, text)
-                if out and len(said) > room:
+                if out and size((part, said)) > room:
                     heard.lines = before
                     break
             if said:
                 out.append((part, said))
-                room -= len(said) + 2
+                room -= size((part, said)) + 2
             del rest[0]
         if out:
             heard.last, self.changed = now, True
         return out, [one for one in rest if one[0] != CLOCK]
+
+    def left_out(self, who: Who, told: Iterable[Text], went: Iterable[Text]) -> None:
+        """Of what was to be said only this went out. The rest is kept as not said, so that it isn't asked for at each step."""
+        all_, out = (Counter(line for _, text in texts for line in text.split("\n")) for texts in (told, went))  # fmt: skip
+        gone = {_mark(line) for line in all_ - out if line.strip()}
+        if gone and (heard := self.of.get(who)):
+            heard.lines |= {
+                key: _OUT + mark for key, mark in heard.lines.items() if mark in gone
+            }
+
+    def again(self) -> None:
+        """A trial is over. What it has left out was never said."""
+        for heard in self.of.values():
+            if gone := [
+                key for key, mark in heard.lines.items() if mark.startswith(_OUT)
+            ]:
+                self.changed = True
+                for key in gone:
+                    del heard.lines[key]
 
     def _heard(self, who: Who, now: float) -> _Heard:
         known = self.of.get(who)
@@ -172,6 +218,12 @@ class Told:
             }
         except OSError, ValueError, TypeError, AttributeError:
             self.of = {}
+
+
+def _waits(text: Text) -> int:
+    """How long something can wait: what has happened not at all, how something stands for a step, and a mere help for as long as it
+    takes. A part that nobody has thought of here has something urgent to say."""
+    return (text[0] in STATES) + 2 * (text[0] in HELPS)
 
 
 def _pieces(part: str, text: str, room: float) -> Iterable[Text]:

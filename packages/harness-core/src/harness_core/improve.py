@@ -116,6 +116,21 @@ class Said:
     open: dict[Who, Window] = field(default_factory=dict[Who, Window])
     changed: bool = False
 
+    def _goes(self, name: str, who: Who, thread: str, now: float) -> bool:
+        return name not in self.gone and (
+            name != self.trial or self._gets(who, thread, now)
+        )
+
+    def size(self, who: Who, thread: str, said: said_once.Text, now: float) -> int:
+        """How many letters of this text really go out."""
+        if not self.trial and not self.gone:
+            return len(said[1])
+        return sum(
+            len(piece) + 1
+            for name, piece in texts.named(*said)
+            if self._goes(name, who, thread, now)
+        )
+
     def lets(self, who: Who, thread: str, said: Iterable[said_once.Text], now: float) -> list[said_once.Text]:  # fmt: skip
         """What of these texts really goes out."""
         out: list[said_once.Text] = []
@@ -123,7 +138,9 @@ class Said:
         for part, text in said:
             kept: list[str] = []
             for name, piece in texts.named(part, text):
-                if name in self.gone or (name == self.trial and not self._gets(who, thread, now)):  # fmt: skip
+                if name == self.trial:
+                    self._opens(who, thread, now)
+                if not self._goes(name, who, thread, now):
                     continue
                 kept.append(piece)
                 row = today.setdefault(name, [0, 0])
@@ -134,18 +151,24 @@ class Said:
         self.changed = True
         return out
 
+    def _over(self, now: float) -> bool:
+        """The machine that decides can be off for weeks, and then everybody gets the text again."""
+        return now - self.since > LONGEST_S + DAY_S
+
+    def _counts(self, who: Who, now: float) -> bool:
+        """Of a provider that doesn't tell all steps nobody could say what came of it."""
+        return not self._over(now) and bool(who[0]) and not who[0].startswith("antigravity:")  # fmt: skip
+
     def _gets(self, who: Who, thread: str, now: float) -> bool:
-        """Whether this thread is told what is being tried. The moment counts in both halves, unless the last one is still open."""
-        # The machine that decides can be off for weeks, and then everybody gets the text again. Of a provider that doesn't tell all
-        # steps nobody could say what came of it.
-        over = now - self.since > LONGEST_S + DAY_S
-        if over or not who[0] or who[0].startswith("antigravity:"):
-            return True
-        its = halves.with_it(self.trial, thread)
-        if who not in self.open:
+        """Whether this thread is told what is being tried."""
+        return not self._counts(who, now) or halves.with_it(self.trial, thread)
+
+    def _opens(self, who: Who, thread: str, now: float) -> None:
+        """The moment counts in both halves, unless the last one is still open."""
+        if self._counts(who, now) and who not in self.open:
+            side = "+" if halves.with_it(self.trial, thread) else "-"
             key = hashlib.blake2s(f"{thread}\n{who[1]}".encode(), digest_size=8)
-            self.open[who] = Window(("+" if its else "-") + key.hexdigest())
-        return its
+            self.open[who] = Window(side + key.hexdigest())
 
     def step(self, one: Window, did: bool, failed: bool, letters: int) -> None:
         """What a step had in it. After ten of them the moment is over."""
@@ -167,9 +190,9 @@ class Said:
             row[3] += round(8 * math.log2(1 + one.letters))
             self.changed = True
 
-    def follow(self, state: Path) -> None:
-        """What was decided last, on whichever machine."""
-        decided = decisions(state)
+    def follow(self, state: Path) -> bool:
+        """What was decided last, on whichever machine. True if what was left out until now is no longer left out for the same reason."""
+        decided, before = decisions(state), (self.gone, self.trial, self.since)
         # Whatever somebody has decided: a text that guards against something grave can neither be tried nor go.
         self.gone = frozenset(name for name, one in found(decided).items() if one.says == GONE and texts.can_be_tried(name))  # fmt: skip
         trial = _trial(decided)
@@ -177,6 +200,7 @@ class Said:
         now = (trial["name"], trial["since"]) if texts.can_be_tried(trial["name"]) else ("", 0.0)  # fmt: skip
         if now != (self.trial, self.since):
             (self.trial, self.since), self.cases, self.open, self.changed = now, {}, {}, True  # fmt: skip
+        return before != (self.gone, self.trial, self.since) or bool(self.trial) and self._over(time.time())  # fmt: skip
 
     def tidy(self, there: Container[Who]) -> None:
         """Whoever has ended leaves its moment open for ever."""

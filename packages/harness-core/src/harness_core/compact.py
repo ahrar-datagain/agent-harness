@@ -10,6 +10,7 @@ import re
 import stat
 import sys
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
@@ -388,7 +389,7 @@ def _identity(state: Path, here: str, thread: str) -> str:
     from harness_core import desk, neighbours, threads
 
     title, leader = "", "unknown"
-    try:
+    with suppress(*neighbours.broken()):
         world = desk.glimpse(state, here)
         title, lead = desk.lead_of(state, world, (here, thread))
         if lead == desk.NOBODY:
@@ -399,8 +400,6 @@ def _identity(state: Path, here: str, thread: str) -> str:
             leader = f"thread {lead[1]}, environment {lead[0]}"
             if called:
                 leader = f'"{called}" ({leader})'
-    except neighbours.broken():
-        leader = "unknown (desk unavailable)"
     return f'You are "{title or "unknown"}" in T3.\nThread {thread}, environment {here or "unknown"}.\nLead: {leader}.'
 
 
@@ -433,7 +432,8 @@ type _Paths = dict[Path | None, dict[str, None]]
 
 
 def _paths(thread: str, full: bool) -> list[str]:
-    """In a worktree of one's own Git sees shell writes too. Elsewhere only a recorded edit can name a file."""
+    """In a worktree of one's own Git sees shell writes too. Elsewhere only a recorded edit can name a file. What could not be found
+    out about T3 or this list says nothing to an agent that goes on. Whoever asks for the `full` list hears of it."""
     from harness_core import neighbours, parity, radar, threads, workspace_policy
 
     opened: _Paths = {}
@@ -444,7 +444,7 @@ def _paths(thread: str, full: bool) -> list[str]:
         own = threads.own_worktree(thread)
     except neighbours.broken():
         own = None
-        notes.append("Could not establish who uses this worktree.")
+        notes += ["Could not establish who uses this worktree."] * full
     if own:
         folder, since = own
         repos = radar.discover_repos(folder)
@@ -459,12 +459,16 @@ def _paths(thread: str, full: bool) -> list[str]:
                 name for name in names if name not in current
             )
         if not repos:
-            notes.append("No Git checkout found in the thread's worktree.")
+            notes += ["No Git checkout found in the thread's worktree."] * full
         elif not failed and not any(opened.values()):
             notes.append("No uncommitted files in your worktree.")
-        notes.extend(f"Open files unknown in {str(repo)!r}." for repo in failed)
         notes.extend(
-            f"Commit history unavailable in {str(repo)!r}." for repo in missing
+            f"Missing here: your open files in {str(repo)!r}. `git status` has them."
+            for repo in failed
+        )
+        notes.extend(
+            f"Missing here: your commits in {str(repo)!r}. `git log` has them."
+            for repo in missing
         )
 
     @cache
@@ -484,8 +488,8 @@ def _paths(thread: str, full: bool) -> list[str]:
             if rel not in opened.get(repo, {}) and rel not in committed.get(repo, {}):
                 recorded.setdefault(repo, {}).setdefault(rel)
     except neighbours.broken():
-        notes.append("T3 edit records unavailable. Other files are unknown.")
-    if not own and not recorded:
+        notes += ["T3 edit records unavailable. Other files are unknown."] * full
+    if full and not own and not recorded:
         notes.append(
             "No recorded edits to show. T3 may have deleted older edit records. Shell writes in shared checkouts are unknown."
         )
@@ -554,13 +558,13 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
 
 
 def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
-    """For SessionStart after a summary and for the command that shows the rest."""
+    """For SessionStart after a summary, and in `full` for the command that shows the rest."""
     from harness_core import actor, neighbours, t3_runs, threads
     from harness_core.leak import repository
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
     if agent or actor.is_native_child():
-        return "Native helper. The parent thread's edits cannot be attributed to you."
+        return "Native helper. The parent thread's edits cannot be attributed to you." if full else ""  # fmt: skip
     if full and not thread and (session := os.environ.get("CODEX_THREAD_ID")):
         # The listener already looks this up for a shared Codex process. A command runs outside it.
         try:
@@ -568,7 +572,7 @@ def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
         except neighbours.broken():
             return "T3 is unavailable. Your own files are unknown."
     if not thread:
-        return "No T3 thread identified. Your own files are unknown."
+        return "No T3 thread identified. Your own files are unknown." if full else ""
     lines = [_identity(state, threads.machine(), thread)]
     with repository.within(repository.GIT_S if full else 1):
         lines.extend(_paths(thread, full))

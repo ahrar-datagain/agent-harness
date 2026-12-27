@@ -294,6 +294,15 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
         assert says("others", said_once.about("X a.py", lines)) == lines
         assert says("others", said_once.about("X a.py", lines)) == ""
     assert says("migrations", f"{said_once.EVERY}RED") == "RED" == says("migrations", f"{said_once.EVERY}RED")  # fmt: skip
+    # None and some are not the same, each time that it turns.
+    turns = [bool(says("migrations", f"{n} open, {n} red")) for n in (0, 1, 5, 0, 2)]
+    assert turns == [True, True, False, True, True]
+    # What fits no more is never a message or a red check, however long and early the rest is.
+    long_ = [("where", "w" * 9000), ("others", "o" * 400), ("new", "Stop."), ("checks", "2 red " * 90)]  # fmt: skip
+    first, held = told.says(("room", ""), long_, 1000, False, 9500)
+    assert [part for part, _ in first] == ["new", "checks", "others"] and held == long_[
+        :1
+    ]
     # Two messages, verdicts or results can read the same, also from a part that nobody has thought of here.
     message = "From an agent, 3 min ago:\n\n\nGo on.\nGo on.\n-> Leave it"
     for part in ("waiting", "notices", "kept", "checks", "leftovers", "tickets", "new"):
@@ -345,6 +354,14 @@ def test_no_trial_takes_a_warning_and_none_runs_without_end(tmp_path: Path) -> N
     assert 5 < len(without) < 35
     late = now + improve.LONGEST_S + 2 * improve.DAY_S
     assert all(said.lets((n, ""), n, clean, late) == clean for n in without)
+    # What a trial has left out counts as not said. It isn't asked for at each step, and once the trial is over it comes.
+    told, who = said_once.Told(tmp_path / "told.json"), ("a", "")
+    line = [("migrations", "Migrations: 12 taken")]
+    assert told.says(who, line, now, False)[0] == line
+    told.left_out(who, line, [])
+    assert told.says(who, line, now, False)[0] == []
+    told.again()
+    assert [told.says(who, line, now, False)[0] for _ in range(2)] == [line, []]
     few = [sure.Sums(3, 9, 27, 3, 3, 9)] * 3
     assert improve.judge("checks: clean", few, few, improve.LONGEST_S) == ("stays", improve.OPEN)  # fmt: skip
 

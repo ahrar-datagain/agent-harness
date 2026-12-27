@@ -21,6 +21,7 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -473,6 +474,10 @@ class Front:
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
+        if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
+            # Gemini takes no text there. Its next step does.
+            self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
+            texts = []
         if checked:
             texts = [*texts, ("checks", checked)]
         if texts and asked.event not in _APART:
@@ -486,10 +491,12 @@ class Front:
                 return b""
             turn = asked.event == "UserPromptSubmit"
             now, room = time.time(), LETTERS if asked.who[0] else float("inf")
-            texts, held = self.told.says(asked.who, texts, now, turn, room)
+            size = partial(self.said.size, asked.who, asked.thread, now=now)
+            told, held = self.told.says(asked.who, texts, now, turn, room, size)
             if held:
                 self.late[asked.who] = [(now, *one) for one in held]
-            texts = self.said.lets(asked.who, asked.thread, texts, now)
+            texts = self.said.lets(asked.who, asked.thread, told, now)
+            self.told.left_out(asked.who, told, texts)
             self.count(asked.who, texts)
         if asked.provider == "antigravity":
             # What was checked stands in a step of its own.
@@ -586,8 +593,9 @@ class Front:
                 self.tidy()
                 with suppress(OSError, HarnessError):
                     self.costs.save()
+                    if self.said.follow(self.config.state):
+                        self.told.again()
                     self.told.save()
-                    self.said.follow(self.config.state)
                     self.said.save()
                 # What hangs there can be gone in the same moment.
                 with suppress(OSError, HarnessError):
@@ -701,7 +709,8 @@ class Front:
         self.told.load()
         self.said.load()
         with suppress(OSError, HarnessError):
-            self.said.follow(self.config.state)
+            if self.said.follow(self.config.state):
+                self.told.again()
         file = folder(self.config.state) / "late.json"
         with suppress(OSError, ValueError, HarnessError):
             # A release from before didn't name the part.

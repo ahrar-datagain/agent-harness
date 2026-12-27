@@ -102,24 +102,20 @@ def _places(ask: Ask) -> str | Row:
 
 def _begins_anew(ask: Ask) -> str | Row:
     """Before a message to a helper: whether it begins a new conversation, with what in its hands. No answer leaves the call alone."""
-    from harness_core import packet, paths
+    from harness_core import packet, paths, waiting
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    call: object = ask.payload.get("tool_input")
-    acp = ask.provider == "antigravity"
-    if acp:
-        outer = cast(Row, cast(Row, ask.payload.get("toolCall") or {}).get("args") or {})  # fmt: skip
-        call = outer.get("arguments") if outer.get("name") == packet.SEND else None
-    elif not str(ask.payload.get("tool_name", "")).endswith(f"__{packet.SEND}"):
+    name, call = waiting.asked(ask.payload)
+    if not me or name.rpartition("__")[2] != packet.SEND:
         return ""
-    if not me or not isinstance(call, dict):
-        return ""
-    more = packet.before_send(paths.resolve(), cast(Row, call), me, time.time())
+    more = packet.before_send(paths.resolve(), call, me, time.time())
     if not more:
         return ""
-    whole = {**cast(Row, call), **more}
-    if acp:
+    whole = {**call, **more}
+    if ask.provider == "antigravity":
         return {"decision": "allow", "overwrite": {"arguments": whole}}
+    if str(ask.payload.get("tool_name")).endswith(waiting.CALLS):
+        whole = {**cast(Row, ask.payload["tool_input"]), "arguments": whole}
     # Codex only takes a changed call together with this word. Claude would ask nobody any more with it.
     may = {"permissionDecision": "allow"} if ask.provider == "codex" else {}
     return {"hookSpecificOutput": {"hookEventName": ask.event, "updatedInput": whole, **may}}  # fmt: skip
@@ -212,10 +208,12 @@ def _leads(ask: Ask) -> str:
     from harness_core import paths, rules_lead, waiting
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+    # Gemini asks before each call of its model. Who leads is looked up once a turn, as for the others.
+    if not me or waiting._helper(ask.payload) or ask.payload.get("invocationNum"):  # pyright: ignore[reportPrivateUsage]
         return ""
-    step = ask.event in ("PostToolBatch", "PostToolUse")
-    begins = step and any(str(call.get("tool_name", "")).endswith(rules_lead.BEGINS) for call in calls(ask))  # fmt: skip
+    step = "ToolUse" in ask.event or ask.event == "PostToolBatch"
+    its = [ask.payload] if ask.event == "PreToolUse" else calls(ask) if step else ()
+    begins = any(waiting.asked(call)[0].endswith(rules_lead.BEGINS) for call in its)
     return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
 
 
@@ -572,7 +570,8 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "PostToolUse": (("checks", _checks), *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
-        "PreToolUse": (("packet", _begins_anew),),
+        # It says nothing after a tool of T3, so what a call there is about comes with the next step.
+        "PreToolUse": (("packet", _begins_anew), ("leads", _leads)),
     },
     "": {
         "Hour": (
