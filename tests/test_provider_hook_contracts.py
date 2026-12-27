@@ -737,6 +737,46 @@ def test_codex_apply_patch_and_edit_churn_watchdog(
     assert vrep["ok"] is True
 
 
+def test_a_name_without_a_folder_belongs_to_the_folder_of_the_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex names nearly every file that way. The workspace can lie further out than the folder it works in."""
+    cfg = _cfg(tmp_path)
+    shop = tmp_path / "work/shop"
+    for folder in (shop / "docs", shop / "api/src"):
+        folder.mkdir(parents=True)
+    (shop / "t3.json").write_text("{}")
+    _init_git(shop / "api")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    for name in ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+
+    def edit(thread: str, folder: str, *names: str) -> str:
+        monkeypatch.setenv("T3CODE_THREAD_ID", thread)
+        whole = "".join(f"*** Update File: {name}\n+x\n" for name in names)
+        said = {
+            "hook_event_name": "PostToolUse",
+            "cwd": str(shop / folder),
+            "tool_name": "apply_patch",
+            "tool_input": {"command": f"*** Begin Patch\n{whole}*** End Patch\n"},
+        }
+        return radar.context("PostToolUse", said, cfg.state / "radar", config=cfg)
+
+    for folder, name, there in (
+        ("docs", "notes.md", "docs/notes.md"),
+        ("api/src", "main.py", "api/src/main.py"),
+        ("api/src", "../setup.py", "api/setup.py"),
+    ):
+        assert edit("first", folder, name) == ""
+        said = edit("second", ".", str(shop / there))
+        assert f"{there} (held by first)" in said, said
+    claims, _ = radar.active_claims(cfg, shop)
+    assert {c.path for c in claims} == {
+        *("docs/notes.md", "api/src/main.py", "api/setup.py")
+    }
+
+
 def test_antigravity_acp_identity_deferred_drain_and_error_watchdog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

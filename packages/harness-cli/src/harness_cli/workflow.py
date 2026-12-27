@@ -394,7 +394,9 @@ def run_lock(argv: Sequence[str]) -> int:
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    named = getattr(opts, "sub_workspace", None) or opts.workspace
+    ws = _resolve_ws(named, config)
+    before = None if named else radar.workspace_before()
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     actor = radar.current_actor()
     action = opts.action or "status"
@@ -402,7 +404,13 @@ def run_lock(argv: Sequence[str]) -> int:
     if action == "acquire":
         ttl_s = locks.parse_ttl_seconds(opts.ttl)
         res = locks.acquire_lock(
-            config, ws, actor, opts.name, ttl_seconds=ttl_s, note=opts.note
+            config,
+            ws,
+            actor,
+            opts.name,
+            ttl_seconds=ttl_s,
+            note=opts.note,
+            before=before,
         )
         if as_json:
             print(json.dumps(res, indent=2))
@@ -421,7 +429,9 @@ def run_lock(argv: Sequence[str]) -> int:
         return 0 if res["ok"] else 3
 
     if action == "release":
-        res = locks.release_lock(config, ws, actor, opts.name, force=opts.force)
+        res = locks.release_lock(
+            config, ws, actor, opts.name, force=opts.force, before=before
+        )
         if as_json:
             print(json.dumps(res, indent=2))
         elif res["ok"]:
@@ -447,7 +457,7 @@ def run_lock(argv: Sequence[str]) -> int:
         return 0
 
     radar.require_around(config, ws)
-    active = locks.list_locks(config, ws, strict=True)
+    active = locks.list_locks(config, ws, strict=True, before=before)
     if as_json:
         print(json.dumps({"workspace": str(ws), "locks": active}, indent=2))
     elif not active:
@@ -1250,10 +1260,11 @@ def _run_work(
 
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
-    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    named = getattr(opts, "sub_workspace", None) or opts.workspace
+    ws = _resolve_ws(named, config)
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
     if opts.action == "place":
-        return place_cli.run(opts, ws, as_json)
+        return place_cli.run(opts, ws, as_json, named)
     project_key = str(getattr(opts, "sub_project", "") or opts.project or "")
     if opts.action == "add":
         return pieces_cli.run(opts, ws, project_key, scan.ruleset(ws), as_json)
@@ -1424,7 +1435,7 @@ def _run_work(
                 title=opts.title,
                 ticket_key=opts.ticket,
                 project_key=project_key,
-                raw_files=_split_csv(opts.files),
+                raw_files=radar_cli.names_typed(ws, _split_csv(opts.files), named),
                 issue_type=opts.issue_type,
                 priority=opts.priority,
                 description=opts.description,
@@ -1496,7 +1507,7 @@ def _run_work(
             ws,
             actor,
             work_id=opts.work_id,
-            raw_paths=_split_csv(opts.files),
+            raw_paths=radar_cli.names_typed(ws, _split_csv(opts.files), named),
             run_tests=not opts.no_tests,
             fix_format=opts.fix,
             use_cache=not opts.no_cache,
@@ -1555,7 +1566,7 @@ def _run_work(
                 ws,
                 actor,
                 work_id=opts.work_id,
-                raw_paths=_split_csv(opts.files),
+                raw_paths=radar_cli.names_typed(ws, _split_csv(opts.files), named),
                 review_ref=opts.review_ref,
                 reviewer_provider=opts.reviewer_provider,
                 reviewer_model=opts.reviewer_model,
@@ -1954,6 +1965,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
+    names = radar_cli.names_typed(ws, opts.paths, opts.workspace)
     actor = radar.current_actor()
 
     workspace_policy.validate(ws)
@@ -1969,7 +1981,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             config,
             ws,
             actor,
-            raw_paths=opts.paths,
+            raw_paths=names,
             author_provider=opts.author_provider,
             reviewer_provider=opts.reviewer_provider,
             reviewer_model=opts.reviewer_model,
@@ -2020,7 +2032,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             actor,
             topic=opts.topic,
             context=extra_context,
-            raw_paths=opts.paths,
+            raw_paths=names,
             mode=opts.mode,
             author_provider=opts.author_provider,
             author_model=opts.author_model,
@@ -2302,7 +2314,8 @@ def run_ui(argv: Sequence[str]) -> int:
         # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
         os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
-    ws = _resolve_ws(getattr(opts, "sub_workspace", None) or opts.workspace, config)
+    named = getattr(opts, "sub_workspace", None) or opts.workspace
+    ws = _resolve_ws(named, config)
     workspace_policy.validate(ws, purpose="environment")
     repo_rel = str(getattr(opts, "sub_repo", "") or opts.repo or "")
     as_json = bool(opts.json or getattr(opts, "sub_json", False))
@@ -2312,7 +2325,10 @@ def run_ui(argv: Sequence[str]) -> int:
     if action == "routes":
         with workspace_policy.only_shows():
             impact = ui_proof.analyze_ui_impact(
-                ws, opts.paths, repo_filter=repo_rel, ref=opts.ref
+                ws,
+                radar_cli.names_typed(ws, opts.paths, named),
+                repo_filter=repo_rel,
+                ref=opts.ref,
             )
         specs_list: list[dict[str, Any]] = []
         if opts.specs:
@@ -2343,7 +2359,7 @@ def run_ui(argv: Sequence[str]) -> int:
             spec_url=opts.spec_url,
             viewport=opts.viewport,
             repo_filter=repo_rel,
-            raw_paths=opts.paths,
+            raw_paths=radar_cli.names_typed(ws, opts.paths, named),
             author_provider=author,
         )
         if as_json:

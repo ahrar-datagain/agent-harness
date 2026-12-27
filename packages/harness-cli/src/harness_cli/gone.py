@@ -1,10 +1,12 @@
 """What somebody hears who types a command that is gone: one sentence, with the command that does its job now."""
 
+import json
 import os
 import select
 import sys
+import time
 from collections.abc import Iterator, Sequence
-from typing import Final
+from typing import Final, cast
 
 # By the words of the command. `harness land check` is no landing: it is the check that is still there.
 _GONE: Final[dict[tuple[str, ...], str]] = {
@@ -42,6 +44,10 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
 FIRST: Final = frozenset(words[0] for words in _GONE)
 # The options that can stand before the second word and take the next one with them.
 _TAKES: Final = frozenset({"--workspace", "--repo", "--project"})
+# For the next piece of a hook's event. An open input without a word costs this once.
+_WAITS_S: Final = 1.0
+# An event is an edit with its text. What is longer than 256 MiB is a stream without an end.
+_MOST: Final = 1 << 28
 
 
 def _words(argv: Sequence[str]) -> Iterator[str]:
@@ -62,10 +68,17 @@ def said(argv: Sequence[str]) -> str:
 def for_a_hook() -> bool:
     """A hook that some machine still has from an older version gets its event on the standard input. Nobody reads the sentence there,
     and the end code of a wrong command would stop the step of the agent."""
+    said, until = bytearray(), time.monotonic() + _WAITS_S
     try:
-        if sys.stdin.isatty() or not select.select([sys.stdin], [], [], 0.1)[0]:
+        if sys.stdin.isatty():
             return False
-        head = os.read(sys.stdin.fileno(), 65_536)
-    except AttributeError, OSError, ValueError:
+        # An event has the whole text of an edit in it, so it comes in many pieces.
+        while len(said) < _MOST and select.select([sys.stdin], [], [], max(0.0, until - time.monotonic()))[0]:  # fmt: skip
+            if not (piece := os.read(sys.stdin.fileno(), 1 << 20)):
+                break
+            said += piece
+            until = time.monotonic() + _WAITS_S
+        event: object = json.loads(said)
+    except AttributeError, OSError, ValueError, RecursionError:
         return False
-    return b'"hook_event_name"' in head or b'"hookEventName"' in head
+    return isinstance(event, dict) and not {"hook_event_name", "hookEventName"}.isdisjoint(cast(dict[str, object], event))  # fmt: skip

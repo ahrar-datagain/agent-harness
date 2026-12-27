@@ -400,7 +400,7 @@ def _says_so(folder: Path) -> bool:
 def is_workspace(folder: Path) -> bool:
     """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
     something that only one of them may have."""
-    return not _is_container_excluded(folder) and (
+    return not (_is_container_excluded(folder) or _everybody_has(folder)) and (
         _says_so(folder) or os.path.isfile(folder / ".harness.toml")
     )
 
@@ -422,11 +422,11 @@ def merely_holds(folder: Path) -> bool:
     is a workspace of its own: a plain folder with a ``t3.json``, or it holds several repositories. A linked checkout is
     none of those, it belongs to its main one.
     """
+    if _everybody_has(folder):
+        return True
     if _says_so(folder) or os.path.isfile(folder / ".harness.toml"):
         return False
-    return _everybody_has(folder) or _once(
-        "holds", folder, lambda: _has_a_workspace_in_it(folder)
-    )
+    return _once("holds", folder, lambda: _has_a_workspace_in_it(folder))
 
 
 def _has_a_workspace_in_it(folder: Path) -> bool:
@@ -539,16 +539,15 @@ def resolve_workspace(start: Path | None = None) -> Path:
     """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
 
     A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
-    of a project would see none of its claims, locks and open work. A mark in the home folder says nothing of what lies there."""
-    base = (Path.cwd() if start is None else start).resolve()
-    if base.is_file():
-        base = base.parent
+    of a project would see none of its claims, locks and open work. What everybody has, such as the home folder, is the
+    workspace of nothing that lies in it, whatever mark it has."""
+    base = _folder_of(start)
     # The walk upwards and the look at the parent can visit the same siblings. A later
     # hook must see a checkout added, removed or moved since this call.
     owner = cache(repo_owner)
-    children = cache(_child_git_repos)
+    children = cache(_few_repos)
     nearest: Path | None = None
-    marked: Path | None = None
+    marks: list[Path] = []
     for folder in (base, *base.parents):
         if folder != base and _everybody_has(folder):
             # Whoever keeps the settings of their home in Git has all their projects in that repository.
@@ -556,34 +555,73 @@ def resolve_workspace(start: Path | None = None) -> Path:
         if (folder / ".git").exists():
             nearest = folder
             break
-        if marked is None and _says_so(folder) and not _is_container_excluded(folder):
-            marked = folder
+        if _says_so(folder) and not _is_container_excluded(folder):
+            marks.append(folder)
     # Inside of a repository a `t3.json` marks only a folder that has repositories of its own.
-    if marked is not None and (nearest is None or children(marked)):
-        return marked
+    marked = next((one for one in marks if nearest is None or children(one)), None)
+    if marked is not None:
+        # On the way there can be repositories that belong together. They have a workspace of their own, and so has what lies beside them.
+        way = (base, *base.parents)
+        inner = way[: way.index(marked)]
+        return next((one for one in inner if _is_a_group(one, owner, children)), marked)
     if nearest is not None:
-        # Prefer an explicit parent or one whose distinct repositories belong together.
-        parent = nearest.parent
-        if (
-            parent != nearest
-            and not _is_container_excluded(parent)
-            and (
-                _says_so(parent)
-                # The folder of a thread has no mark. It is judged as the folder is that its checkouts come from.
-                or (
-                    _multiple_repositories(children(parent), owner)
-                    and not merely_holds(_comes_from(parent, owner, children))
-                )
-            )
-        ):
-            return parent
-        return nearest
+        return _with_its_parent(nearest, owner, children)
     for folder in (base, *base.parents):
         if _is_container_excluded(folder) or _everybody_has(folder):
             break
         if _says_so(_canonical_workspace(folder, owner, children)):
             return folder
     return base
+
+
+@one_look()
+def workspace_before(start: Path | None = None) -> Path:
+    """The workspace that whoever stands here had until 27 December 2026, when a plain folder came to belong to the marked one
+    around it. What was taken there before an update, such as a lock, still counts."""
+    base = _folder_of(start)
+    for folder in (base, *base.parents):
+        if (folder / ".git").exists():
+            return _with_its_parent(folder, repo_owner, _few_repos)
+    return base
+
+
+def _folder_of(start: Path | None) -> Path:
+    base = (Path.cwd() if start is None else start).resolve()
+    return base.parent if base.is_file() else base
+
+
+def _with_its_parent(
+    repo: Path,
+    owner: Callable[[Path], Path | None],
+    children: Callable[[Path], list[Path]],
+) -> Path:
+    """The folder around a repository if that has a mark or its repositories belong together, else the repository."""
+    parent = repo.parent
+    if parent == repo or _is_container_excluded(parent) or _everybody_has(parent):
+        return repo
+    return parent if _says_so(parent) or _is_a_group(parent, owner, children) else repo
+
+
+def _is_a_group(
+    folder: Path,
+    owner: Callable[[Path], Path | None],
+    children: Callable[[Path], list[Path]],
+) -> bool:
+    """It has no mark, but its repositories belong together. The folder of a thread is judged as the folder is that its checkouts
+    come from."""
+    return _multiple_repositories(children(folder), owner) and not merely_holds(
+        _comes_from(folder, owner, children)
+    )
+
+
+def _few_repos(folder: Path) -> list[Path]:
+    """The repositories in a folder. Of one with very many folders nobody knows it: each of them would have to be asked, in every hook."""
+    try:
+        return (
+            [] if len(folders_in(folder)) > _MOST_BESIDE else _child_git_repos(folder)
+        )
+    except OSError:
+        return []
 
 
 def folders_in(where: Path) -> list[os.DirEntry[str]]:
@@ -2737,7 +2775,11 @@ def _in_workspace(workspace: Path, repo: Path, path: str) -> str:
 
 
 def edited_paths(data: dict[str, Any]) -> list[str]:
-    """Extract edited file path(s) from a Claude, Codex, or Antigravity PostToolUse payload."""
+    """Extract edited file path(s) from a Claude, Codex, or Antigravity PostToolUse payload.
+
+    A name without a folder is one of the folder that the hook names, and of no other. The workspace can lie further out."""
+    at = data.get("cwd")
+    at = at.strip() if isinstance(at, str) else ""
     tool = data.get("tool_name")
     args = data.get("tool_input")
     if not isinstance(args, dict):
@@ -2753,13 +2795,13 @@ def edited_paths(data: dict[str, Any]) -> list[str]:
                 if line.startswith(prefix):
                     target = line[len(prefix) :].strip()
                     if target:
-                        found.append(target)
+                        found.append(os.path.join(at, target))
         return found
     if tool in ("Write", "Edit", "MultiEdit", "write_file", "edit_file"):
         for key in ("file_path", "Path", "path"):
             val = typed.get(key)
             if isinstance(val, str) and val.strip():
-                return [val.strip()]
+                return [os.path.join(at, val.strip())]
     return []
 
 

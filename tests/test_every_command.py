@@ -452,6 +452,25 @@ def test_it_starts_as_a_program_of_its_own(shop: Path) -> None:
     assert json.loads(ran.stdout) is not None and not ran.stderr
 
 
+def test_a_command_that_is_gone_stops_no_step_of_an_agent(shop: Path) -> None:
+    """A machine can still have its hook. The event of a large edit comes in pieces, with its name at the end."""
+    large = {"tool_input": {"content": "x" * 300_000}}
+    for said, code in (
+        (json.dumps({**large, "hook_event_name": "PreToolUse"}), 0),
+        (json.dumps({"hookEventName": "PreInvocation", **large}), 0),
+        (json.dumps({"asks": "hook_event_name"}), 2),
+        (json.dumps(["hook_event_name"]), 2),
+        ('{"hook_event_name": "PreToolUse", ', 2),
+        ("", 2),
+    ):
+        ran = subprocess.run(
+            [sys.executable, "-m", "harness_cli", "team", "brief"],
+            cwd=shop, input=said, capture_output=True, text=True, timeout=30,
+        )  # fmt: skip
+        assert ran.returncode == code, (said[-60:], ran.stderr)
+        assert ("`harness team` is gone" in ran.stderr) == bool(code)
+
+
 def test_the_101st_test_file_is_refused_and_one_that_is_too_long(
     tmp_path: Path,
 ) -> None:

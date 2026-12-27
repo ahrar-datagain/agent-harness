@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import time
@@ -50,6 +51,32 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
     if explicit is not None:
         return explicit.resolve()
     return radar.resolve_workspace()
+
+
+def names_typed(
+    ws: Path, names: Sequence[str] | None, named: Path | None = None
+) -> list[str]:
+    """File names as somebody has typed them, each named from the workspace.
+
+    A name belongs to the folder where it is typed, and only if it isn't there to the workspace. Of a new or deleted file
+    its folder tells which. Whoever has `named` the workspace names the files from there.
+    """
+    here = Path.cwd()
+    if named is not None or here == ws or not here.is_relative_to(ws):
+        return [*(names or ())]
+
+    def local(name: str) -> bool:
+        if not name.strip() or os.path.isabs(name):
+            return False
+        there = ws / name
+        if (here / name).exists() or there.exists():
+            return (here / name).exists()
+        return (here / name).parent.exists() or not there.parent.exists()
+
+    return [
+        os.path.relpath(here / name, ws) if local(name) else name
+        for name in names or ()
+    ]
 
 
 # A command of ours in a line, up to where its own words begin. The proof check ends a
@@ -330,7 +357,12 @@ def run_radar(argv: Sequence[str]) -> int:
 
     if action == "claim":
         claimed, collisions = radar.claim_paths(
-            config, ws, actor, opts.paths, goal=opts.goal, source="manual"
+            config,
+            ws,
+            actor,
+            names_typed(ws, opts.paths, ws_arg),
+            goal=opts.goal,
+            source="manual",
         )
         out: dict[str, Any] = {
             "workspace": str(ws),
@@ -359,7 +391,8 @@ def run_radar(argv: Sequence[str]) -> int:
 
     if action == "release":
         target_thread = opts.thread or actor.thread_id
-        removed = radar.release_paths(config, ws, target_thread, opts.paths or None)
+        names = names_typed(ws, opts.paths, ws_arg)
+        removed = radar.release_paths(config, ws, target_thread, names or None)
         if as_json:
             print(
                 json.dumps(
@@ -437,7 +470,7 @@ def run_radar(argv: Sequence[str]) -> int:
         return 1 if missing or open_ else 0
 
     # who <path...> lookup mode
-    who_paths = list(getattr(opts, "paths", ()) or ())
+    who_paths = names_typed(ws, getattr(opts, "paths", None), ws_arg)
     if action == "who" and who_paths:
         claims, _ = radar.active_claims(config, ws)
         holders_by_actor, _ = radar.reported_claims(claims)
@@ -570,14 +603,9 @@ def _quick_files(
     workspace: Path, values: list[str], as_json: bool, *, explicit: bool
 ) -> list[str]:
     """Resolve shell paths from the invoking member before workspace normalization."""
-    here = Path.cwd()
     resolved: list[str] = []
-    for value in values:
+    for value in names_typed(workspace, values, workspace if explicit else None):
         candidate = workspace / value
-        if not explicit and here.is_relative_to(workspace) and here != workspace:
-            local = here / value
-            if local.exists() or not candidate.exists():
-                candidate = local
         if candidate.is_dir():
             hint = "Pass individual changed file paths. A folder may include unrelated edits."
         elif path := radar.normalize_claim_path(workspace, candidate):
@@ -809,7 +837,7 @@ def run_sensors(argv: Sequence[str]) -> int:
         targets = sorted(
             {
                 p
-                for raw in opts.paths
+                for raw in names_typed(ws, opts.paths, opts.workspace)
                 if (p := radar.normalize_claim_path(ws, raw)) is not None
             }
         )

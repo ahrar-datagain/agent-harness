@@ -73,16 +73,21 @@ def _db_at(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "locks" / (inbox.identity(root) + ".sqlite3")
 
 
-def _stores(config: paths.HarnessPaths, workspace: Path) -> list[Path]:
+def _stores(
+    config: paths.HarnessPaths, workspace: Path, before: Path | None = None
+) -> list[Path]:
     """The stores with the locks that count here: that of the workspace, and after it that of the folder around it.
 
     The name of a lock does not say what it is about. So one of the folder around counts only where that has been the
-    workspace: a project with several repositories never waited for it.
+    workspace: a project with several repositories never waited for it. With `before` comes that of the workspace that
+    whoever asks had until an update (`radar.workspace_before`): a deployment can be under way while the harness changes.
     """
     there = radar.around(workspace)
-    around = there.store(config, "locks") if there and there.shared else None
     own = db_path(config, workspace)
-    return [own, around] if around and around.is_file() else [own]
+    more = [there.store(config, "locks")] if there and there.shared else []
+    if before is not None:
+        more.append(db_path(config, before))
+    return [own, *(at for at in dict.fromkeys(more) if at != own and at.is_file())]
 
 
 def open_db(
@@ -175,6 +180,7 @@ def acquire_lock(
     ttl_seconds: int = DEFAULT_LOCK_TTL_SECONDS,
     note: str = "",
     now: int | None = None,
+    before: Path | None = None,
 ) -> dict[str, Any]:
     """Atomically acquire or renew a named singleton resource lock (e.g. 'qa-deploy')."""
     clean_name = name.strip()
@@ -235,15 +241,15 @@ def acquire_lock(
                 "lock": _lock_row(row, ts),
             }
 
-    own, *around = _stores(config, workspace)
-    # Two can have it, one here and one for the folder around. Then each that asks here has to hear of the other.
-    if around:
+    own, *elsewhere = _stores(config, workspace, before)
+    # Two can have it, one here and one for another folder. Then each that asks here has to hear of the other.
+    if elsewhere:
         mine = radar.actor_ids(actor)
-        for lock in list_locks(config, workspace, now=ts, strict=True):
+        for lock in list_locks(config, workspace, now=ts, strict=True, before=before):
             if lock["name"] == clean_name and lock["owner_thread"] not in mine:
                 return refused(lock)
-    # One that is held for the folder around is renewed there. A new one is for this workspace.
-    for path in around:
+    # One that is held for another folder is renewed there. A new one is for this workspace.
+    for path in elsewhere:
         if answer := take(path, new=False):
             return answer
     return take(own, new=True)
@@ -257,6 +263,7 @@ def release_lock(
     *,
     force: bool = False,
     now: int | None = None,
+    before: Path | None = None,
 ) -> dict[str, Any]:
     """Release a held resource lock if owned by actor (or with force=True)."""
     clean_name = name.strip()
@@ -284,7 +291,8 @@ def release_lock(
             return {"ok": True, "released": True, "name": clean_name}
 
     # Whoever has it in both gives both back. By force only the first one goes.
-    found = filter(None, map(give, filter(Path.is_file, _stores(config, workspace))))
+    stores = filter(Path.is_file, _stores(config, workspace, before))
+    found = filter(None, map(give, stores))
     answers = [*islice(found, 1)] if force else [*found]
     nobody: dict[str, Any] = {"ok": True, "released": False, "name": clean_name}
     return max(answers, key=lambda answer: answer["released"], default=nobody)
@@ -296,15 +304,16 @@ def list_locks(
     *,
     now: int | None = None,
     strict: bool = False,
+    before: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Return all active (unexpired) resource locks for the canonical workspace."""
     ts = int(time.time()) if now is None else now
     rows: list[sqlite3.Row] = []
     query = "SELECT * FROM resource_locks WHERE expires_at > ?"
-    for path in _stores(config, workspace):
+    for path in _stores(config, workspace, before):
         try:
             with _open_store(config, path) as conn:
-                # harness: allow-loop-io at most two stores, whatever is in them
+                # harness: allow-loop-io at most three stores, whatever is in them
                 rows += conn.execute(query, (ts,)) if conn else ()
         except sqlite3.Error, OSError, HarnessError:
             if strict:

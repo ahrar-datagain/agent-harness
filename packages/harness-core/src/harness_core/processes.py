@@ -99,3 +99,6 @@ def alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    except OverflowError:
+        # No process has such a number. It comes from a damaged file.
+        return False

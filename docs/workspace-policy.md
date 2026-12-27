@@ -41,24 +41,35 @@ holds:
 A folder without a mark merely holds projects if one of these holds. Then each
 repository in it is a workspace of its own:
 
-- It is the home folder, or its `Documents`, `Desktop` or `Downloads`.
+- It is the home folder, or its `Documents`, `Desktop` or `Downloads`. This
+  holds with a mark too: whoever keeps the settings of their home in Git has
+  every project in that repository.
 - Something in it is a workspace of its own: a folder with several
   repositories, or a plain folder with a `t3.json`. Linked worktrees do not
   count, they belong to their main checkout.
 - It holds more than 1,000 folders, or more than 10,000 entries in them.
   Nobody looks further.
 
-A `.harness.toml` in a folder with several repositories always keeps them
-together. **One case cannot be told apart:** single repositories in a folder
+A `.harness.toml` in any other folder with several repositories always keeps
+them together. **One case cannot be told apart:** single repositories in a folder
 such as `~/code`, unrelated and with nothing else beside them, count as one
 workspace.
 
 A session in a plain folder that is in no repository, such as `docs/` beside the
-repositories of a project, belongs to the marked folder around it. Without one
-it is on its own. A mark in the home folder, in its `Documents`, `Desktop` or
-`Downloads`, in `/tmp` or at the root of a disk counts for nothing that lies in
-it. Inside of a repository a `t3.json` counts only if the folder has
-repositories of its own.
+repositories of a project, belongs to the marked folder around it. If there are
+repositories that belong together on the way to it, it belongs to their folder.
+Without any it is on its own. A mark in the home folder, in its `Documents`,
+`Desktop` or `Downloads`, in `/tmp` or at the root of a disk counts for nothing
+that lies in it. Inside of a repository a `t3.json` counts only if the folder has
+repositories of its own. One that doesn't count hides none further out.
+
+In a folder with more than 1,000 others nobody asks each of them whether it is a
+repository, because every hook would pay for it. So without a mark such a folder
+is no workspace of the repositories in it.
+
+**A file name that you type** belongs to the folder where you type it. If it
+isn't there, it is named from the workspace. With `--workspace` it always is. A
+name without a folder in what a hook reports belongs to the folder of the hook.
 
 The folder of a T3 thread has no mark of its own. It goes the way of the folder
 that its checkouts come from.
@@ -84,6 +95,13 @@ was always a workspace of its own, so it sees only the claims.
 The other way round nothing is shown: a session in the folder around does not see
 what is held in a repository. So both can have a lock of the same name. Whoever
 renews it in the repository is refused and hears who has the other one.
+
+**A lock from before an update:** until 27 December 2026 a plain folder such as
+`docs/` had locks of its own. One that was taken there counts for `harness lock`
+in that folder until it ends, and is renewed and released there. A new one is for
+the whole project. After going back to an older version, that one doesn't see it.
+So before you go back, wait until `harness lock status` shows none there. Claims
+from before aren't shown. They come again with the next edit of whoever has them.
 
 If a store of the folder around cannot be read, hooks go on with what the
 repository holds, and the brief names the file. Commands that decide by it stop.

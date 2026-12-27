@@ -517,6 +517,9 @@ releases.
 **What the person once asked for, and what this piece is for** (19 December 2026, 09:47, chosen from three answers): "Implement the missing Harness
 workflows too, including a recurring cleanup responsibility, with no automatic deletions." The old Team had such a duty, with a name and a day, and
 nobody ever did it. So nobody is given that duty again: what nobody uses comes up here by itself, with its proof, and a lead decides.
+The lead decided so on 27 December, 12:36: the duty gets no successor of its own. **The first round is the piece SMALLER,** ordered the same day: a list of
+everything the harness has, with who used it in 14 days, what does it better, and keep, connect or take out. It only reads. The lead reads the list
+in the same hour, and nothing goes before their answer. When the next round is due, the lead writes here with that answer.
 
 **The first two, found by hand on 27 December and done the same day:** a known fault is [a line in the ticket of its group](readings.md#known-faults), written by
 one program, instead of a copy on each machine (6,855 lines of code became 2,500, and each open fault was found again in a ticket).

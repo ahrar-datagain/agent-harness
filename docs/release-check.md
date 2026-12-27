@@ -8,6 +8,14 @@ If main moved, merge or rebase first. To check a particular pair, use
 Read the checker version on the first line. If the candidate checked itself,
 repeat with the command from the approved version for an independent result.
 
+**If the candidate takes out a part that the approved version's check loads,** that
+one ends with `release_worker_failed` and names the part. For versions from before
+27 December 2026 it is `harness_core.decisions`. Then do both: start the approved
+version's check with `--source`, which loads nothing of the candidate and is
+independent, and the complete one from a checkout of the candidate, with
+`uv run harness release check --base BASE --candidate COMMIT`. From the next version
+on, the approved one can do it alone again.
+
 The check compares each author's and committer's name and email together,
 exactly as Git stored them. A pair anywhere in the approved history already
 counts as public in either role. Local Git settings have no say. For each new

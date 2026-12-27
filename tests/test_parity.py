@@ -12,9 +12,11 @@ import pytest
 
 import harness_cli
 from harness_cli import onboarding
+from harness_cli import radar as radar_cli
 from harness_core import (
     colophon_tickets,
     gc,
+    locks,
     parity,
     paths,
     radar,
@@ -212,9 +214,118 @@ def test_a_plain_folder_belongs_to_the_marked_one_around_it(
         (app / "t3.json").write_text("{}")
     assert where(shop / "api/app/src") == shop
     assert where(alone / "app/src") == tmp_path / "work"
-    (cfg.home / "Documents/plans").mkdir(parents=True)
-    git(cfg.home, "init", "-q")
-    assert where(cfg.home / "Documents/plans") == cfg.home / "Documents/plans"
+    # Repositories that belong together have a workspace of their own on the way to the mark, and so has what lies beside them.
+    (shop / "services/notes").mkdir(parents=True)
+    init(shop / "services/web")
+    assert where(shop / "services/notes") == shop
+    init(shop / "services/mail")
+    for inside in ("notes", "web", "."):
+        assert where(shop / "services" / inside) == shop / "services"
+    # A mark that says nothing hides none that lies further out.
+    (shop / "docs/t3.json").write_text("{}")
+    assert where(shop / "docs/plans") == shop
+    # What everybody has is the workspace of nothing that lies in it, by whatever mark and on whatever way.
+    documents = cfg.home / "Documents"
+    (documents / "plans").mkdir(parents=True)
+    tree = cfg.home / ".t3/worktrees/app/t3-text"
+    git(init(documents / "app"), "worktree", "add", "-qb", "t3/t", str(tree / "app"))
+    init(cfg.home / "tool")
+    for marked in (False, True):
+        if marked:
+            git(cfg.home, "init", "-q")
+            for folder in (cfg.home, documents):
+                (folder / "t3.json").write_text("{}")
+        assert where(documents / "plans") == documents / "plans"
+        for repo in (documents / "app", cfg.home / "tool"):
+            assert where(repo) == repo
+        assert radar.canonical_workspace(tree) == tree
+    assert not radar.is_workspace(documents) and not radar.is_workspace(cfg.home)
+
+
+def test_a_typed_name_belongs_to_the_folder_where_it_is_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shop = tmp_path / "shop"
+    for name in ("read.md", "docs/read.md", "docs/plan.md", "api/src/x.py"):
+        (shop / name).parent.mkdir(parents=True, exist_ok=True)
+        (shop / name).touch()
+    for stands, typed, meant in (
+        (".", "docs/plan.md", "docs/plan.md"),
+        ("docs", "plan.md", "docs/plan.md"),
+        ("docs", "read.md", "docs/read.md"),
+        ("docs", "new.md", "docs/new.md"),
+        ("api/src", "../new.py", "api/new.py"),
+        ("api/src", "api/src/x.py", "api/src/x.py"),
+        ("api/src", "api/src/new.py", "api/src/new.py"),
+        ("api/src", str(shop / "read.md"), str(shop / "read.md")),
+    ):
+        monkeypatch.chdir(shop / stands)
+        assert radar_cli.names_typed(shop, [typed]) == [meant]
+    # Whoever names the workspace names the files from there.
+    assert radar_cli.names_typed(shop, ["read.md"], shop) == ["read.md"]
+
+
+def test_nobody_asks_each_of_very_many_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every hook asks which folder is the workspace. What lies beyond the limit is not known, and costs nothing."""
+    asked: list[str] = []
+    look = os.lstat
+
+    def counted(path: Any, **more: Any) -> os.stat_result:
+        asked.append(str(path)) if str(path).endswith("/.git") else None
+        return look(path, **more)
+
+    monkeypatch.setattr(radar, "_MOST_BESIDE", 20)
+    many = tmp_path / "many"
+    (many / "0/notes").mkdir(parents=True)
+    for count in (1, 20, 21, 60):
+        for name in range(count):
+            (many / str(name)).mkdir(exist_ok=True)
+        with patch.object(os, "lstat", counted):
+            asked.clear()
+            assert radar.resolve_workspace(many / "0/notes") == many / "0/notes"
+        beside = [one for one in asked if Path(one).parent.parent == many]
+        assert len(beside) == (count if count <= 20 else 0), count
+
+
+def test_a_lock_from_before_an_update_still_counts_where_it_was_taken(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until 27 December 2026 a plain folder had locks of its own. A deployment can be under way while the harness changes."""
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    monkeypatch.setattr(paths, "resolve", lambda: cfg)
+    shop = tmp_path / "work/shop"
+    docs = shop / "docs"
+    docs.mkdir(parents=True)
+    (shop / "t3.json").write_text("{}")
+    writer, other = (radar.Actor(f"thread-{n}", "codex", True) for n in (1, 2))
+
+    def harness(actor: radar.Actor, *said: str) -> int:
+        with patch.object(radar, "current_actor", lambda: actor):
+            return harness_cli.main(["lock", *said])
+
+    assert radar.workspace_before(docs) == docs != radar.resolve_workspace(docs)
+    monkeypatch.chdir(docs)
+    locks.acquire_lock(cfg, docs, writer, "qa-deploy")
+    assert harness(other, "acquire", "qa-deploy") == 3
+    assert harness(other, "release", "qa-deploy") == 3
+    assert harness(writer, "acquire", "qa-deploy", "--ttl", "1h") == 0
+    # It stays where it is, so a version from before sees it too, and there are never two of it.
+    (held,) = locks.list_locks(cfg, docs)
+    assert held["remaining_s"] > 3_000 and not locks.list_locks(cfg, shop)
+    assert harness(writer, "release", "qa-deploy") == 0
+    assert not locks.list_locks(cfg, docs)
+    # A new one is for the whole project.
+    assert harness(other, "acquire", "qa-deploy") == 0
+    assert harness(writer, "acquire", "qa-deploy") == 3
+    assert not locks.list_locks(cfg, docs)
+    assert [one["owner_thread"] for one in locks.list_locks(cfg, shop)] == ["thread-2"]
+    # Inside of a repository that one was the workspace of its plain folders.
+    git(tmp_path / "work", "init", "-q")
+    init(shop / "api")
+    assert radar.resolve_workspace(docs) == shop
+    assert radar.workspace_before(docs) == tmp_path / "work"
 
 
 def test_advisory_patch_and_dirty_protection(

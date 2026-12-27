@@ -9,6 +9,8 @@ from typing import Final
 from harness_core import neighbours, neighbours_place, paths
 from harness_core.errors import HarnessError
 
+from . import radar as radar_cli
+
 ABOUT: Final = (
     "Ask this before you open a thread: who already changes these files or has the ticket, which machine has room, and"
     " the finished call. It starts nothing and keeps nothing."
@@ -32,8 +34,11 @@ def arguments(cli: argparse.ArgumentParser) -> None:
     )
 
 
-def run(opts: argparse.Namespace, ws: Path, as_json: bool) -> int:
+def run(
+    opts: argparse.Namespace, ws: Path, as_json: bool, named: Path | None = None
+) -> int:
     files = [one for said in opts.files for one in said.split(",") if one.strip()]
+    files = radar_cli.names_typed(ws, files, named)
     asked = {"what": opts.what, "ticket": opts.ticket, "files": files}
     try:
         answer = neighbours_place.ask(paths.resolve(), ws, asked)
