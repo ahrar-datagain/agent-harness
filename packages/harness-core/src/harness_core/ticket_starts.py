@@ -377,7 +377,7 @@ class Starts:
     def marks(self, key: str, its: Rules, name: str, at: float, *, user: bool = False, lead: Collection[str] = (), text: str = "") -> str:  # fmt: skip
         """Somebody wants an agent on this ticket. Returns what comes of it."""
         row = self.rows.get(key)
-        rests = row and row["stage"] in (PLANS, BUILDS) and not self._works(row)
+        rests = row and row["stage"] in (PLANS, BUILDS) and self._rests(row)
         ended = row and (row["stage"] == STOPPED or row.get("over") or rests)
         may = user or lead or not name or its.who == "anybody"
         why = "" if may else f"{name} has marked it, and here only the person whose account this machine uses may start an agent"  # fmt: skip
@@ -621,10 +621,9 @@ class Starts:
         project = key.rpartition("-")[0]
         if project in paused:
             return "The agents of this project are paused, and it begins when they go on."  # fmt: skip
+        if before := self._before(key, its):
+            return f"It begins as soon as {before} is finished."
         same = {k: row for k, row in self.rows.items() if k.rpartition("-")[0] == project and k != key}  # fmt: skip
-        busy = [k for k, row in same.items() if row["stage"] in _WORKS and not row.get("over") and self._moves(row)]  # fmt: skip
-        if len(busy) >= its.at_once:
-            return f"It begins as soon as {busy[0]} is finished."
         began = sorted(row["begun"] for row in same.values() if row.get("begun", 0) > self.now - DAY_S)  # fmt: skip
         if len(began) >= its.a_day:
             return f"{len(began)} have begun within a day, so this one begins on {clock(began[-its.a_day] + DAY_S)}."  # fmt: skip
@@ -632,6 +631,16 @@ class Starts:
 
     def _works(self, row: Row) -> bool:
         return self.world.states.get(_address(row)) in desk.WORKS
+
+    def _before(self, key: str, its: Rules) -> str:
+        """The ticket that has to be finished first, if as many as may are being worked on."""
+        project = key.rpartition("-")[0]
+        busy = [k for k, row in self.rows.items() if k != key and k.rpartition("-")[0] == project and row["stage"] in _WORKS and not row.get("over") and self._moves(row)]  # fmt: skip
+        return busy[0] if len(busy) >= its.at_once else ""
+
+    def _rests(self, row: Row) -> bool:
+        """Whether it is known that its agent isn't at it. While T3 begins again nobody can say that."""
+        return not self._works(row) and _address(row)[0] not in self.world.unseen
 
     def _moves(self, row: Row) -> bool:
         """Whether the agent of a ticket is at it. One that has stood still for so long holds up nobody else."""
@@ -811,7 +820,7 @@ class Starts:
         if neighbours_list.digest([text]) == row.get("order"):
             who = _address(row)
             last = self.world.last.get(who, 0)
-            if row["stage"] == PLANS and not self._works(row) and row["since"] < last < self.now - RESTS_S:  # fmt: skip
+            if row["stage"] == PLANS and self._rests(row) and row["since"] < last < self.now - RESTS_S:  # fmt: skip
                 # It has read what was to be different, and has left the order as it is. Its reason stands on the ticket or in its conversation.
                 self.to(key, SAYS, same=True)
             return False
@@ -865,7 +874,7 @@ class Starts:
             self.answers(key, "Whoever leads the project", said)
             return
         until = self._until(key, row, its)
-        if until and self.now >= until:
+        if until and self.now >= until and not self._before(key, its):
             self.agrees(key, "Nobody has said no")
             return
         if not asks:
@@ -926,7 +935,8 @@ class Starts:
             if row.get("same"):
                 first = f"Its agent has read what you wrote, and leaves the order as it stands since {since}."  # fmt: skip
             holds = "It waits for a yes, or for what has to be different. A comment here is enough." + " Whoever leads the project has it on their desk." * bool(row.get("told"))  # fmt: skip
-            holds += f" If nobody says anything until {clock(until)}, it is built." if until else ""  # fmt: skip
+            before = self._before(key, its) if until and until <= self.now else ""
+            holds += f" Nobody has said no, so it is built as soon as {before} is finished." if before else f" If nobody says anything until {clock(until)}, it is built." if until else ""  # fmt: skip
             next_ = "The same agent builds it."
         elif stage == STOPPED:
             first = f"Stopped since {since}: {row['reason']}."

@@ -418,6 +418,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   hour at the latest, and whoever leads the project hears of it once.
 - **A Stop holds until the thread goes on,** and then the ticket says "In work" again without anybody doing anything. T3 keeps it on the turn, also on one that had ended by itself before. That T3 ends a turn to
   send a new message is no Stop.
+- **While T3 begins again** nobody can say how its threads are. Until it says so, what stands on their tickets stays.
 - **How a lead puts a piece off:** with a Stop and a reason, by letting the thread rest until a day, or on the desk with
   `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody, and counts until the thread does something again. A message in the conversation
   alone doesn't reach the ticket: most of them come from neighbours, and no word in them says for sure that a piece is put off.

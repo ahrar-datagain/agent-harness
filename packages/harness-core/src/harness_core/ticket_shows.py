@@ -147,6 +147,8 @@ class Facts(NamedTuple):
     # The last word of its lead about it, if nothing was done here since, and since when all agents of its project are stopped.
     lead: Said | None = None
     pause: Said | None = None
+    # Whether a machine can't say right now how its threads are, for instance while its T3 begins again. Then none of them is closed.
+    unseen: bool = False
 
 
 class Point(NamedTuple):

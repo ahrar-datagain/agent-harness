@@ -506,8 +506,9 @@ def ticket(shown: Board, monkeypatch: pytest.MonkeyPatch) -> Ticket:
     return found
 
 
-def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bool]], text: str = "", stops: Any = {}) -> dict[str, str]:  # fmt: skip
-    """What an agent has told by now, and what becomes of it on its ticket. `stops` are the threads that somebody has stopped."""
+def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bool]], text: str = "", stops: Any = {}, unseen: bool = False) -> dict[str, str]:  # fmt: skip
+    """What an agent has told by now, and what becomes of it on its ticket. `stops` are the threads that somebody has stopped. `unseen` is
+    the minute in which T3 begins again."""
     who, now = ("here", "mcp:alpha"), now + 1_000_000
     of = {"ticket": "GARDEN-7", "since": 1_001_000.0, "helps": False, "steps": steps}
     world = desk.World("here", now)
@@ -517,6 +518,9 @@ def works(monkeypatch: pytest.MonkeyPatch, now: float, steps: list[tuple[str, bo
     for name in stops:
         world.tickets["here"][1]["threads"][name] = {**of, "helps": name != who[1]}
         world.states["here", name] = "interrupted"
+    if unseen:
+        world.states.clear()
+        world.unseen.add("here")
     if text:
         world.lines.append(desk.Line(who, "ORDERS", desk.NOBODY, False, text, "", "", "", "", now, now))  # fmt: skip
     monkeypatch.setattr(desk, "world", partial(_says, world))
@@ -588,6 +592,8 @@ def test_a_pause_of_all_agents_is_written_once_however_they_go_on(
     for name in names[:3]:
         del stops[name]
         assert not works(monkeypatch, 3001, [], stops=stops)
+    # While T3 begins again nobody knows how its threads are, so none is called closed.
+    assert not works(monkeypatch, 9000, [], stops=stops, unseen=True)
 
 
 def test_a_thread_has_a_ticket_only_if_its_order_gives_it_one(tmp_path: Path) -> None:

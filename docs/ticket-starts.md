@@ -27,7 +27,7 @@ machine uses. If somebody else marks it, whoever leads the project hears of it a
 refused.
 
 **The yes** comes from the person in the ticket or from the lead on their desk, whoever is first. The first ten orders of a project wait for it. After that an order that nobody has said anything
-about for 30 minutes counts as agreed, and the ticket says until when.
+about for 30 minutes counts as agreed, and the ticket says until when. A silence builds only as many at a time as may (`--at-once`). A yes in words builds at once.
 
 ## What a project can say differently
 

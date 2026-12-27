@@ -277,6 +277,9 @@ class Run:
             if mine.get("gone"):
                 continue
             its = facts.get(key) or Facts(key, ())
+            if its.unseen and key not in wanted:
+                # What stands there is truer than what could be said now. It takes a minute, mostly.
+                continue
             self.remembers(mine, its)
             want = wanted.get(key) or ticket_shows.shows(its, self.now)
             if not _due(mine, want, self.now, self.answers(key, its, mine)):

@@ -225,6 +225,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             hide=hide,
             lead=_word(world, leads, key, who, hide),
             pause=pause and pause.said,
+            unseen=any(not one.state and one.address[0] in world.unseen for one in who),
         )
     return found
 
