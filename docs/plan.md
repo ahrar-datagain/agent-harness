@@ -420,6 +420,17 @@ Tried on 27 December in two projects, the harness itself and a web service, on t
   same moment, a full disk, a large amount. Of 223 repaired faults 12 change at all what comes out of a way.
 - **These 12, put back with the words of another commit beside them: all 12 were shown.**
 
+An outside reader then found that it swallowed some real changes: an amount of seven digits that doubled counted as an ID, a crash that writes
+a file with another number in its name each time counted as chance, and of many amounts only the first was shown. Repaired on the same day,
+and measured again with what the old and the new comparison say of the same outputs:
+
+- **3,080 faults put into real outputs of 60 versions of both projects:** 1,863 were shown before, all of them now. Of 616 doubled large
+  amounts it had shown 17, and of 616 new files with a drawn name none.
+- **48 harmless versions, drawn by lot:** a difference in 8 of 248 ways, before and now the same 8. Three versions were different as asked,
+  one cried, and one was the same when it was gone again. So false cries haven't become more.
+- **The 12 faults, gone again on two machines each:** all 12 were shown.
+- **One machine that is only slow no longer makes a change wrong that somebody asked for.** Two have to say the same of the same difference.
+
 So it guards what works, for next to nothing, and replaces no reader.
 
 **Where:** `harness_core/ways.py` and `harness ways run`, called by piece 7 before it puts something live.

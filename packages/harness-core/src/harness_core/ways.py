@@ -17,7 +17,7 @@ import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -29,6 +29,7 @@ from harness_core import (
     content,
     files,
     inbox,
+    machines,
     paths,
     ways_away,
     ways_go,
@@ -46,6 +47,7 @@ from harness_core.ways_go import (
     NOT_GONE,
     SAME,
     START,
+    TIME,
     UNASKED,
     WIDE,
     WORKS,
@@ -70,6 +72,7 @@ PATIENCE_S: Final = 900
 """So long they stand in line at the other machines. After that they go here."""
 AGAIN_S: Final = 600
 """For a second look nobody waits longer than this. Without it the first one counts."""
+HERE: Final = "this machine"
 
 
 @dataclass
@@ -117,12 +120,15 @@ def plan(table: Mapping[str, Any]) -> Plan:
     if len(ways) > MOST:
         raise _wrong("", "more_than_ten")
     cores, memory, limit = room.get("cores", 2), room.get("memory", 4), room.get("limit", "10m")  # fmt: skip
-    if set(room) - {"cores", "memory", "limit"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
+    needs = room.get("needs", [])
+    if not isinstance(needs, list) or not all(type(one) is str for one in cast(list[object], needs)):  # fmt: skip
+        raise _wrong(f"{ROOM}.needs", "expected_words")
+    if set(room) - {"cores", "memory", "limit", "needs"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
         raise _wrong(ROOM, "expected_cores_memory_limit")
     if not (at := _TIME.fullmatch(str(limit))):
         raise _wrong(f"{ROOM}.limit", "expected_time")
     seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
-    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds)  # fmt: skip
+    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds, cast(list[str], needs))  # fmt: skip
 
 
 def named(root: Path) -> Plan:
@@ -325,25 +331,36 @@ class _Looks:
         self.told = ""
         # What was asked for. Nobody looks it up before something is different.
         self.wants: Wish | None = None
+        # What was said of a difference of a way, letter by letter the same, and by its kind if nobody wanted that.
+        self.judged: dict[tuple[str, Difference], Verdict] = {}
+        self.unwanted: dict[tuple[str, tuple[str, ...]], Verdict] = {}
 
     def go(self, task: Task, keep: Path | None) -> None:
         found = {name: list[tuple[str, Way]]() for name in task.names}
         been = list[str]()
         open_ = [*found]
         for turn in range(ELSEWHERE + 1):
-            on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, turn == ELSEWHERE)  # fmt: skip
+            here = turn == ELSEWHERE
+            if here and machines.HERE in been:
+                break
+            on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, here)  # fmt: skip
             if self.stop.is_set():
                 return
+            if not ways:
+                # This one has gone them already, and no other one can.
+                break
             ways = [way for way in ways if way.name in open_]
-            self._think(ways, found)
+            self._think(ways)
             for way in ways:
                 found[way.name].append((on, way))
             open_ = [name for name in open_ if _settled(found[name]) is None]
-            if not on or not open_:
+            if here or not open_:
                 break
-            been.append(on)
-            self._say(f"go once more, because of `{open_[0]}` on {on}")
-        self.result.on = " and ".join(dict.fromkeys(on for its in found.values() for on, _ in its if on))  # fmt: skip
+            been.append(on or machines.HERE)
+            if on:
+                self._say(f"go once more, because of `{open_[0]}` on {on}")
+        those = dict.fromkeys(on for its in found.values() for on, _ in its)
+        self.result.on = " and ".join(on or HERE for on in those) if any(those) else ""
         self.result.ways = [_settled(its) or _last(its) for its in found.values()]
 
     def _say(self, text: str) -> None:
@@ -352,13 +369,13 @@ class _Looks:
             self.tell(f"the main ways {text}")
 
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
-        """Which other machine has gone them, or none if it was this one, and how each came out."""
+        """Which other machine has gone them, or none if it was this one, and how each came out. Nothing if nobody could who hasn't yet."""
         with _Folder(self.config) as folder:
             if not here:
                 away = ways_away.go(self.root, task, folder, been=been, wait=AGAIN_S if been else PATIENCE_S, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
-                if away.on or self.stop.is_set():
-                    return away.on, away.ways
                 self.result.here = self.result.here or away.why
+                if away.on or self.stop.is_set() or machines.HERE in been:
+                    return away.on, away.ways
             place = Place(
                 env=ways_go.environment(Path.home()),
                 stop=self.stop,
@@ -377,15 +394,30 @@ class _Looks:
                 ways_go.keep(gone.trips, keep)
             return "", gone.ways
 
-    def _think(self, ways: Sequence[Way], found: Mapping[str, Sequence[tuple[str, Way]]]) -> None:  # fmt: skip
-        """Whether somebody wanted what is different. Of what nobody wanted on one machine it isn't asked again on the next."""
-        known = {name: way.said for name, its in found.items() for _, way in its if way.state == UNASKED}  # fmt: skip
+    def _think(self, ways: Sequence[Way]) -> None:
+        """Whether somebody wanted what is different. What nobody wanted on one machine isn't asked again on the next, and that holds for
+        this difference and not for others of its way."""
         for way in ways:
-            if way.differences and way.name in known:
-                way.state, way.said = UNASKED, known[way.name]
-        if new := [way for way in ways if way.differences and way.name not in known]:
+            for one in way.differences:
+                if (at := (way.name, one)) not in self.judged and (bad := self.unwanted.get((way.name, one.kind))):  # fmt: skip
+                    self.judged[at] = bad
+        if new := [(way, one) for way in ways for one in way.differences if (way.name, one) not in self.judged]:  # fmt: skip
             self.wants = self.wants or _asked(self.root, self.result.old, self.result.new, self.wish)  # fmt: skip
-            self.result.tokens += _judge(new, self.wants)
+            verdicts, tokens = _judge(new, self.wants)
+            self.result.tokens += tokens
+            for (way, one), said in zip(new, verdicts, strict=True):
+                self.judged[way.name, one] = said
+                if said[0] in (NOT_MEANT, OPEN):
+                    self.unwanted[way.name, one.kind] = said
+        for way in ways:
+            if not way.differences:
+                continue
+            if self.wants and self.wants.cut:
+                way.notes.append(f"only the words of the newest {_COMMITS} commits were read")  # fmt: skip
+            way.verdicts = [self.judged[way.name, one] for one in way.differences]
+            _sum_up(way)
+        # Where no model could say anything, the next machine asks again.
+        self.judged = {at: said for at, said in self.judged.items() if said[0] != NOBODY}  # fmt: skip
 
 
 def _part(task: Task, names: Sequence[str]) -> Task:
@@ -403,20 +435,47 @@ def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
     if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):  # fmt: skip
         for on, way in looks:
             if way is not fine and way.state not in (SAME, ASKED):
-                said = f"{way.state} on {on}, and not on another machine: {way.said}"
-                fine.alone = said if way.state == FAILS else fine.alone
+                said = f"{way.state} on {on or HERE}, and not on another machine: {way.said}"  # fmt: skip
+                # That one was only busy is no news. What it puts out is another matter.
+                if way.state == FAILS or any(one.file != TIME for one in _unwanted(way, NOT_MEANT, OPEN)):  # fmt: skip
+                    fine.alone = fine.alone if way.state != FAILS and fine.alone else said  # fmt: skip
                 fine.notes += [said] if said not in fine.notes else []
         return fine
     for state in (FAILS, UNASKED, WORKS):
         same = [way for _, way in looks if way.state == state]
-        if len(same) > 1:
+        if state == UNASKED:
+            for i, way in enumerate(same):
+                kinds = {one.kind for other in same[i + 1 :] for one in _unwanted(other)}  # fmt: skip
+                if both := {one.kind for one in _unwanted(way)} & kinds:
+                    return _only(way, both)
+        elif len(same) > 1:
             return same[0]
     return None
 
 
+def _unwanted(way: Way, *kinds: str) -> list[Difference]:
+    """What of it is wrong, of all that is different."""
+    if way.state != UNASKED:
+        return []
+    kinds = kinds or (NOT_MEANT, OPEN, NOBODY)
+    return [one for one, (is_, _) in zip(way.differences, way.verdicts, strict=True) if is_ in kinds]  # fmt: skip
+
+
+def _only(way: Way, both: set[tuple[str, str, str, str]]) -> Way:
+    """This way with what a second machine has said as well. The rest was wrong on one of them alone, and stays as a note."""
+    alone = [one for one in _unwanted(way) if one.kind not in both]
+    if not alone:
+        return way
+    kept = [(one, said) for one, said in zip(way.differences, way.verdicts, strict=True) if one not in alone]  # fmt: skip
+    notes = [f"on one machine and not on another one: {one.line()}" for one in alone[:2]]  # fmt: skip
+    out = replace(way, differences=[one for one, _ in kept], verdicts=[said for _, said in kept], notes=[*way.notes, *notes])  # fmt: skip
+    _sum_up(out)
+    return out
+
+
 def _last(looks: Sequence[tuple[str, Way]]) -> Way:
-    """Nobody has settled it. Then this machine counts, which is asked last, if it had room for that."""
-    mine = looks[-1][1]
+    """Nobody has settled it. Then this machine counts, if it had room for that."""
+    mine = next((way for on, way in looks if not on), looks[-1][1])
     return mine if mine.state != NOT_GONE else looks[0][1]
 
 
@@ -441,6 +500,8 @@ _TEXT: Final = 14_000
 _COMMITS: Final = 600
 _JUDGE_S: Final = 90
 MEANT, NOT_MEANT, OPEN, VERSION = "meant", "not meant", "can't tell", "version"
+NOBODY: Final = "nobody could say"
+type Verdict = tuple[str, str]
 
 QUESTION: Final = """\
 Two versions of a program did the same thing, the way people use it every day. You get what is different in what came out, and the \
@@ -458,35 +519,25 @@ Answer with JSON only, one entry for each number: {"answers":[{"n":1,"is":"meant
 empty","why":"one sentence of at most 25 words that a person without the code understands"}]}"""
 
 
-def _judge(ways: Sequence[Way], wish: Wish) -> int:
-    """Fill in what is behind each difference. The tokens that it took."""
-    open_ = [(way, one) for way in ways for one in way.differences]
-    if not open_:
-        return 0
+def _judge(those: Sequence[tuple[Way, Difference]], wish: Wish) -> tuple[list[Verdict], int]:  # fmt: skip
+    """What is behind each difference, in the same order, and the tokens that it took."""
     text = _words(wish)
-    parts = [open_[i : i + _MOST_ASKED] for i in range(0, min(len(open_), 4 * _MOST_ASKED), _MOST_ASKED)]  # fmt: skip
+    parts = [those[i : i + _MOST_ASKED] for i in range(0, min(len(those), 4 * _MOST_ASKED), _MOST_ASKED)]  # fmt: skip
 
-    def put(part: list[tuple[Way, Difference]]) -> ask.Reply:
+    def put(part: Sequence[tuple[Way, Difference]]) -> ask.Reply:
         rows = [f"{n}. {way.name}: {one.line()}" for n, (way, one) in enumerate(part, 1)]  # fmt: skip
         changed = sorted({way.name for way, _ in part if any("the way itself" in x for x in way.notes)})  # fmt: skip
         also = f"\n\nWhat goes these ways was changed too: {', '.join(changed)}" if changed else ""  # fmt: skip
         return ask.ask(QUESTION, f"{text}\n\n# What is different\n" + "\n".join(rows) + also, limit_s=_JUDGE_S)  # fmt: skip
 
-    with ThreadPoolExecutor(4) as those:
-        replies = list(those.map(put, parts))
-    verdicts: dict[int, tuple[str, str]] = {}
+    with ThreadPoolExecutor(4) as pool:
+        replies = list(pool.map(put, parts))
+    verdicts = list[Verdict]()
     for part, reply in zip(parts, replies, strict=True):
         said = _answers(reply)
-        for n, (_, one) in enumerate(part, 1):
-            verdicts[id(one)] = _checked(said.get(n), one, wish, reply.why)
-    for way in ways:
-        if way.differences and wish.cut:
-            way.notes.append(
-                f"only the words of the newest {_COMMITS} commits were read"
-            )
-        if way.differences:
-            _sum_up(way, [verdicts.get(id(one), (OPEN, "more differences than were asked about")) for one in way.differences])  # fmt: skip
-    return sum(one.tokens_in + one.tokens_out for one in replies)
+        verdicts += [_checked(said.get(n), one, wish, reply.why) for n, (_, one) in enumerate(part, 1)]  # fmt: skip
+    verdicts += [(OPEN, "more differences than were asked about")] * (len(those) - len(verdicts))  # fmt: skip
+    return verdicts, sum(one.tokens_in + one.tokens_out for one in replies)
 
 
 def _words(wish: Wish) -> str:
@@ -514,10 +565,10 @@ def _answers(reply: ask.Reply) -> dict[int, dict[str, Any]]:
     return out
 
 
-def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) -> tuple[str, str]:  # fmt: skip
+def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) -> Verdict:  # fmt: skip
     """What the answer is worth. Without the words it rests on, nothing was meant."""
     if row is None:
-        return OPEN, f"no model could judge it ({why})" if why else "it wasn't judged"  # fmt: skip
+        return NOBODY, f"no model could judge it ({why})" if why else "it wasn't judged"  # fmt: skip
     is_, copy, said = (str(row.get(key) or "").strip() for key in ("is", "words", "why"))  # fmt: skip
     if is_ == VERSION:
         sides = one.old or "", one.new or ""
@@ -530,20 +581,20 @@ def _checked(row: dict[str, Any] | None, one: Difference, wish: Wish, why: str) 
     return (NOT_MEANT if is_ == NOT_MEANT else OPEN), said
 
 
-def _sum_up(way: Way, verdicts: Sequence[tuple[str, str]]) -> None:
-    both = list(zip(way.differences, verdicts, strict=True))
-    for kind in (NOT_MEANT, OPEN):
-        if those := [(one, said) for one, (is_, said) in both if is_ == kind]:
+def _sum_up(way: Way) -> None:
+    both = list(zip(way.differences, way.verdicts, strict=True))
+    for kinds in ((NOT_MEANT,), (OPEN, NOBODY)):
+        if those := [(one, said) for one, (is_, said) in both if is_ in kinds]:
             way.state = UNASKED
             # The shortest that says something.
             shortest = min(those, key=lambda x: (EMPTY in (x[0].old, x[0].new), len(x[0].line())))  # fmt: skip
             more = f" · and {len(those) - 1} more" if len(those) > 1 else ""
-            sure = "" if kind == NOT_MEANT else "perhaps: "
+            sure = "" if NOT_MEANT in kinds else "perhaps: "
             why = f" · {shortest[1]}" if shortest[1] else ""
             way.said = f"{sure}{shortest[0].line()}{why}{more}"
             return
     way.state = ASKED
-    said = dict.fromkeys(said for is_, said in verdicts if is_ == MEANT)
+    said = dict.fromkeys(said for is_, said in way.verdicts if is_ == MEANT)
     way.said = "; ".join(list(said)[:2]) or "only the number of the version"
 
 

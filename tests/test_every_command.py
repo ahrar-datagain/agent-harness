@@ -335,13 +335,17 @@ def test_no_way_that_differs_passes_without_a_word(
 def test_what_is_wrong_on_one_machine_alone_stops_nothing_and_is_said(
     shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    """The first machine lacks a program, somebody keeps it busy, and the new version doesn't get along with it."""
+    """The first machine lacks a program, somebody keeps it busy, and the new version doesn't get along with it. What was asked for is
+    different on both, and that makes nothing else of the first one true."""
 
-    def nobody(*_: object, **_limits: object) -> ask.Reply:
-        return ask.Reply(None, "no model", 0, 0, 0)
+    def model(_system: str, text: str, **_limits: object) -> ask.Reply:
+        rows = re.findall(r"^(\d+)\. asked: price", text, re.M)
+        said = [{"n": int(n), "is": "meant", "words": "costs 2 from now on"} for n in rows]  # fmt: skip
+        return ask.Reply({"answers": said}, "", 0, 0, 0)
 
-    monkeypatch.setattr(ask, "ask", nobody)
+    monkeypatch.setattr(ask, "ask", model)
     ways = {
+        "asked": "cp src/shop.py $OUT/price; if [ x$USER = xtwo ]; then cp src/taxes.txt $OUT; fi",
         "lacks": "test x$USER != xtwo && cp src/taxes.txt $OUT",
         "busy": "if [ x$USER = xtwo ]; then cp src/taxes.txt $OUT; fi",
         "breaks": "test x$USER != xtwo || test ! -e src/new",
@@ -353,16 +357,15 @@ def test_what_is_wrong_on_one_machine_alone_stops_nothing_and_is_said(
     (shop / "src/new").touch()
     _commit("Something else")
     (shop / "src/taxes.txt").write_text("7 %\n")
-    _commit("Another thing")
-    assert (
-        harness_cli.main(["ways", "run", "--old", "HEAD~2", "lacks", "breaks", "busy"])
-        == 1
-    )
+    (shop / "src/shop.py").write_text("def price() -> int:\n    return 2\n")
+    _commit("A thing costs 2 from now on")
+    assert harness_cli.main(["ways", "run", "--old", "HEAD~2", *ways]) == 1
     out, _ = capfd.readouterr()
     assert (
         "breaks: same" in out and "fails now, didn't before on two, and not on" in out
     )
     assert "busy: same" in out and "nobody asked for it on two, and not on" in out
+    assert "asked: different, as asked · “costs 2 from now on”" in out
     assert "lacks: DIFFERENT, NOBODY ASKED FOR IT" in out, (
         "what the first one can't see"
     )
@@ -381,6 +384,17 @@ def test_what_is_wrong_on_one_machine_alone_stops_nothing_and_is_said(
         ("a.json", ['{"id":1,"n":5}', '{"id":2,"n":5}', '{"id":null,"n":5}'], 1),
         ("a.json", ['["b","a"]', '["a","b"]', '["a"]'], 1),
         ("a.png", ["\0a", "\0a", "\0b"], 1),
+        ("a.json", ['{"cents":1000000}', '{"cents":1000000}', '{"cents":2000000}'], 1),
+        ("a.txt", ["id 1a2b3c4", "id 1a2b3c4", "id 9f8e7d6"], 0),
+        (
+            "a.txt",
+            ["id 1a2b3c4 9f8e7d6", "id 1a2b3c4 9f8e7d6", "id 9f8e7d6 9f8e7d6"],
+            1,
+        ),
+        ("a.txt", ["a\nstatus 200\nb", "a\nb", "a\nstatus 500\nb"], 1),
+        ("a.csv", ["n,t\na,100\nb,200", "n,t\na,100\nb,200", "n,t\na,105\nb,99999"], 2),
+        ("a.json", ['{"o":{"a-1":5}}', '{"o":{"a-2":5}}', '{"o":{"a-3":5}}'], 0),
+        ("a.json", ['{"o":{"a-1":5}}', '{"o":{"a-2":5}}', '{"o":{"a-3":6}}'], 1),
     ],
 )
 def test_noise_hides_nothing_else(name: str, runs: list[str], shown: int) -> None:
@@ -388,6 +402,28 @@ def test_noise_hides_nothing_else(name: str, runs: list[str], shown: int) -> Non
     one, two, new = ({name: said.encode()} for said in runs)
     seen = ways_compare.compare([one, two], [new], [str] * 3)
     assert len(seen.differences) == shown, seen
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "shown"),
+    [
+        (["ok", "ok"], ["ok, 3 rows were left out", "ok, nobody came"], True),
+        (["ok", "ok"], ["ok", "no"], False),
+        (["a\nb\nc\nd"] * 2, ["a\nlost\nb\nc\nd", "a\nb\nc\nlost\nd"], True),
+        # It comes at a moment that is another one each time, and did so before.
+        (["lost\na\nb\nc", "a\nb\nc\nlost"], ["a\nlost\nb\nc", "a\nb\nlost\nc"], False),
+    ],
+)
+def test_what_comes_a_second_time_counts_wherever_it_is(
+    old: list[str], new: list[str], shown: bool
+) -> None:
+    olds, news = ([{"a.txt": said.encode()} for said in side] for side in (old, new))
+    seen = ways_compare.compare(olds, news, [str] * 4)
+    assert (len(seen.differences) > 0) == shown, seen
+    # A new file is one, whatever number is in its name.
+    lost = [one | {f"lost-{i}.log": b"x"} for i, one in enumerate(news)]
+    seen = ways_compare.compare(olds, lost, [str] * 4)
+    assert any(one.file == "lost-0.log" for one in seen.differences), seen
 
 
 def test_it_starts_as_a_program_of_its_own(shop: Path) -> None:

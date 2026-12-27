@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -17,6 +18,8 @@ from typing import Any, Final
 MARK: Final = "HARNESS_WAYS_RUN"
 _END_S: Final = 10
 _LOOK_S: Final = 0.1
+_CHILDREN: Final[list[subprocess.Popen[bytes]]] = []
+_OVER: Final = threading.Event()
 
 
 def _free_port() -> int:
@@ -43,9 +46,28 @@ def _end(child: subprocess.Popen[bytes], kind: int = signal.SIGTERM) -> None:
     child.wait()
 
 
+def _interrupted(_number: int, _frame: object) -> None:
+    """Whoever holds the place wants all of it to end. What runs here has groups of its own, so it hears it only from here.
+
+    Not at SIGTERM: a service manager says that to every process itself, and a second word would hit what the first one has started."""
+    _OVER.set()
+    for child in _CHILDREN:
+        with suppress(OSError):
+            os.killpg(child.pid, signal.SIGTERM)
+    until = time.monotonic() + _END_S
+    while any(one.poll() is None for one in _CHILDREN) and time.monotonic() < until:
+        time.sleep(_LOOK_S)
+    for child in _CHILDREN:
+        with suppress(OSError):
+            os.killpg(child.pid, signal.SIGKILL)
+    raise SystemExit(128 + signal.SIGINT)
+
+
 def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subprocess.Popen[bytes]:  # fmt: skip
+    if _OVER.is_set():
+        raise RuntimeError("interrupted")
     with log.open("ab") as out:
-        return subprocess.Popen(
+        child = subprocess.Popen(
             ["/bin/sh", "-c", command],
             cwd=source,
             env=env,
@@ -54,15 +76,23 @@ def _begin(command: str, source: str, env: dict[str, str], log: Path) -> subproc
             stderr=out,
             start_new_session=True,
         )
+    _CHILDREN.append(child)
+    return child
 
 
 def _start(job: dict[str, Any], env: dict[str, str], port: int) -> tuple[subprocess.Popen[bytes], str]:  # fmt: skip
-    began = time.monotonic()
+    began, ended = time.monotonic(), 0.0
     child = _begin(job["start"], job["source"], env, Path(job["folder"], "log", "start"))  # fmt: skip
     while not _answers(port):
+        now = time.monotonic()
         if child.poll():
             return child, f"the copy didn't start (it ended with {child.returncode})"
-        if time.monotonic() - began > job["limit"]:
+        if child.returncode == 0:
+            # What it has left running gets a moment to answer.
+            ended = ended or now
+            if now - ended > _END_S:
+                return child, f"nothing answered on $PORT within {_END_S} s after `start` had ended with 0. It has to stay in the foreground"  # fmt: skip
+        if now - began > job["limit"]:
             return child, f"the copy didn't answer on $PORT within {job['limit']:g} s"
         time.sleep(_LOOK_S)
     return child, ""
@@ -106,6 +136,7 @@ def _rest(folder: str) -> None:
 
 def main(file: str) -> int:
     job: dict[str, Any] = json.loads(Path(file).read_text())
+    signal.signal(signal.SIGINT, _interrupted)
     folder = Path(job["folder"])
     (folder / "log").mkdir()
     env = dict(os.environ) | {MARK: job["folder"]}

@@ -27,6 +27,7 @@ from harness_core.ways_go import Task, Way
 CODE: Final = (*(one for one in trip.CODE if "/" not in one), "_ways_worker", "ways_compare", "ways_go", "ways_read")  # fmt: skip
 _NONE: Final = frozenset({"machines_not_set", "room_run_inside_a_run", "room_group_unknown"})  # fmt: skip
 """Here nobody goes to another machine at all, so that it doesn't is no news."""
+_WHY: Final = {**WHY, "machine_lacks": "no other machine has what `needs` names"}
 _BEGIN: Final = """\
 import sys
 sys.path.insert(0, "code")
@@ -94,6 +95,7 @@ def go(
             tree=tree,
             argv=["/bin/sh", "-c", call, _BEGIN],
             size=size,
+            can=_needs(task),
             purpose=purpose,
             limit=ways_go.longest(task, wide),
             wait=wait,
@@ -109,7 +111,7 @@ def go(
             if keep and (packed := folder / "back" / ways_go.KEPT).is_file():
                 ways_go.unpack(packed, keep)
             return Away(name, ways_go.read(folder / "back"))
-        said = f"it ended with {done.exit_code}" if done.exit_code else WHY.get(done.reason, done.reason) or done.outcome  # fmt: skip
+        said = f"it ended with {done.exit_code}" if done.exit_code else _WHY.get(done.reason, done.reason) or done.outcome  # fmt: skip
         why = f"{name}: {said}" if name else said
         if stop.is_set() or not name or not anywhere.went_away(came):
             break
@@ -123,16 +125,20 @@ def _may(config: paths.HarnessPaths, root: Path, name: str) -> trip.Machine:
     return machines.for_checkout(config, name, root, unasked=True)
 
 
+def _needs(task: Task) -> list[str]:
+    return sorted({word for one in task.plans.values() for word in one.needs})
+
+
 def _room(those: dict[str, trip.Machine], task: Task) -> tuple[int, Size, dict[str, anywhere.Seen]]:  # fmt: skip
     """As many copies at once as somebody has room for now. If nobody has any, one, which gets its place first."""
-    one = ways_go.size(task.plans)
-    seen = anywhere.look(those, one)
+    one, needs = ways_go.size(task.plans), _needs(task)
+    seen = anywhere.look(those, one, (), needs)
     best = next(iter(seen.values()))
     most = 0 if best.why else min(ways_go.WIDE, int(best.free // one.cores))
     for wide in range(most, 1, -1):
         more = ways_go.size(task.plans, wide)
         # harness: allow-loop-io at most two, and only what the machines have just said
-        also = anywhere.look(those, more)
+        also = anywhere.look(those, more, (), needs)
         if not all(one.why for one in also.values()):
             return wide, more, also
     return 1, one, seen

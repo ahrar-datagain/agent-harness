@@ -9,6 +9,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -37,6 +38,9 @@ NEW, NOT_GONE = "new, nothing to compare it with yet", "could not be gone"
 
 _SLOWER, _SLOWER_S = 1.5, 1.0
 """More than half as long again, and more than a second longer."""
+TIME: Final = "the time it takes"
+_LAST_S: Final = 15
+"""So long whoever is to end may take for it. The program that goes the ways gives each of its own ten seconds."""
 
 _COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
 _WORKER: Final = Path(__file__).with_name("_ways_worker.py")
@@ -56,6 +60,8 @@ _KEPT: Final = {
     "RUSTUP_HOME": ".rustup",
 }
 """What was downloaded once and is the same for everybody. With an empty home each run would fetch it again."""
+_PROGRAMS: Final = (".cargo/bin", "go/bin")
+"""Where some languages put their own programs. They are asked last, so nothing that is found without them becomes another one."""
 
 
 class Plan(NamedTuple):
@@ -67,6 +73,8 @@ class Plan(NamedTuple):
     cores: int = 2
     memory_gb: float = 4
     limit_s: int = 600
+    # What a machine has to say in its `[room] can`, or nobody goes there.
+    needs: Sequence[str] = ()
 
 
 @dataclass
@@ -76,10 +84,13 @@ class Way:
     # The shortest that says it: the wish, the difference or the last words of what failed.
     said: str = ""
     differences: list[Difference] = field(default_factory=list[Difference])
+    # For each of them whether somebody wanted it, and the words that say so or why not.
+    verdicts: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     # What a person should know besides: what came only once, what can't be compared.
     notes: list[str] = field(default_factory=list[str])
     seconds: tuple[float, float] = (0, 0)
-    # It fails on one machine and not on another one. That is no reason to stop, and somebody should know it.
+    # It fails on one machine and not on another one, or puts out something else there. That is no reason to stop, and somebody
+    # should know it.
     alone: str = ""
 
     @property
@@ -106,7 +117,9 @@ class Gone(NamedTuple):
 def environment(home: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if _GIVEN.fullmatch(k)}
     # A service has none of a person's own programs in its path, and neither has a run on another machine.
-    env["PATH"] = f"{home / '.local/bin'}:{env.get('PATH') or os.defpath}"
+    given = (env.get("PATH") or os.defpath).split(":")
+    rest = (*(str(home / one) for one in _PROGRAMS), "/opt/homebrew/bin", "/usr/local/bin")  # fmt: skip
+    env["PATH"] = ":".join(dict.fromkeys((str(home / ".local/bin"), *given, *rest)))
     kept = {k: os.environ.get(k) or str(home / v) for k, v in _KEPT.items()}
     return env | {k: v for k, v in kept.items() if Path(v).is_dir()}
 
@@ -273,6 +286,12 @@ class Place:
                     if time.monotonic() > until:
                         return "timed out"
             finally:
+                if child.poll() is None:
+                    # First a word. A copy that runs has a group of its own: nobody would ever end it, or let it put something away.
+                    with suppress(OSError):
+                        os.killpg(child.pid, signal.SIGINT)
+                    with suppress(subprocess.TimeoutExpired):
+                        child.wait(_LAST_S)
                 processes.finish_group(child)
         return "" if child.returncode == 0 else f"it ended with {child.returncode}"
 
@@ -391,7 +410,7 @@ def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_T
     took = max(one.ways[name]["seconds"] for one in good), min(one.ways[name]["seconds"] for one in fine)  # fmt: skip
     way.seconds = took
     if took[1] > _SLOWER * took[0] and took[1] - took[0] > _SLOWER_S:
-        way.differences.append(Difference("the time it takes", "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))  # fmt: skip
+        way.differences.append(Difference(TIME, "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))  # fmt: skip
     if not seen.files and not any(one.out(name) for one in fine):
         way.notes.append("leaves nothing in $OUT, so only its end was compared")
     way.notes += [f"nobody can say what is different in {one}" for one in seen.unread]
@@ -473,6 +492,7 @@ def read(folder: Path) -> list[Way]:
     for row in rows:
         way = Way(**row)
         way.differences = [Difference(*one) for one in row["differences"]]
+        way.verdicts = [(one[0], one[1]) for one in row["verdicts"]]
         way.seconds = row["seconds"][0], row["seconds"][1]
         ways.append(way)
     return ways

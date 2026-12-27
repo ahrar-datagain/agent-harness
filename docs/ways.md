@@ -32,12 +32,18 @@ change-a-setting = "scripts/way-setting"
 cores = 2
 memory = 4                                       # GB
 limit = "10m"                                    # for the start and for each way
+needs = ["docker"]                               # what a machine has to be able to do. Without this line any may be asked
 ```
 
 - **A way does what a person does, from beginning to end,** and leaves in `$OUT` what came out: answers, files, the text of a screen.
   It writes no expected value anywhere and checks nothing. Its end code counts.
 - **`start` stays in the foreground** and serves on `$PORT`. The ways reach it at `$AT` and share its `$DATA`, one after another.
-  Without `start` each way has an empty home of its own, and several go at the same time.
+  Without `start` each way has an empty home of its own, and several go at the same time. If it ends, what it has left running gets ten
+  seconds to answer, and nobody waits for the rest of the limit.
+- **`start` puts away what it has begun elsewhere,** such as a container, when it gets SIGTERM. It gets that also if somebody ends the run,
+  and has ten seconds for it.
+- **What a way needs of your settings stands in its command,** such as `DOCKER_HOST`. No setting of yours gets there by itself, because it
+  can be a key or lead to a live system.
 - **Each version brings its own ways,** because both are laid out from their commits. A command that changes is changed in the same
   commit as its way, and the result says that the way is another one.
 - **Which ones?** `harness ways` shows a project without ways what its agents ran most often. Take what would be missed first if it
@@ -57,13 +63,18 @@ so too. A question to the model takes about 2,000 tokens. If nothing is differen
 [go live](live.md) goes before everything else that waits there. The ways travel only by what stands in the two commits, together with the part of the harness that goes and compares them. So the
 machine there needs no checkout, no harness and nothing of what came out before, and only the answer comes back.
 
-- **What fails or is different counts only when a second machine says the same.** One machine alone may lack a program or a database, or somebody
-  else keeps it busy. If nothing is wrong on the second one, that counts, and the line below the way says what the first one had.
+- **What fails or is different counts only when a second machine says the same,** and of the same difference. One machine alone may lack a
+  program or a database, or somebody else keeps it busy. If nothing is wrong on the second one, that counts, and the line below the way says
+  what the first one had. That holds also for this machine if it is the most idle one and goes them first.
 - **If no two of three others agree, they go here,** for example because the old version can't be gone on any of them. They also go here where the settings name no other machine for this project, if none
   gets room within 15 minutes, or if a version can't travel, such as one with a submodule. The first line of the answer names the machines, or why it was this one.
-- **A way that fails on one machine and not on the other stops nothing,** and the lead reads it with the version.
-- **The programs of a way** are looked for in `~/.local/bin` of that machine and in its usual places. No service and no journey has the path of anybody's shell.
-- **A program that only this machine has** costs up to three journeys each time, about ten seconds each. Better is to have it on two of the others as well.
+- **A way that fails or puts out something else on one machine and not on the other stops nothing,** and the lead reads it with the version.
+  That it only took longer there stays below the way.
+- **The programs of a way** are looked for in `~/.local/bin` of that machine, in its usual places, and then in `~/.cargo/bin`, `~/go/bin`
+  and `/opt/homebrew/bin`. No service and no journey has the path of anybody's shell.
+- **A program that only some machines have** costs up to three journeys each time, about ten seconds each, unless `needs` names it. That is a
+  word of yours, which a machine has to have in the [`can` of its `[room]`](room.md#what-a-machine-has-to-be-able-to-do-and-what-comes-back).
+  Better is to have the program on two of the others as well.
 
 ## What happens in a run
 
@@ -72,7 +83,10 @@ machine there needs no checkout, no harness and nothing of what came out before,
 2. Every way goes twice on the old version and once on the new one, side by side as far as [there is room](#where-they-go).
 3. **What differs between the two old runs doesn't count,** at exactly that place: a time in a line, a field in an answer, a line that is
    there only sometimes. Text, JSON and CSV are compared by line, field and word, spreadsheets, documents and PDF by their text.
-4. **What is left has to come a second time.** Only then is a third old and a second new run needed.
+   Nothing is left out because of how it looks. A number in a line that only one of the old runs had is left out if the new runs
+   don't agree on it either. Names of files and keys of an answer that are drawn each time are one name, and what is behind them is compared.
+4. **What is left has to come a second time.** Only then is a third old and a second new run needed. It is the same thing again if it is at the
+   same place, also in a new file that has another number in its name, or if it has the same words and the old version doesn't move those around.
 5. A model gets these differences with the words of the wish and the commits. "Meant" counts only with a copy of the words it rests
    on, and the program looks whether they are there. If nothing is different, nobody is asked.
 6. What is wrong is gone [once more on a second machine](#where-they-go), and only then it counts.
@@ -87,5 +101,7 @@ machine there needs no checkout, no harness and nothing of what came out before,
 | `failed before too` | so nobody can compare it |
 
 A way that takes more than half as long again, and more than a second longer, is different too. An ID or a check sum that is another
-one is only noted. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
+one is only noted. A number alone is never one, however long, and an ID that stood elsewhere before is a difference. Many changes of one
+kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
+became 999,999. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
 tokens and what each way said.
