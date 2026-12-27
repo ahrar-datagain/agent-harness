@@ -639,6 +639,14 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 13:05.** Two pieces were green, each by itself, and together one file was 36 lines longer than allowed. The quick look before a version stopped it, and nobody was disturbed. Follows: whoever hands
+  in on top of an older line looks once at the two together, and the look before a version is what holds when somebody forgot.
+- **27 Dec, 12:50.** The lead had read a piece whole and had nothing against it. A reader of another provider then found six grave faults, and all six broke three rules: what stands there now is the truth, a list
+  belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
+- **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
+  if the one needs the other.
+- **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
+  everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
 - **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
   because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
 - **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
