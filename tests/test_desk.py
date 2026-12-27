@@ -955,3 +955,36 @@ def test_what_a_person_has_begun_or_stopped_is_left_alone(
     limits.about("beta", snoozedUntil=stamp(time.time() + 3600))
     limits.looks()
     assert not limits.told
+
+
+def test_who_leads_a_project_is_said_once_and_a_line_about_it_goes_there_from_every_machine(
+    lead: Desk,
+    another: Callable[[str], Machine],
+    capsys: pytest.CaptureFixture[str],
+    later: Callable[[float], None],
+) -> None:
+    two = another("two")
+    two.thread("gamma", own=False)
+    far = Desk(two, "gamma", capsys)
+    two.look()
+    state, root = two.config.state, two.root
+    # Nobody has said it, so it waits and is lost to nobody.
+    assert who_hears.matter(state, "faults", "FAULTS", "Two are open", folder=root)
+    assert "Nobody has said who leads" in far.run() and "Two are open" not in far.run()
+    assert "You lead all of Project now" in lead.run("take-over", "project")
+    assert "You lead that already" in lead.run("take-over", "project", ok=False)
+    two.look()
+    lead.on.look()
+    lead.on.meets(two)
+    said = lead.run()
+    assert "FAULTS IS STUCK" in said and "You lead all of Project." in said
+    assert '"The work of alpha" leads all of Project.' in far.run()
+    # The same text stays one line, and another one leads now: all of it goes along, without a new word about the project.
+    two.here()
+    assert who_hears.matter(state, "faults", "FAULTS", "Two are open", folder=root)
+    later(90)
+    far.run("take-over", "mcp:alpha", "--at", lead.on.id)
+    assert far.run().count("Two are open") == 1
+    two.look()
+    lead.on.meets(two)
+    assert "Two are open" not in lead.run()

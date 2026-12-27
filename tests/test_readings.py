@@ -578,7 +578,7 @@ class Shop:
 
 @pytest.fixture
 def shop(lead: Desk, writer: Desk) -> Callable[[str], Shop]:
-    writer.say("I have begun")
+    lead.run("take-over", "project")
     return lambda yes: Shop(lead.on, yes)
 
 

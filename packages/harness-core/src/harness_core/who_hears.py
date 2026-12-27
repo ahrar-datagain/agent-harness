@@ -375,6 +375,13 @@ def unsaid(world: World, mine: Address) -> bool:
     )
 
 
+def another_leads(world: World, mine: Address) -> bool:
+    """Whether somebody else on this machine has said that they lead the whole project in which this thread works, and can hear of it."""
+    repos = world.repos.get(mine)
+    who = whose(world, belongs(world, repos)) if repos else mine
+    return who != mine and who[0] == world.here and bool(_stands(world, who)[0])
+
+
 _NOT_KNOWN: Final = "Nobody knows who gave it its work"
 YOU_LEAD: Final = "you lead there"
 

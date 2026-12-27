@@ -817,7 +817,7 @@ def _open_ones(
         if anew or begins:
             held = _held(db, t3, now, me)
             of, why = (
-                _behind(held, me),
+                _behind(state, held, me),
                 (
                     "Another thread of this project is finished and has left this open. It is yours now, until somebody"
                     " else notes something of it:"
@@ -859,11 +859,15 @@ def _broke(t3: Any, me: str, came: str) -> str:
     return max(str(lost.get("compaction") or ""), moved, str(fresh or ""), came)
 
 
-def _behind(held: _Held, me: str) -> set[str]:
-    """The finished threads that have left something open in this project, for a thread that works in its main folder. What
-    has gone to another machine is no longer theirs to give."""
-    place = held.where.get(me)
+def _behind(state: Path, held: _Held, me: str) -> set[str]:
+    """The finished threads that have left something open in this project, for whoever has said that they lead all of it, and as long as
+    nobody has, for a thread that works in its main folder. What has gone to another machine is no longer theirs to give."""
+    from harness_core import desk, who_hears
+
+    place, here = held.where.get(me), threads.machine()
     if not place or not place.main or not place.project:
+        return set()
+    if here and who_hears.another_leads(desk.glimpse(state, here), (here, me)):
         return set()
 
     def left(thread: str, kept: str = "") -> bool:
