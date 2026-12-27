@@ -634,7 +634,10 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     try:
         there.update((one.id, one) for one in threads.put_to_rest(missing))
     except OSError, sqlite3.Error, HarnessError:
-        return [WAIT, threads.REST_UNKNOWN]
+        # Only the missing recipients depend on this lookup. Open and moved threads are already known.
+        absent = [WAIT, threads.REST_UNKNOWN]
+    else:
+        absent = [BACK, "that thread is settled, archived or gone"]
     of = defaultdict[str, list[_One]](list)
     for row in sorted(rows, key=lambda one: one.wrote):
         if row.id not in said:
@@ -645,7 +648,7 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
         if thread in look.moved:
             answer = [MOVED, *look.moved[thread][0]]
         elif one is None:
-            answer = [BACK, "that thread is settled, archived or gone"]
+            answer = absent
         elif one.finished:
             answer = [BACK, "that thread is a child that has done its task, and a message would start a new one"]  # fmt: skip
         elif one.state == threads.WAITS:

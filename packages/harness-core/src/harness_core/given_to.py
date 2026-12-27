@@ -192,12 +192,13 @@ def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
     waits = [one for one in its if not one.began]
     again = [one.at + LATE_S for one in waits if one.at + LATE_S > now]
-    uncertain = any(one.unsure for one in waits)
-    if uncertain:
+    # A healthy machine may omit the start or the whole thread. Only a new list can tell us more.
+    # A machine we haven't heard from or one reporting trouble still needs a retry.
+    if any(one.unsure and world.machines.get(one.to[0]) != "" for one in waits):
         again.append(now + stopped.EACH_S)
     due = [one for one in waits if one.at + LATE_S <= now]
     if due:
-        before = _before(world) if uncertain else {}
+        before = _before(world) if any(one.unsure for one in due) else {}
         names = defaultdict[str, list[Address]](list)
         for who, (title, _) in world.titles.items():
             names[desk.unit_of(title).casefold()].append(who)
