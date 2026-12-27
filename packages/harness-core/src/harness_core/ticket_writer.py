@@ -13,7 +13,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -35,6 +35,7 @@ from harness_core import (
     ticket_marks,
     ticket_of,
     ticket_shows,
+    ticket_starts,
     who_hears,
 )
 from harness_core.colophon_tickets import TicketCallError
@@ -76,7 +77,7 @@ _REVIEW: Final = ("review", "reader", "reading")
 _LANDED: Final = ("landed", "merged", "ready to")
 BROKEN: Final = (HarnessError, *neighbours_list.ODD)
 """What can come of one ticket, and must stop none of the others."""
-_PLACE, _OF, _FEED, _WORDS = "\tplace", "\tof", "\tfeed", "\twords"
+_PLACE, _OF, _FEED, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\twords", "\tstarts"  # fmt: skip
 PART: Final = "tickets"
 FAULTS: Final = "\tfaults"
 """What `older_board` keeps here, and what every machine is told of it."""
@@ -123,6 +124,13 @@ def prepares(config: paths.HarnessPaths) -> None:
     files.ensure_private_dir(store(config.state).parent, base=config.state)
 
 
+def with_starts(config: paths.HarnessPaths, does: Callable[[ticket_starts.Starts], str]) -> str:  # fmt: skip
+    """Let somebody see or change the tickets that start an agent, while the program itself waits. Returns what they say."""
+    prepares(config)
+    with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60):
+        return does(Run(config, time.time()).starts)
+
+
 def cursor(state: Path, anew: bool = False) -> str:
     """Up to where the changes in Colophon are known. `anew` forgets it."""
     if not anew:
@@ -159,6 +167,11 @@ class Run:
         self.wrote: dict[str, str] = {}
         self.touched: set[str] = set()
         """The tickets that somebody else has changed since the last time."""
+        self.starts = ticket_starts.Starts(config, self.world, self.place, self.kept.setdefault(_STARTS, {}), now, lambda: self.save(_STARTS, _PLACE), self._clean_for)  # fmt: skip
+
+    def _clean_for(self, key: str, text: str) -> str:
+        known: Row = self.kept.get(key, {})
+        return self.clean(known if known.get("repos") else {"repos": self.starts.repos(key.rpartition("-")[0])}, text)  # fmt: skip
 
     def save(self, *names: str) -> None:
         keeps(self.state, {name: self.kept[name] for name in names}, self.now)
@@ -187,9 +200,15 @@ class Run:
                 mine: Row = self.kept.get(str(issue.get("key")), {})
                 if not _by_us(change):
                     self.touched.add(str(issue.get("key")))
+                if change["kind"] == "deleted" and mine:
+                    # Nothing can be written there any more, and nobody has to hear of that.
+                    mine["gone"] = True
+                    self.save(str(issue["key"]))
                 if mine.get("open") and not _by_us(change):
                     # It is live and only waited for what somebody had to show, perhaps for just this.
                     mine["again"] = True
+                # Before the change is known as heard, because what comes of it is noted here.
+                self.starts.hears(change)
                 if change.get("via") == ticket_back.SCREEN and name not in words:
                     # harness: allow-loop-io a person writes a few of these in a day
                     if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
@@ -206,6 +225,10 @@ class Run:
         words: Row = self.kept.setdefault(_WORDS, {})
         if not words:
             return
+        many = len(words)
+        self.starts.takes(words)
+        if len(words) != many:
+            self.save(_WORDS)
         places = {key: self.kept.get(key, {}).get("repos", ()) for key in {one["key"] for one in words.values()}}  # fmt: skip
         if ticket_back.goes(self.state, self.world, words, who, places, self.now):
             self.save(_WORDS)
@@ -230,7 +253,11 @@ class Run:
             self.kept[ticket_facts.PAUSES] = pauses
             self.save(ticket_facts.PAUSES)
         who = self.working(facts)
+        who |= {key: its for key, its in self.starts.who().items() if key not in who}
         self.back(who)
+        # Before the faults, because a person waits for it.
+        self.place["repos_of"] = ticket_starts.leaves(self.kept)
+        self.starts.goes(facts, pauses.keys())
         if not only:
             from harness_core import older_board
 
@@ -240,12 +267,15 @@ class Run:
                 # The faults wait. What happens to the work is said all the same.
                 self.kept.setdefault(FAULTS, {})["trouble"] = reason(exc)
                 self.save(FAULTS)
-        wanted = self.wanted(facts, projects)
+        begins = {key: want for key, want in self.starts.shows(facts).items() if key.rpartition("-")[0] in projects}  # fmt: skip
+        wanted = {**self.wanted(facts, projects), **begins}
         away = ""
         for key in [*facts, *(wanted.keys() - facts.keys())]:
             if key.rpartition("-")[0] not in projects:
                 continue
             mine: Row = self.kept.setdefault(key, {})
+            if mine.get("gone"):
+                continue
             its = facts.get(key) or Facts(key, ())
             self.remembers(mine, its)
             want = wanted.get(key) or ticket_shows.shows(its, self.now)
@@ -294,7 +324,7 @@ class Run:
         """Whoever leads a project hears once which of its tickets don't take what has happened, and that is over when all has
         arrived."""
         late: dict[str, list[str]] = {}
-        kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key)}  # fmt: skip
+        kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key) and not mine.get("gone")}  # fmt: skip
         # A new ticket for faults that can't be opened stands there under the name of its project.
         kept |= {key: mine for key, mine in self.kept.get(FAULTS, {}).get("bad", {}).items() if "failed" in mine}  # fmt: skip
         for key, mine in kept.items():
@@ -537,8 +567,9 @@ class Run:
         return None
 
     def moves(self, key: str, mine: Row, want: Want, there: There, step: Row) -> None:
-        """Its step in the list of the project. Whoever has moved it since something happened knows more, so then it stays there."""
-        for one in there.past():
+        """Its step in the list of the project. Whoever has moved it since something happened knows more, so then it stays there. The mark for
+        an agent is no such place: it is taken up as soon as one is there."""
+        for one in there.past() if there.row["status"] != ticket_starts.STEP else ():
             if "status" in (one.get("fields") or ()) and one["version"] > 1:
                 if not _by_us(one) and colophon_tickets.ticket_time(one["at"]) >= want.at:  # fmt: skip
                     return
@@ -672,6 +703,8 @@ def target(row: Row, stage: str, closes: bool) -> Row | None:
 
     name = str(next((one["to_name"] for one in row["transitions"] if one["to"] == here), here)).lower()  # fmt: skip
     is_ = {kind: any(word in f"{here} {name}" for word in words) for kind, words in ((WAITS, _REVIEW), (GOOD, _LANDED))}  # fmt: skip
+    if stage == ticket_shows.MARKED:
+        return None
     if stage == LIVE and closes:
         return next((one for one in steps if one.get("outcome") == "completed"), None)
     if stage in (GOOD, LIVE):

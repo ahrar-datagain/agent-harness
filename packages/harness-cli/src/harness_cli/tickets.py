@@ -1,25 +1,28 @@
 """Tickets show by themselves what is happening. Here you see what the program would write, and why something hasn't arrived.
 
-Nobody has to call it: an agent says what it says anyway, and the ticket follows. A lead can keep a project out until they have looked."""
+Nobody has to call it: an agent says what it says anyway, and the ticket follows. A lead can keep a project out until they have looked.
+A ticket that a person marks for an agent gets one by itself, in the projects where that is on. A lead does the same with `start`."""
 
 import argparse
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from harness_core import (
     colophon_tickets,
     desk,
+    handed,
     older,
     paths,
     threads,
     ticket_facts,
     ticket_of,
     ticket_shows,
+    ticket_starts,
     ticket_stays,
     ticket_writer,
 )
-from harness_core.neighbours import since
+from harness_core.neighbours import Row, since
 
 
 def _key(named: str) -> str:
@@ -84,9 +87,53 @@ def _status(config: paths.HarnessPaths, now: float, as_json: bool) -> int:
     print(f"This machine writes the tickets. {len(written)} have something from it.")
     for key, one in sorted(late.items()):
         print(f"  {key} hasn't taken what happened for {since(now - one['failed'])}: {one.get('why', '')}")  # fmt: skip
+    _begun(kept)
     if alone := place.get("alone"):
         print(f"Left alone: {', '.join(alone)}. `harness tickets take KEY` ends that.")
     return 0
+
+
+def _rules(project: str, its: ticket_starts.Rules) -> str:
+    who = "the person whose account this machine uses" if its.who == "me" else "whoever can move a ticket"  # fmt: skip
+    after = f"The first {its.first} orders wait for the yes of whoever leads the project, and later ones for {its.minutes} minutes in which nobody says no."  # fmt: skip
+    many = f"{its.at_once} at a time, {its.a_day} within a day."
+    return f"{project}: {who} marks a ticket with the step \"{ticket_starts.STEP_NAME}\", and an agent begins. {many} {after}{f' Its model is {its.model}.' * bool(its.model)}"  # fmt: skip
+
+
+def _starts(config: paths.HarnessPaths, args: argparse.Namespace) -> int:
+    """Show or change where tickets start their agents."""
+    given = {"who": args.who, "at_once": args.at_once, "a_day": args.a_day, "first": args.first, "minutes": args.minutes, "model": args.model}  # fmt: skip
+    new: Mapping[str, object] = {name: value for name, value in given.items() if value is not None}  # fmt: skip
+    project = _project(args.project) if args.project else ""
+    if not project:
+        place = ticket_writer.kept(config.state).get("\tplace", {})
+        on = [_rules(name, its) for name in sorted(place.get("starts", {})) if (its := ticket_starts.rules(place, name))]  # fmt: skip
+        print("\n".join(on) or "In no project a ticket starts an agent by itself. `harness tickets starts ABC` puts that on.")  # fmt: skip
+        return 0
+    if not ticket_writer.writes(config.state, desk.world(config.state, threads.machine())):  # fmt: skip
+        print(
+            "Say it on the machine that writes the tickets. `harness tickets` names it."
+        )
+        return 1
+    if args.off:
+        ticket_writer.with_starts(config, lambda one: str(one.sets(project, None)))
+        print(f"Tickets of {project} start no agent by themselves any more. Those that have one go on. The step in Colophon stays.")  # fmt: skip
+        return 0
+    new_steps = ticket_starts.prepares(project)
+    its = ticket_writer.with_starts(config, lambda one: _rules(project, one.sets(project, new) or ticket_starts.Rules()))  # fmt: skip
+    if new_steps:
+        print(f"Its tickets have a new step, \"{ticket_starts.STEP_NAME}\", that only a person can take at the screen of Colophon.")  # fmt: skip
+    print(its)
+    return 0
+
+
+def _begun(kept: Mapping[str, Row]) -> None:
+    held = kept.get("\tplace", {}).get("held")
+    if held:
+        print(f"No agent begins with a ticket{f': {held["why"]}' * bool(held["why"])}. `harness tickets go` ends that.")  # fmt: skip
+    for key, row in sorted(kept.get("\tstarts", {}).items()):
+        if not row.get("over") and (row["stage"] != ticket_starts.STOPPED or row["since"] > time.time() - 86_400):  # fmt: skip
+            print(f"  {key}: {ticket_starts.CALLED[row['stage']]}{f' ({row["why"]})' * bool(row.get('why'))}")  # fmt: skip
 
 
 def run(argv: Sequence[str]) -> int:
@@ -95,15 +142,47 @@ def run(argv: Sequence[str]) -> int:
         return 0
     parser = argparse.ArgumentParser(prog="harness tickets", description=__doc__)
     parser.add_argument("--json", action="store_true")
-    does = parser.add_subparsers(dest="do", metavar="{show,leave,take}")
+    does = parser.add_subparsers(
+        dest="do", metavar="{show,leave,take,start,stop,starts,hold,go}"
+    )
     show = does.add_parser("show", help="what would stand on this ticket now")
     show.add_argument("key", metavar="ABC-12")
     leave = does.add_parser("leave", help="write nothing on the tickets of this project until somebody takes it back")  # fmt: skip
     leave.add_argument("project", metavar="ABC")
     take = does.add_parser("take", help="write on the tickets of this project again")
     take.add_argument("project", metavar="ABC")
+    start = does.add_parser("start", help="for whoever leads its project: an agent begins with this ticket")  # fmt: skip
+    start.add_argument("key", metavar="ABC-12")
+    start.add_argument("text", nargs="?", default="", help="what has to be known besides what stands there")  # fmt: skip
+    stop = does.add_parser("stop", help="stop the agent that a ticket has started")
+    stop.add_argument("key", metavar="ABC-12")
+    stop.add_argument("text", nargs="?", default="", metavar="why")
+    starts = does.add_parser("starts", help="where tickets start their agents by themselves, and how")  # fmt: skip
+    starts.add_argument("project", nargs="?", metavar="ABC")
+    starts.add_argument("--who", choices=("me", "anybody"), help="who may mark a ticket")  # fmt: skip
+    starts.add_argument("--at-once", type=int, metavar="N", help="how many agents work on them at a time")  # fmt: skip
+    starts.add_argument("--a-day", type=int, metavar="N", help="how many begin within a day")  # fmt: skip
+    starts.add_argument("--first", type=int, metavar="N", help="how many orders wait for a yes before a silence is enough")  # fmt: skip
+    starts.add_argument("--minutes", type=int, metavar="N", help="how long that silence is")  # fmt: skip
+    starts.add_argument("--model", metavar="PROVIDER/MODEL", help="instead of the one with which the lead works")  # fmt: skip
+    starts.add_argument("--off", action="store_true")
+    hold = does.add_parser("hold", help="no agent begins with a ticket, in no project, until `go`")  # fmt: skip
+    hold.add_argument("text", nargs="?", default="", metavar="why")
+    does.add_parser("go", help="end of `hold`")
     args = parser.parse_args(argv)
     config, now = paths.resolve(), time.time()
+    try:
+        if args.do in ("start", "stop"):
+            print(ticket_starts.says(config, args.do, _key(args.key), args.text))
+            return 0
+        if args.do == "starts":
+            return _starts(config, args)
+        if args.do in ("hold", "go"):
+            print(ticket_starts.says(config, args.do, "", getattr(args, "text", "")))
+            return 0
+    except handed.No as no:
+        print(no.said)
+        return 1
     if args.do == "show":
         return _show(config, _key(args.key), now)
     if args.do in ("leave", "take"):

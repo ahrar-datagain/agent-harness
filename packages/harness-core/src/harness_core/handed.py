@@ -967,12 +967,26 @@ def _message(state: Path, ask: Row) -> Row:
     return kept_messages.take(state, ask)
 
 
+def _starts(what: str) -> Callable[[Path, Row], Row]:
+    """What a ticket that starts an agent by itself needs done on another machine."""
+
+    def does(state: Path, ask: Row) -> Row:
+        from harness_core import ticket_starts
+
+        return getattr(ticket_starts, what)(state, ask)
+
+    return does
+
+
 DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "tell": lambda state, ask: tell(state, ask["ids"]),
     "begin": lambda state, ask: begin(state, ask, time.time()),
     "stop": lambda state, ask: stop(state, checked(ask["id"])),
     "show": lambda state, ask: show(state, checked(ask["id"]), int(ask["lines"])),
     "message": _message,
+    "ticket": _starts("heard"),
+    "ticket-thread": _starts("begins"),
+    "ticket-thread-stop": _starts("ends"),
 }
 
 

@@ -499,6 +499,8 @@ class Step(NamedTuple):
 def unnamed(its: Known, lead: Address) -> str:
     """Why nobody reads it if no plan is known here. What the machine of the lead has not said is no answer of the lead."""
     comes = "As soon as one is known here, you read it between two steps."
+    if lead == desk.NOBODY:
+        return f"Nobody leads this project right now, so nobody has named a reader. {comes}"  # fmt: skip
     if lead[0] == its.world.here:
         return f"Your lead has not named a reader yet, so nobody reads it by itself. {comes}"  # fmt: skip
     name, at = its.world.told.get(lead[0], ("", 0.0))

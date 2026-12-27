@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
+    desk,
     migration_view,
     neighbours_list,
     paths,
@@ -33,6 +34,10 @@ PAGES: Final = 10
 STEPS: Final = 40
 """So many steps of one record are told. Nobody reads more of them on a ticket."""
 _LETTERS: Final = 400
+ORDER: Final = ".lane/ORDER.md"
+"""Where a thread that a ticket has started writes what exactly is to be built."""
+ORDER_LETTERS: Final = 8000
+"""So long an order may be. What is longer nobody reads on a phone."""
 _HEAD: Final = 3000
 """So much of a file is read. What it is about stands at its beginning."""
 _FEW: Final = 1000
@@ -49,6 +54,7 @@ _MANY: Final = 2000
 _KEPT_S: Final = 60 * 86_400
 _KEYS: Final = "\tkeys"
 _PAGES: Final = "\tpages"
+_COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
 """It isn't one of several: `ABC-1, ABC-2` or `ABC-1..9` gives nobody one of them."""
@@ -59,6 +65,8 @@ _FILE: Final = re.compile(
     r"\border\b[^\n]{0,80}?((?:~|/)[^\s`'\"()<>]+\.md)\b|((?:~|/)[^\s`'\"()<>]+\.md)[^\n]{0,20}\bis your order\b",
     re.I,
 )
+_BEGINS_WITH: Final = re.compile(rf"\W*({KEY.pattern}){_ALONE}")
+"""`ABC-1: what it does`, as the title of a commit."""
 _BOX: Final = re.compile(r"\[([ xX])\]\s+(.+?)(?=\s*(?:[·|;]|\s-)?\s*\[[ xX]\]\s|\s*$)")
 """One step of a record. Several can stand on one line."""
 _BOXES: Final = re.compile(r"^\s*(?:[-*+]|\d+[.)])?\s*\[[ xX]\]\s")
@@ -169,7 +177,18 @@ def _record(thread: threads.Thread) -> tuple[str, float]:
     return "", 0.0
 
 
-def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], started: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
+def written(thread: threads.Thread) -> str:
+    """The order for its ticket that a thread has written which a ticket has started (`ticket_starts`). Only while it rests: until then it
+    may be in the middle of it."""
+    if not thread.id.startswith(desk.MADE) or not thread.folder or thread.state != "completed":  # fmt: skip
+        return ""
+    with suppress(OSError):
+        with (Path(thread.folder) / ORDER).open(encoding="utf-8", errors="replace") as lines:  # fmt: skip
+            return lines.read(ORDER_LETTERS).strip()
+    return ""
+
+
+def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], started: tuple[str, float], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
     """What each place says now, and which of them spoke last."""
     from harness_core import packet
 
@@ -178,6 +197,7 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         "title": heading(thread.title, keys),
         "record": heading(record[0], keys),
         "work": next(iter(_ours([started[0]], keys)), ""),
+        "commit": next(iter(_ours([commit[0]], keys)), ""),
         "branch": "",
         "order": last.get("order", ""),
         "new": last.get("new", 0.0),
@@ -200,17 +220,21 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
             ticket = ticket or (said["record"] if record[1] > since else "")
         if said["work"] and started[1] >= (new[-1][0] if new else 0):
             ticket, since = said["work"], started[1]
+        if said["commit"] and commit[1] >= since:
+            ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]  # fmt: skip
     else:
         ticket, since = last.get("ticket", ""), last.get("since", now)
         spoke = [(when, name) for when, name in new]
-        for place, when in (("branch", now), ("title", now), ("record", now), ("work", started[1] or now)):  # fmt: skip
+        for place, when in (("branch", now), ("title", now), ("record", now), ("work", started[1] or now), ("commit", commit[1] or now)):  # fmt: skip
             # That one no longer names a ticket ends nothing: a branch goes, and the work goes on.
             if said[place] and said[place] != last.get(place, ""):
                 spoke.append((when, said[place]))
         if spoke:
             since_, ticket_ = max(spoke, key=lambda one: one[0])
             if ticket_ != ticket:
-                ticket, since = ticket_, since_
+                # What had no ticket until its commit named one has belonged to that from the beginning.
+                since = since if not ticket and ticket_ == said["commit"] else since_
+                ticket = ticket_
     if new:
         said["order"], said["new"] = new[-1][1], new[-1][0]
     return {**said, "ticket": ticket, "since": since}
@@ -259,6 +283,8 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "threads": look(config, open_, keys, now),
         "keys": own,
         "pages": known.get(_PAGES, {}),
+        # harness: allow-loop-io one small file for each thread that a ticket has started
+        "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):
         # If T3 is just being replaced, or keeps no Stop, this is missing, and `neighbours_look` says so. All else holds.
@@ -272,6 +298,7 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     kept = _all(state)
     before = json.dumps(kept, sort_keys=True)
     began = _began(config, open_)
+    commits = kept.get(_COMMITS, {})
     try:
         orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})  # fmt: skip
     except HarnessError, sqlite3.Error, OSError:
@@ -283,7 +310,7 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         if not last and not orders.get(one.id):
             continue
         record = _record(one)
-        row = _speaks(one, last, orders.get(one.id, []), began.get(one.id, ("", 0.0)), record, keys, now)  # fmt: skip
+        row = _speaks(one, last, orders.get(one.id, []), began.get(one.id, ("", 0.0)), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)  # fmt: skip
         row["until"] = until.get(one.id) or last.get("until", "")
         row["parent"], row["at"] = one.parent, now
         kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}  # fmt: skip
@@ -306,6 +333,17 @@ def knows(state: Path, keys: Collection[str], now: float) -> None:
     """The projects that Colophon has. One machine asks it, and tells the others."""
     with migration_view.writing(state, store(state)) as db:
         neighbours_list.keep_all(db, now, {_KEYS: {"keys": sorted(keys)}})
+
+
+def handed(state: Path, thread: str, title: str, now: float) -> None:
+    """This thread has just handed in a commit with this title. If the title begins with a ticket, nothing says more surely whose it is."""
+    if not (named := _BEGINS_WITH.match(title)):
+        return
+    with migration_view.writing(state, store(state)) as db:
+        row = db.execute("SELECT said FROM kept WHERE name = ?", (_COMMITS,)).fetchone()
+        before: Row = json.loads(row[0]) if row else {}
+        its = {who: one for who, one in before.items() if now - one[1] < _KEPT_S}
+        neighbours_list.keep_all(db, now, {_COMMITS: {**its, thread: [named[1], now]}})
 
 
 def published(state: Path, thread: str, link: str, now: float) -> None:
@@ -344,6 +382,11 @@ def of(state: Path, thread: str) -> Of:
         return Of("", 0.0, False)
 
 
+def _lines(said: object) -> str:
+    """A text of several lines without anything that a screen would take for a command."""
+    return "".join(one for one in str(said)[:ORDER_LETTERS] if one == "\n" or one.isprintable())  # fmt: skip
+
+
 def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
     """What a machine says of this, in the form in which it may be kept."""
     return {
@@ -361,6 +404,7 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
             text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]]
             for key, its in said.get("pages", {}).items()
         },
+        "orders": {id_(thread): _lines(order) for thread, order in said.get("orders", {}).items()},
         "rests": {
             id_(thread): {
                 "at": time_(one["at"]),

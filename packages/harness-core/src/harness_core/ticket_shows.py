@@ -25,6 +25,8 @@ WORK, WAITS, READ, BACK, GOOD, LIVE = "work", "waits", "read", "back", "good", "
 STANDS: Final = "stands"
 """It neither works nor has it said that it is finished."""
 WANTED: Final = "wanted"
+MARKED: Final = "marked"
+"""It is to get an agent and has none, so it stays where the person has put it."""
 ELSEWHERE: Final = "elsewhere"
 """Its agent works on another ticket by now."""
 FIELDS: Final = ("update", "completed", "in_progress", "blockers", "next_action")
@@ -171,7 +173,7 @@ class Want(NamedTuple):
     @property
     def soon(self) -> str:
         blocks = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]  # fmt: skip
-        if self.stage == WANTED:
+        if self.stage in (WANTED, MARKED):
             blocks.append(self.fields["update"])
         return neighbours_list.digest([self.stage, *blocks])
 
@@ -190,7 +192,7 @@ def stage(facts: Facts, now: float) -> tuple[str, float]:
         if reading:
             return {readings.GO: GOOD, readings.FIX: BACK}.get(reading.state, READ), reading.when  # fmt: skip
         return WAITS, handed.when
-    if last := _stands(facts, now):
+    if last := stands(facts, now):
         return STANDS, last.at
     return WORK, began
 
@@ -229,7 +231,7 @@ def _wrote(text: str) -> str:
     return f" The reason given: “{text.removesuffix('.')}”." if text else ""
 
 
-def _stands(facts: Facts, now: float) -> _Still | None:
+def stands(facts: Facts, now: float) -> _Still | None:
     """Why nobody works on it although nobody has said that it is finished, and since when. None as long as somebody does."""
     why: list[_Still] = []
     for one in facts.who:
@@ -237,15 +239,16 @@ def _stands(facts: Facts, now: float) -> _Still | None:
         # Whoever has stopped it after that has the last word.
         stop = stop if stop and stop.at > one.stopped else None
         last, when, name = one.last, clock(one.last), one.name or "its agent"
+        who = one.name or "Its agent"
         if one.state == threads.WAITS:
-            why.append(_Still(last, last, f"{name} has a question in its conversation, and waits for the answer."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} has a question in its conversation, and waits for the answer."))  # fmt: skip
         elif stop and stop.kind == desk.LIMIT:
             goes = " It goes on by itself as soon as there is room again." if stop.meanwhile == desk.ITSELF else ""  # fmt: skip
             why.append(_Still(stop.at, stop.at, f"The account of {name} has no room left since {clock(stop.at)}.{goes}"))  # fmt: skip
         elif one.state in desk.WORKS or one.state == "queued":
             return None
         elif one.until > now:
-            why.append(_Still(last, one.until, f"{name} was put to rest until {clock(one.until)}.", "Rests until"))  # fmt: skip
+            why.append(_Still(last, one.until, f"{who} was put to rest until {clock(one.until)}.", "Rests until"))  # fmt: skip
         elif facts.pause and one.along:
             why.append(_Still(last, facts.pause.when, _pause(facts), "Paused since"))
         elif one.stopped:
@@ -255,19 +258,19 @@ def _stands(facts: Facts, now: float) -> _Still | None:
             # What its lead has said stands below, and says more than how the last turn ended.
             why.append(_Still(last, last, "", "Rests since"))
         elif one.state == ELSEWHERE:
-            why.append(_Still(last, last, f"{name} went on to other work on {when}, and nobody has said that this is finished."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} went on to other work on {when}, and nobody has said that this is finished."))  # fmt: skip
         elif not one.state:
             why.append(_Still(last, last, f"The conversation of {name} was closed on {when}, and nobody has said that the work is finished."))  # fmt: skip
         elif one.state == "failed" or stop and stop.kind == desk.STOPPED:
-            why.append(_Still(last, last, f"{name} stopped with an error on {when}, and has not gone on."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} stopped with an error on {when}, and has not gone on."))  # fmt: skip
         elif one.state in threads.BY_HAND:
             why.append(_Still(last, last, f"Somebody stopped {name} on {when}.", "Stopped since"))  # fmt: skip
         elif last < one.until:
-            why.append(_Still(one.until, one.until, f"{name} rested until {clock(one.until)}, and has not gone on since."))  # fmt: skip
+            why.append(_Still(one.until, one.until, f"{who} rested until {clock(one.until)}, and has not gone on since."))  # fmt: skip
         elif now - last < QUIET_S:
             return None
         else:
-            why.append(_Still(last, last, f"{name} ended on {when} without saying whether it is finished."))  # fmt: skip
+            why.append(_Still(last, last, f"{who} ended on {when} without saying whether it is finished."))  # fmt: skip
     return max(why, key=lambda one: one.at, default=None)
 
 
@@ -281,7 +284,7 @@ def provider(model: str) -> str:
 def shows(facts: Facts, now: float) -> Want:
     """The words for each field, the list of steps and findings, who works on it, and how far it is."""
     how, at = stage(facts, now)
-    still = _stands(facts, now)
+    still = stands(facts, now)
     of = {facts.key, *(one.name for one in facts.who)}
     said_ = facts.said
 
@@ -324,13 +327,13 @@ def shows(facts: Facts, now: float) -> Want:
     goes = how in (WORK, STANDS, BACK)
     in_ = [f"Step in hand: {readable[0]}"] if goes and readable else []
     in_ += [f"{_called(one)} works on it since {clock(one.since)}.{_where(one)}" for one in facts.who] if how == WORK or how == BACK and not still else []  # fmt: skip
-    holds = _holds(facts)
+    held = holds(facts)
     if how not in (WORK, LIVE) and facts.lead:
-        holds.insert(0, f"Its lead said on {clock(facts.lead.when)}: {facts.lead.text}")
+        held.insert(0, f"Its lead said on {clock(facts.lead.when)}: {facts.lead.text}")
     if still and how in (STANDS, BACK):
-        holds[:0] = filter(None, [still.text])
+        held[:0] = filter(None, [still.text])
     elif how in (WAITS, READ, GOOD) and (text := _pause(facts)):
-        holds.insert(0, text)
+        held.insert(0, text)
     next_ = {
         WORK: f"After that: {readable[1]}" if len(readable) > 1 else "",
         STANDS: "",
@@ -348,7 +351,7 @@ def shows(facts: Facts, now: float) -> Want:
         "update": first,
         "completed": "\n".join(came),
         "in_progress": "\n".join(in_),
-        "blockers": "\n".join(holds),
+        "blockers": "\n".join(held),
         "next_action": next_,
     }
     worker = facts.who[-1].address if facts.who else None
@@ -383,7 +386,7 @@ def talk(who: Address) -> dict[str, str]:
     return {"kind": "t3", "environment_id": who[0], "thread_id": who[1]}
 
 
-def _holds(facts: Facts) -> list[str]:
+def holds(facts: Facts) -> list[str]:
     found: list[str] = []
     for ask in facts.asks:
         if ask.kind not in desk.KINDS:

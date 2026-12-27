@@ -326,6 +326,12 @@ def _used(said: Row, instance: str, model: str, now: float) -> float:
     return max((used for used, _ in _limits(said, instance, model, now)), default=0.0)
 
 
+def full(said: Row, model: Row, now: float) -> bool:
+    """Whether the account with which this model works is used up there. T3 begins nothing then, and says nothing about it."""
+    instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
+    return bool(said.get("used")) and _used(said, instance, name, now) >= FULL
+
+
 def loads(
     all_: World, placed: Collection[Row], now: float
 ) -> tuple[dict[str, float], Counter[str]]:

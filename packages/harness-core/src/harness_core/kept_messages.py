@@ -244,7 +244,7 @@ def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None
     return Call(item, thread, (str(machine), str(to)), text, began, due, cannot)
 
 
-def _places(state: Path) -> dict[str, str]:
+def places(state: Path) -> dict[str, str]:
     """What each machine is called in host.toml here, by T3's ID of it."""
     with neighbours.opened(state, 0.2) as db:
         return dict(db.execute("SELECT id, name FROM lines WHERE id <> ''").fetchall()) if db else {}  # fmt: skip
@@ -276,11 +276,11 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
     runs = _runs_since()[1]
     new = [call for row in found if row[0] not in seen and (call := _call(row, here, runs))]  # fmt: skip
     if new:
-        places = _places(state)
+        known = places(state)
         with _writing(state, wait) as db:
             # harness: allow-loop-io what could not be sent since the last look, mostly one
             for call in new:
-                _keep(db, call, places, now)
+                _keep(db, call, known, now)
     if looks and not 0 <= now - row[1] < LOOKS_BACK_S / 2:
         with _writing(state, wait) as db:
             db.execute("UPDATE kept_since SET looked = ?", (now,))
@@ -487,7 +487,7 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
     state, here = config.state, threads.machine()
     if not here:
         return
-    of, places = defaultdict[str, list[Kept]](list), _places(state)
+    of, where = defaultdict[str, list[Kept]](list), places(state)
     world, first = desk.world(state, here), dict[tuple[str, str], float]()
     for row in _ready(state, world, now):
         of[row.machine].append(row)
@@ -498,10 +498,10 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
         said: Row = {}
         why = "this machine has no way of its own to that one"
         # A thread can have moved to this machine meanwhile.
-        if machine == here or machine in places:
+        if machine == here or machine in where:
             ask = {"do": "message", "now": time.time(), "messages": [_packed(row, here, mine, world) for row in rows]}  # fmt: skip
             try:
-                said = handed.there(config, "" if machine == here else places[machine], ask)["messages"]  # fmt: skip
+                said = handed.there(config, "" if machine == here else where[machine], ask)["messages"]  # fmt: skip
                 why = "that machine did not say how it stands"
             except (HarnessError, LookupError, TypeError) as exc:
                 why = threads.one_line(getattr(exc, "said", "") or why, 160).rstrip(".")
@@ -637,8 +637,9 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
             answer = [BACK, "that thread is a child that has done its task, and a message would start a new one"]  # fmt: skip
         elif one.state == threads.WAITS:
             answer = _PERSON
-        elif one.state in threads.BY_HAND and not any(row.sender and row.wrote > one.last for row in its):  # fmt: skip
-            # T3 holds back what came before a Stop. Whoever has written to it since then wants it to go on.
+        elif one.state in threads.BY_HAND and not any((row.sender or thread.startswith(desk.MADE)) and row.wrote > one.last for row in its):  # fmt: skip
+            # T3 holds back what came before a Stop. Whoever has written to it since then wants it to go on. To the agent of a ticket that
+            # is also the person who has marked it again.
             answer = [WAIT, "somebody has stopped that thread, and it gets this once it goes on"]  # fmt: skip
         elif full:
             answer = _TURN

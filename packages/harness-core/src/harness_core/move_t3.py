@@ -37,9 +37,12 @@ _GUID: Final = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _NOBODY: Final = "harness:no-such-thread"
 
 _ORDER: Final = "orchestration.dispatchCommand"
+_LAUNCH: Final = "orchestration.launchThread"
+_AGAIN: Final = "prepared-run.retry"
+_NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "server.refreshProviders"]  # fmt: skip
+type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]  # fmt: skip
 type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "message.dispatch"]  # fmt: skip
 
 
@@ -238,6 +241,8 @@ def _value(end: Mapping[str, Any]) -> Any:
             raise Refused(one["error"]["reason"], one["error"]["message"])
         if one["_tag"] == "Fail" and "commandType" in one["error"]:
             raise Refused(one["error"]["commandType"], one["error"]["message"])
+        if one["_tag"] == "Fail" and one["error"].get("_tag") == _NO_LAUNCH:
+            raise Refused(_LAUNCH, one["error"]["message"])
     raise Changed("T3 does not understand the request")
 
 
@@ -327,6 +332,12 @@ def order(thread: str, what: Order) -> None:
         give(thread, {})
 
 
+def stop(thread: str, why: str) -> None:
+    """Press Stop on a thread for a person, with everything that it has begun, and leave the reason there."""
+    with _orders("thread.stop", {"reason": why}) as give:
+        give(thread, {})
+
+
 @contextmanager
 def _orders(what: Order, more: Mapping[str, object]) -> Generator[Callable[[str, Mapping[str, object]], object]]:  # fmt: skip
     """Give T3 orders of one kind, after it has shown with a thread that nobody has that it still knows this kind."""
@@ -360,6 +371,66 @@ def begins_anew() -> Generator[Callable[[str, str], None]]:
             give(thread, {"text": text, "messageId": f"harness:{secrets.token_hex(12)}"})  # fmt: skip
 
         yield send
+
+
+class New(NamedTuple):
+    """A thread to begin, with a worktree of its own."""
+
+    # Both are ours, and the same ones each time: by them T3 knows an order that it has had already.
+    order: str
+    thread: str
+    project: str
+    title: str
+    text: str
+    # In T3's own form.
+    model: Mapping[str, object]
+    base: str
+    # Whether T3 has to fetch the base first.
+    fetch: bool
+    branch: str
+
+
+def launch(new: New) -> bool:
+    """Begin this thread. False if T3 had begun it already.
+
+    It is begun once, however often it is asked for: T3 keeps a receipt for each order and answers a second one with the same thread. So
+    whoever gets `Lost` asks again. If T3 itself was ended before the worktree was there, the thread lies still with a turn that never
+    began, and T3 leaves it so. Then its worktree is made now, unless somebody has pressed Stop. T3 writes a person's name on what comes
+    this way, so the source says that it came from a program (`words.TYPED`)."""
+    about: dict[str, object] = {
+        **{"commandId": new.order, "threadId": new.thread, "projectId": new.project, "title": new.title},
+        **{"creationSource": "mcp", "modelSelection": new.model, "runtimeMode": "full-access", "interactionMode": "default"},
+        "workspaceStrategy": {"type": "worktree", "baseRef": new.base, "startFromOrigin": new.fetch, "branch": new.branch},
+        "initialMessage": {"messageId": f"{new.order}:first", "text": new.text, "attachments": []},
+    }  # fmt: skip
+    with _signed_in() as asked:
+        try:
+            nobody = {"commandId": f"harness:{secrets.token_hex(12)}", "threadId": f"harness:{secrets.token_hex(12)}", "projectId": _NOBODY}  # fmt: skip
+            asked.ask(_LAUNCH, about | nobody, _ANSWER_S)
+        except Refused as no:
+            if no.args[0] != _LAUNCH:
+                raise Changed("T3 does not understand the request as it did") from None
+        else:
+            raise Changed("T3 does not understand the request as it did")
+        said = asked.ask(_LAUNCH, about, _ANSWER_S)
+        if not isinstance(said, dict) or said.get("threadId") != new.thread:  # pyright: ignore[reportUnknownMemberType]
+            raise Changed("T3 does not say which thread it has begun")
+        page = cast(dict[str, Any], said)
+        if page.get("resumed") and (run := _stuck(page["projection"])):
+            its = {"type": _AGAIN, "commandId": f"harness:{secrets.token_hex(12)}", "threadId": new.thread, "runId": run}  # fmt: skip
+            asked.ask(_ORDER, its, _ANSWER_S)
+    return not page.get("resumed")
+
+
+def _stuck(page: Mapping[str, Any]) -> str:
+    """The only turn of a thread, if it was interrupted before it began and nobody has pressed Stop."""
+    runs: list[dict[str, Any]] = page["runs"]
+    items: list[dict[str, Any]] = page["turnItems"]
+    if len(runs) != 1 or runs[0]["status"] != "interrupted" or runs[0].get("startedAt"):  # fmt: skip
+        return ""
+    if any(one["type"] == "run_interrupt_request" for one in items):
+        return ""
+    return str(runs[0]["id"])
 
 
 class Queued(NamedTuple):

@@ -54,6 +54,8 @@ LEADS: Final = "harness desk take-over project"
 """With this whoever leads a whole project says so, once."""
 _THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
+OF_TICKETS: Final = ("ticket:", "start:")
+"""How the sender of a matter about one ticket begins (`ticket_back`, `ticket_starts`). The program behind it reads the answer itself."""
 NOTICED: Final = "harness:noticed:"
 """One writer per machine. A mark is keyed by sender and unit, without the machine. These reports expire with
 the last complaint, however old the first telling is."""
@@ -860,8 +862,8 @@ def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
             lead = machine, thread
         elif parent and relation == "subagent":
             lead = here, parent
-        elif name.startswith(CAME):
-            # Its first message is the first one here, from whomever.
+        elif name.startswith((CAME, MADE)):
+            # Its first message is the first one here, from whomever, or from the harness.
             pass
         elif by == "agent" and (sender := linked or local):
             lead = str(there or here), str(sender)
@@ -873,6 +875,9 @@ def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
 
 CAME: Final = "thread:import:"
 """So T3 calls a thread that has come from another machine."""
+MADE: Final = "thread:harness-ticket:"
+"""So begins the number of a thread that a ticket has started (`ticket_starts`). T3 would say that a person began it, and who leads it
+stands in `desk_led` before it begins."""
 
 
 def remember(state: Path, names: Collection[str], now: float) -> bool:

@@ -13,7 +13,17 @@ from typing import Any
 
 from harness_cli import board as board_cli
 from harness_cli import reach, readings, words
-from harness_core import board, desk, goes_on, parity, paths, threads, who_hears
+from harness_core import (
+    board,
+    desk,
+    goes_on,
+    parity,
+    paths,
+    threads,
+    ticket_of,
+    ticket_starts,
+    who_hears,
+)
 from harness_core import readings as core
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
@@ -82,9 +92,13 @@ def _branch() -> tuple[str, str]:
 
 
 def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Address]:
-    title, lead = desk.lead_of(state, desk.world(state, mine[0]), mine)
+    world = desk.world(state, mine[0])
+    title, lead = desk.lead_of(state, world, mine)
+    if (made := mine[1].startswith(desk.MADE)) and not lead:
+        # A ticket has started it. Whoever leads the project may have come since, and until then its words stand in the ticket.
+        lead = ticket_starts.leads_of(world, desk.works_in(Path.cwd())) or desk.NOBODY
     lead = given or lead
-    if not lead:
+    if not lead or (lead == desk.NOBODY and not made):
         raise desk.No(
             "desk_no_lead",
             "Nobody has given this thread its work, so name your lead once: --to THREAD, and --at MACHINE for another machine.",
@@ -183,6 +197,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     )
     if opts.ready and tip:
         board.handed(state, mine, unit, tip, now)
+        with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
+            # It is on the desk already. Without this the ticket is known by what else names it.
+            title = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
+            ticket_of.handed(state, mine[1], title, now)
     desk.spread(state, now)
     world = desk.world(state, mine[0])
     # The last look may be a minute old. If T3 can't say more, it isn't known.
@@ -208,11 +226,13 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             if held
             else f"This cannot wait, so send it now as well: {call}"
             if found.whom
+            else _IN_TICKET
+            if mine[1].startswith(desk.MADE)
             else f"This cannot wait. {_nobody(found)} Say it to your user here as well.",
             *close,
         ]
     elif not found.whom:
-        out = [f"It lies on the desk. {_nobody(found)}"]
+        out = [_IN_TICKET if mine[1].startswith(desk.MADE) else f"It lies on the desk. {_nobody(found)}"]  # fmt: skip
     elif held:
         out = [f"It lies on the desk. Your lead {held}"]
     else:
@@ -237,6 +257,9 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if text and (hint := board.wanted(world, lead, unit, mine, state)):
         out.append(hint)
     return answer, out
+
+
+_IN_TICKET = "Nobody leads this project right now, so it stands in the ticket. The answer of a person there comes into this conversation."
 
 
 def _nobody(found: who_hears.Hears) -> str:
@@ -428,7 +451,9 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     text = desk.clean(opts.text, "the answer", more=rest)
     desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)
-    if desk.ours(ask):
+    if ask.sender[1].startswith(desk.OF_TICKETS):
+        out = "The program that writes the tickets reads it within a minute, and what follows from it happens by itself. There is nothing to send."  # fmt: skip
+    elif desk.ours(ask):
         out = "The harness has said that itself. It says it again only if something about it changes."
     elif held:
         out = f"{ask.unit} {held}"

@@ -135,7 +135,7 @@ person, with the reason.
 | Colophon is where all of this is seen and steered, and we go on building it | 16 to 18, 25, 26, 27 Dec | 11 |
 | A ticket in work shows what is going on: words, steps, pages, walks | 18 Dec | 11 |
 | Plans and documents are pages in Colophon, with pictures, and never out of date | 18, 21, 25, 26 Dec | 11 |
-| A ticket starts an agent by itself | 22 Dec | 11 |
+| A ticket starts an agent by itself | 22 Dec | 11: [how it works](ticket-starts.md) |
 | Milestones, to-dos and deadlines can be seen | 18 Dec | Colophon has them. 11 fills them |
 | Walks with video, notes of agents on every machine, old versions deleted | 16, 23, 26 Dec | work in Colophon, stay |
 | Every problem in one list, each with an honest answer, and it gets shorter by itself | 26 Dec | 3 counts them, 9 works on the largest group |
@@ -549,13 +549,14 @@ and not a word in any conversation. [What shows when, and whose words are whose]
   the harness knows. It names the version of the ticket it has read, so it never overwrites what a person has just written. What a
   person or an agent writes themselves stands apart from what the program fills in.
 - *The other way round:* what a person writes, answers or decides in a ticket reaches the agent that works on it within seconds, as a word of the person. If
-  they set a ticket to "start", the lead has that on their desk, and what they answer stands in the ticket. That it starts an agent by itself comes later.
+  they move it to "For an agent", [it starts its agent by itself](ticket-starts.md): a thread reads the program, writes the whole order into the ticket, and builds it after a yes. One
+  thread for each mark, the lead of the project leads it, and each project says for itself who may mark and how many at a time. It is on for the harness first.
 
 **What gets built in Colophon itself:** the starting page of a project that is drawn from this data, with its map. Everything else that people need is there
 and gets filled first. Then we see what they still miss.
 
 **Where:** `ticket_of.py` says which ticket a thread works on, `ticket_facts.py` gathers what is known, `ticket_shows.py` makes the words, `ticket_writer.py` is the one writer,
-`ticket_back.py` brings a person's words back, and `ticket_stays.py` keeps it going. None of them needs `board_page.py`, `board_send.py` or `board_timer.py`, so those can go with the board.
+`ticket_back.py` brings a person's words back, `ticket_starts.py` starts the agent of a marked ticket, and `ticket_stays.py` keeps it going. None of them needs `board_page.py`, `board_send.py` or `board_timer.py`, so those can go with the board.
 
 **What Colophon lacks for it:** one call for the words, the steps and the status together, which would make one row in the history of what are three now. A conversation field that takes the
 number of a helper's thread, so that its link needn't stand in the text. In the history of the words, that a program wrote them.
@@ -563,7 +564,9 @@ number of a helper's thread, so that its link needn't stand in the text. In the 
 **How we see that it helps:** every ticket in work says what is going on, and no agent typed it for that. And the person asks less often what is
 happening.
 
-**When it goes:** if nobody has opened a ticket or the starting page for 60 days.
+A ticket that starts its agent stays if seven of the first ten go live without another order. Before, each of them needed a conversation.
+
+**When it goes:** if nobody has opened a ticket or the starting page for 60 days. That a ticket starts an agent goes if nobody has marked one for 30.
 
 ## Learned while building
 
@@ -580,6 +583,10 @@ The newest first. One or two lines each: what happened, and what follows for the
   held against eleven days, and none was right on all of them. Follows: what somebody knows for certain is said once and shown. A program that works it out is wrong on just the days on which it changes.
 - **27 Dec, 08:50.** A version took nine minutes, and in five and a half of them it was only watched while the next one lay there. Follows: what waits for the end of something
   is prepared while that lasts, and only the last step waits. And it is thrown away with what it was to follow, or it would go out against something that isn't there any more.
+- **27 Dec, 08:50.** A person stopped the agent of a ticket, marked the ticket again, and nothing happened: what we send wakes nobody whom somebody has stopped, and that rule was right until then. Each step had
+  worked alone. Follows: a way is walked back as well, stop and go on, and not only from the beginning to the end.
+- **27 Dec, 07:00.** All was green in an invented project. With the real list of threads, read without writing anything, the harness's own tickets would have gone to the lead of another project, and another project had no place at all.
+  Follows: before something is switched on, ask it on the real data what it would do.
 - **27 Dec, 06:45.** 4,079 tests were green on another machine, and not one had seen the change: what isn't committed doesn't travel, and the first line of the run says so.
   Follows: commit first, then the full run, and look whether the new tests are in its list.
 - **27 Dec, 06:45.** Two versions of the harness went out although not one of its ways could be gone: a service has no `~/.local/bin` in its path, and by hand it had always worked. It stood in a note at the end. Follows: "nobody could look"
@@ -593,6 +600,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   compares them goes along, so only the answer comes back: 42 seconds instead of four to ten minutes, with the same verdict for six pairs. Follows: whatever a version needs is asked for on all machines at once.
 - **27 Dec, 06:30.** One machine alone called things wrong that weren't: one was too busy, one had no database. Follows: what fails on another machine counts when a second one says the same. That holds for every check that
   can go anywhere, and it costs a minute only when something is wrong.
+- **27 Dec, 06:27.** A label was to be the mark. Of 48 labels in 9,089 changes not one came from a person: agents set them with the person's own sign-in. Follows: what only a person may say needs a step that
+  the server refuses to programs. Whose name stands there says nothing.
 - **27 Dec, 06:25.** A look noted what was new as seen, and then found that somebody was at work and began nothing. So the next version would have waited ten minutes. Follows: a look that couldn't act doesn't count.
 - **27 Dec, 06:20.** An order as a whole finds fewer of its places than its title alone, 22 against 29 %. Both asked apart and then put together find 33.
   Follows: a long text is never one question to a search.

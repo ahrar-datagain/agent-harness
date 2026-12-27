@@ -130,7 +130,8 @@ def _stays(config: paths.HarnessPaths) -> None:
             pages = feed.waits(5)
             if not pages and time.monotonic() - last < LOOKS_S:
                 continue
-            last = time.monotonic()
+            # What a person has just done can have a next step, and that isn't kept waiting.
+            last = time.monotonic() if not pages else 0.0
             with contextlib.suppress(*ticket_writer.BROKEN):
                 ticket_writer.bring(config, time.time(), pages=pages)
     finally:

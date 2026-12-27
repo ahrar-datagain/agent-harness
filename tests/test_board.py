@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,9 @@ from harness_core import (
     calm_git,
     colophon_tickets,
     desk,
+    handed,
+    kept_messages,
+    migration_view,
     neighbours,
     neighbours_list,
     older,
@@ -43,6 +47,7 @@ from harness_core import (
     threads,
     ticket_of,
     ticket_shows,
+    ticket_starts,
     ticket_stays,
     ticket_writer,
     walks,
@@ -595,6 +600,140 @@ def test_a_thread_has_a_ticket_only_if_its_order_gives_it_one(tmp_path: Path) ->
         *("Go on.\nIt is like GARDEN-5.", "Read UTF-8 in ticket SHA-256."),
     ):
         assert not given(text, keys), text
+
+
+def test_a_commit_that_begins_with_a_ticket_says_whose_the_work_is(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.here()
+    config, now = paths.resolve(), time.time()
+    alpha = threads.Thread(id="mcp:alpha", title="ORDERS · at once", state="running", project="p", root="", folder="", branch="", parent="", finished=False, last=now, ticket="")  # fmt: skip
+    monkeypatch.setattr(ticket_of, "_orders", partial(_says, ({alpha.id: [(now - 900, "Make the list fast.")]}, {})))  # fmt: skip
+    assert not ticket_of.look(config, [alpha], {"GARDEN"}, now)
+    ticket_of.handed(
+        config.state, alpha.id, "UTF-8 everywhere, as GARDEN-5 wants it", now
+    )
+    ticket_of.handed(config.state, alpha.id, "GARDEN-5, GARDEN-6: both lists", now)
+    assert not ticket_of.look(config, [alpha], {"GARDEN"}, now + 1)
+    ticket_of.handed(config.state, alpha.id, "GARDEN-7: read all orders at once", now)
+    its = ticket_of.look(config, [alpha], {"GARDEN"}, now + 2)[alpha.id]
+    # It was at that all the time, and not only since it has handed it in.
+    assert (its["ticket"], its["since"], its["helps"]) == ("GARDEN-7", now - 900, False)
+
+
+# ---- A ticket that starts its agent -------------------------------------------------------------------------------------
+
+
+class Marked:
+    """A project whose tickets start their agents: what a person does at the screen, and what the machine of the agent is asked to do."""
+
+    def __init__(self, ticket: Ticket, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.ticket, self.now, self.many = ticket, time.time(), 0
+        self.asked, self.changes, self.lost = list[Any](), list[Any](), False
+        self.question, self.world = "", desk.World("here", self.now)
+        self.page: dict[str, Any] = {"summary": "The list", "description": "It takes ages.\n\n  I want it at once. ", "status": "todo", "status_category": "todo"}  # fmt: skip
+        project = {"id": "p", "repos": ["r"], "base": "main", "server": False}
+        offers = neighbours_list.World({"here": ("here", 0.0, self.now)}, offers={"here": {"projects": [project], "providers": ["a"], "memory": 99, "disk": 999, "links": []}})  # fmt: skip
+        monkeypatch.setattr(colophon_tickets, "call", self.call)
+        monkeypatch.setattr(desk, "world", partial(_says, self.world))
+        monkeypatch.setattr(handed, "there", self.there)
+        monkeypatch.setattr(ticket_starts.Starts, "repos", partial(_says, ["r"]))
+        monkeypatch.setattr(ticket_starts.Starts, "offers", partial(_says, offers))
+        monkeypatch.setattr(ticket_starts.Starts, "_model", partial(_says, {"instanceId": "a", "model": "m"}))  # fmt: skip
+        monkeypatch.setattr(ticket_starts, "leads_of", partial(_says, None))
+        monkeypatch.setattr(ticket_starts, "_question", lambda *_: self.question)
+        monkeypatch.setattr("harness_core.places.decide", partial(_says, None))
+        monkeypatch.setattr("harness_core.migration_view.away", partial(_says, None))
+        ticket_writer.with_starts(paths.resolve(), lambda one: str(one.sets("GARDEN", {})))  # fmt: skip
+
+    def call(self, args: list[str], *, stdin: str = "", **more: Any) -> Any:
+        if args[:2] == ["whoami", "--json"]:
+            return {"person": {"id": "me"}}
+        if args[:2] == ["issue", "list"]:
+            return []
+        if "--set" in args:
+            self.page["description"] = args[args.index("--set") + 1].removeprefix("description=")  # fmt: skip
+        return {**self.ticket.call(args, stdin=stdin, **more), **self.page}
+
+    def there(self, _: object, place: str, ask: Any) -> Any:
+        self.asked.append(ask)
+        if self.lost:
+            raise handed.Unknown("handed_no_answer", "It doesn't answer.")
+        return {"how": "begun"}
+
+    def person(self, kind: str, via: str = "dashboard", *, to: str = "", text: str = "", who: str = "me") -> None:  # fmt: skip
+        self.many += 1
+        if to:
+            self.page["status"] = to
+        at = datetime.fromtimestamp(self.now, UTC).isoformat()
+        issue = {"key": "GARDEN-7", "status": self.page["status"], "status_category": "todo"}  # fmt: skip
+        self.page["comments"] = {
+            "total": 1,
+            "items": [{"body": text, "created_at": at}],
+        }
+        self.changes.append({"id": self.many, "at": at, "kind": kind, "via": via, "issue": issue, "project": "GARDEN", "changes": {"status": {"to": to}} if to else {}, "actor": {"person": {"id": who, "name": "Ada"}}})  # fmt: skip
+
+    def runs(self, times: int = 3) -> str:
+        """Some runs of the program. Returns what then stands on the ticket."""
+        for _ in range(times):
+            self.now += 150
+            self.world.at = self.now
+            pages = [{"changes": self.changes, "next": f"{self.many}"}] if self.changes else []  # fmt: skip
+            self.changes = []
+            ticket_writer.bring(paths.resolve(), self.now, pages=pages)
+        return json.dumps(self.ticket.words)
+
+    def begun(self) -> list[Any]:
+        return [ask["new"] for ask in self.asked if ask["do"] == "ticket-thread"]
+
+    def told(self) -> list[str]:
+        """What its agent has been sent."""
+        with migration_view.opened(kept_messages._store(paths.resolve().state)) as db:  # pyright: ignore[reportPrivateUsage]
+            return [text for (text,) in db.execute("SELECT text FROM kept_out ORDER BY wrote")] if db else []  # fmt: skip
+
+
+def test_a_ticket_that_a_person_marks_gets_one_agent_and_only_one(
+    ticket: Ticket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    its = Marked(ticket, monkeypatch)
+    theirs = its.page["description"].strip()
+    # No program can mark it, whatever it calls itself.
+    its.person("transitioned", "cli", to="for_agent")
+    assert not its.runs().strip("{}") and not its.asked
+    # One question comes first, and the answer goes on with it.
+    its.question = "For the garden or for the shop?"
+    its.person("transitioned", to="for_agent")
+    assert its.question in its.runs() and not its.begun()
+    its.question = ""
+    its.person("commented", text="For the garden")
+    # Nobody knows whether the first try has begun one. It is asked for the same one, as often as it takes.
+    its.lost = True
+    assert "asked again" in its.runs()
+    its.lost = False
+    assert "An agent works on it" in its.runs(4)
+    [new] = {json.dumps(one, sort_keys=True) for one in its.begun()}
+    assert len(its.begun()) > 1 and "For the garden" in new and "It takes ages." in new
+    # Its order stands below the words of the person, and what is private isn't in it.
+    thread = json.loads(new)["thread"]
+    its.world.tickets["here"] = 0.0, {"orders": {thread: f"# At once\n{PRIVATE} waits. All are read."}}  # fmt: skip
+    assert "waits for a yes" in its.runs()
+    text = its.page["description"]
+    assert text.startswith(f"{theirs}\n") and "## At once" in text and "All are read." in text  # fmt: skip
+    assert PRIVATE not in text and not its.told()
+    # A yes builds it, and what stops it is the person's word, in the same conversation all the time.
+    its.person("commented", text="Yes, but not on Sundays")
+    its.runs()
+    assert len(its.told()) == 1
+    its.person("commented", text="Stop, please")
+    assert "Stopped since" in its.runs()
+    assert its.asked[-1] == {"do": "ticket-thread-stop", "thread": thread, "why": 'GARDEN-7: Ada wrote "Stop, please"'}  # fmt: skip
+    its.world.states["here", thread] = "interrupted"
+    many = len(its.asked)
+    its.person("transitioned", to="for_agent", who="somebody")
+    assert "Stopped since" in its.runs() and len(its.told()) == 1
+    its.person("transitioned", to="for_agent")
+    its.runs()
+    assert "Go on where you stopped" in its.told()[-1] and len(its.asked) == many
 
 
 # ---- Known faults -------------------------------------------------------------------------------------------------------

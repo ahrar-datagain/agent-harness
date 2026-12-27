@@ -405,7 +405,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 | Its thread ended without a word, waits for an answer or for room | "Stands still since", and why. That is what nobody has stopped and nobody has put off, so somebody should look at it |
 
 - **Which ticket is a thread's?** `ticket_of.py` is the one place that says so, and the packet for a new piece asks it too. An order that gives a ticket (`ticket ABC-12`, or the only one
-  in its first line), the title, the record of the piece, an open work item and the branch count. The one that spoke last wins, so a thread takes its ticket along to the
+  in its first line), the title, the record of the piece, an open work item and the branch count, and so does the title of a commit that is handed in, if it begins with the ticket (`ABC-12: what it does`). The one that spoke last wins, so a thread takes its ticket along to the
   next piece. A helper without a ticket of its own belongs to that of its lead. An order that names several gives none: then nobody is asked, and nothing is written.
 - **Only sentences that a person understands** go there. One with the number of a commit, a path, a command or the name of a machine is left out. Every text passes the leak screen
   last, and a private sentence becomes "One sentence is left out here, because it has something private in it".
@@ -427,8 +427,8 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   counts as well if a lead has put the piece together anew and nine tenths of the lines it added are there.
 
 **What a person writes there reaches the agent.** A comment, an answer to a question, a changed text or a step comes into the conversation of whoever works on the ticket, as a word of that person with the
-link. If it is the person whose account the machine uses, it counts like a word in the conversation itself, and that of anybody else as a colleague's. It took 7.5 seconds in the trial. If nobody works on it, or it hasn't arrived after ten minutes, it lies on the desk of whoever leads the project. If a person sets a ticket to start and nobody has it,
-the desk says "wants ABC-12 to start now", and the lead's answer stands in the ticket.
+link. If it is the person whose account the machine uses, it counts like a word in the conversation itself, and that of anybody else as a colleague's. It took 7.5 seconds in the trial. If nobody works on it, or it hasn't arrived after ten minutes, it lies on the desk of whoever leads the project. If a person moves a ticket to a step in which it is worked on and nobody has it,
+the desk says "wants ABC-12 to start now", and the lead's answer stands in the ticket. Where the project has it on, [a ticket starts its agent by itself](ticket-starts.md): a person moves it to "For an agent".
 
 `harness tickets` shows whether something hasn't arrived, and `harness tickets show ABC-12` what the program would write there now, or that the ticket is closed and takes nothing more. `harness tickets leave ABC` leaves a whole project alone, on the
 machine that writes, until `harness tickets take ABC`. It works from a checkout before the version is installed.

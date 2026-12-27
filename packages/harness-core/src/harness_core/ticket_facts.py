@@ -26,6 +26,7 @@ from harness_core import (
     parity,
     readings,
     threads,
+    ticket_of,
     who_has,
     who_hears,
 )
@@ -66,9 +67,11 @@ def remembers(world: desk.World, of: Row) -> Row:
             its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
             if not its["on"] or its["on"][-1][0] != one["ticket"]:
                 its["on"].append([one["ticket"], one["since"] + shift])
-            # `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and so is `EXPECTED DATES (ABC-7) · …`.
+            # `EXPECTED DATES (ABC-7, second part) · …` is EXPECTED DATES, and so is `EXPECTED DATES (ABC-7) · …`. One that is only called like
+            # its ticket has no name of its own.
+            name = _BRACKET.sub("", desk.unit_of(title))
             its |= {
-                "name": _BRACKET.sub("", desk.unit_of(title)),
+                "name": "" if ticket_of.KEY.fullmatch(name) else name,
                 "steps": one["steps"],
                 "at": world.at,
             }
