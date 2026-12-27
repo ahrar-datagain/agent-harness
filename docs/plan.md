@@ -627,6 +627,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   a state of its own, beside working and being finished.
 - **27 Dec, 09:40.** A default that pointed into the home folder was worked out when the file was loaded, so a trial with a home of its own still wrote into the real one. Follows: where something lies is asked at the
   moment of use, and a trial is watched once for what it writes outside of its own folder.
+- **27 Dec, 11:15.** "All tools of T3 have this name there" stood beside a hook for Gemini, and one tool has another. So the rules for leads would have come a turn late, and no test could see
+  it. Follows: with which names a provider calls a tool is read in the program that offers it, not in our own comment.
 - **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
   first trial, and only what they say goes into the hand-in.
 - **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is

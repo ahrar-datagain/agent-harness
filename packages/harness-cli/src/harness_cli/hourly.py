@@ -31,6 +31,8 @@ from harness_core import (
     t3_runs,
     threads,
     used_up,
+    version_news,
+    version_trials,
     versions,
     who_hears,
 )
@@ -49,7 +51,7 @@ _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
 _MODELS: Final = "t3.line_versions"
-_QUESTIONS: Final = (late.ASKS, "rules.rules.")
+_QUESTIONS: Final = (late.ASKS, "rules.rules.", f"{_MODELS}.")
 """How the code of a line begins that asks something. All others say that something doesn't work."""
 
 
@@ -97,7 +99,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             del told[code]
         for one in found.values():
             kind = desk.WORD if one.code.startswith(_QUESTIONS) else desk.STUCK
-            unit = "OUR MACHINES" if one.about else "THE HARNESS"
+            unit = "OUR MACHINES" if one.about else one.folder.name if one.folder else "THE HARNESS"  # fmt: skip
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind, folder=one.folder):  # fmt: skip
                 told[one.code] = one.text
     # As if this one had been earlier, for `tell` and for the listener.
@@ -157,7 +159,10 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         about = "" if code.endswith(".sign_in") or code == late.T3_COMMAND or code.startswith("rules.") else MACHINES  # fmt: skip
         if _INSTALLS.search(step):
             about, step = "", "An installation puts that right."
-        if news or code.startswith((used_up.ACCOUNT, versions.BEHIND)):
+        if news:
+            yield from _found(config, at)
+            continue
+        if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
             # Every machine knows it, and it isn't about that one. Whoever leads the harness acts on it, so theirs says it.
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
@@ -175,14 +180,31 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
             if len(step) < desk.LETTERS / 2
             else f"On {at}, `harness doctor` says how."
         )
-        room = desk.LETTERS - len(step) - 1
-        text = f"On {at}: {one['message']}"
-        yield Line(_id(code), about, f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}")  # fmt: skip
+        yield Line(_id(code), about, _fits(f"On {at}: {one['message']}", step))
     # harness: allow-loop-io once an hour, for the projects that T3 has here
     for id_, root in threads.for_work()[0]:
         if Path(root).is_dir():
             for kind, text in radar.troubles(config, Path(root)).items():
                 yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))  # fmt: skip
+
+
+def _fits(text: str, step: str) -> str:
+    """A line for a desk, with what to do about it at its end, whatever of the rest has to go."""
+    room = desk.LETTERS - len(step) - 1
+    return f"{text if len(text) <= room else f'{text[: room - 1]}…'} {step}"
+
+
+def _found(config: paths.HarnessPaths, at: str) -> Iterator[Line]:
+    """What came of new versions of models. Each machine tries them by itself, so nobody else knows what this one has found. If several
+    have found the same, only the first of them says it, also once it is answered."""
+    here, first = threads.machine(), dict[str, tuple[float, str]]()
+    for one in desk.world(config.state, here).asks if here else ():
+        if one.at > time.time() - version_trials.WEEK:
+            said = (one.at, one.sender[0])
+            first[one.sender[1]] = min(said, first.get(one.sender[1], said))
+    for what, text in version_news.found(version_trials.view(Catalog())).items():
+        if first.get(code := _id(f"{_MODELS}.{what}"), (0, here))[1] == here:
+            yield Line(code, "", _fits(f"On {at}: {text}", "All of it: `harness roster versions`."))  # fmt: skip
 
 
 def _id(code: str) -> str:

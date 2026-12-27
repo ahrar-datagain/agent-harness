@@ -87,9 +87,14 @@ def _said(news: _News, look: Look) -> str:
     return f"{what} {used} Tell your user. {version_trials.offer(ways)}".strip()
 
 
+def found(look: Look) -> dict[str, str]:
+    """Each finding by what it says of which version: two machines that find the same have the same name for it."""
+    return {f"{'passed' if one.passed else 'failed'}.{one.key[0]}/{one.model}": _said(one, look) for one in _news(look)}  # fmt: skip
+
+
 def lines(look: Look) -> list[str]:
     """One line for each finding. Taking it away is a command like the others."""
-    return [_said(news, look) for news in _news(look)]
+    return [*found(look).values()]
 
 
 def note(look: Look, marks: Collection[str]) -> list[str]:

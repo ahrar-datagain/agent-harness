@@ -128,9 +128,13 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
         "SessionStart": _START,
         "Stop": Limit(waits=14, hard=90, holds=12),
-        # All tools of T3 have this name there. Which one it is stands in the call.
+        # T3 gives it `delegate_task` itself. Which other tool of T3 it is stands in the call.
         "PreToolUse": Limit(
-            soon=14, waits=15, hard=20, tools="^mcp_t3-code_tool_call$", says=True
+            soon=14,
+            waits=15,
+            hard=20,
+            tools=f"^mcp_t3-code_(tool_call|{places.DELEGATE})$",
+            says=True,
         ),
     },
 }

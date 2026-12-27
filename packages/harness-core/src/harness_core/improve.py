@@ -125,11 +125,12 @@ class Said:
         """How many letters of this text really go out."""
         if not self.trial and not self.gone:
             return len(said[1])
-        return sum(
-            len(piece) + 1
+        goes = [
+            piece
             for name, piece in texts.named(*said)
             if self._goes(name, who, thread, now)
-        )
+        ]
+        return len("\n".join(goes))
 
     def lets(self, who: Who, thread: str, said: Iterable[said_once.Text], now: float) -> list[said_once.Text]:  # fmt: skip
         """What of these texts really goes out."""

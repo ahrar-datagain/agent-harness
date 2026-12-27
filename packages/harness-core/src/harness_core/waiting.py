@@ -746,20 +746,21 @@ def _answer(said: object, deep: int = 0, has: frozenset[str] = _SENT) -> Row:
     return {}
 
 
+def given(said: object) -> Row:
+    """What a tool was given, also where a provider hands it on as a text."""
+    if isinstance(said, str):
+        with suppress(ValueError, RecursionError):
+            said = json.loads(said)
+    return cast(Row, said) if isinstance(said, dict) else {}
+
+
 def asked(payload: Mapping[str, Any]) -> tuple[str, Row]:
     """Which tool was called and what it was given, also through T3's own `tool_call`."""
-
-    def row(said: object) -> Row:
-        if isinstance(said, str):
-            with suppress(ValueError, RecursionError):
-                said = json.loads(said)
-        return cast(Row, said) if isinstance(said, dict) else {}
-
-    call = row(payload.get("toolCall"))
+    call = given(payload.get("toolCall"))
     name = str(payload.get("tool_name") or call.get("name") or "")
-    args = row(payload.get("tool_input") or call.get("args"))
+    args = given(payload.get("tool_input") or call.get("args"))
     if name.endswith(CALLS):
-        return str(args.get("name") or ""), row(args.get("arguments"))
+        return str(args.get("name") or ""), given(args.get("arguments"))
     return name, args
 
 

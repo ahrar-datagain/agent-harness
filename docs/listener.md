@@ -11,7 +11,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | --- | --- | --- |
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
-| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone |
+| All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
@@ -57,9 +57,9 @@ conversation has one gate for it, `radar.build_brief(advisory=True)`.
 | At a start | Who hears it |
 | --- | --- |
 | Where you are, a missing commit, your checkout damaged, a disk that is full now, clashes and file collisions of your own, your own locks, notes and what was said | whoever begins |
-| How much of what the owner said is open, forgotten pull requests, another machine's full disk | only whoever [leads now](shared-rules.md#whoever-leads-others) |
+| How much of what the owner said is open, forgotten pull requests, another machine's full disk | only whoever [leads now](shared-rules.md#whoever-leads-others), and no helper that a provider runs inside their turn |
 | `.harness.toml` or the board can't be read, Git fills in answers to clashes unasked | whoever leads that project, once |
-| `host.toml`, new versions of models, the nightly text, a disk that will be full soon, a clean-up that leaves too much | whoever leads the harness or the machines, once |
+| `host.toml`, new versions of models, the nightly text, a disk that will be full soon, a clean-up that leaves too much | whoever leads the harness or the machines, once. Of a new version each machine says what it alone has found |
 | Files left in `/dev/shm`, old worktrees, uncommitted files of others, threads that are stuck, locks of others | nobody. It is in `harness radar` |
 
 ## Nothing is said twice

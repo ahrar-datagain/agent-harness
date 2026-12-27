@@ -54,33 +54,38 @@ _LEADS: Final = f"""
 
 def leads(state: Path, thread: str, now: float) -> bool:
     """Whether this thread leads now."""
-    return thread in leading(state, {thread: now}) or _began(state, thread, now)
+    return thread in leading(state, {thread: now})
 
 
-def _began(state: Path, thread: str, now: float) -> bool:
-    """Whether a thread that this one has begun, and that is no child of it in T3, was begun or at work in the last day, on whichever
-    machine. T3 has that only in the first message of each. The desk has it for all, and knows who has taken over since."""
+def _began(state: Path, since: Mapping[str, float]) -> set[str]:
+    """Which of these have begun a thread that is no child of theirs in T3, and that was begun or at work since then, on whichever
+    machine and wherever it is by now. T3 has that only in the first message of each. The desk has it for all, and knows who has taken
+    over since."""
     if not (here := threads.machine()):
-        return False
-    world, me = desk.glimpse(state, here), (here, thread)
-    return any(
-        now - max(world.last.get(one, 0), world.noted.get(one, 0)) < LEADS_S
-        for one, lead in world.led.items()
-        if lead != desk.NOBODY
-        and one != me
-        and not one[1].startswith(_INSIDE)
-        and world.now(lead) == me
-    )
+        return set()
+    world, out = desk.glimpse(state, here), set[str]()
+    for one, lead in world.led.items():
+        if lead == desk.NOBODY or one[1].startswith(_INSIDE):
+            continue
+        me = world.now(lead)
+        if me[0] != here or me[1] not in since or one == me:
+            continue
+        there = {one, world.now(one)} - {me}
+        last = max(world.last.get(at, 0) for at in there)
+        if max(last, world.noted.get(one, 0)) > since[me[1]]:
+            out.add(me[1])
+    return out
 
 
 def leading(state: Path, at: Mapping[str, float]) -> set[str]:
     """In which of these threads of T3 a person has typed since a day before that moment, here or before it came to this machine, or
-    which have a helper that works or began since then, or have taken over somebody's desk. One question for all of them."""
+    which have a helper or a thread of their own that works or began since then, or have taken over somebody's desk. One question for
+    all of them."""
     since = {thread: when - LEADS_S for thread, when in at.items()}
     ask = [(thread, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))) for thread, when in since.items()]  # fmt: skip
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("coalesce", "glob", "json_extract", "json_valid")) as db:  # fmt: skip
         out = {str(thread) for (thread,) in db.execute(_LEADS, (json.dumps(ask),))}
-    return out | desk.took_over(state, since)
+    return out | desk.took_over(state, since) | _began(state, since)
 
 
 def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:

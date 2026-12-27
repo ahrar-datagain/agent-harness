@@ -68,6 +68,11 @@ _COUNTS: Final = re.compile(
 ticket, a line."""
 
 
+_MANY: Final = re.compile(
+    r"([#0] (?:\w+ )?(?:other|note|message|thread|agent|file))s\b"
+)
+
+
 def _some(found: re.Match[str]) -> str:
     """None and some are not the same: "0 red" and "1 red" say something else. Of files not yet committed whoever has them knows."""
     none = not found[0].strip("0.,") and not found.string.startswith(
@@ -78,7 +83,12 @@ def _some(found: re.Match[str]) -> str:
 
 def core(line: str) -> str:
     """A line without what changes by itself."""
-    return " ".join(_COUNTS.sub(_some, _TIMES.sub("#", line)).split())
+    return _plain(_COUNTS.sub(_some, _TIMES.sub("#", line)))
+
+
+def _plain(line: str) -> str:
+    """One file and two files are the same words."""
+    return _MANY.sub(r"\1", " ".join(line.split()))
 
 
 def _mark(line: str) -> str:
@@ -88,7 +98,7 @@ def _mark(line: str) -> str:
 def _about(line: str) -> str:
     """What a line is about that doesn't say so itself: the same words with any number. So what gets worse, better and worse again is
     said each time."""
-    said = " ".join(_COUNTS.sub("#", _TIMES.sub("#", line)).split())
+    said = _plain(_COUNTS.sub("#", _TIMES.sub("#", line)))
     return hashlib.blake2s(said.encode(), digest_size=8).hexdigest()
 
 
@@ -138,23 +148,27 @@ class Told:
         beginning of a turn the time always is said. `size` is how much of a text really goes out."""
         heard = self._heard(who, now)
         out: list[Text] = []
+        goes = False
         rest = [
             one for text in sorted(texts, key=_waits) for one in _pieces(*text, room)
         ]
         while rest:
             part, text = rest[0]
+            before = heard.lines.copy()
             if part == CLOCK:
                 said = text if turn or not 0 <= now - heard.clock < CLOCK_S else ""
                 heard.clock = now if said else heard.clock
             else:
-                before = heard.lines.copy()
                 said = _left(heard, part, text)
-                if out and size((part, said)) > room:
-                    heard.lines = before
-                    break
+            needs = size((part, said)) if said else 0
+            if part != CLOCK and goes and needs > room:
+                heard.lines = before
+                break
             if said:
                 out.append((part, said))
-                room -= size((part, said)) + 2
+            if needs:
+                goes = True
+                room -= needs + 2
             del rest[0]
         if out:
             heard.last, self.changed = now, True

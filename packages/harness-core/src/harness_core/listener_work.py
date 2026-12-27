@@ -115,7 +115,7 @@ def _begins_anew(ask: Ask) -> str | Row:
     if ask.provider == "antigravity":
         return {"decision": "allow", "overwrite": {"arguments": whole}}
     if str(ask.payload.get("tool_name")).endswith(waiting.CALLS):
-        whole = {**cast(Row, ask.payload["tool_input"]), "arguments": whole}
+        whole = {**waiting.given(ask.payload["tool_input"]), "arguments": whole}
     # Codex only takes a changed call together with this word. Claude would ask nobody any more with it.
     may = {"permissionDecision": "allow"} if ask.provider == "codex" else {}
     return {"hookSpecificOutput": {"hookEventName": ask.event, "updatedInput": whole, **may}}  # fmt: skip

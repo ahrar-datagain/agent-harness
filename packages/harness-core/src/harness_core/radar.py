@@ -2077,6 +2077,7 @@ def build_brief(
     quiet_if_clean: bool = False,
     use_scratch_cache: bool = False,
     advisory: bool = False,
+    helper: bool = False,
     numbers: bool = True,
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
@@ -2084,7 +2085,8 @@ def build_brief(
     """Produce a compact (<10 lines) situational brief. Without `numbers` it has no migrations.
 
     The start of a session (`advisory`) has only what is this agent's own. What is about the harness, its settings, the machine or
-    everybody's open things goes once to whoever leads that (`harness_cli.hourly`), and whoever asks for a brief gets it too."""
+    everybody's open things goes once to whoever leads that (`harness_cli.hourly`), and whoever asks for a brief gets it too. A `helper`
+    that a provider runs inside a turn has the thread of whoever began it, and leads nobody."""
     data = snapshot(
         config,
         workspace,
@@ -2158,7 +2160,11 @@ def build_brief(
     if advisory and disk.ASKS not in data["disk"]:
         data["disk"] = ""
     full = [data["disk"]]
-    if data.get("checkout", "root") == "root":
+    leads = not advisory
+    if advisory and self_thread and not helper:
+        with suppress(OSError, HarnessError, ValueError, sqlite3.Error):
+            leads = rules_lead.leads(config.state, self_thread, time.time())
+    if leads and data.get("checkout", "root") == "root":
         # Of other machines only whoever leads hears, in one line.
         at = time.time() if now is None else now
         others = neighbours.full(data["everywhere"], at)
@@ -2172,10 +2178,6 @@ def build_brief(
         reminders += data["clash_memories"]
     # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
-    leads = not advisory
-    if advisory and self_thread:
-        with suppress(OSError, HarnessError, ValueError, sqlite3.Error):
-            leads = rules_lead.leads(config.state, self_thread, time.time())
     if leads and data.get("checkout", "root") == "root":
         # The lead works there. Whoever has a worktree is told of its own. What nobody reads lies on a desk (`waiting.unread`).
         if not advisory:
@@ -3189,6 +3191,7 @@ def context(
                 quiet_if_clean=True,
                 use_scratch_cache=True,
                 advisory=True,
+                helper=helper,
                 numbers=not goes_on,
             )
             if not helper:
