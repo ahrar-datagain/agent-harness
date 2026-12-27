@@ -255,10 +255,12 @@ def _put(config: paths.HarnessPaths) -> Ended:
                 asks.append(why)
     rows = [one for one in review_hooks.inspect_runtime_hooks(config, probe=probe)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
+    # What only a person can do in there is said by the look of each hour (`hourly`), once for each machine and until it is done.
+    person = said.get(False, [])
     missing = [
         *hooks_,
         *asks,
-        *said.get(False, []),
+        *person,
         *_each(parts),
         *_runs(config),
         *models(),
@@ -266,7 +268,7 @@ def _put(config: paths.HarnessPaths) -> Ended:
     mark = installation.finished(config)
     files.atomic_write(mark, "\n".join(missing + unknown).encode())
     with suppress(HarnessError, OSError, sqlite3.Error):
-        _tell(config, missing, unknown)
+        _tell(config, [one for one in missing if one not in person], unknown)
     return Ended(missing, said.get(True, []), unknown)
 
 

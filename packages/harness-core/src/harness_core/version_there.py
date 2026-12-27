@@ -315,7 +315,9 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
         if came["old"] and has(aside) == came["old"] and time.time() - came["at"] > AGAIN_S:  # fmt: skip
             bad += compare(str(folder(aside) / "bin/python"), program)
         for key, one in doctor(program).items():
-            if key not in came.get("doctor", {}):
+            # What a person has to approve in Codex this machine says itself, once an hour until it is done. Twice is no help.
+            approves = one["state"] == "you" and one["code"].startswith("hooks.") and ".codex" in one["code"]  # fmt: skip
+            if key not in came.get("doctor", {}) and not approves:
                 text = f"{one['message']} {one.get('next', '')}".strip()
                 (open_ if one["state"] == "you" else bad).append(text)
         if (now_ := time.time()) - came["at"] > HOUR_S / 2.2:

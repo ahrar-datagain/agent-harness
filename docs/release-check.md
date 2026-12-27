@@ -475,7 +475,8 @@ night. If an installation ends before it comes to this, the next start of a sess
 
 In Codex new entries come behind all others, because Codex asks a person again about an entry that has another place. Only a
 program that puts itself at the end of several lists each time stays behind ours. Before the last line the installation asks
-Codex and says which entries still wait for a person under `/hooks`.
+Codex and says which entries still wait for a person under `/hooks`. On the desk that stands only once for each machine, in the line of the
+hourly look.
 
 Then `"$HOME/.local/bin/harness" doctor` names only what a person alone can do: sign in, and approve entries in Codex.
 `harness doctor --fix` registers the same families again, by their ownership receipts. A changed or unowned entry requires

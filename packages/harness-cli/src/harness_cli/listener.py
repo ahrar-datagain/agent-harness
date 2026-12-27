@@ -223,9 +223,10 @@ def check(
     if waits is None:
         return say("unknown", f"{home.name} doesn't say which hooks are approved.", "See it in Codex under /hooks.", note=True)  # fmt: skip
     if waits:
-        text = f"{home.name} asks the listener once a person has approved {', '.join(waits)}."
+        text = f"{home.name} has a new entry of the harness for {', '.join(waits)} and runs it once a person has approved it."
         text += " Until then it goes on as before." if old else ""
-        return say("you", text, f"Approve them in Codex under /hooks, then run {fix}. No later version changes them.", note=bool(old))  # fmt: skip
+        # Nothing has to be run afterwards. What it takes the place of goes with the next installation.
+        return say("you", text, "Start `codex` in a terminal there, type /hooks and approve it. Nothing else has to be run.", note=bool(old))  # fmt: skip
     if new or old:
         text = [f"does not ask it at {', '.join(new)}"] * bool(new)
         text += [f"still starts {', '.join(old)}"] * bool(old)

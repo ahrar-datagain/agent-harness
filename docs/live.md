@@ -113,7 +113,8 @@ aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONT
   `1a2b3c4d`, any Python goes back, because this file needs nothing else:
   `python3 -I ~/.local/share/agent-harness/runtime-before-1a2b3c4d/*/lib/python3*/site-packages/harness_core/version_there.py back 1a2b3c4d`
 - **If more machines refuse it than take it,** the version is wrong and not a machine, so it goes back everywhere.
-- **A new entry that Codex wants approved is a step.** Nothing approves it by itself.
+- **A new entry that Codex wants approved** is no fault of the version, and nothing approves it by itself. The machine where it waits says so on the desk of the lead, once and until it is
+  done: what, where and how. So the version doesn't say it as well.
 - **A checkout of the harness on that machine** moves forward as well, if it is on `main` and nobody has open changes in it.
 - **What the release check holds back,** such as a new author, the lead can take as it is: `harness release accept COMMIT DIGEST`. The refusal says both.
 
