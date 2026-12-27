@@ -347,7 +347,8 @@ ways one needed more. So it's on for every second piece first, 20 with it and 20
 
 **Since 27 December 2026** it is built as [compact.md](compact.md#a-piece-begins-with-a-small-conversation) says. Three packets made by
 hand from real pieces had shown what was missing: the helper's own half of the exchange, open changes, the last checks word for word, and
-the folder in which it really worked. On another machine it doesn't happen yet.
+the folder in which it really worked. It also works if the two sit on two machines: of 801 messages in a week that gave a piece or findings to a
+helper that had handed in, 231 came from another one, into conversations of 328,000 tokens (a piece) and 487,000 (findings) in the middle.
 
 **When it goes:** if pieces come back more often, or the tokens for a finished piece don't fall.
 
@@ -572,8 +573,16 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 09:30.** A helper repaired what a reader had found, and then told nobody: the conversation that knew its lead's thread was over, and the packet didn't name it. Follows: a trial of a new beginning runs until
+  the helper has handed in again, not only until it has begun.
 - **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on
   a machine with room and 69 here. Follows: a time limit is only there so that nothing hangs for ever. It is an answer about whoever was busy, never one about the work.
+- **27 Dec, 09:20.** The packet came for 3 of 231 messages from another machine, and the machine was only the first of four reasons: T3 puts each delegated thread away at once and names its lead elsewhere,
+  most helpers hand in with a message and not on the desk, and leads change. Follows: before a way is opened, let the finished rule run over what really happened last week, and count each "no" by its reason.
+- **27 Dec, 09:15.** "How long is this conversation" was read from a field that is one turn behind, or from before it was summed up: 13 of 171 stood on the wrong side of the limit. The last turn has it right.
+  Follows: a number that decides something is held against a second source once, on real rows.
+- **27 Dec, 09:10.** `timeout -k 10 60 …`, which our own rules ask for, was no known beginning of a check, so those checks were missing in every packet. And one pattern took 7 seconds for a paragraph of
+  16,000 letters, because it was tried at each letter. Follows: patterns are run over real commands and real long messages before they go into a hook.
 - **27 Dec, 09:00.** A version that was green everywhere stayed all the same: one step of it builds the package on the machine that everybody uses, in at most 60 seconds, and that machine was full. The lead was then
   asked to accept something that nobody had looked at. It was the third step of this kind in one night. Follows: when a step fails because a machine is busy, all steps with a fixed time or a fixed machine are looked
   through at once, and "nobody could look" never reads like "it is held".

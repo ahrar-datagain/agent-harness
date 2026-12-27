@@ -8,6 +8,9 @@ There are two doors. A message that an agent sends is changed before it goes out
 task at T3 as ever. If the reader is the writer's own child, T3 itself brings the answer, so ours goes out at the reader's last hook,
 before T3 does it (`at_end`). Whatever goes wrong, the message goes as it was, or T3 brings the answer as always.
 
+If the two sit on two machines, the helper's own one is asked at that moment (`asked`, `found`). It decides, makes the packet and writes
+the row, because only there somebody can see how the helper is and what it has changed.
+
 It is on for every second piece (`halves`). Each time is one row, without a word of what anybody has said. `docs/compact.md` has the rest.
 """
 
@@ -20,12 +23,13 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
     halves,
     migration_view,
+    neighbours,
     parity,
     paths,
     readings,
@@ -34,6 +38,7 @@ from harness_core import (
     ticket_of,
 )
 from harness_core.errors import HarnessError
+from harness_core.threads import Address
 
 type Row = dict[str, Any]
 
@@ -45,6 +50,7 @@ NEW: Final = "new piece"
 FOUND: Final = "findings"
 PART: Final = "packet"
 LATE: Final = "too late for T3"
+WITHOUT: Final = "its piece is without"
 KEPT_S: Final = 90 * 86_400
 OVER_S: Final = 86_400
 """If nothing has happened for a piece for so long after its last turn, it counts as ended."""
@@ -52,6 +58,17 @@ BRINGS_S: Final = {"codex": 3.4}
 """So long the last hook of a reader is held at most, and `HOLDS_S` for the others. The sign-in at T3 takes 2 seconds, or 5 on a busy
 machine, the packet 1 beside it, the message 0.4. In Codex a person has approved 5 for all of it, so there it can be too late."""
 HOLDS_S: Final = 11.0
+ASKS_S: Final = 8.0
+"""So long whoever sends a message waits at most for the helper's machine. Over the line that stays open it takes one to two seconds, and
+the first question after a pause three more. A hook before a call has 14."""
+SILENT_S: Final = 180
+"""A machine from which nothing has come for so long isn't asked. Each one that is awake is heard every minute."""
+QUIET_S: Final = 600
+"""So long a machine is left alone that hasn't answered, so only one agent waits in vain."""
+BACK_S: Final = 1.0
+"""So long before the end of that time the other machine is ready or says no: its answer has to come back as well."""
+WROTE_S: Final = 86_400
+"""How far back a lead's machine looks for what the helper has written to them. Only there it stands."""
 
 # ---- What T3 knows of a helper ------------------------------------------------------------------------------------------
 
@@ -95,12 +112,13 @@ def _json(row: str, *names: str) -> str:
 
 
 _OF: Final = f"""
-    SELECT t.title, p.title, t.created_at, {_json("t", "lineage.parentThreadId", "lineage.relationshipToParent", "worktreePath", "handoff.state", "settledOverride")}
+    SELECT t.title, p.title, t.created_at, {_json("t", "lineage.parentThreadId", "lineage.relationshipToParent", "worktreePath", "handoff.state", "settledOverride", "delegatedFrom.environmentId", "delegatedFrom.threadId")}
       FROM {_THREADS} t LEFT JOIN {_PROJECTS} p ON p.project_id = t.project_id
      WHERE t.thread_id = ? AND t.archived_at IS NULL AND t.deleted_at IS NULL
 """
 # Stricter than `words.TYPED`, which leaves out answers on cards and what a schedule brings: here a mistake would take a person's own
-# conversation away. What came with a thread from another machine stands there as a person's, and nobody can say whose it is.
+# conversation away. What an agent sends over a link T3 marks as an agent's by itself, from the key of that link. But all that came along
+# with a thread that has moved stands there as a person's, also what agents had written, and nobody can say any more whose it was.
 _PERSON: Final = f"""
     SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user'
@@ -124,8 +142,8 @@ _TURN: Final = f"""
 """
 _AT_WORK: Final = f"""
     SELECT 1 FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
-     WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting') AND coalesce(c.child_thread_id, '') <> ?2
-     LIMIT 1
+     WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting')
+       AND coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}, '') <> ?2 LIMIT 1
 """
 _FIRST: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
@@ -134,12 +152,14 @@ _FIRST: Final = f"""
 
 
 class Helper(NamedTuple):
-    """One thread of this machine that an agent has begun. `tokens` is None if nobody can say how long its conversation is."""
+    """One thread of this machine that an agent has begun. `tokens` is None if nobody can say how long its conversation is. `child` is one
+    of which T3 tells the end to its `parent`, and `there` the machine of that parent, if it is another one."""
 
     thread: str
     title: str
     project: str
     parent: str
+    there: str
     child: bool
     folder: str
     began: str
@@ -159,22 +179,24 @@ def _rests(db: sqlite3.Connection, thread: str, but: str = "") -> Helper | None:
     if not row or db.execute(_PERSON, (thread,)).fetchone():
         return None
     title, project, began, more = row
-    parent, how, folder, moved, settled = json.loads(more or "[null,null,null,null,null]")  # fmt: skip
+    parent, how, folder, moved, settled, there, giver = json.loads(more or "[null,null,null,null,null,null,null]")  # fmt: skip
+    child = how == "subagent" or bool(there and giver)
     last = db.execute(_LAST, (thread,)).fetchone()
     if moved == "departed" or not last or last[0] != "completed":
         return None
-    if settled == "settled" and how != "subagent":
-        # Somebody has put it away. T3 does that with each child by itself.
+    if settled == "settled" and not child:
+        # Somebody has put it away. T3 does that with each child by itself, also with one that was begun from another machine.
         return None
     if db.execute(_OPEN, (thread,)).fetchone() or db.execute(_AT_WORK, (thread, but)).fetchone():  # fmt: skip
         return None
     used, behind = json.loads((db.execute(_TALK, (thread,)).fetchone() or ("[null,null]",))[0] or "[null,null]")  # fmt: skip
     if behind:
         return None
-    if used is None:
-        used = (db.execute(_TURN, (thread,)).fetchone() or (None,))[0]
+    # The last turn says how long it is now. What stands at the conversation is one turn behind, or from before it was summed up.
+    turn = (db.execute(_TURN, (thread,)).fetchone() or (None,))[0]
+    used = used if turn is None else turn
     return Helper(
-        thread, title or "", project or "", parent or "", how == "subagent", folder or "",
+        thread, title or "", project or "", parent or giver or "", "" if parent else there or "", child, folder or "",
         began or "", last[2] or "", used if type(used) is int else None,
     )  # fmt: skip
 
@@ -232,10 +254,14 @@ def _called(text: str) -> tuple[str, str]:
     return rest, told[1] if told else ""
 
 
+def order_of(message: str) -> str:
+    """What somebody has written, word for word, without the packet that we have put around it."""
+    return _PACKET.split(message.partition("\n\n")[2], maxsplit=1)[0] if message.startswith(_ANEW) else message  # fmt: skip
+
+
 def new_piece(message: str) -> tuple[str, str]:
     """What a message that gives a new piece calls it, and the order from there on, without the packet that stands around it."""
-    if message.startswith(_ANEW):
-        message = message.partition("\n\n")[2].partition(f"{_BELOW}## ")[0]
+    message = order_of(message)
     if moment(message) != NEW:
         return "", ""
     text = _plain(message)
@@ -293,12 +319,56 @@ def _line(state: Path, thread: str) -> Row:
     return dict(zip(names, row, strict=True)) if row else {}
 
 
-def _handed(state: Path, who: Helper, since: str) -> Row | None:
-    """What the helper has said about the piece at hand, if it has handed it in. A child that has never said anything on the desk has
-    handed in with the end of its task. None if it has not."""
-    if not (line := _line(state, who.thread)):
-        return {} if who.child else None
-    return line if line["ready"] and line["at"] >= _seconds(since) - 1 else None
+_OPEN_YET: Final = re.compile(
+    r"\bnot (?:yet )?(?:done|finished|complete)\b|\b(?:need|until I have) your (?:word|answer|decision|go)\b|\bI(?: am|['’]m) stuck\b|\bhalf ?way\b"
+    r"|\bstill (?:open|running|missing)\b|\?\W*\Z",
+    re.I,
+)
+
+
+def _handed(state: Path, db: sqlite3.Connection, who: Helper, since: str, world: Callable[[], desk.World]) -> Row | None:  # fmt: skip
+    """What the helper has said about the piece at hand, if it has handed it in: its line on the desk. A child that has never said anything
+    there has handed in with the end of its task, and one with a thread of its own with a message to its lead, which is the `text` then.
+    None if it has not."""
+    if line := _line(state, who.thread):
+        return line if line["ready"] and line["at"] >= _seconds(since) - 1 else None
+    if who.child:
+        return {}
+    return {"text": wrote} if (wrote := _wrote_it(state, db, who, world())) else None
+
+
+def _lead_of(state: Path, world: desk.World, thread: str) -> Address | None:
+    """Who leads this thread of this machine now. The desk notes it within a minute, and before that T3 is asked."""
+    from harness_core import who_hears
+
+    me = world.here, thread
+    lead = who_hears.leads(world, me)
+    if not lead and who_hears.not_known(world, me):
+        lead = desk.lead_of(state, world, me)[1]
+    return world.now(lead) if lead and lead != desk.NOBODY else None
+
+
+def _wrote_it(state: Path, db: sqlite3.Connection, who: Helper, world: desk.World) -> str:  # fmt: skip
+    """Its last word to its lead, if that says that it is done, or names a commit, and nothing has come from them since. It counts like a
+    hand-in on the desk. A question to them doesn't, and nor does anything as long as it waits for their answer there."""
+    from harness_core import waiting
+
+    me, lead = (world.here, who.thread), _lead_of(state, world, who.thread)
+    if not lead or any(world.now(ask.sender) == me and world.open(ask) for ask in world.asks):  # fmt: skip
+        return ""
+    came = [at for at, _, by, machine in db.execute(_SAID, (who.thread, "")).fetchall() if by and world.now((machine or world.here, by)) == lead]  # fmt: skip
+    for (run,) in db.execute(_RAN_LAST, (who.thread,)).fetchall():
+        # harness: allow-loop-io the last turns of one thread, four at most
+        for name, given, at in db.execute(_CALLED, (run,)):
+            tool, its = waiting.asked({"tool_name": name, "tool_input": given})
+            to = str(its.get("environmentId") or world.here), str(its.get("threadId"))
+            if tool.endswith(SEND) and world.now(to) == lead:
+                text = _plain(str(its.get("message") or ""))
+                top = text[:_FEW]
+                done = waiting.HAND_IN.search(top) or waiting.COMMIT.search(top)
+                last = not _OPEN_YET.search(top) and (at or "") > max(came, default="")
+                return text if done and last else ""
+    return ""
 
 
 # ---- The rows -----------------------------------------------------------------------------------------------------------
@@ -311,6 +381,9 @@ CREATE TABLE IF NOT EXISTS packets(
   PRIMARY KEY(thread, at)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS packets_at ON packets(at);
+CREATE TABLE IF NOT EXISTS packet_asked(
+  at REAL PRIMARY KEY, machine TEXT NOT NULL, took REAL NOT NULL, answered INTEGER NOT NULL, why TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
 CREATE VIEW IF NOT EXISTS packet_pieces AS
   SELECT piece, thread, max(project) AS project, max(half) AS half, min(at) AS began,
          CASE WHEN count(ended) = count(*) THEN max(ended) END AS ended,
@@ -320,7 +393,8 @@ CREATE VIEW IF NOT EXISTS packet_pieces AS
 """`half` is 1 for a piece that gets the packet and 0 for one that only is counted. `before` is the length of the conversation before,
 `words` those of the packet, and `anew` whether T3 has begun anew. `why` says why not although the piece was in that half. `tokens`
 and `steps` are those from this moment to the next one in the thread, and `ended` is when that was over. `packet_pieces` adds them up
-for each piece, and `rounds` is how often it came back with findings."""
+for each piece, and `rounds` is how often it came back with findings. `packet_asked` is at the machine that has asked another one: how long
+the agent's step has waited, whether an answer came, and why the message went as it was, if it did."""
 
 
 def store(state: Path) -> Path:
@@ -427,14 +501,14 @@ def count(state: Path, now: float) -> int:
 # ---- The packet ---------------------------------------------------------------------------------------------------------
 
 _SAID: Final = f"""
-    SELECT m.updated_at, {_json("m", "text")}, coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}) FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+    SELECT m.updated_at, {_json("m", "text")}, coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}), {_json("m", "linkedSender.environmentId")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "notification.source.kind")} IS NULL
        AND {_json("m", "delegatedCompletion")} IS NULL ORDER BY m.updated_at DESC LIMIT 12
 """
 # Its own messages stand in the thread of whoever got them.
 _WROTE: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "senderThreadId")} = ?
+     WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}) = ?
      ORDER BY m.updated_at DESC LIMIT 8
 """
 _ENDED: Final = f"""
@@ -444,12 +518,22 @@ _ENDED: Final = f"""
 _RAN_LAST: Final = f"""
     SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx WHERE r.thread_id = ? ORDER BY r.ordinal DESC LIMIT 4
 """
+_WORKED_LAST: Final = f"""
+    SELECT r.run_id FROM (SELECT run_id, ordinal FROM {_RUNS} INDEXED BY {_RUNS}_thread_ordinal_idx WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 16) r
+     WHERE EXISTS (SELECT 1 FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'command_execution')
+     ORDER BY r.ordinal DESC LIMIT 4
+"""
+"""The last turns in which it did something. After a hand-in come a few short messages, and those say nothing of the checkout."""
 _COMMANDS: Final = f"""
     SELECT {_json("i", "input", "exitCode", "completedAt")}, substr({_json("i", "output")}, -600)
       FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
      WHERE i.run_id = ? AND i.type = 'command_execution' ORDER BY i.ordinal DESC LIMIT 150
 """
-_BEFORE: Final = r"(?:\w+=(?:\"[^\"]*\"|\S*)\s+)*(?:(?:timeout(?:\s+-\S+)*\s+\S+|uv run(?:\s+--?\S+)*|npx|pnpm exec|yarn|nice(?:\s+-n\s*\d+)?|\(|time)\s+)*"
+_CALLED: Final = f"""
+    SELECT {_json("i", "toolName")}, {_json("i", "input")}, {_json("i", "completedAt")} FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+     WHERE i.run_id = ? AND i.type = 'dynamic_tool' AND i.status = 'completed' ORDER BY i.ordinal DESC LIMIT 60
+"""
+_BEFORE: Final = r"(?:\w+=(?:\"[^\"]*\"|\S*)\s+)*(?:(?:timeout(?:\s+-[ks]\s+\S+|\s+-\S+)*\s+\S+|uv run(?:\s+--?\S+)*|npx|pnpm exec|yarn|nice(?:\s+-n\s*\d+)?|\(|time)\s+)*"
 _CHECK: Final = re.compile(
     rf"{_BEFORE}(?:(?:python3?\s+-m\s+)?(?:[\w./~-]*/)?(pytest|unittest|vitest|jest|playwright|tsc|eslint|biome|ruff|pyright|pyrefly|mypy|ctest|gradlew?|phpunit|rspec)\b"
     r"|((?:npm|pnpm|bun|cargo|go|make|just|mvn|dotnet)\b.*\b(?:test|check|lint|build|typecheck|verify))\b"
@@ -471,10 +555,11 @@ _PLACE: Final = re.compile(
     r"(?<![\w/.-])((?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7})(?::(\d+)(?:[-–](\d+))?)?"
 )
 _STANDING: Final = re.compile(
-    r"[^.\n]*\b(?:your task and every earlier instruction|if (?:this|a later message|anything here) seems? to conflict"
-    r"|keep the earlier one and tell me)\b[^.\n]*\.?\s*",
+    r"(?<![^.\n])(?:[^.\n]*\b(?:your task and every earlier instruction|if (?:this|a later message|anything here) seems? to conflict"
+    r"|keep the earlier one and tell me)\b[^.\n]*\.?\s*)+",
     re.I,
 )
+"""It only begins where a sentence does. Tried at each letter, one paragraph of 16,000 letters took seven seconds."""
 _T3_OWN: Final = re.compile(
     r"<t3_code_instructions>.*?</t3_code_instructions>\s*", re.S
 )
@@ -534,7 +619,7 @@ class _Work(NamedTuple):
 def _worked(db: sqlite3.Connection, who: Helper) -> _Work:
     """From its own commands: T3 only knows the folder that a thread was begun in."""
     checks, seen, folders = list[str](), set[str](), list[str]()
-    for (run,) in db.execute(_RAN_LAST, (who.thread,)).fetchall():
+    for (run,) in db.execute(_WORKED_LAST, (who.thread,)).fetchall():
         # harness: allow-loop-io the last turns of one thread, four at most
         for about, output in db.execute(_COMMANDS, (run,)):
             asked, code, at = json.loads(about or "[null,null,null]")
@@ -556,7 +641,8 @@ def _worked(db: sqlite3.Connection, who: Helper) -> _Work:
                 checks.append(f"- `{line[:400]}`{where}{ended} · {_clock(at or '')} · {threads.one_line(last, 140)}")  # fmt: skip
     edited = [str(Path(one).parent) for one in threads.edited(who.thread)[:3]]
     for one in (*edited, who.folder, *folders):
-        at = Path(one).expanduser() if one else None
+        # A `cd` that isn't absolute began where the thread did.
+        at = Path(who.folder or "/", Path(one).expanduser()) if one else None
         if at and at.is_absolute() and (top := _git(at, "rev-parse", "--show-toplevel").strip() if at.is_dir() else ""):  # fmt: skip
             return _Work(Path(top), checks)
     return _Work(None, checks)
@@ -679,15 +765,18 @@ def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: R
     )
 
 
-def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Sequence[str], most: int) -> str:  # fmt: skip
-    """What the lead and the helper have written to each other about the piece, the oldest first. The newest gets most room: it holds."""
-    theirs = [("the lead" if by == lead else "another agent" if by else "a message", at, raw) for at, raw, by in db.execute(_SAID, (who.thread, since)).fetchall()]  # fmt: skip
-    mine = [("you", *row) for row in db.execute(_WROTE, (lead, since, who.thread)).fetchall()] if lead else []  # fmt: skip
+def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Sequence[str], most: int, wrote: Sequence[tuple[str, str]]) -> str:  # fmt: skip
+    """What the lead and the helper have written to each other about the piece, the oldest first. The newest gets most room: it holds.
+    `wrote` is what the lead's machine has from the helper, if it is another one."""
+    theirs = [("the lead" if by == lead else "another agent" if by else "a message", at, raw) for at, raw, by, _ in db.execute(_SAID, (who.thread, since)).fetchall()]  # fmt: skip
+    here = db.execute(_WROTE, (lead, since, who.thread)).fetchall() if lead else []
+    mine = [("you", at, raw) for at, raw in (*here, *wrote) if at >= since]
     said, left = list[str](), most
     for whose, at, raw in sorted(
         [*theirs, *mine], key=lambda one: one[1], reverse=True
     ):
-        text = _plain(str(raw or ""))
+        # At the second round the first one stands there with its own packet.
+        text = _plain(order_of(str(raw or "")))
         if not text or text in but or left < 40:
             continue
         part = f"- {_clock(at)}, {whose}: {_cut(text, min(left, 260 if len(said) < 2 else 90))}"
@@ -699,11 +788,22 @@ def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Seque
 _ANEW: Final = "You begin anew here. "
 _BELOW: Final = "\n\n---\n\n"
 """Between the order and its packet."""
+_PACKET: Final = re.compile(
+    rf"{_BELOW}## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
+    r"|The first order in this thread|The checkout|How it was checked last)"
+)
+"""How a packet begins. An order can have such a line of its own, and other headings below it."""
 
 
-def first_line(thread: str) -> str:
+def _whose(one: Address) -> str:
+    return one[1] if one[0] == threads.machine() else f"{one[1]} on the machine {one[0]}"  # fmt: skip
+
+
+def first_line(thread: str, lead: Address | None = None) -> str:
+    """What has happened, and who leads them. T3 says that to nobody at the beginning, and the conversation that knew it is over."""
+    leads = f"Your lead is the thread {_whose(lead)}. " if lead else ""
     return (
-        f'{_ANEW}Your earlier conversation is this same thread: t3_thread_read(threadId="{thread}"). '
+        f'{_ANEW}Your earlier conversation is this same thread: t3_thread_read(threadId="{thread}"). {leads}'
         "Below the message stands what a program has put together of it. Check it, don't believe it."
     )
 
@@ -716,17 +816,16 @@ NOTE: Final = (
 """Eight notes that helpers wrote from 23 to 26 December 2026 lay in the folders of their worktrees. Three of them others had needed."""
 
 
-def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str) -> str:  # fmt: skip
+def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str, lead: Address | None, wrote: Sequence[tuple[str, str]] = ()) -> str:  # fmt: skip
     """The whole message: the line that says what has happened, the order as it was sent, and the packet. The order is never cut."""
     from harness_core import words
 
-    first = first_line(who.thread)
+    first = first_line(who.thread, lead)
     # An order that fills the packet alone still gets the state of the checkout and the last checks.
     left = max(WORDS - _count(first) - _count(text) - _count(NOTE) - 80, 400)
     work = _worked(db, who)
     began, order = db.execute(_FIRST, (who.thread,)).fetchone() or ("", "")
     order = _plain(order or "")
-    lead = str(line.get("lead") or "").partition("\t")[2] or who.parent
     stands, base = _checkout(work.folder, line) if work.folder else ("", "")
     if not stands and who.folder:
         there = (
@@ -756,7 +855,8 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     if seen := str(line.get("seen") or ""):
         checks.append(f"- Shown at the hand-in: {_cut(seen, 100)}")
     if which == FOUND:
-        again = f"say so once more: `harness desk say \"…\" --unit \"{line['unit']}\" --ready --asked … --seen … --not-done … --different …`" if line else "end with what you have done and what you used to see it"  # fmt: skip
+        unit = f' --unit "{line["unit"]}"' if "unit" in line else ""
+        again = f'say so once more: `harness desk say "…"{unit} --ready --asked … --seen … --not-done … --different …`' if line else "end with what you have done and what you used to see it"  # fmt: skip
         checks.append(f"- When it is repaired: commit, and {again}. The same reader then gets the difference.")  # fmt: skip
     add(shown, "\n".join(checks), 300)
     add(checkout, stands, 250)
@@ -765,15 +865,15 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     add(person, _person(config, work.folder if same else None, piece.name, line if same else {}, 260), 260)  # fmt: skip
     add(places, _places(work.folder, base if which == FOUND else "", text, min(800, left // 2)), 800)  # fmt: skip
     if which == FOUND:
-        add(decided, _said(db, who, lead, piece.since, (_plain(text), order), min(700, left // 2)), 700)  # fmt: skip
-        wrote = db.execute(_ENDED, (who.thread,)).fetchone()
-        claims = " ".join(desk.claims("", "", str(line.get("unchecked") or ""), str(line.get("different") or "")))  # fmt: skip
-        add(handed, f"{claims}\n{_plain((wrote or ('', ''))[1] or '')}", 220)
+        add(decided, _said(db, who, lead[1] if lead else "", piece.since, (_plain(text), order), min(700, left // 2), wrote), 700)  # fmt: skip
+        ended = db.execute(_ENDED, (who.thread,)).fetchone()
+        claims = str(line["text"]) if line and "unit" not in line else " ".join(desk.claims("", "", str(line.get("unchecked") or ""), str(line.get("different") or "")))  # fmt: skip
+        add(handed, f"{claims}\n{_plain((ended or ('', ''))[1] or '')}", 220)
         if order != _plain(text):
             add(whole, order, 400)
     else:
         done = (
-            f"{line['unit']}: {line['text']}"
+            f"{line.get('unit') or threads.one_line(who.title, 90)}: {line['text']}"
             if line
             else threads.one_line(who.title, 90)
         )
@@ -790,12 +890,50 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
 # ---- The two doors ------------------------------------------------------------------------------------------------------
 
 
-def _leads(who: Helper, line: Row, sender: str) -> bool:
-    """Whether this one gives the helper its work: it has begun it, or the helper has handed in to it."""
-    return bool(sender) and sender in (
-        who.parent,
-        str(line.get("lead") or "").partition("\t")[2],
-    )
+def _leads(state: Path, who: Helper, line: Row, sender: Address, world: Callable[[], desk.World]) -> bool:  # fmt: skip
+    """Whether this one gives the helper its work: it has begun it, the helper has handed in to it, or it has taken over from them."""
+    began = who.there or threads.machine(), who.parent
+    lead = neighbours.address(line["lead"]) if line.get("lead") else None
+    if sender in (began, lead):
+        return True
+    return _lead_of(state, world(), who.thread) == world().now(sender)
+
+
+def _anew(
+    config: paths.HarnessPaths,
+    to: str,
+    text: str,
+    sender: Address,
+    now: float,
+    wrote: Sequence[tuple[str, str]] = (),
+    until: float | None = None,
+) -> tuple[str, str]:
+    """The message with its packet, if the helper on this machine is to begin anew with it right now. Otherwise nothing, and why."""
+    if not (which := moment(text)):
+        return "", "nothing new in it"
+
+    def world() -> desk.World:
+        return desk.glimpse(config.state, threads.machine())
+
+    with _reader() as db:
+        if not (who := _rests(db, to)):
+            return "", "at work, or a person has written there"
+        old = _at_hand(config.state, who)
+        line = _handed(config.state, db, who, old.since, world)
+        if line is None:
+            return "", "not handed in"
+        if not _leads(config.state, who, line, sender, world):
+            return "", "not from its lead"
+        if which == NEW and (who.tokens is None or who.tokens < LONG):
+            return "", "short"
+        piece = Piece(_named(text), _iso(now)) if which == NEW else old
+        half = halves.with_it(PART, piece.name)
+        said = build(config, db, who, piece, which, line, text, sender, wrote) if half else ""  # fmt: skip
+    if half and _asks(to):
+        return "", "waits for an answer"
+    late = half and until is not None and time.monotonic() > until
+    _note(config.state, who, piece.name, half, which, now, 0 if late else _count(said), LATE if late else "")  # fmt: skip
+    return ("", LATE) if late else (said, "" if half else WITHOUT)
 
 
 def before_send(
@@ -813,24 +951,98 @@ def before_send(
         or call.get("outputSchema")
     ):
         return None
+    here, there = threads.machine(), call.get("environmentId")
+    if there and there != here:
+        said = _elsewhere(config, str(there), to, text, (here, me), now)
+    else:
+        said, _ = _anew(config, to, text, (here, me), now)
+    return {"message": said, "freshContext": True} if said else None
+
+
+# ---- When the two sit on two machines -----------------------------------------------------------------------------------
+
+
+def _elsewhere(config: paths.HarnessPaths, there: str, to: str, text: str, me: Address, now: float) -> str:  # fmt: skip
+    """The same from the machine of the helper. It is only asked for a message that one of the two moments could be in, and not if
+    somebody else is known to lead there: most findings go from a reader straight to a writer whom they don't lead."""
+    from harness_core import who_hears
+
     if not (which := moment(text)):
-        return None
+        return ""
+    world = desk.glimpse(config.state, me[0])
+    if (lead := who_hears.leads(world, (there, to))) and lead != world.now(me):
+        return ""
+    wrote: list[tuple[str, str]] = []
+    if which == FOUND:
+        # It is only something beside it, so without it the packet is still good.
+        with suppress(HarnessError, sqlite3.Error), _reader() as db:
+            its = db.execute(_WROTE, (me[1], _iso(now - WROTE_S), to)).fetchall()
+            wrote = [(at, _cut(_plain(str(said or "")), 260)) for at, said in its]
+    ask = {"do": "anew", "thread": to, "text": text, "sender": [*me], "wrote": wrote}
+    return str(_ask(config, there, ask, ASKS_S, now).get("message") or "")
+
+
+def _ask(config: paths.HarnessPaths, there: str, ask: Row, most: float, now: float) -> Row:  # fmt: skip
+    """What another machine answers in that time. Nothing in every other case, and then all goes on as it always was."""
+    from harness_core import handed
+
+    with neighbours.opened(config.state, 0.2) as db:
+        row = db.execute("SELECT l.name FROM lines l JOIN machines m ON m.id = l.id WHERE l.id = ? AND m.heard > ?", (there, now - SILENT_S)).fetchone() if db else None  # fmt: skip
+    with _rows(config.state) as db, suppress(sqlite3.OperationalError):
+        # Before the first question there is no such table.
+        vain = db.execute("SELECT 1 FROM packet_asked WHERE machine = ? AND at > ? AND NOT answered", (there, now - QUIET_S)).fetchone() if db else None  # fmt: skip
+        row = None if vain else row
+    if not row:
+        # It sleeps, it has just not answered, or this machine has no way to it.
+        return {}
+    began, said, why = time.monotonic(), list[Row](), list[str]()
+
+    def go() -> None:
+        try:
+            said.append(handed.there(config, row[0], ask, soon=most))
+        except HarnessError as no:
+            why.append(no.code)
+        except (OSError, ValueError, LookupError) as exc:
+            why.append(type(exc).__name__)
+
+    # Nobody waits for more than that, also if the line itself hangs. What comes afterwards is not used.
+    asks = threading.Thread(target=go, daemon=True)
+    asks.start()
+    asks.join(most)
+    answer = said[0] if said else {}
+    # An older version there says that it doesn't know the question.
+    how = str(answer.get("why") or "") if answer else (why or [LATE])[0]
+    with suppress(sqlite3.Error, HarnessError), _writes(config.state) as db:
+        row_ = now, there, time.monotonic() - began, bool(answer), how
+        db.execute("INSERT OR REPLACE INTO packet_asked VALUES(?, ?, ?, ?, ?)", row_)
+        db.execute("DELETE FROM packet_asked WHERE at < ?", (now - KEPT_S,))
+    return answer
+
+
+def asked(state: Path, ask: Row) -> Row:
+    """At the helper's machine: what `_elsewhere` wants to know."""
+    until = time.monotonic() + float(ask["left"]) - BACK_S
+    sender = desk.address(*map(str, ask["sender"]))
+    wrote = [(str(at), str(said)) for at, said in ask["wrote"]]
+    config = paths.resolve()
+    said, why = _anew(config, str(ask["thread"]), str(ask["text"]), sender, time.time(), wrote, until)  # fmt: skip
+    return {"ok": True, "message": said, "why": why}
+
+
+def found(state: Path, ask: Row) -> Row:
+    """At the writer's machine: its reader ends on another one, with findings. Whether they are with the writer now."""
+    until = time.monotonic() + float(ask["left"]) - BACK_S
+    reader = desk.address(*map(str, ask["reader"]))
+    config, writer = paths.resolve(), str(ask["thread"])
     with _reader() as db:
-        if not (who := _rests(db, to)):
-            return None
-        old = _at_hand(config.state, who)
-        line = _handed(config.state, who, old.since)
-        if line is None or not _leads(who, line, me):
-            return None
-        if which == NEW and (who.tokens is None or who.tokens < LONG):
-            return None
-        piece = Piece(_named(text), _iso(now)) if which == NEW else old
-        half = halves.with_it(PART, piece.name)
-        said = build(config, db, who, piece, which, line, text) if half else ""
-    if half and _asks(to):
-        return None
-    _note(config.state, who, piece.name, half, which, now, _count(said))
-    return {"message": said, "freshContext": True} if half else None
+        its = _open_reading(config.state, db, str(ask["mark"]), writer, reader[1], str(ask["answer"]))  # fmt: skip
+    now = time.time()
+    sent = its is not None and _gives(config, its, reader, now, until)
+    return {
+        "ok": True,
+        "sent": sent,
+        "why": "" if sent else "not now" if its is None else f"{WITHOUT}, or {LATE}",
+    }
 
 
 def _asks(thread: str) -> bool:
@@ -860,6 +1072,14 @@ class _Read(NamedTuple):
     answer: str
 
 
+class _Order(NamedTuple):
+    """Which reading a reader has been given, by whom, and on which machine that one is. Empty if it is this one."""
+
+    mark: str
+    writer: str
+    there: str
+
+
 def last_words(payload: Row) -> str:
     """What an agent has said at the end of its turn. Antigravity's hook only says where that stands."""
     if said := payload.get("last_assistant_message") or payload.get("finalModelOutput"):
@@ -876,28 +1096,37 @@ def last_words(payload: Row) -> str:
     return ""
 
 
-def _read(state: Path, me: str, last: Callable[[], str]) -> _Read | None:
+def _ordered(me: str) -> _Order | None:
     with _reader() as db:
         row = db.execute(_OF, (me,)).fetchone()
-        parent, how, *_ = json.loads(row[3] or "[null,null]") if row else (None, None)
-        if how != "subagent" or not parent:
+        parent, how, _, _, _, there, giver = json.loads(row[3] or "[null,null,null,null,null,null,null]") if row else (None,) * 7  # fmt: skip
+        writer = parent if how == "subagent" else giver if there else None
+        if not writer:
             return None
         (task,) = db.execute(_ORDER, (me,)).fetchone() or ("",)
-        if not (mark := readings.marked(task)):
-            return None
-        with migration_view.opened(readings.store(state)) as its:
-            # One that isn't open any more has been brought already.
-            ask = "SELECT thread, tip FROM readings WHERE id = ? AND state = ?"
-            asked = its.execute(ask, (mark, readings.OPEN)).fetchone() if its else None
-        if not asked or asked[0] != parent:
-            return None
-        answer = last()
-        if readings.verdict(answer, mark, asked[1]).state != readings.FIX:
-            return None
-        if not (who := _rests(db, parent, me)):
-            return None
-        piece = _at_hand(state, who)
-        line = _handed(state, who, piece.since)
+    mark = readings.marked(task)
+    away = "" if parent or there == threads.machine() else str(there)
+    return _Order(mark, writer, away) if mark else None
+
+
+def _open_reading(state: Path, db: sqlite3.Connection, mark: str, writer: str, reader: str, answer: str) -> _Read | None:  # fmt: skip
+    """The writer on this machine and its piece, if this answer has findings for it and it can begin anew with them."""
+    with migration_view.opened(readings.store(state)) as its:
+        # One that isn't open any more has been brought already.
+        ask = "SELECT thread, tip FROM readings WHERE id = ? AND state = ?"
+        given = its.execute(ask, (mark, readings.OPEN)).fetchone() if its else None
+    if not given or given[0] != writer:
+        return None
+    if readings.verdict(answer, mark, given[1]).state != readings.FIX:
+        return None
+    if not (who := _rests(db, writer, reader)):
+        return None
+
+    def world() -> desk.World:
+        return desk.glimpse(state, threads.machine())
+
+    piece = _at_hand(state, who)
+    line = _handed(state, db, who, piece.since, world)
     return None if line is None else _Read(who, piece, line, answer)
 
 
@@ -906,16 +1135,35 @@ def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now
     taken it. T3's own word of the end then finds a writer that is at work already.
 
     T3 waits for the hook of whoever ends, and `holds` asks for that before `decides` is over. If ours isn't ready in time, nothing is
-    sent and all is as it always was."""
+    sent and all is as it always was. If the writer is on another machine, that one does it, in the same time."""
     until = time.monotonic() + BRINGS_S.get(provider, HOLDS_S)
-    if not (found := _read(config.state, me, lambda: last_words(payload))):
+    if not (order := _ordered(me)):
         return False
-    who, piece, line = found.writer, found.piece, found.line
+    answer = last_words(payload)
+    if order.there:
+        if not re.search(rf"\bVERDICT {order.mark} FIX\b", answer):
+            return False
+        if time.monotonic() > decides or not holds():
+            return False
+        ask = {"do": "found", "thread": order.writer, "mark": order.mark, "answer": answer, "reader": [threads.machine(), me]}  # fmt: skip
+        return bool(_ask(config, order.there, ask, until - time.monotonic(), now).get("sent"))  # fmt: skip
+    with _reader() as db:
+        its = _open_reading(config.state, db, order.mark, order.writer, me, answer)
+    if not its:
+        return False
+    if halves.with_it(PART, its.piece.name) and (
+        time.monotonic() > decides or not holds()
+    ):
+        _note(config.state, its.writer, its.piece.name, True, FOUND, now, 0, LATE)
+        return False
+    return _gives(config, its, (threads.machine(), me), now, until)
+
+
+def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, until: float) -> bool:  # fmt: skip
+    """Send a writer on this machine the findings with its packet, if that is done by then."""
+    who, piece, line = its.writer, its.piece, its.line
     if not halves.with_it(PART, piece.name):
         _note(config.state, who, piece.name, False, FOUND, now, 0)
-        return False
-    if time.monotonic() > decides or not holds():
-        _note(config.state, who, piece.name, True, FOUND, now, 0, LATE)
         return False
     from harness_core import move_t3
 
@@ -943,11 +1191,15 @@ def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now
     try:
         came = (
             f"The reader has read your piece {piece.name} and says FIX. Look at each place first, because it may be repaired already. "
-            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {me}. T3 may bring "
-            f"you the same answer once more. It is this one, and needs nothing further.\n\n{found.answer}"
+            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}. T3 may bring "
+            f"you the same answer once more. It is this one, and needs nothing further.\n\n{its.answer}"
         )
+        here = threads.machine()
+        lead = _lead_of(config.state, desk.glimpse(config.state, here), who.thread)
+        if not lead and who.parent:
+            lead = who.there or here, who.parent
         with _reader() as db:
-            said = build(config, db, who, piece, FOUND, line, came)
+            said = build(config, db, who, piece, FOUND, line, came, lead)
         if time.monotonic() < until and not _asks(who.thread):
             text.append(said)
     finally:
@@ -955,48 +1207,69 @@ def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now
     while not (sent.is_set() or over.is_set()) and time.monotonic() < until + 0.4:
         sent.wait(0.02)
     why = "" if sent.is_set() else LATE
-    _note(
-        config.state,
-        who,
-        piece.name,
-        True,
-        FOUND,
-        now,
-        _count(text[0]) if text else 0,
-        why,
-    )
+    _note(config.state, who, piece.name, True, FOUND, now, _count(text[0]) if text else 0, why)  # fmt: skip
     return sent.is_set()
 
 
 # ---- What `harness` says of it ------------------------------------------------------------------------------------------
 
 
-def on_board(state: Path, now: float, days: int = 30) -> list[Row]:
-    """Each piece, the newest first."""
+def own(state: Path, now: float, days: int = 30) -> Row:
+    """What this machine tells the others: of each piece whether it had a packet and is over, its tokens, steps and rounds and the project,
+    how often each provider could not begin anew, how long other machines were asked in all and at most, and how often with which answer."""
     with _rows(state) as db:
         if not db:
-            return []
-        db.row_factory = sqlite3.Row
-        ask = "SELECT * FROM packet_pieces WHERE began >= ? ORDER BY began DESC"
-        return [dict(row) for row in db.execute(ask, (now - days * 86_400,))]
+            return {}
+        since = (now - days * 86_400,)
+        pieces = db.execute("SELECT half, ended IS NOT NULL, coalesce(tokens, 0), coalesce(steps, 0), rounds, project FROM packet_pieces WHERE began >= ? ORDER BY began DESC", since).fetchall()  # fmt: skip
+        missed = db.execute("SELECT provider, count(*) FROM packets WHERE half = 1 AND anew = 0 AND looked > 0 AND at >= ? GROUP BY provider", since).fetchall()  # fmt: skip
+        # A version before had no such table.
+        there = db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'packet_asked'").fetchone()  # fmt: skip
+        took = db.execute("SELECT coalesce(sum(took), 0), coalesce(max(took), 0) FROM packet_asked WHERE at >= ?", since).fetchone() if there else (0, 0)  # fmt: skip
+        whys: list[tuple[str, int]] = db.execute("SELECT CASE WHEN answered THEN why ELSE 'no answer: ' || why END, count(*) FROM packet_asked WHERE at >= ? GROUP BY 1", since).fetchall() if there else []  # fmt: skip
+    return {
+        "pieces": [[*row] for row in pieces],
+        "missed": dict(missed),
+        "took": [round(1000 * one) for one in took],
+        "asked": {why or "begins anew": many for why, many in whys},
+    }
 
 
-def missed(state: Path, now: float, days: int = 30) -> dict[str, int]:
-    """Of each provider how often it could not begin anew although it was to."""
-    with _rows(state) as db:
-        ask = "SELECT provider, count(*) FROM packets WHERE half = 1 AND anew = 0 AND looked > 0 AND at >= ? GROUP BY provider"
-        return dict(db.execute(ask, (now - days * 86_400,)).fetchall()) if db else {}
+def everywhere(config: paths.HarnessPaths, now: float) -> list[Row]:
+    """What all machines have counted, this one as of now and the others as of their last word."""
+    from harness_core import neighbours_list
+
+    here, said = threads.machine(), [own(config.state, now)]
+    with neighbours.opened(config.state) as db:
+        rows = neighbours_list.parts(db, neighbours_list.PACKETS) if db else []
+    said += [row.said for row in rows if row.machine != here]
+    return [one for one in said if "pieces" in one]
 
 
-def summary(rows: Sequence[Row], missed_: Mapping[str, int]) -> Iterable[str]:
+def summary(said: Sequence[Row]) -> Iterable[str]:
+    pieces = [row for one in said for row in one["pieces"]]
     for half, name in ((1, "with a packet"), (0, "without")):
-        its = [row for row in rows if row["half"] == half]
-        over = [row for row in its if row["ended"] and row["tokens"]]
-        said = f"{name}: {len(its)} pieces, {len(over)} ended"
+        its = [row for row in pieces if row[0] == half]
+        over = [row for row in its if row[1] and row[2]]
+        line = f"{name}: {len(its)} pieces in {len({row[5] for row in its})} projects, {len(over)} ended"  # fmt: skip
         if over:
-            each = sum(row["tokens"] for row in over) / len(over) / 1e6
-            yield f"{said}, {each:.1f} million tokens, {sum(row['steps'] or 0 for row in over) / len(over):.0f} steps and {sum(row['rounds'] for row in over) / len(over):.1f} rounds each"  # fmt: skip
-        else:
-            yield said
-    for provider, many in sorted(missed_.items()):
+            tokens, steps, rounds = (sum(row[n] for row in over) / len(over) for n in (2, 3, 4))  # fmt: skip
+            line += f", {tokens / 1e6:.1f} million tokens, {steps:.0f} steps and {rounds:.1f} rounds each"
+        yield line
+
+    def sums(name: str) -> list[tuple[str, int]]:
+        out: dict[str, int] = {}
+        for one in said:
+            for key, many in cast(dict[str, int], one[name]).items():
+                out[key] = out.get(key, 0) + many
+        return sorted(out.items(), key=lambda one: (-one[1], one[0]))
+
+    for provider, many in sums("missed"):
         yield f"{provider}: could not begin anew {many} times. The message went as it was."
+    if asked_ := sums("asked"):
+        times = sum(many for _, many in asked_)
+        each, longest = sum(one["took"][0] for one in said) / times, max(one["took"][1] for one in said)  # fmt: skip
+        yield (
+            f"The helper sat on another machine {times} times, and asking it took {each / 1000:.1f} s, {longest / 1000:.1f} s at most: "
+            + ", ".join(f"{why} {many}" for why, many in asked_)
+        )

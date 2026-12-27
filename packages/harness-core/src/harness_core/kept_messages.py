@@ -30,6 +30,7 @@ from harness_core import (
     handed,
     migration_view,
     neighbours,
+    packet,
     paths,
     processes,
     t3_runs,
@@ -230,12 +231,14 @@ def _call(row: tuple[str, str, str, str], here: str, runs: float) -> Call | None
         due = max(began + LANDS_S, ended + FIRST_S)
     else:
         return None
-    text = str(text)
+    # With our packet around it, it is kept as it was written. Whether the other one begins anew was decided for that moment.
+    wrote = packet.order_of(str(text))
+    text, ours = wrote, wrote != text
     if text.startswith(_CUT):
         cannot = "T3's own record of it was cut"
     elif _COMMAND.match(text):
         cannot = "it is a command, which only T3 can carry out"
-    elif args.get("freshContext") or args.get("outputSchema") is not None or args.get("mode") == "restart":  # fmt: skip
+    elif (args.get("freshContext") and not ours) or args.get("outputSchema") is not None or args.get("mode") == "restart":  # fmt: skip
         cannot = "only T3 itself can begin a turn in the way you asked for"
     elif not all(map(neighbours.ADDRESS.fullmatch, (str(machine), str(to)))):
         cannot = "its address can't be read"
@@ -682,12 +685,12 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
 
 
 def direct(here: str, thread: str, start: float) -> list[tuple[float, str, Address]]:
-    """What came to a thread of this machine since then, when and from whom."""
+    """What came to a thread of this machine since then, when and from whom, as they have written it: without a packet of ours."""
     columns = {_MESSAGES: ("message_id", "thread_id", "role", "updated_at", "payload_json")}  # fmt: skip
     index = {_MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
     with _t3(columns, index) as db:
         rows = db.execute(_CAME, (thread, _stamp(start))).fetchall()
-    return [(_seconds(at), str(text or ""), (str(machine or here), str(who))) for at, text, machine, who in rows]  # fmt: skip
+    return [(_seconds(at), packet.order_of(str(text or "")), (str(machine or here), str(who))) for at, text, machine, who in rows]  # fmt: skip
 
 
 def _both(row: _One) -> list[Address]:

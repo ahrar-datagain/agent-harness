@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 17
+DOOR: Final = 18
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -43,6 +43,8 @@ NUMBERS: Final = "numbers"
 """What each day has brought in each project (`numbers.days`). It is new once a night, and only whoever asks for it reads it."""
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
+PACKETS: Final = "packets"
+"""What the pieces have cost that began with a packet, and those that didn't (`packet`). Only whoever asks for it reads it."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -680,6 +682,26 @@ def _tried(said: Row) -> Row:
     }
 
 
+def _pieces(said: Row) -> Row:
+    """What a machine has counted of its pieces: numbers, and of each the name of its project."""
+
+    def piece(row: Any) -> list[Any]:
+        *counts, project = row
+        if len(counts) != 5:
+            raise ValueError("no piece")
+        return [*map(_number, counts), _texts(80)(project)]
+
+    if not said:
+        return {}
+    took, longest = said["took"]
+    return {
+        "pieces": _list(said["pieces"], piece),
+        "missed": _table(said["missed"], _texts(40), _number),
+        "took": [_number(took), _number(longest)],
+        "asked": _table(said["asked"], _texts(80), _number),
+    }
+
+
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -703,6 +725,8 @@ def plain(name: str, said: Row) -> Row:
             return _numbers(said)
         if name == TEXTS:
             return _tried(said)
+        if name == PACKETS:
+            return _pieces(said)
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -906,7 +930,7 @@ def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
         f"SELECT machine, name, number, at, said FROM parts WHERE name {'' if names else 'NOT'} IN (SELECT value FROM json_each(?))",
-        (json.dumps(names or (READ, READ_BEFORE, NUMBERS, TEXTS)),),
+        (json.dumps(names or (READ, READ_BEFORE, NUMBERS, TEXTS, PACKETS)),),
     ).fetchall():
         said, why = _known(name, raw)
         if why:

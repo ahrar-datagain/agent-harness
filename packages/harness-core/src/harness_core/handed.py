@@ -978,6 +978,18 @@ def _starts(what: str) -> Callable[[Path, Row], Row]:
     return does
 
 
+def _anew(state: Path, ask: Row) -> Row:
+    from harness_core import packet
+
+    return packet.asked(state, ask)
+
+
+def _found(state: Path, ask: Row) -> Row:
+    from harness_core import packet
+
+    return packet.found(state, ask)
+
+
 DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "tell": lambda state, ask: tell(state, ask["ids"]),
     "begin": lambda state, ask: begin(state, ask, time.time()),
@@ -987,11 +999,15 @@ DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "ticket": _starts("heard"),
     "ticket-thread": _starts("begins"),
     "ticket-thread-stop": _starts("ends"),
+    "anew": _anew,
+    "found": _found,
 }
 
 
-def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
-    """Let a machine do one of `DOES`. Here if no place is named. Without an answer nobody knows whether it did."""
+def there(config: paths.HarnessPaths, place: str, ask: Row, soon: float = 0) -> Row:
+    """Let a machine do one of `DOES`. Here if no place is named. Without an answer nobody knows whether it did. `soon` is for whom an
+    agent waits: so long it may take, over the connection that stays open, and the other side is told how much of it is `left`."""
+    until = time.monotonic() + soon
     if not place:
         return DOES[ask["do"]](config.state, ask)
     from harness_core import machines
@@ -1000,7 +1016,11 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
     if row is None:
         known = ", ".join(sorted(machines.load(config))) or "none"
         raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")  # fmt: skip
-    reach = machines.reach(row)
+    reach, most = machines.reach(row), float(ANSWER_S)
+    if soon:
+        reach = machines.kept(reach)
+        most = max(until - time.monotonic(), 0.1)
+        ask = {**ask, "left": most}
     first = f"{_THERE}\n" if reach.shell else ""
     try:
         done = subprocess.run(
@@ -1009,11 +1029,11 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=ANSWER_S,
+            timeout=most,
             start_new_session=True,
         )
     except subprocess.TimeoutExpired:
-        raise Unknown("handed_no_answer", f"{place} did not answer in {ANSWER_S} s.") from None  # fmt: skip
+        raise Unknown("handed_no_answer", f"{place} did not answer in {most:.0f} s.") from None  # fmt: skip
     if why := _WHY.get(done.returncode):
         raise No("handed_not_there", f"Nothing was done on {place}: {why}.")
     try:
