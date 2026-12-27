@@ -484,9 +484,10 @@ def _version(root: Path, commit: str) -> Plan:
         if calm_git.look(root, "ls-tree", "--name-only", commit, "--", ".harness.toml"):
             table = tomllib.loads(calm_git.look(root, "show", f"{commit}:.harness.toml").decode())  # fmt: skip
     if "ways" not in table:
-        # The settings can also stand in the folder around several repositories, which has no versions.
+        # The settings can also stand in the folder around several repositories, which has no versions, or beside a repository that
+        # others read too, where Git doesn't know the file. Then they hold for every version.
         around, file = workspace_policy.section_with_source(root, "ways")
-        if file and not (file.parent / ".git").exists():
+        if file and not ((file.parent / ".git").exists() and calm_git.look(file.parent, "ls-files", "--", file.name)):  # fmt: skip
             return plan(around)
     return plan(table.get("ways", {}))
 
