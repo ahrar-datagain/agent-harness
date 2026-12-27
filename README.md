@@ -124,7 +124,8 @@ More: [room for heavy commands](docs/room.md) · [moving](docs/move.md)
 | What is open, and who has it? | `harness work status` | Work items and their tickets |
 | What did we decide, and why? | `harness memory find "export format"` | Short dated notes, and which of them still hold |
 | Who said what, word for word? | `harness history find "export format"` | Every conversation as plain text, one file per day, with secrets removed. With `--owner`: what the owner typed on any of the machines |
-| Who leads now? | `harness desk take-over THREAD` | The new lead gets all that lies on the desk of the one before, and what its agents say from then on |
+| Who leads now? | `harness desk take-over project` | Said once by whoever leads all of it. What is about the whole project comes to them, from every machine |
+| Somebody else leads now | `harness desk take-over THREAD` | The new lead gets all that lies on the desk of the one before, its project, and what its agents say from then on |
 
 All of this stays on your own machines. Tickets and published pages are on Colophon.
 

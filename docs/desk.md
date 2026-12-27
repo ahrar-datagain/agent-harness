@@ -69,6 +69,7 @@ Add `--json` for the time and fields separately, including the number hidden. Th
 harness desk                      # what lies there: first what is open, then the lines
 harness desk answer ID "Yes"      # whoever asked reads it at their next step
 harness desk take UNIT ...        # dealt with. The next line of that unit comes back by itself
+harness desk take-over project    # you lead all of this project: said once
 harness desk take-over THREAD     # you lead in the place of that thread now
 ```
 
@@ -102,9 +103,21 @@ Nothing is blocked. If it can't be read whether there is one, they say that. It 
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts
 versions together hears it too, and a person at a shell.
 
+**Whoever leads a whole project says so once:** `harness desk take-over project`, in their own thread. What is about the project and
+nobody's own piece comes to them then, from every machine, and wakes nobody else: known faults, tickets that nothing reaches, what
+went live, messages that nobody reads, forgotten programs. A project is its repositories, so it is the same one on every machine,
+whatever T3 calls it there. If two say it, the last word counts, and the desk of the one before stays theirs. `harness desk` says at its
+end who leads all of it, and at a shell who leads which project.
+
+**It is never worked out.** From 17 to 27 December 2026 no sign was right on every day in two projects: whom the person writes to was
+wrong on 4 of 11 days, who has begun the most helpers on 7, and the most open work on a desk named the lead of a part. So as long as
+nobody has said it, or that one is settled, stopped or done, the line lies with whoever leads the harness and says why. It moves
+by itself to whoever says it later. Whoever leads others in a project of which nobody has said it is asked for it at the beginning.
+The harness is a project like any other. If nobody leads it, its lines wait, and a person sees them with `harness desk` at a shell.
+
 **When the lead changes, the new one runs `harness desk take-over THREAD` once,** with the ID of the one before, and
 `--at MACHINE` if that was elsewhere. All that lies there is theirs then, and whatever agents say to the old lead comes to
-them. The old lead sees in `harness desk` who leads now, and takes it back in the same way.
+them, and the whole project if the old lead led it. The old lead sees in `harness desk` who leads now, and takes it back in the same way.
 
 **What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each
 thing that somebody has to do is one line, once, until it says something else, and it goes away when it is over. Such as: no
@@ -349,6 +362,7 @@ it out again. Each row is a test with its number, in `tests/test_who_hears.py`. 
 ```
 world = desk.world(state, here)                        # read once, some ms
 of(world, x, at=None, waited=0)          -> Hears      # beginning at the lead of x
+belongs(world, repos, about="")          -> address    # the desk of a project or of a part of the harness, for `hears`
 hears(world, lead, at=None, x=None, waited=0) -> Hears # beginning at this address
 reach(world, x)                          -> Hears      # how x itself hears it
 whose(world, x, at=None)                 -> address    # where x is now, or who leads in its place
@@ -386,6 +400,7 @@ The first that is known counts.
 | B6 | It has taken its desk back | itself, also for what the other one had led |
 | B7, B8 | `at` is before the hand-over, or after it | the new one, or the old one |
 | B10 | Lists contradict each other in a circle | whoever was asked about. It comes to an end |
+| B14 | X leads a whole project | whoever gave X that work, or else the owner. Never whomever X writes to |
 | B12, B13 | `same`, `before` | A take-over is another person. `before` leaves out one's own old addresses |
 
 ### Who hears it, by the state of the lead L
@@ -400,8 +415,8 @@ The first that is known counts.
 | C9 | was stopped by hand, and nobody but the owner is above | the owner, after an hour: they did it themselves | `owner` |
 | C10 | is X itself, which has taken over | whoever led the one before. For what X had said to that one before nobody needs to ask: it is on its own desk | by their state |
 | C12 | nobody: a person began X | the owner | `owner` |
-| C13 | not known | whoever leads where X works, with the words "nobody knows who gave this thread its work" | by their state |
-| C14 | not known, and nobody leads there | the owner | `owner` |
+| C13 | not known | whoever leads the project in which X works, or else whoever leads the harness, with the words "nobody knows who gave it its work" and the reason | by their state |
+| C14 | not known, and nobody leads the harness either, or X leads that project itself | the owner | `owner` |
 | C15–C17 | its machine is silent for 30 minutes, its T3 can't be read, or its state is unknown here | L. Never taken for settled | `unknown` |
 | C18 | the way up goes in a circle | the owner | `owner` |
 | C19 | isn't in the list of its machine, and the list is older than its move, its take-over, its first thread or the first line to it | L | `unknown` |
@@ -410,11 +425,17 @@ The first that is known counts.
 days there was one for each. So no notice, no end of a command and no older fault starts such a thread again. What is for it waits
 until somebody writes to it. `cancelled` is what a restart of T3 leaves, for the minute until T3 goes on with that turn itself.
 
-**Where X works** goes by repository, on all machines, and by project if X works in none. D1: the last one who took over a desk, if
-something of this place is on it. D2: whoever has the most open units there, then who got a line last. Then the last one who took
-over and works there itself. D3: whoever is settled, stopped, done or X itself doesn't count.
-For a warning about the harness itself, only leads in the harness project count, including after a take-over.
-Every new warning looks up its recipient again, even if an earlier warning came from the same installation.
+### What is about a whole project
+
+Such a line lies on the desk of the project, and who that is, is asked when somebody reads it.
+
+| No. | What is known | Who reads it |
+| --- | --- | --- |
+| D1 | Somebody has said that they lead it, or one of its repositories | whoever said it last, however much lies on the desks of others |
+| D2 | That one has moved or handed over, or it was said after the line was written | whoever leads it now |
+| D3 | Nobody has said it, or that one is settled, stopped by hand or done | whoever leads the harness. The line says why, and how to say it |
+| D4 | It is about our machines | whoever leads them, or else the harness. If it lies in a project that somebody leads, that one |
+| D5 | Nobody leads the harness either | the owner, at a shell |
 
 **`reach`** goes no way up. E1: a thread that isn't among the open ones is `unknown`, because T3 settles its own children when
 they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.
