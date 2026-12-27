@@ -24,6 +24,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     catalog,
     desk,
+    files,
     goes_on,
     handed,
     kept_messages,
@@ -403,7 +404,9 @@ def look(config: paths.HarnessPaths, now: float | None = None) -> None:
     now = time.time() if now is None else now
     if not here:
         return
-    with suppress(*readings.broken()):
+    # When the listener begins anew, the last look of the one before can still wait for another machine. Two at once would each take what
+    # the other has just done for the work of somebody else. The next look is due in a moment.
+    with suppress(*readings.broken()), files.exclusive_lock(readings.store(state).with_name("looks.lock"), timeout_s=0):  # fmt: skip
         _Go(config, here, now).all()
     due = waits(state, now)
     if now + 60 <= due < float("inf"):
@@ -904,11 +907,8 @@ class _Go:
         """The one write by which the piece goes from the first reader to this one. A verdict that was there before it counts, and so does
         a reader that somebody else with the same commit has got since this one was chosen. Then it doesn't get the piece."""
         its = hand.next
-        if (
-            (one := self.its.of(hand.tip))
-            and one.state != VOID
-            and one.id != its["old"]
-        ):
+        one = self.its.of(hand.tip)
+        if one and one.state != VOID and one.id not in (its["old"], its["id"]):
             return False
         target, machine = its["place"]["target"], its["place"]["machine"]
         name, _ = self.its.world.told.get(machine, ("", 0.0))
@@ -919,7 +919,15 @@ class _Go:
         with readings.writing(self.state) as db:
             ask = "SELECT id, state, reader, began FROM readings WHERE tip = ? AND state <> 'void'"
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()  # fmt: skip
+            if was and was[0] == its["id"]:
+                return True
             if was and (was[1] != OPEN or was[0] != its["old"]):
+                return False
+            # Its writer may have handed in a newer commit since.
+            ask = (
+                "SELECT 1 FROM reading_hands WHERE thread = ? AND tip = ? AND over = 0"
+            )
+            if not db.execute(ask, (hand.thread, hand.tip)).fetchone():
                 return False
             ask = "SELECT id, reader FROM readings WHERE tip = ? AND state = 'void' AND instr(reader, ?) > 0"
             for id_, reader in db.execute(ask, (hand.tip, f"\t{readings.OURS}")):
