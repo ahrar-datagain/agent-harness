@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -94,6 +94,9 @@ WORD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOISE: Final = 0.5
 _ONLINE: Final = Path("/sys/devices/system/cpu/online")
 _DISK_WAIT: Final = Path("/proc/pressure/io")
+_GROUPS: Final = Path("/sys/fs/cgroup")
+_UNITS: Final = (Path.home() / ".config/systemd/user", Path(f"/run/user/{os.getuid()}/systemd/transient"), *(Path(at, "systemd", of) for of in ("user", "system") for at in ("/etc", "/run", "/usr/lib")))  # fmt: skip
+_CAN_WAIT: Final = re.compile(r"^IOSchedulingClass=(idle|3)\s*$", re.MULTILINE)
 _BOOT: Final = Path("/proc/sys/kernel/random/boot_id")
 _TICKET: Final = re.compile(r"([0-3])-(\d{12})-[0-9a-f]{16}")
 _CLEANING: Final = re.compile(r"cleaning-([0-9a-f]{16})-(\d+)")
@@ -317,12 +320,49 @@ def disk_wait(text: str) -> float:
     return float(text.split("avg60=", 1)[1].split()[0])
 
 
+def waits_of_others(whole: float, groups: Path = _GROUPS, units: Sequence[Path] = _UNITS) -> float:  # fmt: skip
+    """The share of the last minute in which somebody waited for a disk who isn't a service that says that it can wait. A clean-up has
+    `IOSchedulingClass=idle`, and what it waits for is nobody's trouble.
+
+    Several wait at the same moment, so all parts together are more than the whole. The others get their share of it, and never less
+    than whoever of them has waited longest."""
+
+    @cache
+    def can_wait(name: str) -> bool:
+        name = re.sub(r"@.*(?=\.service$)", "@", name)
+        there = next((one / name for one in units if (one / name).is_file()), None)
+        return bool(there and _CAN_WAIT.search(there.read_text(errors="replace")))
+
+    others, idle = [0.0], 0.0
+    for at, inner, names in os.walk(groups):
+        if inner or "io.pressure" not in names:
+            continue
+        try:
+            part = disk_wait(Path(at, "io.pressure").read_text())
+            services = [one for one in Path(at).parts if one.endswith(".service")]
+            if part and any(map(can_wait, services)):
+                idle += part
+            else:
+                others.append(part)
+        except OSError, IndexError:
+            # It has just ended, or this kernel doesn't count for each one.
+            continue
+    if not idle:
+        return whole
+    return min(whole, max(*others, whole * sum(others) / (sum(others) + idle)))
+
+
 def read_machine(
-    folder: Path, runs: Sequence[Run], cpus: frozenset[int] = frozenset()
+    folder: Path,
+    runs: Sequence[Run],
+    cpus: frozenset[int] = frozenset(),
+    most_wait: float = math.inf,
 ) -> Reading:
+    """Who waits for the disk is only looked at where it would stop somebody (`most_wait`)."""
     lines = Path("/proc/meminfo").read_text().splitlines()
     available = next(int(x.split()[1]) for x in lines if x.startswith("MemAvailable:"))
     disk = os.statvfs(folder)
+    wait = disk_wait(_DISK_WAIT.read_text()) if _DISK_WAIT.exists() else 0.0
     return Reading(
         at=time.monotonic(),
         idle=idle_ticks(Path("/proc/stat").read_text(), cpus)
@@ -332,7 +372,7 @@ def read_machine(
         load=os.getloadavg()[0],
         disk=disk.f_bavail * disk.f_frsize,
         usage={run.unit: run.cpu_ns for run in runs},
-        disk_wait=disk_wait(_DISK_WAIT.read_text()) if _DISK_WAIT.exists() else 0.0,
+        disk_wait=waits_of_others(wait) if wait > most_wait else wait,
     )
 
 
@@ -520,7 +560,9 @@ class Room:
         if self.limits.only_on:
             self.cpus &= cpu_ids(self.limits.only_on)
         self.services: Services = services or UserServices(self.folder, self.cpus)
-        self.read = read or partial(read_machine, cpus=self.cpus)
+        self.read = read or partial(
+            read_machine, cpus=self.cpus, most_wait=self.limits.disk_wait
+        )
 
     def _possible(self, size: Size, folder: Path) -> None:
         """Refuse what this machine could never give, so that nobody waits for it."""

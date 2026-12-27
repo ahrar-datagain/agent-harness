@@ -438,6 +438,32 @@ def test_limits_over_the_last_minute(
     assert said == why
 
 
+def test_a_service_that_can_wait_for_the_disk_stops_nobody(tmp_path: Path) -> None:
+    groups, units = tmp_path / "groups", tmp_path / "units"
+    units.mkdir()
+    (units / "clean@.service").write_text("[Service]\nIOSchedulingClass=idle\n")
+    (units / "shop.service").write_text("[Service]\nIOSchedulingClass=best-effort\n")
+
+    def waits(**parts: float) -> None:
+        for name, part in parts.items():
+            at = groups / "app.slice" / name.replace("_", "@", 1).replace("_", ".")
+            at.mkdir(parents=True, exist_ok=True)
+            text = "some avg10=0.00 avg60={0:.2f} avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n"  # fmt: skip
+            (at / "io.pressure").write_text(text.format(part))
+            (at.parent / "io.pressure").write_text(text.format(99))
+
+    def others(whole: float) -> float:
+        return round(room.waits_of_others(whole, groups, [units]), 1)
+
+    waits(**{"clean_1_service": 11.4, "shop.service": 1.0, "browser.scope": 1.6})
+    assert others(13.6) == 2.5
+    # Two that wait at the same moment hide each other in the whole, so the longest of the others counts in full.
+    waits(**{"clean_1_service": 90, "shop.service": 30, "browser.scope": 0})
+    assert others(40) == 30
+    waits(**{"clean_1_service": 0})
+    assert others(31) == 31
+
+
 # --- the line and the gate --------------------------------------------------------------------------------------------
 
 

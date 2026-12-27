@@ -155,7 +155,8 @@ refused. Runs that have started keep what they have.
 
 **Which limit to set** when another project shares the machine: a run gives way to
 other work on the processors but not on the disk, so `max_disk_wait` protects
-others best. `keep_idle_cores` keeps room for work that comes in bursts. Where
+others best. A service that says that it can wait (`IOSchedulingClass=idle`), such as a clean-up at night, doesn't count
+there. `keep_idle_cores` keeps room for work that comes in bursts. Where
 the machine's own weights put runs last anyway, it only makes them wait, so write `"off"`
 there. Load counts both at once, and says less about which of the two is short. After a quiet
 time the first run goes by the load of the last minute, because there is nothing else
