@@ -48,19 +48,28 @@ last word to its lead says so at once ("Done", "ready", or our four lines), does
 A commit alone is none, nor is a question. All of it is over as soon as a new piece or findings have come since, whoever sent them. In
 doubt the conversation goes on: of 134 last words before a new piece in one week 40 were plainly a hand-in.
 
-**With the order it gets a packet of at most 3,000 words** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A
-program puts it together, never a model: the person's own words with their times, the files and lines with what the helper has changed
-there, what the lead and the helper have written to each other, the checkout with everything that isn't committed, and the last checks
-word for word. Its first line names the thread for `t3_thread_read` and the lead's thread, and says "Check it, don't believe it". Its last one says how a helper
-[passes on](memory.md#recording-a-note) what others will stumble over as well: what it writes into Claude's own memory in a worktree lies in a folder of
-that worktree on some machines, and nobody finds it there.
+**With the order it gets a packet** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A program puts it together, never a
+model. Its first line names the thread for `t3_thread_read` and the thread of the lead. From the second piece on it asks for the first order of the thread to
+be read before anything else, because a lead writes there what holds for every piece. Then comes the message, word for word, and below it:
+
+1. what a person has said about the piece, with the time
+2. what the lead has written since the piece began, up to 400 words of each message, and a little of what the helper and others have written
+3. at a repair **the order of this piece, whole**, and how it was handed in. At a new piece the order is the message itself, and the piece before
+   has its last words
+4. the files and lines that are named, with what the helper has changed there, the checkout with everything that isn't committed, and the last
+   checks word for word
+
+**Nothing is left out in silence.** Each part has room of its own, so a long order takes none from another part. The last line, "Not shown here", names
+what was cut and what is missing, with the way to it: so many messages in the thread, so many commits, the person's older words. Of eight packets from 26 and 27 December 2026
+three were for a repair, with orders of 1,200 to 2,000 words. Two of them had nothing of what was decided and one had no order, and none said so.
+Now all of it together, made for five of the same threads, has between 700 and 2,600 words, the message and the order with it.
 
 **It never happens** in a thread in which a person has ever written or answered something, or that has moved here from another machine: T3
 writes all that was said before the move as a person's words, also what agents had written. What an agent sends over a link is no such case.
 T3 marks it as an agent's by itself, from the key of that link. Nor while the helper works, waits, asks something, has a command in the background or a helper of
 its own at work. Then the message goes as it was. It is only ever added to: nothing is held back and nothing is sent twice. If T3
-doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, T3's own report can still come after
-them as a short turn, and the message says so.
+doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, it hears in the same breath that its own report of
+this round isn't needed any more, so the writer reads the answer once. The next round of the same reader is a task of its own at T3.
 
 **The two may sit on two machines.** Right before the message goes out, the lead's machine asks the helper's one over SSH, in the way of
 [`harness handed`](handed-out.md). That one decides, makes the whole message and writes the row, because only there somebody sees how the

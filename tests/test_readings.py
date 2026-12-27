@@ -337,9 +337,7 @@ def test_a_reader_of_the_writers_provider_counts_for_nothing(lead: Desk, named: 
     assert read(named.on, tip) is None
 
 
-def test_one_commit_has_one_reader_whoever_asks(
-    lead: Desk, named: Writer, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_one_commit_has_one_reader_whoever_asks(lead: Desk, named: Writer, capsys: pytest.CaptureFixture[str]) -> None:  # fmt: skip
     named.commits()
     first = named.ready()
     again = named.ready()
@@ -399,9 +397,6 @@ def test_the_same_reader_gets_only_the_repair_and_after_three_rounds_the_lead_de
     assert named.ready("Again", "--unit", "SUMS")["round"] == 1
 
 
-# ---- A hook waits for nobody --------------------------------------------------------------------------------------------
-
-
 # ---- A helper begins anew -----------------------------------------------------------------------------------------------
 
 P = "orchestration_v2_projection_"
@@ -434,10 +429,7 @@ def helper(one: Machine) -> Machine:
     about = {"lineage": {"parentThreadId": "mcp:lead", "relationshipToParent": "subagent"}}  # fmt: skip
     one.sql(f"INSERT INTO {P}threads VALUES('mcp:helper', 'project', 'WORDS', ?, ?, NULL, NULL)", json.dumps(about), was)  # fmt: skip
     one.sql(f"INSERT INTO {P}runs VALUES('run:1', 'mcp:helper', 1, 'completed', ?, ?, '{{}}')", was, now)  # fmt: skip
-    long: dict[str, Any] = {
-        "contextUsage": {"usedTokens": 250_000},
-        "pendingBackgroundTasks": [],
-    }
+    long: dict[str, Any] = {"contextUsage": {"usedTokens": 250_000}, "pendingBackgroundTasks": []}  # fmt: skip
     one.sql(f"INSERT INTO {P}provider_threads VALUES('mcp:helper', 'codex', ?, ?)", now, json.dumps(long))  # fmt: skip
     told(one, "The first order", LEAD)
     return one
@@ -465,6 +457,13 @@ def from_elsewhere(on: Machine, text: str, sender: tuple[str, str], left: float 
 
 def test_a_new_piece_begins_anew_and_the_order_is_in_it_word_for_word(helper: Machine) -> None:  # fmt: skip
     order = f"Your next unit: {TICKET}. " + "word " * 5_000
+    # A repair has the order of its own piece whole, whatever else is long. What is cut is named, and so is the order before.
+    told(helper, order, LEAD)
+    told(helper, "It stays red. " + "Because. " * 900, LEAD)
+    found = goes_out(helper, "The reader finds:\nHIGH a.py:1 · wrong. " + "so " * 4_000)["message"]  # fmt: skip
+    assert order.strip() in found and "It stays red. Because." in found
+    cut = found.rpartition("\n")[2]
+    assert "messages cut short (1)" in cut and "read your first order there" in found and "The first order" not in found  # fmt: skip
     said = goes_out(helper, order)
     assert said["freshContext"] is True and order in said["message"]
     assert "mcp:helper" in said["message"].partition("\n")[0]
@@ -648,6 +647,7 @@ def test_an_order_with_a_packet_is_kept_as_it_was_written_and_comes_once(helper:
 def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeypatch: pytest.MonkeyPatch, takes: bool) -> None:  # fmt: skip
     """If T3 doesn't take ours in time, nothing of it is left behind, and T3 brings the answer itself."""
     tip, id_, sent = "a" * 40, "ab12cd34", list[tuple[str, str]]()
+    helper.sql(f"INSERT INTO {P}subagents VALUES('round 2', 'mcp:helper', 'mcp:reader', 'app_owned', 'running', '2026', '{{}}')")  # fmt: skip
     helper.sql(f"UPDATE {P}threads SET title = '{TICKET} words' WHERE thread_id = 'mcp:helper'")  # fmt: skip
     about = {"lineage": {"parentThreadId": "mcp:helper", "relationshipToParent": "subagent"}}  # fmt: skip
     helper.sql(f"INSERT INTO {P}threads VALUES('mcp:reader', 'project', 'reads', ?, '2026', NULL, NULL)", json.dumps(about))  # fmt: skip
@@ -656,10 +656,10 @@ def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeyp
         db.execute("INSERT INTO readings(id, thread, unit, lead, repo, base, tip, round, target, own, at, state) VALUES(?, 'mcp:helper', 'WORDS', 'one	mcp:lead', 'r', 'b', ?, 1, '{}', 'codex/x', 1, 'open')", (id_, tip))  # fmt: skip
 
     @contextmanager
-    def begins_anew() -> Generator[Callable[[str, str], None]]:
+    def begins_anew() -> Generator[Callable[[str, str, str], None]]:
         if not takes:
             raise move_t3.Changed("T3 cannot be asked")
-        yield lambda thread, text: sent.append((thread, text))
+        yield lambda _, text, task: sent.append((task, text))
 
     monkeypatch.setattr(move_t3, "begins_anew", begins_anew)
 
@@ -671,7 +671,7 @@ def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeyp
     assert not ends(verdict(id_, "GO", tip)) and not sent
     found = "HIGH orders.py:12 · the sum is wrong · every order"
     assert ends(verdict(id_, "FIX", tip, found)) is takes
-    assert [thread for thread, _ in sent] == ["mcp:helper"] * takes
+    assert [task for task, _ in sent] == ["round 2"] * takes
     assert all(found in text for _, text in sent)
     told(helper, "And the colours?", {"createdBy": "user", "creationSource": "web"})
     assert not ends(verdict(id_, "FIX", tip, found)) and len(sent) == takes

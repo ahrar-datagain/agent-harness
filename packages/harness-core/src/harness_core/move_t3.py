@@ -380,18 +380,27 @@ def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["
                 hush(thread, {"parentThreadId": parent, "taskId": task})
 
 
+_BROUGHT: Final = "delegated_task.completion-delivery.dispose"
+
+
 @contextmanager
-def begins_anew() -> Generator[Callable[[str, str], None]]:
+def begins_anew() -> Generator[Callable[[str, str, str], None]]:
     """Give threads a message with which each begins a new conversation. One that works gets it as its next turn. T3 writes a person's
-    name on whatever comes this way, so the source says that it came from a program, as with its own command (`words.TYPED`)."""
+    name on whatever comes this way, so the source says that it came from a program, as with its own command (`words.TYPED`).
+
+    If the message is what a child has said at its end, the third word is what T3 calls that task, and T3 doesn't bring it once more."""
     more: dict[str, object] = {
         **{"createdBy": "agent", "creationSource": "mcp", "attachments": [], "text": "", "messageId": _NOBODY},
         **{"freshContext": True, "dispatchMode": {"type": "queue_after_active"}},
     }  # fmt: skip
     with _orders("message.dispatch", more) as give:
 
-        def send(thread: str, text: str) -> None:
+        def send(thread: str, text: str, task: str) -> None:
             give(thread, {"text": text, "messageId": f"harness:{secrets.token_hex(12)}"})  # fmt: skip
+            if task:
+                # If T3 doesn't take this, the thread reads the same twice, and nothing is lost.
+                with suppress(Changed, Refused, Lost, OSError):
+                    give(thread, {"type": _BROUGHT, "parentThreadId": thread, "taskId": task})  # fmt: skip
 
         yield send
 

@@ -667,6 +667,10 @@ The newest first. One or two lines each: what happened, and what follows for the
   because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
 - **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
   agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
+- **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
+  other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
+- **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
+  read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 11:10.** One machine nearly stood still, and the largest single program on it was one of ours: to keep 2 GB of a store in memory it read and took apart 186,000 messages every two minutes. To touch
   the same pages costs a sixth. Follows: whatever runs all the time says what it costs in the hour, and it does only the part that is needed for its purpose.
 - **27 Dec, 11:05.** Our own call for the tickets of one project had listed those of every project for weeks. The other program took an option that it doesn't have without a word. Follows: a command that gets a word it
@@ -1016,5 +1020,6 @@ change-a-setting = "scripts/way-setting"
 
 ### The packet for a new piece
 
-In this order, at most 3,000 words together: the order; the person's own words about it, with their times; the files and lines it
-concerns; what has been decided and by whom; the state of the checkout; how the result is shown.
+In this order: the order; the person's own words about it, with their times; what has been decided and by whom; at a repair the order of
+that piece, whole; the files and lines it concerns; the state of the checkout; how the result is shown. What is cut or missing stands in the
+last line, with the way to it. It says nothing about the harness.

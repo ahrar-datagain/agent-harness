@@ -2,7 +2,8 @@
 
 It happens at two moments and at no other. A lead gives a new piece to a helper whose conversation is long already, or a reader's
 findings come back after the hand-in. Then T3 begins a new conversation in the same thread, and with the order the helper gets a
-packet of at most 3,000 words. A program puts it together from what is there: T3, the desk, the readings and Git.
+packet. A program puts it together from what is there: T3, the desk, the readings and Git. What it cuts or leaves out it names, with
+the way to it.
 
 There are two doors. A message that an agent sends is changed before it goes out (`before_send`), so there is one message, with its
 task at T3 as ever. If the reader is the writer's own child, T3 itself brings the answer, so ours goes out at the reader's last hook,
@@ -46,7 +47,8 @@ type Row = dict[str, Any]
 SEND: Final = "t3_thread_send"
 LONG: Final = 100_000
 """From so many tokens on a conversation is long. A new piece in a shorter one goes on in it."""
-WORDS: Final = 3_000
+LETTERS: Final = 120_000
+"""T3 takes no longer message from an agent."""
 NEW: Final = "new piece"
 FOUND: Final = "findings"
 PART: Final = "packet"
@@ -145,6 +147,12 @@ _AT_WORK: Final = f"""
     SELECT 1 FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
      WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting')
        AND coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}, '') <> ?2 LIMIT 1
+"""
+# Each round of the same child is a task of its own.
+_TASK: Final = f"""
+    SELECT c.subagent_id FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
+     WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting')
+       AND coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}) = ?2 ORDER BY c.started_at DESC LIMIT 1
 """
 _FIRST: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
@@ -294,21 +302,24 @@ _SAME_S: Final = 30.0
 
 
 class Piece(NamedTuple):
-    """The piece at hand, and since when: by the order that began it, or since the thread is there."""
+    """The piece at hand, since when, and its order. Without one it is the first piece, and the order is what the thread began with."""
 
     name: str
     since: str
+    order: str = ""
 
 
 def _at_hand(state: Path, db: sqlite3.Connection, who: Helper) -> Piece:
     with _rows(state) as rows:
         ask = "SELECT piece, at FROM packets WHERE thread = ? AND moment = ? ORDER BY at DESC LIMIT 1"
         row = rows.execute(ask, (who.thread, NEW)).fetchone() if rows else None
-    # A piece that was given without a packet, because the time was over, only stands in the thread.
-    known = (row[1] if row else _seconds(who.began)) + _SAME_S
-    for at, text, _, _ in db.execute(_CAME, (who.thread, _iso(known))):
+    known = row[1] - 1 if row else _seconds(who.began) + _SAME_S
+    for at, text, _, _ in db.execute(_SAID, (who.thread, _iso(known))):
         if moment(order := order_of(text or "")) == NEW:
-            return Piece(_named(_plain(order)), at)
+            if row and _seconds(at) <= row[1] + _SAME_S:
+                return Piece(row[0], _iso(row[1]), order)
+            # One that was given without a packet, because the time was over, only stands in the thread.
+            return Piece(_named(_plain(order)), at, order)
     if row:
         return Piece(row[0], _iso(row[1]))
     # Its first piece. The name on the desk is the helper's own, and the title that of whoever began it.
@@ -556,13 +567,13 @@ def count(state: Path, now: float) -> int:
 _SAID: Final = f"""
     SELECT m.updated_at, {_json("m", "text")}, coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}), {_json("m", "linkedSender.environmentId")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "notification.source.kind")} IS NULL
-       AND {_json("m", "delegatedCompletion")} IS NULL ORDER BY m.updated_at DESC LIMIT 12
+       AND {_json("m", "delegatedCompletion")} IS NULL ORDER BY m.updated_at DESC LIMIT 200
 """
 # Its own messages stand in the thread of whoever got them.
 _WROTE: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}) = ?
-     ORDER BY m.updated_at DESC LIMIT 8
+     ORDER BY m.updated_at DESC LIMIT 60
 """
 _CAME: Final = f"""
     SELECT m.updated_at, {_json("m", "text")}, coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}), {_json("m", "linkedSender.environmentId")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
@@ -630,22 +641,52 @@ _LINK: Final = re.compile(r"\[([^\]\n]{1,300})\]\((?:t3-thread|file)://[^)\s]+\)
 
 def _plain(text: str) -> str:
     """What was said, without what stands in every message."""
-    return _STANDING.sub("", _LINK.sub(r"\1", _T3_OWN.sub("", text))).strip()
+    return _spoken(_LINK.sub(r"\1", text))
 
 
-def _cut(text: str, words: int, whole: str = "") -> str:
-    """At most so many words, with its lines. It says how much is missing, and where the whole of it is."""
+def _spoken(text: str) -> str:
+    """The same with its links: the one to a thread is the only way to whoever sits there."""
+    return _STANDING.sub("", _T3_OWN.sub("", text)).strip()
+
+
+def _cut(text: str, words: int) -> str:
+    """At most so many words, with its lines. It says how much is missing. For the last few it isn't worth a look."""
     ends = [one.end() for one in re.finditer(r"\S+", text)]
-    if len(ends) <= words:
+    if len(ends) <= words + 15:
         return text
-    where = f": {whole}" if whole else ""
-    return (
-        f"{text[: ends[max(words, 1) - 1]]} … [{len(ends) - words} more words{where}]"
-    )
+    return f"{text[: ends[max(words, 1) - 1]]} … [{len(ends) - words} more words]"
 
 
 def _count(text: str) -> int:
     return len(text.split())
+
+
+class _Left:
+    """What a packet shows only in part or not at all, and where it is. How the helper reads its own thread stands in the first line."""
+
+    def __init__(self) -> None:
+        self.ways: dict[str, dict[str, int]] = {}
+
+    def out(self, what: str, way: str = "In this same thread", many: int = 0) -> None:
+        its = self.ways.setdefault(way, {})
+        its[what] = its.get(what, 0) + many
+
+    def cut(self, text: str, most: int, what: str, way: str = "In this same thread") -> str:  # fmt: skip
+        if (short := _cut(text, most)) != text:
+            self.out(what, way, 1)
+        return short
+
+    def first[T](self, its: Sequence[T], most: int, what: str, way: str) -> Sequence[T]:  # fmt: skip
+        if len(its) > most:
+            self.out(what, way, len(its) - most)
+        return its[:most]
+
+    def line(self) -> str:
+        said = (
+            f"{way}: {', '.join(f'{what} ({many:,})' if many else what for what, many in its.items())}."
+            for way, its in self.ways.items()
+        )
+        return f"Not shown here. {' '.join(said)}" if self.ways else ""
 
 
 def _seconds(at: str) -> float:
@@ -676,11 +717,13 @@ class _Work(NamedTuple):
 
     folder: Path | None
     checks: list[str]
+    more: int
+    """So many other kinds of checks have run as well."""
 
 
 def _worked(db: sqlite3.Connection, who: Helper) -> _Work:
     """From its own commands: T3 only knows the folder that a thread was begun in."""
-    checks, seen, folders = list[str](), set[str](), list[str]()
+    checks, seen, folders, more = list[str](), set[str](), list[str](), 0
     for (run,) in db.execute(_WORKED_LAST, (who.thread,)).fetchall():
         # harness: allow-loop-io the last turns of one thread, four at most
         for about, output in db.execute(_COMMANDS, (run,)):
@@ -694,23 +737,26 @@ def _worked(db: sqlite3.Connection, who: Helper) -> _Work:
             line = "; ".join(one for one, _ in hits)
             # Of each check only the last time.
             kinds = {str(next(filter(None, hit.groups()), "")) for _, hit in hits}
-            if kinds - seen and len(checks) < 4:
+            if kinds - seen and len(checks) == 4:
+                seen |= kinds
+                more += 1
+            elif kinds - seen:
                 seen |= kinds
                 said = reversed((output or "").splitlines())
                 last = next((x.strip() for x in said if not _SHELL.match(x)), "")
                 ended = "" if code is None else f" · exit {code}"
                 where = f" in `{went[-1]}`" if went else ""
-                checks.append(f"- `{line[:400]}`{where}{ended} · {_clock(at or '')} · {threads.one_line(last, 140)}")  # fmt: skip
+                checks.append(f"- `{line[:400]}{' …' * (len(line) > 400)}`{where}{ended} · {_clock(at or '')} · {threads.one_line(last, 140)}")  # fmt: skip
     edited = [str(Path(one).parent) for one in threads.edited(who.thread)[:3]]
     for one in (*edited, who.folder, *folders):
         # A `cd` that isn't absolute began where the thread did.
         at = Path(who.folder or "/", Path(one).expanduser()) if one else None
         if at and at.is_absolute() and (top := _git(at, "rev-parse", "--show-toplevel").strip() if at.is_dir() else ""):  # fmt: skip
-            return _Work(Path(top), checks)
-    return _Work(None, checks)
+            return _Work(Path(top), checks, more)
+    return _Work(None, checks, more)
 
 
-def _checkout(folder: Path, line: Row) -> tuple[str, str]:
+def _checkout(folder: Path, line: Row, left: _Left) -> tuple[str, str]:
     """How it stands there, and the commit from which on the work is the helper's own."""
     branch = _git(folder, "branch", "--show-current").strip()
     tip = _git(folder, "rev-parse", "HEAD").strip()
@@ -725,25 +771,33 @@ def _checkout(folder: Path, line: Row) -> tuple[str, str]:
     where = _git(folder, "rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir").split()  # fmt: skip
     others = len(set(where)) == 1
     if base and base != tip:
-        made = _git(
-            folder, "log", "--format=%h %s", "-n", "12", f"{base}..{tip}"
-        ).strip()
+        way = f"{base[:12]}..{tip[:12]}"
+        made = _git(folder, "log", "--format=%h %s", way).splitlines()
         whose = "Commits, also those of others," if others else "Your commits"
-        said += [f"{whose} since {base[:12]}, newest first:\n{made}"] if made else []
+        shown = "\n".join(
+            left.first(made, 12, "older commits", f"With `git log {way}`")
+        )
+        said += [f"{whose} since {base[:12]}, newest first:\n{shown}"] if made else []
     if (handed := str(line.get("tip") or "")) and handed != tip:
         said.append(f"Handed in was {handed[:12]}.")
     open_ = [one for one in _git(folder, "status", "--porcelain").splitlines() if one]
-    said.append(f"Not committed{', also of others' if others else ''} ({len(open_)}): " + ", ".join(f"`{one.strip()}`" for one in open_[:15]) if open_ else "Everything is committed.")  # fmt: skip
+    said.append(f"Not committed{', also of others' if others else ''} ({len(open_)}): " + ", ".join(f"`{one.strip()}`" for one in left.first(open_, 15, "files not committed", "With `git status`")) if open_ else "Everything is committed.")  # fmt: skip
     return "\n".join(said), base
 
 
-def _places(folder: Path | None, base: str, text: str, room: int) -> str:
-    """The files that the order or the findings name: whether each is there, how large, and what the helper has changed at that place."""
-    said, seen, tops = list[str](), set[str](), list[tuple[str, int]]()
-    text = text.replace(f"{folder}/", "") if folder else text
-    for found in _PLACE.finditer(text):
+def _places(folder: Path | None, base: str, text: str, order: str, room: int, left: _Left) -> str:  # fmt: skip
+    """The files that the findings and the order name: whether each is there, how large, and what the helper has changed at the places that
+    `text` names."""
+    said, seen, tops, more = list[str](), set[str](), list[tuple[str, int]](), set[str]()  # fmt: skip
+    if folder:
+        text, order = (one.replace(f"{folder}/", "") for one in (text, order))
+    for found in _PLACE.finditer(f"{text}\n{order}"):
         name, line = found[1], int(found[2] or 0)
-        if name in seen or len(seen) >= 12:
+        if name in seen:
+            continue
+        if len(seen) >= 12:
+            if "/" in name:
+                more.add(name)
             continue
         at = Path(name).expanduser()
         if not at.is_absolute():
@@ -767,18 +821,21 @@ def _places(folder: Path | None, base: str, text: str, room: int) -> str:
             with suppress(OSError):
                 size = at.stat().st_size
                 said.append(f"- `{name}`: {size >> 20} MB" if size > _LARGE else f"- `{name}`: {at.read_bytes().count(b'\n')} lines")  # fmt: skip
-            if folder and at.is_relative_to(folder):
+            if folder and at.is_relative_to(folder) and found.start() < len(text):
                 tops.append((str(at.relative_to(folder)), line))
+    if more:
+        left.out("other files that are named", "In the text above", len(more))
     text = "\n".join(said)
-    left = room - _count(text)
-    for name, line in tops:
-        if not base or left < 60:
-            break
+    room -= _count(text)
+    way = f"With `git diff {base[:12]} -- FILE`"
+    for name, line in tops if base else ():
         # harness: allow-loop-io the few files that one message names, twelve at most
         change = _near(_git(folder or Path(), "diff", "--no-ext-diff", "--no-textconv", "-U4", base, "--", name), line)  # fmt: skip
-        if change:
-            part = _cut(f"\nWhat you have changed in `{name}`{f' around line {line}' if line else ''}:\n```diff\n{change}", min(left, 350)) + "\n```"  # fmt: skip
-            text, left = text + part, left - _count(part)
+        if change and room < 60:
+            left.out("what you have changed in other files", way, 1)
+        elif change:
+            part = left.cut(f"\nWhat you have changed in `{name}`{f' around line {line}' if line else ''}:\n```diff\n{change}", min(room, 350), "changes cut short", way) + "\n```"  # fmt: skip
+            text, room = text + part, room - _count(part)
     return text
 
 
@@ -801,7 +858,11 @@ def _record(folder: Path | None) -> Path | None:
     return next((one for one in at if one.is_file()), None)
 
 
-def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: Row, most: int) -> str:  # fmt: skip
+def _even(text: str) -> str:
+    return " ".join(text.split()).strip("\"'“”„ .")
+
+
+def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: Row, left: _Left) -> str:  # fmt: skip
     """What a person has said about this piece, on whichever machine, the newest first. The helper keeps their own sentence at the top of
     its record."""
     from harness_core import shared_words
@@ -810,40 +871,70 @@ def _person(config: paths.HarnessPaths, folder: Path | None, piece: str, line: R
     if at := _record(folder):
         with suppress(OSError):
             top = at.read_text(errors="replace")[:4_000].splitlines()
-            quoted = [one.strip("> ").strip() for one in top if one.startswith(">")]
-            said += [f"- {_cut(one, 80)}" for one in quoted[:4] if one]
-            said += [f"- Your own record of this piece: `{at}`"]
-    if asked := str(line.get("asked") or ""):
-        said.append(f"- As you quoted it at the hand-in: {_cut(asked, 120)}")
+            quoted = [text for one in top if one.startswith(">") and (text := one.strip("> ").strip())]  # fmt: skip
+            for one in left.first(quoted, 4, "more quotes", f"In `{at}`"):
+                said.append(f"- {left.cut(one, 80, 'quotes cut short', f'In `{at}`')}")
+            said.append(f"- Your own record of this piece: `{at}`")
+
+    def told(text: str) -> bool:
+        return _even(text) in _even(" ".join(said))
+
+    if (asked := str(line.get("asked") or "")) and not told(asked):
+        said.append(f"- As you quoted it at the hand-in: {asked}")
     if ticket_of.KEY.fullmatch(piece):
-        with suppress(Exception):
-            named = re.compile(rf"\b{re.escape(piece)}\b")
-            rows = [row for _, row in shared_words.everywhere(config, visits=False).rows if named.search(row.text)]  # fmt: skip
-            for row in sorted(rows, key=lambda one: one.at, reverse=True)[:4]:
-                said.append(f"- {_clock(row.at)}: {_cut(_plain(row.text), 90)}")
-    text = _cut("\n".join(said), most)
-    return (
-        text or f"None is known that names {piece}. What the order quotes still counts."
-    )
+        named = re.compile(rf"\b{re.escape(piece)}\b")
+        way = f'With `harness history find --owner "{piece}"`'
+        try:
+            found_ = [row for _, row in shared_words.everywhere(config, visits=False).rows if piece in row.text and named.search(row.text)]  # fmt: skip
+        except Exception:
+            # The helper needs the rest all the same, and can look for itself.
+            left.out("what a person has said that names it. It could not be read just now", way)  # fmt: skip
+            found_ = []
+        found_.sort(key=lambda one: one.at, reverse=True)
+        new = [(one.at, text) for one in found_ if not told(text := _plain(one.text))]
+        for when, text in left.first(new, 4, "older words of a person", way):
+            said.append(f"- {_clock(when)}: {left.cut(_about(text, named), 90, 'words of a person cut short', way)}")  # fmt: skip
+    elif not said:
+        left.out("what a person has said about it, because it names no ticket to look for", "With `harness history find --owner WORD`")  # fmt: skip
+    return "\n".join(said)
 
 
-def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Sequence[str], most: int, wrote: Sequence[tuple[str, str]]) -> str:  # fmt: skip
-    """What the lead and the helper have written to each other about the piece, the oldest first. The newest gets most room: it holds.
+def _about(text: str, named: re.Pattern[str]) -> str:
+    """A long message from the paragraph on that names the piece. The ones before it are about something else."""
+    at = named.search(text)
+    begins = text.rfind("\n", 0, at.start()) + 1 if at else 0
+    return f"… {text[begins:]}" if begins and _count(text) > 90 else text
+
+
+class _Room(NamedTuple):
+    """How many words a message gets at most, and all of them together, the newest first."""
+
+    each: int
+    all: int
+
+
+_LEADS, _OTHERS, _LAST_ONES = _Room(400, 1_000), _Room(80, 260), _Room(260, 400)
+
+
+def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Collection[str], wrote: Sequence[tuple[str, str]], left: _Left, rooms: Mapping[bool, _Room]) -> str:  # fmt: skip
+    """What was written since then, the oldest first. The lead's words hold, so they have a room of their own.
     `wrote` is what the lead's machine has from the helper, if it is another one."""
-    theirs = [("the lead" if by == lead else "another agent" if by else "a message", at, raw) for at, raw, by, _ in db.execute(_SAID, (who.thread, since)).fetchall()]  # fmt: skip
+    theirs = [("your lead" if by == lead else "another agent" if by else "a message", at, raw) for at, raw, by, _ in db.execute(_SAID, (who.thread, since))]  # fmt: skip
     here = db.execute(_WROTE, (lead, since, who.thread)).fetchall() if lead else []
     mine = [("you", at, raw) for at, raw in (*here, *wrote) if at >= since]
-    said, left = list[str](), most
-    for whose, at, raw in sorted(
-        [*theirs, *mine], key=lambda one: one[1], reverse=True
-    ):
-        # At the second round the first one stands there with its own packet.
-        text = _plain(order_of(str(raw or "")))
-        if not text or text in but or left < 40:
+    said, spent = list[str](), dict[bool, int]()
+    for whose, at, raw in sorted([*theirs, *mine], key=lambda one: one[1], reverse=True):  # fmt: skip
+        # A message that brought a packet stands there with it.
+        text, leads = _spoken(order_of(str(raw or ""))), whose == "your lead"
+        if not text or text in but or not (room := rooms.get(leads)):
             continue
-        part = f"- {_clock(at)}, {whose}: {_cut(text, min(left, 260 if len(said) < 2 else 90))}"
+        most = min(room.each, room.all - spent.get(leads, 0))
+        if most < min(30, _count(text)):
+            left.out("older messages", many=1)
+            continue
+        part = f"- {_clock(at)}, {whose}: {left.cut(text, most, 'messages cut short')}"
+        spent[leads] = spent.get(leads, 0) + _count(part)
         said.append(part)
-        left -= _count(part)
     return "\n".join(reversed(said))
 
 
@@ -851,44 +942,39 @@ _ANEW: Final = "You begin anew here. "
 _BELOW: Final = "\n\n---\n\n"
 """Between the order and its packet."""
 _PACKET: Final = re.compile(
-    rf"{_BELOW}## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
-    r"|The first order in this thread|The checkout|How it was checked last)"
+    rf"{_BELOW}(?:## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
+    r"|Your order for this piece|The first order in this thread|The checkout|How it was checked last)|Not shown here\. )"
 )
-"""How a packet begins. An order can have such a line of its own, and other headings below it."""
+"""How a packet begins, also one of a version before. An order can have such a line of its own, and other headings below it."""
 
 
 def _whose(one: Address) -> str:
     return one[1] if one[0] == threads.machine() else f"{one[1]} on the machine {one[0]}"  # fmt: skip
 
 
-def first_line(thread: str, lead: Address | None = None) -> str:
-    """What has happened, and who leads them. T3 says that to nobody at the beginning, and the conversation that knew it is over."""
-    leads = f"Your lead is the thread {_whose(lead)}. " if lead else ""
-    return (
-        f'{_ANEW}Your earlier conversation is this same thread: t3_thread_read(threadId="{thread}"). {leads}'
-        "Below the message stands what a program has put together of it. Check it, don't believe it."
-    )
+def first_line(thread: str, lead: Address | None = None, order: str = "") -> str:
+    """Where what was before is, and who leads them. T3 says that to nobody at the beginning, and the conversation that knew it is over.
+    `order` says of which day and how long their first order in this thread is, if this isn't its piece."""
+    leads = f" Your lead is the thread {_whose(lead)}." if lead else ""
+    # As a note below the packet it was read by nobody, and a rule for every commit was gone with the second piece.
+    rules = f" Before you begin, read your first order there ({order}) with afterPosition=-1, limit=1: what it says of every piece still holds." if order else ""  # fmt: skip
+    return f'{_ANEW}What was before is in this same thread: t3_thread_read(threadId="{thread}").{rules}{leads}'
 
 
-NOTE: Final = (
-    "If you meet something that others will stumble over as well, such as a trap of a machine or of a tool: "
-    '`harness memory add --type reference --name short-name --description "one line"`. '
-    "What a helper writes into the memory of its provider in a worktree mostly reaches nobody."
-)
-"""Eight notes that helpers wrote from 23 to 26 December 2026 lay in the folders of their worktrees. Three of them others had needed."""
-
-
-def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str, lead: Address | None, wrote: Sequence[tuple[str, str]] = ()) -> str:  # fmt: skip
-    """The whole message: the line that says what has happened, the order as it was sent, and the packet. The order is never cut."""
+def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str, lead: Address | None, wrote: Sequence[tuple[str, str]] = (), before: Piece | None = None) -> str:  # fmt: skip
+    """The whole message: where the helper finds what was before, the message as it was sent, and the packet. The order of the piece is
+    whole. Each of the other parts has room of its own, so none can take it from another one, and what is cut is named at the end.
+    `before` is the piece that was handed in, when a new one begins. Every other moment is about the piece at hand."""
     from harness_core import words
 
-    first = first_line(who.thread, lead)
-    # An order that fills the packet alone still gets the state of the checkout and the last checks.
-    left = max(WORDS - _count(first) - _count(text) - _count(NOTE) - 80, 400)
+    left, new = _Left(), which == NEW
     work = _worked(db, who)
-    began, order = db.execute(_FIRST, (who.thread,)).fetchone() or ("", "")
-    order = _plain(order or "")
-    stands, base = _checkout(work.folder, line) if work.folder else ("", "")
+    began, start = db.execute(_FIRST, (who.thread,)).fetchone() or ("", "")
+    start = _T3_OWN.sub("", start or "").strip()
+    order = "" if new else (piece.order or start).strip()
+    older = f"{_clock(began)}, {_count(start):,} words" if start and (new or piece.order) else ""  # fmt: skip
+    first = first_line(who.thread, lead, older)
+    stands, base = _checkout(work.folder, line, left) if work.folder else ("", "")
     if not stands and who.folder:
         there = (
             "It has no Git."
@@ -896,57 +982,47 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
             else "It is not there any more."
         )
         stands = f"Folder `{who.folder}`. {there}"
-    parts: dict[str, str] = {}
-
-    def add(name: str, said: str, most: int) -> None:
-        """The first ones get their room first, wherever they stand in the end."""
-        nonlocal left
-        if said.strip() and (room := min(left, most)) > 20:
-            parts[name] = _cut(said.strip(), room)
-            left -= _count(parts[name]) + _count(name) + 1
-
-    person = f"What a person has said about it ({piece.name})"
-    places = "The files and lines"
-    decided, handed = "What has been decided, and by whom", "How you handed it in"
-    before, whole = "The piece before, handed in", f"The first order in this thread ({_clock(began)}). What it says of every piece still stands"  # fmt: skip
-    checkout, shown = (
-        "The checkout",
-        "How it was checked last, word for word, and how it is shown",
-    )
-    checks = [*work.checks]
-    if seen := str(line.get("seen") or ""):
-        checks.append(f"- Shown at the hand-in: {_cut(seen, 100)}")
-    if which == FOUND:
-        unit = f' --unit "{line["unit"]}"' if "unit" in line else ""
-        again = f'say so once more: `harness desk say "…"{unit} --ready --asked … --seen … --not-done … --different …`' if line else "end with what you have done and what you used to see it"  # fmt: skip
-        checks.append(f"- When it is repaired: commit, and {again}. The same reader then gets the difference.")  # fmt: skip
-    add(shown, "\n".join(checks), 300)
-    add(checkout, stands, 250)
     # At a new piece the record and the hand-in are those of the one before.
-    same = which == FOUND
-    add(person, _person(config, work.folder if same else None, piece.name, line if same else {}, 260), 260)  # fmt: skip
-    add(places, _places(work.folder, base if which == FOUND else "", text, min(800, left // 2)), 800)  # fmt: skip
-    if which == FOUND:
-        add(decided, _said(db, who, lead[1] if lead else "", piece.since, (_plain(text), order), min(700, left // 2), wrote), 700)  # fmt: skip
-        ended = db.execute(_ENDED, (who.thread,)).fetchone()
-        claims = str(line["text"]) if line and "unit" not in line else " ".join(desk.claims("", "", str(line.get("unchecked") or ""), str(line.get("different") or "")))  # fmt: skip
-        add(handed, f"{claims}\n{_plain((ended or ('', ''))[1] or '')}", 220)
-        if order != _plain(text):
-            add(whole, order, 400)
-    else:
-        done = (
-            f"{line.get('unit') or threads.one_line(who.title, 90)}: {line['text']}"
-            if line
-            else threads.one_line(who.title, 90)
-        )
+    parts = {f"What a person has said about it ({piece.name})": _person(config, None if new else work.folder, piece.name, {} if new else line, left)}  # fmt: skip
+    old = before or piece
+    but = {_spoken(one) for one in (text, order, start, old.order)}
+    rooms = {True: _LAST_ONES} if new else {True: _LEADS, False: _OTHERS}
+    parts["What has been decided, and by whom"] = _said(db, who, lead[1] if lead else "", old.since, but, wrote, left, rooms)  # fmt: skip
+    whole = f"Your order for this piece ({_clock(piece.since)})"
+    if new:
+        done = f"{line.get('unit') or threads.one_line(who.title, 90)}: {left.cut(str(line['text']), 90, 'messages cut short')}" if line else threads.one_line(who.title, 90)  # fmt: skip
         if record := _record(work.folder):
             done += f"\nYour own record of it: `{record}`. Begin a new one."
-        add(before, done, 90)
-        add(whole, order, 500)
-    names = (person, places, decided, handed, before, whole, checkout, shown)
-    packet = "\n\n".join(f"## {name}\n{parts[name]}" for name in names if name in parts)
+        parts["The piece before, handed in"] = done
+    else:
+        parts[whole] = order if _spoken(order) != _spoken(text) else ""
+        ended = db.execute(_ENDED, (who.thread,)).fetchone() or ("", "")
+        claims = str(line["text"]) if line and "unit" not in line else " ".join(desk.claims("", "", str(line.get("unchecked") or ""), str(line.get("different") or "")))  # fmt: skip
+        last = left.cut(_plain(ended[1] or ""), 260, "messages cut short")
+        parts["How you handed it in"] = f"{claims}\n{last}"
+        if which == FOUND:
+            unit = f' --unit "{line["unit"]}"' if "unit" in line else ""
+            again = f'`harness desk say "…"{unit} --ready --asked … --seen … --not-done … --different …`' if line else "say what you have done and what you used to see it"  # fmt: skip
+            parts["How you handed it in"] += (
+                f"\nWhen it is repaired: commit, and {again}."
+            )
+    parts["The files and lines"] = _places(work.folder, "" if new else base, text, order, 800, left)  # fmt: skip
+    parts["The checkout"] = stands
+    checks = [*work.checks]
+    if work.more:
+        left.out("other kinds of checks that ran", many=work.more)
+    if seen := str(line.get("seen") or ""):
+        checks.append(f"- Shown at the hand-in: {seen}")
+    parts["How it was checked last, word for word"] = "\n".join(checks)
+    rest = len(first) + len(text) + sum(map(len, parts.values())) + 4_000
+    if whole in parts and rest > LETTERS:
+        room = max(0, LETTERS - rest + len(parts[whole]))
+        parts[whole] = parts[whole][:room].rpartition(" ")[0]
+        left.out("the end of your order for this piece")
+    packet = [f"## {name}\n{said.strip()}" for name, said in parts.items() if said.strip()]  # fmt: skip
     # What came from commands can hold a password that was typed there.
-    return f"{first}\n\n{text}{_BELOW}{words.credential_text_without(packet)}\n\n{NOTE}"
+    below = words.credential_text_without("\n\n".join([*packet, *filter(None, [left.line()])]))  # fmt: skip
+    return f"{first}\n\n{text}{_BELOW}{below}" if below else f"{first}\n\n{text}"
 
 
 # ---- The two doors ------------------------------------------------------------------------------------------------------
@@ -990,7 +1066,9 @@ def _anew(config: paths.HarnessPaths, to: str, text: str, sender: Address, now: 
             return _Made("", "short")
         piece = Piece(_named(text), _iso(now)) if which == NEW else old
         half = halves.with_it(PART, piece.name)
-        said = build(config, db, who, piece, which, line, text, sender, wrote) if half else ""  # fmt: skip
+        said = build(config, db, who, piece, which, line, text, sender, wrote, old) if half else ""  # fmt: skip
+    if len(said) > LETTERS:
+        return _Made("", "longer than T3 takes")
     if half and _asks(to):
         return _Made("", "waits for an answer")
     if time.monotonic() > until:
@@ -1130,6 +1208,8 @@ class _Read(NamedTuple):
     piece: Piece
     line: Row
     answer: str
+    task: str
+    """What T3 calls this round of the reader, in the thread of the writer."""
 
 
 class _Order(NamedTuple):
@@ -1187,7 +1267,8 @@ def _open_reading(state: Path, db: sqlite3.Connection, mark: str, writer: str, r
 
     piece = _at_hand(state, db, who)
     line = _handed(state, db, who, piece.since, world)
-    return None if line is None else _Read(who, piece, line, answer)
+    (task,) = db.execute(_TASK, (writer, reader)).fetchone() or ("",)
+    return None if line is None else _Read(who, piece, line, answer, task)
 
 
 def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now: float, decides: float, holds: Callable[[], bool]) -> bool:  # fmt: skip
@@ -1231,7 +1312,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
 
     # Either it goes out or the time is over, and whoever has the lock decides which. So nothing goes out afterwards.
     ready, over, one = threading.Event(), threading.Event(), threading.Lock()
-    text, sent, lost = "", False, False
+    text, sent, lost, late = "", False, False, False
 
     def send() -> None:
         nonlocal sent, lost
@@ -1240,9 +1321,9 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
             with move_t3.begins_anew() as give:
                 if ready.wait(max(0, until - time.monotonic())) and text:
                     with one:
-                        if time.monotonic() < until:
+                        if not late and time.monotonic() < until:
                             try:
-                                give(who.thread, text)
+                                give(who.thread, text, its.task)
                                 sent = True
                             except move_t3.Lost:
                                 lost = True
@@ -1255,8 +1336,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
     try:
         came = (
             f"The reader has read your piece {piece.name} and says FIX. Look at each place first, because it may be repaired already. "
-            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}. T3 may bring "
-            f"you the same answer once more. It is this one, and needs nothing further.\n\n{its.answer}"
+            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}.\n\n{its.answer}"
         )
         here = threads.machine()
         lead = _lead_of(config.state, desk.glimpse(config.state, here), who.thread)
@@ -1264,14 +1344,14 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
             lead = who.there or here, who.parent
         with _reader() as db:
             said = build(config, db, who, piece, FOUND, line, came, lead)
-        if not _asks(who.thread):
+        if len(said) <= LETTERS and not _asks(who.thread):
             text = said
     finally:
         ready.set()
     over.wait(max(0, until - time.monotonic()))
     with one:
         # What T3 has just been given is waited for here. If it never said whether it has it, its store does.
-        gone = sent
+        gone, late = sent, True
     if lost:
         with _reader() as db:
             since = _iso(now - 1)
