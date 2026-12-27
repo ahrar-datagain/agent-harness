@@ -63,7 +63,9 @@ def _graph(opts: argparse.Namespace, state: Path, me: Address, now: float) -> Sa
 def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address, project: str, repos: Collection[str], name: str) -> Said:  # fmt: skip
     """One piece by itself. Who names no project means the one of their folder, or else the one in which somebody works on it."""
     words = name.casefold().split()
-    others = sorted({world.projects[who] for who, (title, _) in world.titles.items() if who in world.projects and all(word in title.casefold() for word in words)} - {"", project})  # fmt: skip
+    # A piece has the name of its thread, or the one under which it was handed in.
+    called = [(who, title) for who, (title, _) in world.titles.items()] + [(threads.follow(world.moves, line.sender), line.unit) for line in world.lines]  # fmt: skip
+    others = sorted({world.projects[who] for who, text in called if who in world.projects and all(word in text.casefold() for word in words)} - {"", project})  # fmt: skip
     over: list[str] = []
     for where, those in [(project, repos)] * bool(project or repos) + [(other, ()) for other in others[:_OTHERS] if not project]:  # fmt: skip
         # harness: allow-loop-io the project of this folder, and only if the piece isn't there one or two others

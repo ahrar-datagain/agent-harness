@@ -61,6 +61,8 @@ CAUSES: Final = {
 """What a piece can stand still for. That a machine has no room is no cause here: a run that waits for it says nowhere whose it is."""
 THE_PERSON: Final = "the person"
 _AT_IT: Final = " is at it"
+_DECIDES: Final = "only its lead can"
+"""So `fresh_readers` says it of a hand-in for which no reader is chosen by itself."""
 QUIET_S: Final = 600
 """Who has done nothing for so long and has no turn is quiet."""
 OLD_S: Final = 43_200
@@ -202,6 +204,7 @@ class Graph:
     silent: list[Who] = field(default_factory=list[Who])
     # Whoever writes or leads a piece here, and what they are at.
     people: dict[Address, tuple[Who, str]] = field(default_factory=dict[Address, tuple[Who, str]])  # fmt: skip
+    names: Mapping[Address, str] = field(default_factory=dict[Address, str])
     # Hand-ins of which nobody has said for long what became of them, and that aren't on the line.
     old: list[str] = field(default_factory=list[str])
     # Of whom nothing new is known right now.
@@ -668,10 +671,12 @@ class Look:
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
         read, last = self.reads.of(hand.tip), self.read.get((who.address, unit))
         lead, whom = one.lead or self.lead, self._hears(one)
-        if (not read or read.state == readings.VOID) and last and last.state == readings.FIX and last.when > hand.when:  # fmt: skip
+        if (not read or read.state == readings.VOID) and last and last.state == readings.FIX and (last.ended or last.when) > hand.when:  # fmt: skip
             # Its reader was still at the commit before and has found something there, so this one is read once that is repaired.
             read = last
         one.round = read.round if read else 0
+        # A reading has the time at which it began. Its verdict came later.
+        said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
             line = self.lines.get((who.address, unit))
             told = self.world.mark(line.key).first if line else 0.0
@@ -682,7 +687,9 @@ class Look:
         if read and read.state == readings.OPEN:
             reader = self.world.now(read.reader) if read.reader[1] else None
             works = reader and self.how(reader) in desk.WORKS
-            one.state, one.since = READING, read.began or read.when
+            one.state = READING
+            # When T3 knew the reader, by the clock here.
+            one.since = read.began + read.when - read.at if read.began else read.when
             its = f"its reader, {read.model}" if read.model else "its reader"
             one.next, one.by = "the verdict", its
             one.why = "" if works else "its reader isn't at work right now" if reader else "its reader hasn't begun"  # fmt: skip
@@ -693,17 +700,17 @@ class Look:
             else:
                 self._hold(one, READER, hand.began, whom, "names another reader if none begins")  # fmt: skip
         elif read and read.state == readings.FIX:
-            one.state, one.since = REPAIR, read.when
+            one.state, one.since = REPAIR, said
             what = f"repairs {read.counted()}, then hands it in for round {read.round + 1}"  # fmt: skip
             one.next, one.by = what, one.name if open_ else self.called(whom)
             if not open_:
                 one.why = "whoever wrote it is closed, so somebody has to take it up"
-                self._hold(one, SILENCE, read.when, whom, "gives the repair to somebody")  # fmt: skip
+                self._hold(one, SILENCE, said, whom, "gives the repair to somebody")  # fmt: skip
             elif who.state != ALIVE:
                 one.why = "nobody is at it right now"
-                self._hold(one, SILENCE, max(read.when, who.last), whom, "wakes it for the repair", "it has to repair something, and nobody is at it")  # fmt: skip
+                self._hold(one, SILENCE, max(said, who.last), whom, "wakes it for the repair", "it has to repair something, and nobody is at it")  # fmt: skip
         elif read and read.state == readings.GO:
-            one.state, one.since = READY, read.when
+            one.state, one.since = READY, said
             one.next, one.by = "lands on the main line", self.called(whom)
             self._hold(one, LANDING, one.since, whom, "puts it on the main line", "read and right")  # fmt: skip
         else:
@@ -719,14 +726,16 @@ class Look:
             else:
                 stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
                 why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
-                # That it goes on by itself then stands in what comes next.
-                why = why.partition(", and does so by itself")[0]
+                # Whether somebody has to decide it comes first. That it goes on by itself stands in what comes next.
+                decides = next((one for one in why.split(". ") if _DECIDES in one), "")  # fmt: skip
+                why = decides or why.partition(", and does so by itself")[0]
                 one.state, one.next, one.by = WAITS, "a reader begins", "the harness"
                 one.why = threads.one_line(why, _LETTERS) or "no reader has it yet"
                 if stop:
                     self._hold(one, STOPPED, max(hand.began, stop.when), whom, "lets readers begin again")  # fmt: skip
                 else:
-                    self._hold(one, READER, hand.began, whom, "names another reader, if this takes too long")  # fmt: skip
+                    does = "names its reader, and nobody else can" if decides else "names another reader, if this takes too long"  # fmt: skip
+                    self._hold(one, READER, hand.began, whom, does)
         return self._asked(one, self.asks.get(who.address, ()), only=unit)
 
     def _works(self, who: Who, name: str, line: desk.Line | None) -> Unit:
@@ -1054,7 +1063,7 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
     for unit in graph.units:
         unit.over = its.over(unit)
     graph.people = {who: (its.who(who), its.at(who)) for who in {one for unit in graph.units for one in (unit.who.address, *unit.over)}}  # fmt: skip
-    graph.lead = its.who(its.lead) if its.lead else None
+    graph.lead, graph.names = its.who(its.lead) if its.lead else None, its.names
     begins, told = _today(world.at), dict[str, float]()
     for key in its.lines:
         when, how = its.finished(key) if key in its.hands else (0.0, "")  # pyright: ignore[reportPrivateUsage]  # fmt: skip
@@ -1324,21 +1333,21 @@ def piece(graph: Graph, unit: Unit, tickets: Mapping[str, str], me: Address) -> 
         out.append(f"  {unit.says}")
     here = Counter(one.held.link for one in graph.units if one.held)
 
-    def person(what: str, who: Who, name: str, at: str) -> str:
+    def person(what: str, who: Who, at: str) -> str:
         its = f", {here[who.link]} pieces wait for them" if here[who.link] > 1 else ", 1 piece waits for them" if here[who.link] else ""  # fmt: skip
         you = " (you)" if who.address == me else ""
+        name = graph.names.get(who.address) or desk.unit_of(who.title)
         return f"{what}: {name}{you} · {_with(who, now)}" + (f" · at: {at}" if at else "") + its + f" · {who.link}"  # fmt: skip
 
     if unit.closed:
         out.append("Writer: nobody, its conversation is closed")
     else:
         at = graph.people[unit.who.address][1]
-        out.append(person("Writer", unit.who, unit.name, "" if at in unit.next else at))
+        out.append(person("Writer", unit.who, "" if at in unit.next else at))
     top = graph.lead.address if graph.lead else None
     for address in unit.over:
         who, at = graph.people[address]
-        its = next((one for one in graph.units if one.who.address == address), None)
-        out.append(person("Lead" if address == top else "Captain", who, its.name if its else desk.unit_of(who.title), at))  # fmt: skip
+        out.append(person("Lead" if address == top else "Captain", who, at))
     if not unit.over:
         out.append(f"Lead: {THE_PERSON}, nobody else is known")
     out.append(f"Next: {unit.next}" + (f" ({unit.by})" if unit.by != unit.name else ""))
