@@ -34,6 +34,7 @@ NEW: Final = (
     "the usage windows for each offered model, the review targets and the number of reader places",
     "why no reader is at a hand-in, and when one begins",
     "the T3 main thread reading, its time and the write log size",
+    "which threads T3 itself has put to rest with something still out, and how their last turn ended",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
