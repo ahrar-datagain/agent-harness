@@ -2039,6 +2039,33 @@ class _RouteIndex:
         return matched, methods
 
 
+normal = _normalize_fe_call_path
+
+
+class Addresses:
+    """The routes of a program by their address, for whoever has the call of a screen in hand."""
+
+    def __init__(self, known: Mapping[tuple[str, str], str]) -> None:
+        self.known: dict[str, dict[str, list[str]]] = {}
+        for (path, method), key in known.items():
+            for said in {_join_paths(path), _join_paths(re.sub(r"^/api(?:/v\d+)?(?=/)", "", path))}:  # fmt: skip
+                shape = self._shape(said)
+                self.known.setdefault(shape, {}).setdefault(method, []).append(key)
+
+    @staticmethod
+    def _shape(path: str) -> str:
+        return "/".join("{}" if _is_parameter(one) else one for one in _join_paths(path).split("/"))  # fmt: skip
+
+    def of(self, address: str, method: str) -> list[str]:
+        """The one that is asked. Without a method it's asked for something, if the address can do that."""
+        for said in (address, re.sub(r"^/api(?:/v\d+)?(?=/)", "", address)):
+            some = self.known.get(self._shape(said))
+            if some:
+                hits = some.get(method) or some.get("ALL") or some.get("ANY")
+                return hits or ([] if method else some.get("GET") or [key for keys in some.values() for key in keys])  # fmt: skip
+        return []
+
+
 def check_route_callers(
     workspace: Path,
     *,

@@ -1,5 +1,6 @@
 """`harness where "a few words"`: the places of this program that a wish is about, with their code, who uses them and what they use.
-With `--show FILE:NAME` one place whole, and with `--parts` what the program consists of and who is at work in which part."""
+With `--show FILE:NAME` one place whole, with `--parts` what the program consists of and who is at work in which part, and with `--ways`
+what happens in it from one end to the other."""
 
 import argparse
 import json
@@ -41,20 +42,31 @@ def run(argv: Sequence[str]) -> int:
         help="the parts of the program, what changed there this week, and who works there now",
     )
     parser.add_argument(
+        "--ways",
+        action="store_true",
+        help="the ways through the program, step by step, with the data that each step reads and changes",
+    )
+    parser.add_argument(
         "--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout"
     )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    if bool(args.words) + bool(args.show) + args.parts != 1:
-        parser.error('say one of these: "a few words", --show FILE:NAME, --parts')
+    if bool(args.words) + bool(args.show) + args.parts + args.ways != 1:
+        parser.error(
+            'say one of these: "a few words", --show FILE:NAME, --parts, --ways'
+        )
     root = args.repo.resolve()
     try:
-        if args.parts:
-            parts, working = where.parts(root), where.working(root)
-            data, text = {**parts, "working": working}, _parts(parts, working)
-        elif not needs.fits("harness where", root):
+        if not needs.fits("harness where", root):
             print(f"{needs.lacks('harness where', root)} Search with `git grep`.", file=sys.stderr)  # fmt: skip
             return 1
+        if args.ways:
+            from harness_core import ways_found
+
+            data, text = (ways_found.data(root), "") if args.json else ({}, ways_found.told(root))  # fmt: skip
+        elif args.parts:
+            parts, working = where.parts(root), where.working(root)
+            data, text = {**parts, "working": working}, _parts(parts, working)
         else:
             with where.opened(root) as maps:
                 if args.show:
@@ -62,7 +74,8 @@ def run(argv: Sequence[str]) -> int:
                     data, text = where.data(maps, found), where.shown(found)
                 else:
                     found, also = where.look(maps, " ".join(args.words))
-                    data, text = where.data(maps, found, also), where.text(maps, found, also)  # fmt: skip
+                    data, text = where.data(maps, found, also), where.text(maps, found, also, root=root)  # fmt: skip
+                data["ways"] = where.ways_at(root, [where.at(one) for one in found])
     except where.NoAnswer as exc:
         print(exc.why, file=sys.stderr)
         return 1

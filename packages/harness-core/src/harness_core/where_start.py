@@ -23,6 +23,7 @@ from harness_core import (
     screen,
     threads,
     ways_first,
+    ways_found,
     where,
     where_picture,
 )
@@ -30,7 +31,7 @@ from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
 
-FORM: Final = 1
+FORM: Final = 2
 """It goes up with every change of the text. Then each one is written anew."""
 MOST: Final = 2_450
 """So many letters it has at most. Of such text two models count 2.75 to 3.05 letters to a token, so that is less than 900."""
@@ -50,7 +51,7 @@ _ABOVE: Final = (
 )
 _ASK: Final = (
     'Before you search by hand, ask: `harness where "what you want to change or find"` names the places in seconds, and'
-    " `harness where --show FILE:NAME` shows one with everything that uses it."
+    " `harness where --show FILE:NAME` shows one with everything that uses it. What people do here from beginning to end: `harness where --ways`."
 )
 
 
@@ -113,7 +114,8 @@ _BROKEN: Final = (HarnessError, OSError, sqlite3.Error, ValueError, LookupError,
 
 
 def keep(folder: str) -> None:
-    """Make the map of the main line as it stands now, its parts and this text. In a process of its own, one for each program."""
+    """Make the map of the main line as it stands now, its parts, this text and then the ways through it. In a process of its own, one for
+    each program."""
     signal.alarm(LIMIT_S)
     around = own_changes.checkouts(Path(folder))
     at = _store([git for _, git in around])
@@ -133,6 +135,10 @@ def keep(folder: str) -> None:
                 why = exc.why
             row = {"form": FORM, "commits": commits, "made": time.time(), "took": time.time() - began, "text": text, "why_not": why}  # fmt: skip
             files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
+            if not why:
+                # The text is there for everybody before the ways are asked for, and stays if they can't be had.
+                with suppress(*_BROKEN):
+                    ways_found.keep(Path(folder), LIMIT_S)
     except HarnessError as exc:
         # Another one is at it.
         if exc.code != "state_lock_busy":

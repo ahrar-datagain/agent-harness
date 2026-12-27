@@ -192,6 +192,11 @@ def _plain(path: str, text: str) -> str:
     return rule.sub(_words, text)
 
 
+def apart(path: str, text: str) -> Iterator[re.Match[str]]:
+    """Each remark and each text in it, in this order. A pattern in a script has a group of its own, and that is no text."""
+    return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).finditer(text)
+
+
 _ASKS_PYTHON: Final = re.compile(r"\{([^{}\n]+)\}")
 _ASKS_SCRIPT: Final = re.compile(r"\$\{([^{}\n]+)\}")
 

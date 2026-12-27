@@ -7,6 +7,7 @@ harness where "a bill that was paid twice"   # the places that fit, the likelies
 harness where --show app/bills.py:pay        # one place whole, with everything that uses it
 harness where --show :pay                    # the same, without knowing the file
 harness where --parts                        # what the program consists of, what changed this week, who works where
+harness where --ways                         # what happens in it from one end to the other, step by step
 ```
 
 Each takes `--repo FOLDER` for another checkout and `--json`. In a folder with several repositories one answer covers them all.
@@ -18,6 +19,8 @@ with the first ten lines of their code, and all with who uses them and what they
 that was read, and how many files of your own were read on top of it.
 
 - **It's a beginning, not a list of everything.** See [how good it is](#how-good-it-is).
+- **It says on which ways they lie,** if [the ways](#the-ways-through-a-program) are there: "step 5 of 6 of 'From new form to visitor submissions':
+  Submit the form; before it 'Open the public page'; after it 'Read the submissions'".
 - **"Uses" and "used by" show only what is sure,** two each. `--show` has up to 60.
 - **It says what it hasn't read:** files in other languages, and program files above 2 MB, which no person writes. If more of a
   program is in other languages than in those, that stands first.
@@ -132,7 +135,7 @@ On a machine with little else to do:
 | | Files | First map | A question | Map |
 | --- | --- | --- | --- | --- |
 | This program | 400 | 4 s | 0.6 s | 13 MB |
-| A server with its screens elsewhere | 1,500 | 15 s | 0.9 s | 56 MB |
+| A server with its screens elsewhere | 1,500 | 22 s | 0.9 s | 56 MB |
 | The largest one that was tried | 33,000 | 60 s | 3.5 s | 196 MB |
 
 Twenty agents in twenty worktrees, each with changes of its own, asked in the same second when there was no map. Each got its own answer
@@ -147,12 +150,17 @@ hold 0.9 GB now. They have their answer after 4.6 seconds instead of 6.4.
 where.places(root, [wish], above)
 where.parts(root)
 where.working(root)
+where.ways(root)
+where.ways_at(root, ["app/bills.py:pay"])
 ```
 
 - **`places`** gives the answer as text, with `above` before it, and `{}` in that is the commit. Several texts are one wish in several wordings. It's
   empty if there is no answer, or if [more of the program can't be read than can](#another-language). It never fails, and waits at most 5 seconds for a map.
 - **`parts`** gives the picture as data: each part with its name, sentence, files and week, and how much each uses the others.
 - **`working`** says who is at work now, and in which parts. It is the list of `harness radar threads`.
+
+- **`ways` and `ways_at`** read [the ways](#the-ways-through-a-program) that are kept, in about 5 ms, and are empty as long as there are none. `ways_found.keep(root)`
+  makes them, for whoever may wait. `ways_found.data(root)` is what `harness where --ways --json` prints.
 
 The first question about a new program can come back empty after those five seconds. The map is then made all the same, and is there
 the next time.
@@ -170,6 +178,69 @@ that would be clearly better.
 
 Names and numbers lie in the harness's state folder, for each machine by itself. So for a page that everybody sees, one
 machine has to deliver them.
+
+## The ways through a program
+
+`harness where --ways` tells what somebody goes through from beginning to end, for a program that it has never seen. Each step is a door,
+where somebody or something comes in, with its file, the data that it reads and changes, and whom it calls outside:
+
+```text
+From new form to visitor submissions
+  A form and its page are made and published, a visitor fills it in, and the answers are read.
+  1. Create a form  (POST /forms)
+     backend/app/routes/forms.py:create_form · part 6
+     reads form · changes form
+  2. Create a landing page  (POST /landing-pages)
+  …
+Beside it, on none of these ways: analysis template (7), agent definition (5), …
+```
+
+**How they are found.** All but the third point comes from the code, with no model:
+
+1. **Doors:** pages, routes, commands, scheduled jobs, messages that somebody waits for, and what a screen starts on the server. In a library its public
+   calls. What each does with data is gathered along the calls behind it, up to the next door. What nearly every door goes through says nothing.
+2. **Groups:** doors belong together if one writes what another one reads. Doors that do the same are one.
+3. **The story:** a small model gets each group, with labels and names of data and never code. It picks three to eight doors, puts them in their
+   order and names them, or says that there is no story. One call for the whole program. It can only pick doors that are there.
+4. **The order is checked:** `/lists/{id}/rows` needs `POST /lists` before it, and a job comes after whoever starts it. That overrules the model.
+
+Without a model the ways are there all the same, with names from the code, and in the order for which most speaks.
+
+**One for all, and nobody edits it.** They are made by themselves after the picture of the program, for each new main line, and the first who asks before that makes
+them. Everybody else reads those. Twenty who asked at once in a new program got the
+same answer from one call, after 15 s. A way keeps its name and number until more than a third of the doors it was
+chosen from are others, or a chosen one is gone. So a normal commit asks no model and takes 1.5 to 5 s. They lie in the state folder, for each machine by itself.
+
+| | Doors | Ways | First time, with the map | Tokens in and out |
+| --- | --- | --- | --- | --- |
+| A small server | 42 | 2 | 8 s | 3,000 and 900 |
+| This program | 86 | 5 | 20 s | 7,600 and 2,600 |
+| A server with its screens | 358 | 15 | 36 s | 18,000 and 5,200 |
+| A large one | 1,026 | 18 | 50 s | 37,000 and 5,300 |
+
+### How right they are
+
+An agent of another provider read them against the code, on 27 December 2026. "In part" means that one step doesn't belong there or one is missing.
+
+| | Right | In part | Wrong | Order right |
+| --- | --- | --- | --- | --- |
+| The first version, two programs | 5 | 9 | 1 | 11 of 20 steps |
+| The large one, after the repairs | 8 | 8 | 2 | 11 of 18 ways |
+| The server with its screens, after them | 8 | 6 | 0 | 11 of 14 ways |
+
+Of 135 tables, files and services named for twenty steps, 127 were right. Many steps have more of them than the six that are named. After these readings three more causes were
+repaired, and nobody has read that version as a whole.
+
+**Against two lists that had been written by hand before:** of 13 ways 7 are found, 1 in part, and 5 are not. Of the seven for the server it has publishing, a ticket,
+who may see a page, and the settings of a project. It lacks the search, a stranger who publishes without an account, and taking everything out and in
+elsewhere. Of the six of this program it has a change before it's committed, the notes and an installation, and in part the desk. It lacks what
+an agent hears from the harness, and two agents side by side.
+
+- **The order can still be wrong where something has to happen outside,** such as an entry at a name server or a consent on another page.
+- **It differs a little if it's made anew.** Which groups are a story is the model's judgment, and some runs had the search as well. So the kept ones
+  stay, and another machine can have others.
+- **What the name of a record's state says didn't help.** In 14 pairs of steps where it said anything about the order, it was wrong in 9.
+- **Not read:** SQL that is put together from pieces, and a server that a screen asks by an address from its settings.
 
 ## How good it is
 
@@ -227,6 +298,7 @@ None is built yet. The first project that needs one brings it.
 
 ## Whoever changes it
 
-- `where_map.FORM` goes up with every change of the tables or of what goes into them. Old maps are then left alone.
+- `where_map.FORM` goes up with every change of the tables or of what goes into them. Old maps are then left alone. So it is if `where_facts` reads
+  something else out of the code. `ways_found.FORM` goes up if the ways are told in another way: then they are made anew.
 - A map that went on for long is made anew now and then: SQLite weighs words by all places there ever were (`where_map.worn`).
 - The weights are fitted, not chosen. Whoever changes a sign measures again, on programs that the weights have not seen.

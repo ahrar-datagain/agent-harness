@@ -30,6 +30,8 @@ You haven't changed these 20, and they are most like what you have changed. Does
 - **A place** is a function, a method, a class without its methods, or a value at the top of a file. In TypeScript and JavaScript a
   class is one place, and `router.post("/pay", …)` at the top of a file is one too. Two with the same name in a file, such as a
   property and its setter, are one.
+- **"They lie on step 3 of 6 of …"** says which [ways through the program](where.md#the-ways-through-a-program) go through your change, with what comes before and after
+  it, once they are found. Look at the step after yours: it gets what you have changed. The order for a reader has the same lines.
 - **"Perhaps your rule"** is what several changed places call now and didn't call before. Mostly it is something else that the piece
   brought along, see below. A piece can also hold several rules. Go by yours.
 

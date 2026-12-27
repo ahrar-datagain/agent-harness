@@ -63,7 +63,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 ## Deep Docs (Load On Demand)
 
 - Readiness, cleanup and how a change gets onto the line: [docs/parity.md](docs/parity.md)
-- The one map of a program, how good it is, and its parts for a picture: [docs/where.md](docs/where.md)
+- The one map of a program, how good it is, its parts for a picture, and what happens in it from one end to the other: [docs/where.md](docs/where.md)
 - Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
 - The main ways of a program, the old version beside the new one, and how a project names them: [docs/ways.md](docs/ways.md)

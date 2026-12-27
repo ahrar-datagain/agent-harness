@@ -1,4 +1,5 @@
-"""The commands of a project that its agents ran most often: where somebody begins who has to name its main ways."""
+"""Where somebody begins who has to name the main ways of a project: what its agents ran most often, and which of the ways found in its code
+no run goes."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ import sqlite3
 import tomllib
 import zlib
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
@@ -60,6 +62,47 @@ def _called(command: str, own: tuple[set[str], set[str], set[str], set[str]]) ->
         elif file in tracked and (one["how"] or file.endswith(".sh")):
             found.add(file)
     return found
+
+
+_BY_ITSELF: Final = ("job", "event", "call")
+"""Nobody starts these on purpose, so no script can name them."""
+_PARAMETER: Final = re.compile(r"\\?\{[^/]*?\}|\\?\[[^/]*?\]|:[^/\\]+")
+
+
+def _texts(root: Path, command: str) -> str:
+    """The command, the scripts that it starts, and what lies beside them and is named there."""
+    said = [command]
+    for name in re.findall(r"[\w./@-]+\.\w+", command):
+        at = root / name
+        with suppress(OSError):
+            if at.is_file() and at.stat().st_size < 300_000:
+                said.append(at.read_text(errors="replace"))
+                beside = (one for one in sorted(at.parent.iterdir())[:200] if one != at and one.suffix == at.suffix)  # fmt: skip
+                said += [one.read_text(errors="replace") for one in beside if re.search(rf"\b{re.escape(one.stem)}\b", said[1])]  # fmt: skip
+    return "\n".join(said)
+
+
+def _named(step: Mapping[str, Any]) -> re.Pattern[str]:
+    """How a script says this door: the address with anything for its parameters, or the word behind the name of the program."""
+    label = str(step["label"])
+    if step["kind"] == "command":
+        program, _, word = label.partition(" ")
+        said = rf"\b{re.escape(program)}[\"',\s]+{re.escape(word)}" if word else re.escape(label)  # fmt: skip
+        return re.compile(rf"(?:{said}|[\"'`]{re.escape(word or label)})(?![\w-])")
+    path = label.rpartition(" ")[2]
+    parts = [r"[^\"'`\s/]+" if _PARAMETER.fullmatch(one) else re.escape(one) for one in path.split("/")]  # fmt: skip
+    return re.compile(rf"{'/'.join(parts)}(?![\w/-])")
+
+
+def not_gone(root: Path, named: Iterable[str], found: Sequence[Mapping[str, Any]]) -> list[str]:  # fmt: skip
+    """Those of the found ways of which no run (`named`: the commands) goes at least half of the doors."""
+    texts = [_texts(root, command) for command in named]
+    left: list[str] = []
+    for way in found:
+        doors = [_named(step) for step in way["steps"] if step["kind"] not in _BY_ITSELF]  # fmt: skip
+        if doors and not any(2 * sum(bool(door.search(text)) for door in doors) >= len(doors) for text in texts):  # fmt: skip
+            left.append(str(way["name"]))
+    return left
 
 
 def often(root: Path, state: Path, most: int = 6) -> list[tuple[str, int]]:

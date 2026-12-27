@@ -25,9 +25,11 @@ from harness_core import (
     parity,
     paths,
     promised,
+    reach,
     readings,
     t3_runs,
     threads,
+    ways_found,
     who_read,
     words,
     workspace_policy,
@@ -337,8 +339,18 @@ def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list
         ("Read first how the repository is built", [found["primary_architecture_doc"]]),
         ("Files that name what was changed", found["callers"]),
         ("Tests that belong to it", found["mapped_tests"]),
+        ("On the ways through the program it is", _ways(repo, start, piece.tip)),
     )
     return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around)), may  # fmt: skip
+
+
+def _ways(repo: Path, start: str, tip: str) -> list[str]:
+    """What people go through here that the change lies on, for a reader who knows nothing of the program. Nobody's reading waits for it."""
+    try:
+        places = [f"{one.path}:{one.name}" for one in reach.changed(repo, start, tip).places.values()]  # fmt: skip
+    except HarnessError:
+        return []
+    return [one.said for one in ways_found.lie_on(repo, places)]
 
 
 def _few(names: Sequence[str]) -> tuple[str, ...]:

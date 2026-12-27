@@ -256,6 +256,30 @@ def _project(around: Sequence[tuple[Path, Path]]) -> str:
     return homes[0].name if len(homes) == 1 else homes[0].parent.name
 
 
+def now(root: Path) -> tuple[dict[str, str], str]:
+    """The commit of the main line of each repository, by what stands before its files here, and the name of the program."""
+    around = where.repositories(root)
+    commits: dict[str, str] = {}
+    for repo, _ in around:
+        with where.asks_git(repo):
+            # harness: allow-loop-io the few repositories of one project
+            commits[f"{repo.name}/" if len(around) > 1 else ""] = where.tip(repo)
+    return commits, _project(around)
+
+
+def kept_at(root: Path, ending: str) -> Path:
+    """Where something else is kept that belongs to this picture."""
+    config = paths.resolve()
+    at = store(config, [git for _, git in where.repositories(root)])
+    files.ensure_private_dir(at.parent, base=config.state)
+    return at.with_suffix(ending)
+
+
+def part_of(root: Path, wait_s: float) -> dict[str, int]:
+    """In which part each file lies."""
+    return {file: part["id"] for part in _picture(root, wait_s)[0]["parts"] for file in part["files"]}  # fmt: skip
+
+
 def _week(
     repo: Path, commit: str, prefix: str, of: Mapping[str, int]
 ) -> dict[int, Row]:

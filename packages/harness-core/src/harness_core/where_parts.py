@@ -39,7 +39,7 @@ def around(links: Links, files: Iterable[str]) -> Around:
     return found
 
 
-def _louvain(near: Around, fine: float) -> list[set[str]]:
+def groups(near: Around, fine: float) -> list[set[str]]:
     """Groups in which more hangs together than chance says. `fine`: the higher, the smaller. Always in the same order, so the
     same program has the same groups on every machine."""
     names = list(near)
@@ -135,7 +135,7 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     """The parts of a program that nobody has divided yet, the largest first."""
 
     def cut(fine: float) -> list[set[str]]:
-        return _large(near, size, _louvain(near, fine))
+        return _large(near, size, groups(near, fine))
 
     fine = 1.0
     found = cut(fine)
@@ -226,7 +226,7 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     old = {file for some in parts.values() for file in some}
     fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
     floor = SMALLEST * sum(size.values())
-    for some in _louvain(fresh, 1.0) if fresh else []:
+    for some in groups(fresh, 1.0) if fresh else []:
         if len(parts) < MOST and sum(size[file] for file in some) >= floor and _pull(near, some, some) > _pull(near, some, old):  # fmt: skip
             parts[next_] = some
             next_ += 1

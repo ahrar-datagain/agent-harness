@@ -644,9 +644,10 @@ def _entry(n: int, one: Place) -> str:
     return said
 
 
-def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "") -> str:  # fmt: skip
+def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "", root: Path | None = None) -> str:  # fmt: skip
     """The answer for whoever begins the work, in at most `MOST` letters. What belongs to one file stands together, and the
-    numbers say which place is the likeliest. `above` is said first, with the commits in it."""
+    numbers say which place is the likeliest. `above` is said first, with the commits in it. With `root`, the folder that was asked about,
+    it says on which ways through the program they lie."""
     careful = _mostly_unread(maps)
     if careful:
         # Then the right place is hardly among them, and their code would only be in the way.
@@ -654,6 +655,8 @@ def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above
     first = f"{careful}The places that fit best, 1 is the likeliest. `harness where --show FILE:NAME` shows one whole, with everything that uses it."
     if above:
         first = f"{above.format(' and '.join(_commits(maps)))}\n{first}"
+    if root and (on := _on_ways(root, found)):
+        first += "\nThey lie on " + "\nand on ".join(on)
     more = [f"Perhaps also in: {', '.join(map(screen.name, also))}"] if also else []
     end = "\n".join([*more, *_notes(maps, not above)])
     left = MOST - len(first) - len(end) - 2
@@ -665,6 +668,18 @@ def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above
             break
         rows.setdefault(path, []).append(row)
     return "\n".join([first, *(line for path, some in rows.items() for line in (path, *some)), end])  # fmt: skip
+
+
+def at(one: Place) -> str:
+    """The name of a place, as `ways_at` takes it."""
+    return f"{f'{one.repo}/' if one.repo else ''}{one.path}:{one.name}"
+
+
+def _on_ways(root: Path, found: Sequence[Place]) -> list[str]:
+    from harness_core import ways_found
+
+    some = ways_found.lie_on(root, [at(one) for one in found], ranked=True)
+    return [f"{one.said} (place{'s' * (len(one.places) > 1)} {', '.join(str(n + 1) for n in one.places[:8])})" for one in some]  # fmt: skip
 
 
 def _commits(maps: Sequence[Map]) -> list[str]:
@@ -737,12 +752,26 @@ def working(root: Path) -> list[dict[str, Any]]:
     return where_picture.working(root)
 
 
+def ways(root: Path) -> list[dict[str, Any]]:
+    """The ways through the program that this folder belongs to, as they are kept (`ways_found`). Nobody waits for them."""
+    from harness_core import ways_found
+
+    return ways_found.ways(root)
+
+
+def ways_at(root: Path, at: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
+    """On which of them each of these places lies (`file:name`)."""
+    from harness_core import ways_found
+
+    return ways_found.ways_at(root, at)
+
+
 def places(root: Path, wishes: Sequence[str], above: str, wait_s: float = 5.0) -> str:
     """The answer beside an order that a program has read. No answer is an empty text, whatever the reason: nobody's order waits for
     this, or fails because of it. If there is no map yet, one is there the next time. If more of the program is in languages that
     nobody reads here, it says nothing and makes no map, because nobody has asked for it."""
     try:
         with opened(root, wait_s, HALF) as maps:
-            return text(maps, *look(maps, *wishes), above)
+            return text(maps, *look(maps, *wishes), above, root)
     except (HarnessError, OSError, sqlite3.Error, ValueError, LookupError, RecursionError, MemoryError):  # fmt: skip
         return ""

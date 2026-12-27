@@ -11,9 +11,9 @@ from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import Final
 
-from harness_core import calm_git, reach
+from harness_core import calm_git, reach, where_facts
 
-FORM: Final = 1
+FORM: Final = 2
 """Which form a map has. Raise it with every change of the tables or of what goes into them, so that no old map is read as a new one."""
 SAID: Final = 4000
 """So many commits of the past say in their own words what they have changed."""
@@ -35,6 +35,9 @@ CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT UNIQUE, defined INT DEFAULT
 CREATE TABLE uses(name INT, place INT, PRIMARY KEY(name, place)) WITHOUT ROWID;
 CREATE INDEX uses_place ON uses(place);
 CREATE TABLE through(place INT, name INT, of INT, PRIMARY KEY(place, name, of)) WITHOUT ROWID;
+CREATE TABLE weak(place INT, name INT, PRIMARY KEY(place, name)) WITHOUT ROWID;
+CREATE TABLE does(place INT, what TEXT, name TEXT, more TEXT, PRIMARY KEY(place, what, name, more)) WITHOUT ROWID;
+CREATE INDEX does_what ON does(what, name);
 CREATE VIRTUAL TABLE words USING fts5(name, path, doc, body, content='', contentless_delete=1, tokenize='porter unicode61');
 CREATE TABLE touched(commit_ INT, path TEXT);
 CREATE INDEX touched_commit ON touched(commit_);
@@ -43,6 +46,13 @@ CREATE VIRTUAL TABLE told USING fts5(said, content='', tokenize='porter unicode6
 """
 
 _THROUGH: Final = re.compile(r"(?<![\w$])(?=([\w$]+)\s*\??\.\s*([\w$]+))")
+_PLAINLY: Final = re.compile(
+    r"(?<![\w$.\x01])([A-Za-z_$][\w$]{3,63}+)(?![\w$])(?!\s*(?::(?!:)|=(?![=>])))"
+)
+"""A name that stands for itself, and is no word behind a dot, no key and no name of an argument."""
+_SHORT: Final = re.compile(r"(?<![\w$.\x01])([A-Za-z_$][\w$]{0,2})(?=\()")
+"""A call of a name that is too short to be a word anywhere (`reach._NAME`): `_go()`, and `put()` that the file brings in."""
+_BY_NAME: Final = re.compile(r"\bgetattr\(\s*([\w$]+)\s*,\s*[\"'](\w+)[\"']")
 _CAMEL: Final = re.compile(r"([a-z0-9])([A-Z])")
 _SIGNS: Final = re.compile(r"[_./-]")
 _REMARK: Final = ("#", "//", "*", "/*")
@@ -113,7 +123,10 @@ def replace(
     db.execute("DELETE FROM words WHERE rowid IN (SELECT place FROM gone)")
     db.execute("DELETE FROM uses WHERE place IN (SELECT place FROM gone)")
     db.execute("DELETE FROM through WHERE place IN (SELECT place FROM gone)")
+    db.execute("DELETE FROM weak WHERE place IN (SELECT place FROM gone)")
+    db.execute("DELETE FROM does WHERE place IN (SELECT place FROM gone)")
     db.execute("DELETE FROM places WHERE id IN (SELECT place FROM gone)")
+    db.executemany("DELETE FROM does WHERE place = (SELECT -id FROM files WHERE path = ?)", rows)  # fmt: skip
     db.executemany("DELETE FROM brings WHERE file = (SELECT id FROM files WHERE path = ?)", rows)  # fmt: skip
     db.executemany("DELETE FROM files WHERE path = ?", rows)
     many = _take(db, files)
@@ -130,6 +143,8 @@ def _take(db: sqlite3.Connection, files: Iterable[tuple[str, str, str]]) -> int:
     brings: list[tuple[int, frozenset[tuple[str, str]]]] = []
     through: list[tuple[int, str, str]] = []
     words: list[tuple[int, str, str, str, str]] = []
+    does: list[tuple[int, str, str, str]] = []
+    weak: list[tuple[int, str]] = []
     for path, blob, text in files:
         file += 1
         lines = text.split("\n")
@@ -142,23 +157,46 @@ def _take(db: sqlite3.Connection, files: Iterable[tuple[str, str, str]]) -> int:
         for name, of in some:
             stands[name].add(of)
         said_path = apart(path)
-        for one, at in reach.read(path, text).places:
+        left = set(range(1, len(lines) + 1))
+        whole = reach.read(path, text)
+        own = {one.name for one, _ in whole.places}
+        mine = stands.keys() | {name.rpartition(".")[2] for name in own}
+        short = {name for name in (*own, *stands) if len(name) < 4}
+        for one, at in whole.places:
             place += 1
             a, b = at[0]
+            left.difference_update(*(range(n, m + 1) for n, m in at))
             body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
             doc = _DOC_PYTHON.search(body) if python else None
             said = " ".join(f"{_above(lines, a)} {doc[1] if doc else ''}".split())
             rows.append((place, file, one.name, a, b, said[:600]))
             uses.append((place, one.names))
-            through += {(place, n, of) for m, n in _THROUGH.findall(body) if n in one.names for of in stands.get(m, ()) if of}  # fmt: skip
+            goes = {(place, n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
+            if "getattr(" in body:
+                goes |= {(place, n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
+            if short:
+                called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))  # fmt: skip
+                goes |= {(place, n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}  # fmt: skip
+            through += goes
+            if maybe := one.names & mine - {n for _, n, _ in goes}:
+                plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))  # fmt: skip
+                weak += [(place, n) for n in maybe - plain]
+            does += [
+                (place, fact.what, fact.name, fact.more)
+                for fact in where_facts.of(path, body, some)
+            ]
             words.append((place, apart(one.name), said_path, said[:2000], apart(body[:60_000])))  # fmt: skip
-    ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(of for _, _, of in through), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
+        # What belongs to no place stands under the number of its file, with a minus.
+        does += [(-file, fact.what, fact.name, fact.more) for fact in where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))]  # fmt: skip
+    ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(n for _, *both in through for n in both), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])  # fmt: skip
     db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])  # fmt: skip
     named = [(i, f, name, ids[name.rpartition(".")[2]], a, b, doc) for i, f, name, a, b, doc in rows]  # fmt: skip
     db.executemany("INSERT INTO places VALUES(?,?,?,?,?,?,?)", named)
     db.executemany("INSERT INTO uses VALUES(?,?)", sorted((ids[n], i) for i, names in uses for n in names))  # fmt: skip
     db.executemany("INSERT INTO through VALUES(?,?,?)", [(i, ids[n], ids[of]) for i, n, of in through])  # fmt: skip
+    db.executemany("INSERT INTO weak VALUES(?,?)", [(i, ids[n]) for i, n in weak])
+    db.executemany("INSERT INTO does VALUES(?,?,?,?)", does)
     db.executemany("INSERT INTO words(rowid, name, path, doc, body) VALUES(?,?,?,?,?)", words)  # fmt: skip
     return len(rows)
 

@@ -46,8 +46,9 @@ needs = ["docker"]                               # what a machine has to be able
   can be a key or lead to a live system.
 - **Each version brings its own ways,** because both are laid out from their commits. A command that changes is changed in the same
   commit as its way, and the result says that the way is another one.
-- **Which ones?** `harness ways` shows a project without ways what its agents ran most often. Take what would be missed first if it
-  broke tomorrow. An import, an export and a setting say more than ten small calls.
+- **Which ones?** `harness ways` shows a project without ways [those that are found in its code](where.md#the-ways-through-a-program), each with its
+  doors in order, and what its agents ran most often. In a project with ways it says in one line which of the found ones no run goes: none of the
+  scripts names half of its doors. Take what would be missed first if it broke tomorrow. An import, an export and a setting say more than ten small calls.
 
 What it finds depends on the ways: whatever they don't touch, nobody compares. Faults that need a special case, such as two at the same
 moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in

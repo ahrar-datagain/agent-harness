@@ -8,10 +8,11 @@ import sys
 import textwrap
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 from pathlib import Path
 from types import FrameType
 
-from harness_core import calm_git, handed, paths, ways, ways_first
+from harness_core import calm_git, handed, paths, screen, ways, ways_first, ways_found
 from harness_core.errors import HarnessError
 from harness_core.run_service import Stop
 
@@ -83,6 +84,17 @@ def _say(name: str, state: str, said: str, notes: Sequence[str]) -> None:
         print(textwrap.indent(note, "      "))
 
 
+def _propose(root: Path) -> None:
+    """The ways that are found in the code, as something to begin with. The first who asks waits until they are."""
+    with suppress(HarnessError, OSError):
+        ways_found.keep(root)
+    if found := ways_found.ways(root):
+        print("These are found in its code. Take those that would be missed first, each from its first door to its last one:")  # fmt: skip
+    for way in found:
+        doors = [step["label"] for step in way["steps"] if step["kind"] not in ("job", "event", "call")]  # fmt: skip
+        print(f"  {way['id']}: {' > '.join(map(screen.line, doors))}")
+
+
 def _last(root: Path, *, as_json: bool) -> int:
     named, rows = ways.named(root), ways.rows(root)
     last: dict[str, dict[str, object]] = {}
@@ -90,10 +102,13 @@ def _last(root: Path, *, as_json: bool) -> int:
         for name, one in row["ways"].items():
             last[name] = {**one, "at": row["at"], "new": row["new"]}
     if as_json:
-        print(json.dumps({"ways": named.ways, "last": last, "runs": len(rows)}, ensure_ascii=False, indent=1))  # fmt: skip
+        found = ways_found.ways(root)
+        left = ways_first.not_gone(root, named.ways.values(), found)
+        print(json.dumps({"ways": named.ways, "last": last, "runs": len(rows), "found": found, "not_gone": left}, ensure_ascii=False, indent=1))  # fmt: skip
         return 0
     if not named.ways:
         print(_BEGIN)
+        _propose(root)
         if often := ways_first.often(root, paths.resolve().state):
             print("What agents ran here most often, with the number of pieces of work: " + ", ".join(f"{one} ({n})" for one, n in often))  # fmt: skip
         return 0
@@ -103,5 +118,7 @@ def _last(root: Path, *, as_json: bool) -> int:
             _say(name, str(one["state"]), f"{when}, {str(one['new'])[:9]}" + (f" · {one['said']}" if one["said"] else ""), [])  # fmt: skip
         else:
             _say(name, "not gone yet", command, [])
+    if left := ways_first.not_gone(root, named.ways.values(), ways_found.ways(root)):
+        print(f"Found in the code, and no run goes it: {'; '.join(left)}. Their steps: harness where --ways")  # fmt: skip
     print("Go them: harness ways run")
     return 0

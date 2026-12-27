@@ -21,6 +21,7 @@ from harness_core import (
     screen,
     seams,
     users,
+    ways_found,
 )
 from harness_core.errors import HarnessError
 
@@ -68,7 +69,7 @@ def _line(n: int, one: reach.Found) -> str:
     return f"{n:3}. {where}  {screen.name(one.name)}\n     {reach.why(one)}".rstrip()
 
 
-def _text(found: reach.Reach, top: int | None, loose: int) -> str:
+def _text(found: reach.Reach, top: int | None, loose: int, ways: Sequence[str]) -> str:
     files = len({one.path for one in found.changed})
     first = f"{_many(found.commits, 'commit')} since {found.base[:10]}: {_many(len(found.changed), 'place')} changed"
     if found.changed:
@@ -79,6 +80,8 @@ def _text(found: reach.Reach, top: int | None, loose: int) -> str:
         said.append(
             f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here."
         )
+    if ways:
+        said.append("They lie on " + "\nand on ".join(ways))
     if found.new:
         new = ", ".join(
             f"{screen.name(name)} ({n})" for name, n in found.new[: reach.ASKED]
@@ -416,8 +419,11 @@ def run(argv: Sequence[str]) -> int:
         data = _users_data(found, top or users.SHOWN, top or users.UNSURE, loose)
         text = _users_text(found, top, loose)
     else:
-        data = _data(found, top or reach.SHOWN, loose)
-        text = _text(found, top, loose)
+        # More places than that are no piece of work, and lie on nearly every way.
+        places = [f"{one.path}:{one.name}" for one in found.changed]
+        ways = [one.said for one in ways_found.lie_on(repo, places)] if len(places) <= reach.MANY else []  # fmt: skip
+        data = {**_data(found, top or reach.SHOWN, loose), "ways": ways}
+        text = _text(found, top, loose, ways)
     # Plain letters only: a terminal would act on some of the signs that JSON leaves as they are.
     print(json.dumps(screen.data(data)) if args.json else text)
     return 0
