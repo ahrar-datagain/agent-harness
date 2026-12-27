@@ -19,7 +19,15 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
-from harness_core import desk, files, migration_view, neighbours, paths, threads
+from harness_core import (
+    desk,
+    files,
+    migration_view,
+    neighbours,
+    paths,
+    threads,
+    who_hears,
+)
 from harness_core.desk import No, World
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
@@ -46,6 +54,8 @@ NONE: Final = "none"
 SHOWN_S: Final = 86_400
 """So long a piece that is out stays on the board. After that it is counted."""
 KEPT_S: Final = desk.KEPT_S
+WORK_S: Final = 6 * KEPT_S
+"""As long as a commit or its description can put its writer on a lead's board."""
 SILENT_S: Final = 40 * 60
 """A check in whose folder nothing has changed for so long, and that has no verdict, has ended without one. It can wait 20
 minutes for room and then run one part of 10 minutes that writes nothing."""
@@ -273,7 +283,7 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
         other = db.execute(ask, (mine[1], unit, text)).fetchone()
         row = mine[1], unit, text, now
         db.execute("INSERT OR REPLACE INTO desk_people VALUES(?, ?, ?, ?)", row)
-        db.execute("DELETE FROM desk_people WHERE at < ?", (now - 6 * KEPT_S,))
+        db.execute("DELETE FROM desk_people WHERE at < ?", (now - WORK_S,))
     return other is not None
 
 
@@ -282,15 +292,27 @@ def handed(state: Path, mine: Address, unit: str, tip: str, now: float) -> None:
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
         db.execute("INSERT OR IGNORE INTO desk_handed VALUES(?, ?, ?, ?)", row)
-        db.execute("DELETE FROM desk_handed WHERE at < ?", (now - 6 * KEPT_S,))
+        db.execute("DELETE FROM desk_handed WHERE at < ?", (now - WORK_S,))
+
+
+def _present(db: sqlite3.Connection) -> bool:
+    ask = "SELECT count(*) FROM sqlite_schema WHERE name IN ('desk_people', 'desk_handed')"
+    return db.execute(ask).fetchone()[0] == 2
+
+
+def writers(db: sqlite3.Connection, now: float) -> set[str]:
+    """The full local set before retiring an assignment, including a hand-in still awaiting publication."""
+    if not _present(db):
+        return set()
+    ask = "SELECT thread FROM desk_people WHERE at >= ?1 UNION SELECT thread FROM desk_handed WHERE at >= ?1"
+    return {row[0] for row in db.execute(ask, (now - WORK_S,))}
 
 
 def _said(state: Path) -> Row:
     """What the agents of this machine have said for the board, the newest first."""
     found: Row = {"said": [], "handed": []}
     with migration_view.opened(desk.store(state)) as db:
-        ask = "SELECT count(*) FROM sqlite_schema WHERE name IN ('desk_people', 'desk_handed')"  # fmt: skip
-        if db is None or db.execute(ask).fetchone()[0] != 2:
+        if db is None or not _present(db):
             return found
         db.row_factory = sqlite3.Row
         ask = "SELECT * FROM desk_people ORDER BY at DESC LIMIT ?"
@@ -668,7 +690,7 @@ class _All:
         self.blind = [(world.trouble, True)] if world.trouble else []
         self.lines = self._newest()
         self.mine = {world.now(line.sender) for line in self.lines}
-        self.mine |= {world.now(who) for who, lead_ in world.led.items() if world.now(lead_) == self.lead}  # fmt: skip
+        self.mine |= {world.now(who) for who in world.led.keys() | world.states.keys() | {word.writer for word in world.words} if who_hears.leads(world, who) == self.lead}  # fmt: skip
         tips = {line.tip for line in self.lines if line.ready and line.tip}
         self.reads = readings.known(state, world, now, tips)
         self.known = {name: one for one in described(chosen) for name in one.names}  # fmt: skip

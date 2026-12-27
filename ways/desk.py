@@ -1,12 +1,16 @@
-"""A helper hands in its piece, its lead reads that between two steps, asks something and hears the answer, and the piece goes off the desk."""
+"""A helper hands in an order list, hears the answer and moves to the lead who handles deliveries."""
 
 import re
 
 from invented import SHOP, git, harness, shop, t3
 
 shop()
-t3(("lead", "LEAD · the shop", ""), ("helper", "ORDERS · the list loads at once", "lead"))  # fmt: skip
-lead, helper = "mcp:lead", "mcp:helper"
+t3(
+    ("lead", "LEAD · the shop", ""),
+    ("helper", "ORDERS · the list loads at once", "lead"),
+    ("dispatch", "DELIVERIES · send orders to the right shop", "lead"),
+)
+lead, helper, dispatch = "mcp:lead", "mcp:helper", "mcp:dispatch"
 harness("1-empty", "desk", me=lead)
 harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)  # fmt: skip
 asked = harness("3-asked", "desk", me=lead)
@@ -35,3 +39,10 @@ git("commit", "-qam", "Show the right prices")
 harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", me=helper)  # fmt: skip
 harness("9-reader", "desk", me=lead)
 harness("9-reader", "readings", "--days", "1", me=lead)
+harness("9-mine", "desk", "mine", helper, me=dispatch)
+harness("9-mine", "desk", "mine", helper, "--yes", me=dispatch)
+harness("9-mine", "desk", me=lead)
+harness("9-orders", "desk", "say", "The order list shows the shop for each delivery.", me=helper)  # fmt: skip
+harness("9-orders", "desk", me=dispatch)
+harness("9-return", "desk", "say", "Deliveries are ready. I am back on shop orders.", "--to", lead, me=helper)  # fmt: skip
+harness("9-return", "desk", me=lead)

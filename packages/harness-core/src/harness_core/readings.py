@@ -23,7 +23,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import desk, migration_view, neighbours, t3_runs, threads
+from harness_core import (
+    desk,
+    migration_view,
+    neighbours,
+    t3_runs,
+    threads,
+    who_hears,
+)
 from harness_core.desk import No, World
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
@@ -328,10 +335,10 @@ def writing(state: Path, wait: float = 5) -> Any:
     return migration_view.writing(state, store(state), wait, also=_DDL)
 
 
-def everywhere(state: Path, now: float, tips: Collection[str] = ()) -> Row:
+def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:  # fmt: skip
     """What this machine tells the others, and what is known here also of these commits."""
     found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
-    with migration_view.opened(store(state)) as db:
+    with migration_view.opened(store(state), wait) as db:
         if db is None:
             return found
         db.row_factory = sqlite3.Row
@@ -381,17 +388,18 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     known.waits |= {row["tip"]: row["why"] for row in said.get("waits", ())}
 
 
-def known(state: Path, world: World, now: float, tips: Collection[str] = ()) -> Known:
+def known(state: Path, world: World, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Known:  # fmt: skip
     """All that can matter now. Whoever asks about certain commits names them, because they can be older."""
     found = Known(world)
     for machine, (shift, said) in world.readings.items():
         if machine != world.here:
             _add(found, machine, said, shift)
-    _add(found, world.here, everywhere(state, now, tips), 0)
+    _add(found, world.here, everywhere(state, now, tips, wait=wait), 0)
     # Whoever lets a unit go on gives up a reader that has said nothing yet. Nobody could end one that hangs otherwise.
     all_, found.readings = found.readings, []
     found.tips.clear()
     for one in all_:
+        one = one._replace(lead=who_hears.brought(world, one.writer, one.lead, one.when, unit=one.unit, tip=one.tip))  # fmt: skip
         if one.state == OPEN and one.when < found.renewed(world.now(one.lead), one.unit, plans=False):  # fmt: skip
             one = one._replace(state=VOID, why=GIVEN_UP)
         found.add(one)
@@ -1324,7 +1332,7 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
         ended = {row[0] for row in db.execute(ask, (json.dumps(ends),)).fetchall()}
         for one in [one for one in its.readings if one.id in ended]:
             # harness: allow-loop-io the readers of one thread that ended since its last step, mostly one
-            desk.renew(state, mine[1], one.unit, one.tip, now, wait)
+            desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
             # It may lie there from a look that got no further than this, and be answered by now.
             there = (
                 x for x in its.world.asks if x.sender == mine and x.when >= one.when
@@ -1332,10 +1340,10 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
             if (said := given_up(its, one)) and said not in {x.text for x in there}:
                 lead = its.world.now(one.lead)
                 # harness: allow-loop-io as above
-                desk.say(state, mine, lead, one.unit, now, asks={desk.STUCK: (said, "")}, wait=wait)  # fmt: skip
+                desk.say(state, mine, lead, one.unit, now, directed=False, asks={desk.STUCK: (said, "")}, wait=wait)  # fmt: skip
             elif not said and (cut := _cut(state, one)):
                 # harness: allow-loop-io as above
-                desk.say(state, mine, its.world.now(one.lead), one.unit, now, asks={desk.WORD: (cut, "the writer repairs all of it")}, wait=wait)  # fmt: skip
+                desk.say(state, mine, its.world.now(one.lead), one.unit, now, directed=False, asks={desk.WORD: (cut, "the writer repairs all of it")}, wait=wait)  # fmt: skip
     if spreads:
         desk.spread(state, now)
 

@@ -1015,6 +1015,19 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
     return f"Next time put this update on your lead's desk with `{call}`. No second message is needed."
 
 
+def _theirs(state: Path, me: str, now: float) -> str:
+    """That others lead those to whom this one writes. It is looked at once an hour, and said once a day."""
+    from harness_core import leading
+
+    with _kept(state, me) as kept:
+        if kept is None or now < kept.get("mine", 0):
+            return ""
+        kept["mine"] = now + 3600
+        said = leading.hint(state, (threads.machine(), me))
+        kept["mine"] += 82_800 if said else 0
+    return said
+
+
 def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
     name, args = asked(payload)
     if not name.endswith(SENDS):
@@ -1030,7 +1043,7 @@ def _sent(payload: Mapping[str, Any], state: Path, me: str, now: float) -> str:
         if isinstance(text, str) and not alone and not _helper(payload):
             to = str(args.get("environmentId") or threads.machine()), str(got["threadId"])  # fmt: skip
             hint = _report(state, me, to, text, now)
-            said = "\n".join(filter(None, [said, hint]))
+            said = "\n".join(filter(None, [said, hint, _theirs(state, me, now)]))
     return said
 
 

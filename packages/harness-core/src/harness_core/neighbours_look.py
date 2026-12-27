@@ -755,8 +755,10 @@ class _Look:
         more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
         more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
+        origins: Row = {}
+        led.update(one.id for one in rested)
         try:
-            led = desk.above(state, seen.machine, led)
+            led = desk.above(state, seen.machine, led, origins=origins)
             if desk.remember(state, led, now):
                 led = desk.above(state, seen.machine, led)
         except OSError, sqlite3.Error, HarnessError:
@@ -775,6 +777,12 @@ class _Look:
             broken.add("could not see which hand-ins are live")
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
+            open_ids = {one.id for one in seen.threads}
+            more["desk"]["origins"] = [
+                [name, project, sorted(repos)]
+                for name, (project, repos) in sorted(origins.items())
+                if name not in open_ids
+            ]
         except OSError, sqlite3.Error, HarnessError:
             # Who has stopped goes along with it, so that is missing as well.
             broken |= {"could not read what lies on the desks of the leads", desk.NO_STOPS}  # fmt: skip

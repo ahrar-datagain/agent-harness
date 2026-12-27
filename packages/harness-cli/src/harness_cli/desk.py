@@ -18,6 +18,7 @@ from harness_core import (
     desk,
     goes_on,
     in_hand,
+    leading,
     parity,
     paths,
     threads,
@@ -57,6 +58,7 @@ As a lead:
   harness desk let-go-on ID ... --with PROVIDER    stopped threads go on with it, from their own machine and at its pace
   harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours, and its project
+  harness desk mine                 preview the threads you could take over. Add --yes to take the listed threads
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. One begins by itself for whoever says "ready"
   harness desk board                what people see of all pieces, and its page on Colophon
@@ -95,19 +97,44 @@ def _branch() -> tuple[str, str]:
     return "", ""
 
 
-def _lead(state: Path, mine: Address, given: Address | None) -> tuple[str, Address]:
-    world = desk.world(state, mine[0])
+def _parents(world: desk.World, *also: Address) -> None:
+    """A new child may receive a postponement before the first list that records its parent."""
+    missing = [
+        thread
+        for machine, thread in world.states.keys() | world.rested.keys() | set(also)
+        if machine == world.here and (machine, thread) not in world.led
+    ]
+    if missing:
+        world.led.update(
+            {
+                (world.here, thread): lead
+                for thread, (_, lead) in desk.begun(missing).items()
+                if lead
+            }
+        )
+        world.known = None
+
+
+def _lead(state: Path, world: desk.World, mine: Address, given: Address | None) -> tuple[str, Address]:  # fmt: skip
+    if given and not world.repos.get(mine):
+        # A new writer can precede its first list. The recipient's repositories may be at an earlier address.
+        world.repos[mine], world.known = desk.works_in(Path.cwd()), None
     title, lead = desk.lead_of(state, world, mine)
-    if (made := mine[1].startswith(desk.MADE)) and not lead:
+    if (made := mine[1].startswith(desk.MADE)) and lead in (None, desk.NOBODY):
         # A ticket has started it. Whoever leads the project may have come since, and until then its words stand in the ticket.
         lead = ticket_starts.leads_of(world, desk.works_in(Path.cwd())) or desk.NOBODY
     lead = given or lead
     if not lead or (lead == desk.NOBODY and not made):
+        if who_hears.uncertain(world, mine, given):
+            raise desk.No(
+                "desk_no_lead",
+                "The project of an earlier report cannot be confirmed. Name a known lead with --to THREAD.",
+            )
         raise desk.No(
             "desk_no_lead",
             "Nobody has given this thread its work, so name your lead once: --to THREAD, and --at MACHINE for another machine.",
         )
-    if lead == mine:
+    if world.now(lead) == mine:
         raise desk.No("desk_no_lead", "This is your own desk. Name another thread.")
     return title, lead
 
@@ -218,7 +245,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     unit = texts(opts.unit, "the unit", _UNIT) if opts.unit else ""
     given = texts.sees(lambda: desk.address(opts.at or mine[0], opts.to), None) if opts.to else None  # fmt: skip
     texts.settles()
-    title, lead = _lead(state, mine, given)
+    world = desk.world(state, mine[0])
+    if mine not in world.states or (given and given[0] == mine[0] and given not in world.states):  # fmt: skip
+        who_hears.fresh(world)
+    if given and text:
+        _parents(world, given, world.now(given))
+    title, lead = _lead(state, world, mine, given)
     unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
     branch, tip = _branch() if text else ("", "")
     other = people and board.describe(state, mine, unit, people, now)
@@ -227,6 +259,11 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out = [f"So people read it on the board of your lead: {people}"]
         out += [board.OTHER] if other else []
         return {"ok": True, "unit": unit, "people": people}, out
+    naming = world if given and text and who_hears.names(world, mine, given) else None
+    uncertain = (
+        not naming and (not given or text) and who_hears.uncertain(world, mine, given)
+    )
+    puts_off = who_hears.above(world, mine, lead) and not opts.ready and not asks.keys() - {desk.STUCK}  # fmt: skip
     ids = desk.say(
         *(state, mine, lead, unit, now),
         text=text,
@@ -239,6 +276,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         tip=tip,
         file=file,
         asks=asks,
+        naming=naming,
+        directed=given is not None,
     )
     if opts.ready and tip:
         board.handed(state, mine, unit, tip, now)
@@ -250,11 +289,12 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     world = desk.world(state, mine[0])
     # The last look may be a minute old. If T3 can't say more, it isn't known.
     who_hears.fresh(world)
+    if not given:
+        lead = who_hears.brought(world, mine, lead, now, route=desk.FOLLOW)
     found = who_hears.hears(world, lead, x=mine)
     to = found.whom or world.now(lead)
     held = desk.held(world, to) if found.whom else ""
     close = [f"It stays open until your lead answers, or you take it back: `harness desk close {id_}`." for id_ in ids]  # fmt: skip
-    puts_off = who_hears.leads(world, lead) == mine and not opts.ready and not asks.keys() - {desk.STUCK}  # fmt: skip
     if puts_off and desk.state_of(world, world.now(lead)) not in desk.WORKS:
         out = [f"It stands on the ticket of {unit}, and whoever works on that reads it when they go on. It wakes nobody, so there is nothing to send."]  # fmt: skip
         out += [one.replace("your lead answers, or ", "") for one in close]
@@ -290,6 +330,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append(f"{desk.why_not(found.passed)}, so it goes to whoever leads them.")
     rests = found.how != who_hears.STEP
     answer = {"ok": True, "unit": unit, "lead": list(to), "ids": ids, "rests": rests}
+    if given:
+        answer["names_lead"] = naming is not None
     about = {"text": text, "unchecked": unchecked, "asked": asked, "seen": seen, "different": different, "file": file, "branch": branch, "tip": tip}  # fmt: skip
     after = list[str]()
     for tell in READY if opts.ready else ():
@@ -299,6 +341,13 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
         after += lines
     out += after
+    if uncertain:
+        answer["warning"] = (
+            "The project of a report could not be confirmed. The last known lead stays in place."
+        )
+        out.append(answer["warning"])
+    elif given and text and not naming:
+        out.append("Only this report goes there. Your lead stays the same.")
     if text and (hint := board.wanted(world, lead, unit, mine, state)):
         out.append(hint)
     return answer, out
@@ -349,6 +398,59 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
     return found, [head, *out]
+
+
+def _mine(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
+    """Show the current selection. Only `--yes` changes who leads it."""
+    world = desk.world(state, mine[0])
+    if not who_hears.fresh(world):
+        raise desk.No(
+            "desk_unreadable",
+            "T3 cannot say which threads are open here. Nothing was changed.",
+        )
+    if (heir := world.now(mine)) != mine:
+        raise desk.No("desk_heir", desk.heir_of(mine, heir))
+    _parents(world)
+    if not world.repos.get(mine):
+        world.repos[mine], world.known = desk.works_in(Path.cwd()), None
+    all_ = leading.found(world, mine, opts.names, opts.but, state=state)
+    its = all_.get(leading.OFFERED, [])
+    rows = [one._asdict() for one in its]
+    if not all_:
+        what = f"No open thread that somebody else leads is called {' or '.join(opts.names)}." if opts.names else "No threads to suggest from the last two days."  # fmt: skip
+        return {"ok": True, "threads": [], "yours": False}, [what]
+
+    def called(who: Address | None) -> str:
+        gone = "one that is closed by now", 0
+        return desk.unit_of(world.titles.get(who, gone)[0]) if who else "nobody"
+
+    if opts.yes and its:
+        with desk.writing(state) as db:
+            before = desk.leads_now(db, world, mine, [one.who for one in its], now)
+        desk.spread(state, now)
+        told = ", ".join(f"{called(who)} ({len(names)})" for who, names in before.items())  # fmt: skip
+        out = [
+            f"Yours from now on, {len(its)}: {', '.join(one.called for one in its)}."
+        ]
+        out += [
+            "You now receive reports, hand-ins, questions and stops, including open work."
+        ]
+        out += [f"Previous leads get one notice each: {told}."] if told else []
+        return {"ok": True, "threads": rows, "yours": True}, out
+    out = [f"{len(its)} {'thread' if len(its) == 1 else 'threads'} that others lead{'' if opts.names else ' with at least three messages from you in two days'}:"]  # fmt: skip
+    for one in its:
+        wrote = f"{one.many} messages, last {desk.clock(one.last)} · " if one.many else ""  # fmt: skip
+        out.append(f"  {one.called} · {wrote}led by {called(one.lead)} · {one.who[1]}")
+    for kind, what in ((leading.DOUBT, "In doubt, with one or two messages"), (leading.LEADS, "Left out, they lead others"), (leading.READS, "Left out, readers")):  # fmt: skip
+        if left := all_.get(kind):
+            out.append(f"{what}: {', '.join(one.called for one in left)}.")
+    out.append("Nothing has changed yet. Use a title word or ID to select threads, `--but WORD` to exclude some and `--yes` to confirm.")  # fmt: skip
+    others = {
+        key: [one._asdict() for one in group]
+        for key, group in all_.items()
+        if key != leading.OFFERED
+    }
+    return {"ok": True, "threads": rows, "yours": False, **others}, out
 
 
 def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
@@ -552,7 +654,12 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")
     say.add_argument("--stuck", default="", metavar="WHY", help="you can't go on")
     say.add_argument("--dont", default="", metavar="WHAT", help="it must not happen yet, or is wrong")  # fmt: skip
-    say.add_argument("--to", default="", metavar="THREAD", help="your lead, once")
+    say.add_argument(
+        "--to",
+        default="",
+        metavar="THREAD",
+        help="Name your lead with a report. A question, warning, note to a writer or unconfirmed project match addresses only that recipient.",
+    )
     say.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
     close = sub.add_parser("close", allow_abbrev=False, help="take something back")
     close.add_argument("id")
@@ -567,6 +674,14 @@ def run(argv: Sequence[str]) -> int:
     over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")  # fmt: skip
     over.add_argument("thread", metavar="THREAD")
     over.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
+    yours = sub.add_parser("mine", allow_abbrev=False, help="preview eligible writers here, or name specific writers by ID")  # fmt: skip
+    yours.add_argument("names", nargs="*", metavar="WORD", help="title word in this project or repository, or an exact writer ID or link across projects. Excludes readers, leads and owner conversations")  # fmt: skip
+    yours.add_argument("--but", action="append", default=[], metavar="WORD", help="not these")  # fmt: skip
+    yours.add_argument(
+        "--yes",
+        action="store_true",
+        help="apply this selection now. Without names, take suggested writers only",
+    )
     units = sub.add_parser(
         "units",
         allow_abbrev=False,
@@ -583,7 +698,7 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="include units dealt with more than a day ago",
     )
-    for one in (say, close, answer, go_on, take, over, units):
+    for one in (say, close, answer, go_on, take, over, yours, units):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     does: dict[str | None, Does] = {
         **{None: _shown, "say": _say, "close": _close, "units": _units},
@@ -591,6 +706,7 @@ def run(argv: Sequence[str]) -> int:
             "answer": _answer,
             "take": _take,
             "take-over": _take_over,
+            "mine": _mine,
             "let-go-on": _go_on,
         },
     }

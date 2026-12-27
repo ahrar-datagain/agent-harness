@@ -96,6 +96,14 @@ _FAILED: Final = f"""
 a call is on no list of open threads any more."""
 
 
+_WROTE: Final = f"""
+    SELECT i.updated_at, json_extract(i.payload_json, '$.toolName'), json_extract(i.payload_json, '$.input')
+      FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
+     WHERE i.thread_id = ?1 AND i.type = 'dynamic_tool' AND i.status = 'completed' AND i.updated_at >= ?2
+       AND instr(i.payload_json, '{_SEND}') AND json_valid(i.payload_json)
+"""
+
+
 def _json(name: str) -> str:
     return f"CASE WHEN json_valid(m.payload_json) THEN json_extract(m.payload_json, '$.{name}') END"
 
@@ -193,10 +201,25 @@ def _digest(text: str) -> str:
     return sha256(text.strip().encode(errors="surrogatepass")).hexdigest()
 
 
-def _t3(columns: Mapping[str, Collection[str]], indexes: Mapping[str, tuple[str, ...]]) -> AbstractContextManager[sqlite3.Connection]:  # fmt: skip
+def _t3(columns: Mapping[str, Collection[str]], indexes: Mapping[str, tuple[str, ...]], wait: float = 0.25) -> AbstractContextManager[sqlite3.Connection]:  # fmt: skip
     of = {table: dict.fromkeys(names, "TEXT") for table, names in columns.items()}
     functions = ("coalesce", "instr", "json_extract", "json_valid")
-    return t3_runs.table_reader(of, indexes, functions=functions)
+    return t3_runs.table_reader(of, indexes, functions=functions, wait=wait)
+
+
+def wrote_to(me: Address, begin: float) -> dict[Address, tuple[int, float]]:
+    """To which threads this one of here has written since then, how often and when last."""
+    columns = {_ITEMS: ("thread_id", "type", "status", "updated_at", "payload_json")}
+    index = {_ITEMS + "_thread_type_idx": ("thread_id", "type", "status")}
+    found: dict[Address, tuple[int, float]] = {}
+    with _t3(columns, index, desk.HOOK_S) as db:
+        for at, tool, args_ in db.execute(_WROTE, (me[1], _stamp(begin))):
+            name, args = waiting.asked({"tool_name": tool, "tool_input": args_})
+            if name.endswith(_SEND) and args.get("threadId"):
+                to = str(args.get("environmentId") or me[0]), str(args["threadId"])
+                many, last = found.get(to, (0, 0.0))
+                found[to] = many + 1, max(last, _seconds(at))
+    return found
 
 
 def _runs_since() -> tuple[bool, float]:

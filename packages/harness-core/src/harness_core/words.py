@@ -358,6 +358,16 @@ def _where(t3: Any, ids: Iterable[str]) -> dict[str, Place]:
     return found
 
 
+def places_of(ids: Collection[str], wait: float) -> dict[str, Place]:
+    """The project of each local thread, including those T3 has removed from its open list."""
+    # Older stores may lack the message and turn indexes used for a note. This lookup needs neither.
+    tables = {table: _COLUMNS[table] for table in (_THREADS, _PROJECTS)}
+    with t3_runs.table_reader(
+        tables, {}, functions=("json_valid", "json_extract"), wait=min(wait, 0.25)
+    ) as db:
+        return _where(db, ids)
+
+
 def _known(state: str) -> str:
     """A newer harness can have a state that nobody knows here. It is open then."""
     return state if state in _CALLED else HEARD

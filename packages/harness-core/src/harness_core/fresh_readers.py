@@ -603,6 +603,16 @@ class _Go:
         return self.its.of(hand.tip, (self.here, hand.thread))
 
     def one(self, hand: Hand) -> None:
+        # A writer can change leads while this hand-in waits. Use the same lead as the desk and the reading.
+        lead = who_hears.brought(
+            self.its.world,
+            (self.here, hand.thread),
+            hand.lead,
+            hand.at,
+            unit=hand.unit,
+            tip=hand.tip,
+        )
+        hand = hand._replace(lead=lead)
         hand = self.tells_ends(self.for_a_unit(hand))
         one, own = self.its.of(hand.tip), self.own(hand)
         if own and own.state == OPEN and own.began and own.reader[1].startswith(readings.OURS):  # fmt: skip
@@ -809,7 +819,7 @@ class _Go:
             return
         self.leads.add(lead)
         text = f'{ASKS} If this one needs a reader: `harness desk plan --reader any --unit "{hand.unit}"`, or without --unit for all of yours. If not: `--nobody`. You are asked this only once.'  # fmt: skip
-        desk.say(self.state, (self.here, hand.thread), lead, hand.unit, self.now, asks={desk.WORD: (text[: desk.LETTERS], "nobody reads it")})  # fmt: skip
+        desk.say(self.state, (self.here, hand.thread), lead, hand.unit, self.now, directed=False, asks={desk.WORD: (text[: desk.LETTERS], "nobody reads it")})  # fmt: skip
 
     def closes(self, hand: Hand) -> None:
         """The question has its answer, or nobody needs one any more."""
@@ -920,7 +930,7 @@ class _Go:
         said = f"No reader has begun for an hour: {why}"[: desk.LETTERS]
         asks_ = (x for x in self.its.world.asks if x.sender == (self.here, hand.thread) and x.unit == hand.unit)  # fmt: skip
         if says and self.now - hand.at > STUCK_S and not any(x.text.startswith(readings.STOOD[2]) and x.when > hand.at for x in asks_):  # fmt: skip
-            desk.say(self.state, (self.here, hand.thread), self.its.world.now(hand.lead), hand.unit, self.now, asks={desk.STUCK: (said, "it is tried again by itself")})  # fmt: skip
+            desk.say(self.state, (self.here, hand.thread), self.its.world.now(hand.lead), hand.unit, self.now, directed=False, asks={desk.STUCK: (said, "it is tried again by itself")})  # fmt: skip
         return _notes(self.state, hand, why=why, due=due, causes=causes)
 
     def rests(self, hand: Hand, why: str, due: float) -> None:

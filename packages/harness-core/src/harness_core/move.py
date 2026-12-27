@@ -48,6 +48,7 @@ from harness_core import (
     radar,
     secret_files,
     t3_runs,
+    who_hears,
     words,
 )
 from harness_core.actor import current_actor
@@ -375,12 +376,17 @@ def seen(thread: str) -> dict[str, Any]:
     }
 
 
-def lead_of(thread: str) -> dict[str, Any]:
+def lead_of(thread: str, state: Path | None = None) -> dict[str, Any]:
     """Who gave this helper its work, and where they are now. Empty for a thread that stands by itself.
 
     `why` says why nobody can write to them. One that has moved is followed to where T3 says it went, and `first` is
-    where it was when it gave the work.
+    where it was when it gave the work. With the `state` of the harness it is first whoever leads it by somebody's word.
     """
+    if state:
+        world = desk.world(state, move_t3.here())
+        if word := who_hears.by_name(world, (world.here, thread)):
+            title = world.titles.get(word, (word[1], 0))[0]
+            return where_is({"first": [*word], "title": title})
     with _store() as db:
         row = db.execute(_LEAD, (thread,)).fetchone()
     relation, parent, remote = json.loads(row[0]) if row and row[0] else [None] * 3
@@ -746,7 +752,7 @@ def look(
         record["left"].append(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
         )
-    record["lead"] = lead = lead_of(thread)
+    record["lead"] = lead = lead_of(thread, config.state)
     # Whoever waits for a person's click can get new work until then.
     record["settled"] = not card and now["settled"]
     # Whoever waits for a person's click goes on answering after this look.

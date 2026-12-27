@@ -1618,19 +1618,23 @@ def _worker_ref(actor: radar.Actor) -> dict[str, str] | None:
     return ref if colophon_tickets.takes_conversation(ref) else None
 
 
-def _is_own_lead(held: Mapping[str, str], actor: radar.Actor) -> bool:
-    """Whether T3 says that the thread that holds a ticket has given the caller its work. If it can't be asked, no."""
+def _is_own_lead(state: Path, held: Mapping[str, str], actor: radar.Actor) -> bool:
+    """Whether the thread that holds a ticket has given the caller its work, or leads it now. If T3 can't be asked, no."""
     if not actor.steerable or held["kind"] != "t3":
         return False
-    from harness_core import move
+    from harness_core import desk, move, who_hears
 
+    holder = ticket_marks.address(held)
     try:
-        lead = move.lead_of(actor.thread_id)
+        parent = move.lead_of(actor.thread_id)
+        if parent and list(holder) in (parent["first"], [parent["environment"], parent["thread"]]):  # fmt: skip
+            return True
+        world = desk.world(state, threads.machine())
+        lead = who_hears.by_name(world, (world.here, actor.thread_id))
+        # The ticket can still point to an earlier address of the same lead.
+        return lead is not None and who_hears.same(world, holder, lead)
     except HarnessError, OSError, sqlite3.Error, LookupError, TypeError, ValueError:
         return False
-    # The ticket can still name the place that its lead has moved away from.
-    places = lead and [lead["first"], [lead["environment"], lead["thread"]]]
-    return list(ticket_marks.address(held)) in (places or [])
 
 
 # harness: commands-about ticket
@@ -1657,7 +1661,7 @@ def _may_start(
         machine, number = ticket_marks.address(held)
         here = machine in ("", threads.machine()) and number in own.get("owners", ())
         if not here and (who := ticket_marks.who(config.state, held, ts)):
-            if _is_own_lead(held, actor):
+            if _is_own_lead(config.state, held, actor):
                 from_lead = (
                     f"{who} works on {ticket}, and has given this thread its work."
                 )

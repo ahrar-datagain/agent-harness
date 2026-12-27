@@ -120,13 +120,13 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def _open(columns: _Columns, indexes: _Indexes) -> Generator[sqlite3.Connection]:
+def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25) -> Generator[sqlite3.Connection]:  # fmt: skip
     path, info = _source()
     with files.connection(
         path,
-        0.25,
+        wait,
         lambda: sqlite3.connect(
-            path.as_uri() + "?mode=ro", uri=True, timeout=0.25, cached_statements=0
+            path.as_uri() + "?mode=ro", uri=True, timeout=wait, cached_statements=0
         ),
     ) as db:
         # SQLite accepts a pathname. Detect a replacement before the first query.
@@ -191,6 +191,7 @@ def table_reader(
     *,
     functions: Collection[str],
     queries: Collection[str] = (),
+    wait: float = 0.25,
 ) -> Generator[sqlite3.Connection]:
     """A reader for another module's fixed statements: these columns and functions, and reads made
     inside a WITH query named in ``queries``. Nothing else, so never through a view."""
@@ -216,7 +217,7 @@ def table_reader(
                 return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
-    with _open(columns, indexes) as db:
+    with _open(columns, indexes, wait) as db:
         db.set_authorizer(authorize)
         yield db
 

@@ -39,6 +39,9 @@ NEW: Final = (
     "turn starts including no start, titles and starts in automatic rest, pending moves and explicitly held queues",
     "how each piece has begun: the conversation before it, and the words of its packet",
     "to whom each reading was given, and when it ended",
+    "who received reports of an open or moved thread before its latest line",
+    "which desk messages follow a writer and which address one recipient",
+    "the project and repositories of a former desk or moved thread still named in a report",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -408,6 +411,11 @@ def _desk(said: Any) -> Row:
     def literal(value: object) -> str:
         return value if isinstance(value, str) and len(value) <= LETTERS and value.isprintable() else ""  # fmt: skip
 
+    def route(row: Row) -> Row:
+        from harness_core.desk import FOLLOW, ONCE
+
+        return {"route": row["route"]} if row.get("route") in (FOLLOW, ONCE) else {}
+
     def line(row: Row) -> Row:
         claims = {
             "asked": literal(row.get("asked")),
@@ -416,6 +424,7 @@ def _desk(said: Any) -> Row:
         }
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
+            **route(row),
             **{key: _texts(160)(row[key]) for key in ("unit", "unchecked")},
             **{name: value for name, value in claims.items() if value},
             **{key: _texts(400)(row[key]) for key in ("text", "file")},
@@ -431,6 +440,7 @@ def _desk(said: Any) -> Row:
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
             **{"lead": _addresses(row["lead"]), "kind": str(row["kind"])},
+            **route(row),
             "unit": _texts(160)(row["unit"]),
             **{key: _texts(400)(row[key]) for key in ("text", "meanwhile")},
             **{"at": _time(row["at"]), "over": _time(row["over"])},
@@ -461,6 +471,14 @@ def _desk(said: Any) -> Row:
         old, new, at = both
         return [_addresses(old), _addresses(new), _time(at)]
 
+    def origin(row: Any) -> list[Any]:
+        thread, project, repos = row
+        return [_id(thread), _texts(80)(project), _ids(repos)]
+
+    def past(row: Any) -> list[Any]:
+        at, thread, lead = row
+        return [_time(at), _id(thread), _addresses(lead)]
+
     def led(both: Any) -> tuple[str, list[Any]]:
         what, (lead, at) = both
         # Nobody, if a person has begun it.
@@ -476,6 +494,8 @@ def _desk(said: Any) -> Row:
             "marks": dict(_those([*said["marks"].items()], mark)),
             "stops": _those(said.get("stops", []), stop),
             "heirs": _those(said.get("heirs", []), heir),
+            "past": _those(said.get("past", []), past),
+            "origins": _those(said.get("origins", []), origin),
             "led": dict(_those([*said.get("led", {}).items()], led)),
             "left": dict(_those([*said.get("left", {}).items()], left)),
         }

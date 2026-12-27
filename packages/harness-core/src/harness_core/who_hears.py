@@ -84,8 +84,31 @@ class _Known:
     olds: dict[Address, list[Address]] = field(
         default_factory=lambda: defaultdict[Address, list[Address]](list)
     )
-    # Whom a thread has named itself, and who gave it its work.
+    # By somebody's word: since when, who, and who had led it before.
+    words: dict[Address, tuple[float, Address, list[Address]]] = field(
+        default_factory=dict[Address, tuple[float, Address, list[Address]]]
+    )
+    # Whoever gave a thread its work, and whoever leads it.
+    began: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    whole: set[Address] = field(default_factory=set[Address])
+    # A report could be the only record of --to before assignments were stored separately.
+    reports: dict[Address, Address] = field(default_factory=dict[Address, Address])
     leads: dict[Address, Address] = field(default_factory=dict[Address, Address])
+    # A reply from an inherited desk to the writer must not be mistaken for a new parent.
+    inherited: set[tuple[Address, Address]] = field(
+        default_factory=set[tuple[Address, Address]]
+    )
+    unclear: dict[Address, set[Address]] = field(
+        default_factory=lambda: defaultdict(set)
+    )
+    # Reuse paths when one lead writes to many threads below it. Keep at most one answer per thread.
+    below: tuple[Address, dict[Address, bool]] = field(
+        default_factory=lambda: (NOBODY, {})
+    )
+    # The hand and its verdict belong to the same piece, even when a reader works for several desks.
+    hands: dict[tuple[Address, str, str], str] = field(
+        default_factory=dict[tuple[Address, str, str], str]
+    )
     # Direct leads, earlier named leads and successors. Escalation can only reach one of these.
     desks: set[Address] = field(default_factory=set[Address])
     # When it was heard first that somebody is there. A list from before doesn't have them.
@@ -132,59 +155,259 @@ def _known(world: World) -> _Known:
         if found.leads.get(now, NOBODY) == NOBODY:
             found.leads[now] = lead
         there(lead, world.noted.get(old, 0))
-    named: dict[Address, float] = {}
-    gave = {who: _now(world, lead) for who, lead in found.leads.items()}
-    # What was only seen of a thread names whoever was thought to lead it.
-    said = [*world.lines, *(ask for ask in world.asks if ask.kind in desk.KINDS)]
-    for one in said:
-        now = _now(world, one.sender)
-        # A note to another project still goes there, but cannot displace our own lead. Nor can a word to somebody whom they have
-        # given work themselves: a lead who puts a piece off says it to its agent, and doesn't come under them by that.
-        if one.lead != NOBODY and now not in whole and (now in found.heirs or gave.get(_now(world, one.lead)) != now):  # fmt: skip
-            previous = found.leads.get(now, NOBODY)
-            if _prefers(
-                world, now, previous, one.lead, one.when >= named.get(now, one.when)
-            ):
-                named[now], found.leads[now] = one.when, one.lead
-        there(one.lead, one.when)
+    # Original assignments are still useful after a move and after the lead hands over.
+    found.began = {**found.leads}
+    found.whole = whole
+    world.known = found
+    # Know both sides before considering reports. A lead may have written to a newly assigned writer.
+    for when, who, lead, before in sorted(world.words):
+        now, lead = _now(world, who), _now(world, lead)
+        if now in whole or now == whose(world, lead):
+            continue
+        previous = found.words.get(now)
+        olds = previous[2] if previous else []
+        if previous:
+            olds.append(previous[1])
+        if before != NOBODY:
+            olds.append(before)
+        found.words[now] = when, lead, olds
+        there(lead, when)
+    # Every candidate needs the whole current chain, including assignments above its recipient.
+    for writer, (_, lead, _) in found.words.items():
+        found.leads[writer] = lead
+    found.desks.update(whose(world, lead) for lead in found.leads.values())
+
+    def assigned(writer: Address, lead: Address) -> None:
+        if found.leads.get(writer) != lead:
+            found.below = NOBODY, {}
+            found.leads[writer] = lead
+            found.desks.add(whose(world, lead))
+
+    reports = [*world.past]
+    for line in world.lines:
+        to = line.original or line.lead
+        there(to, line.when)
+        if line.ready and line.tip and line.route:
+            found.hands[_now(world, line.sender), line.unit, line.tip] = line.route
+        if not line.route:
+            reports.append((line.when, line.sender, to))
+        elif line.route == desk.ONCE and _matches(world, line.sender, to) is None:
+            found.unclear[_now(world, line.sender)].add(whose(world, to))
+    # Know about the original report before inspecting the successor's reply, in either arrival order.
+    for _, sender, to in reports:
+        writer, holder = _now(world, sender), whose(world, to)
+        if writer in found.words or to == NOBODY or to[0] == desk.PART:
+            continue
+        match = _matches(world, sender, to)
+        if match is None:
+            found.unclear[writer].add(holder)
+        if match is not False and holder != _now(world, to):
+            found.inherited.add((holder, writer))
+    for when, sender, to in sorted(reports):
+        now = _now(world, sender)
+        # An old machine can go on reporting to the former lead after the new assignment.
+        if (now not in found.words or when <= found.words[now][0]) and names(
+            world, sender, to
+        ):
+            found.reports[now] = to
+            if now not in found.words:
+                assigned(now, to)
+        there(to, when)
+    for ask in sorted(world.asks, key=lambda one: -one.when):
+        if ask.kind not in desk.KINDS:
+            continue
+        to = ask.original or ask.lead
+        now = _now(world, ask.sender)
+        if (
+            not ask.route
+            and ask.kind == desk.WORD
+            and now not in found.leads
+            and names(world, ask.sender, to)
+        ):
+            assigned(now, to)
+        there(to, ask.when)
+    for now, (_, lead, olds) in found.words.items():
+        # Never derive a former lead from a copy of the line already delivered to the new one.
+        earlier = [found.began.get(now, NOBODY), found.reports.get(now, NOBODY)]
+        olds[:] = reversed(dict.fromkeys(reversed([*earlier, *olds])))
+        found.leads[now] = lead
     for what, mark in world.marks.items():
         name, _, by = what.partition(".")
         if by:
             found.read[name] = max(found.read.get(name, 0), mark.seen)
+    found.desks.update(_now(world, lead) for lead in found.leads.values())
     found.desks.update(_now(world, lead) for lead in world.led.values())
     found.desks.update(_now(world, one.lead) for one in (*world.lines, *world.asks))
     found.desks.update(_now(world, new) for _, _, new in world.heirs)
-    world.known = found
+    found.desks.update(_now(world, x.lead) for x in world.words)
     return found
 
 
-def _outside(world: World, sender: Address, to: Address) -> bool:
-    """Only a known different project counts, and never whoever gave this thread its work: a lead can work somewhere else.
-    Project titles may differ across machines."""
-    to = _now(world, to)
-    if to == _now(world, world.led.get(sender, NOBODY)):
+def by_name(world: World, x: Address) -> Address | None:
+    """The named lead, including reports from before the upgrade, after moves and hand-overs."""
+    known, now = _known(world), _now(world, x)
+    word = known.words.get(now)
+    named = word[1] if word else known.reports.get(now)
+    return whose(world, named) if named else None
+
+
+def _place(world: World, address: Address) -> tuple[str, Collection[str]]:
+    """Use the address at the time of the report. A move is the same actor. A desk successor is not."""
+    current = _now(world, address)
+    title = ""
+    # A title on one side of a move cannot overrule a repository known on the other.
+    for who in (address, current, *_known(world).olds.get(current, ())):
+        project, saved = world.origins.get(who, ("", ()))
+        title = title or world.projects.get(who) or project
+        if repos := world.repos.get(who) or saved:
+            return title, repos
+    return title, ()
+
+
+def _shared(world: World, a: Address, b: Address) -> bool | None:
+    project, repos = _place(world, a)
+    other, theirs = _place(world, b)
+    if repos and theirs:
+        return not set(repos).isdisjoint(theirs)
+    return project == other if project and other else None
+
+
+def together(world: World, mine: Address, to: Address) -> bool:
+    return _shared(world, mine, to) is True
+
+
+def _succeeds(world: World, to: Address, old: Address) -> bool:
+    """The intended recipient is a proven lead or one of its successors. A different desk may end there too."""
+    heirs, who = _known(world).heirs, _now(world, old)
+    seen: set[Address] = set()
+    while who not in seen and who != NOBODY:
+        if who == to:
+            return True
+        seen.add(who)
+        if who not in heirs:
+            break
+        who = heirs[who][1]
+    return False
+
+
+def _matches(world: World, sender: Address, to: Address) -> bool | None:
+    known, writer, recipient = _known(world), _now(world, sender), _now(world, to)
+    if _succeeds(world, recipient, known.began.get(writer, NOBODY)):
+        return True
+    if (word := known.words.get(writer)) and any(
+        _succeeds(world, recipient, old) for old in (word[1], *word[2])
+    ):
+        return True
+    return _shared(world, sender, to)
+
+
+def above(world: World, lead: Address, writer: Address) -> bool:
+    """Whether this desk holds the writer's work directly or through another lead."""
+    known, holder = _known(world), whose(world, lead)
+    if holder not in known.desks:
         return False
-    if world.repos.get(sender) and world.repos.get(to):
-        return not _shares(world, sender, to)
-    a, b = world.projects.get(sender), world.projects.get(to)
-    return bool(a and b and a != b)
+    checking, answers = known.below
+    if checking != holder:
+        answers = {}
+        known.below = holder, answers
+    seen: set[Address] = set()
+    who = _now(world, writer)
+    while who not in seen and who not in answers:
+        seen.add(who)
+        up = leads(world, who)
+        if up is None or up == holder:
+            below = up == holder
+            break
+        who = up
+    else:
+        below = answers.get(who, False)
+    answers.update(dict.fromkeys(seen, below))
+    return below
 
 
-def _prefers(world: World, sender: Address, previous: Address, to: Address, newer: bool) -> bool:  # fmt: skip
-    if previous == NOBODY or previous == to:
-        return newer
-    outside = _outside(world, sender, to)
-    return newer if outside == _outside(world, sender, previous) else not outside
+def uncertain(world: World, mine: Address, to: Address | None) -> bool:
+    """What an older message cannot establish. A later reply must not reverse a possible relationship."""
+    known = _known(world)
+    if not to:
+        # Keep the guard against a reply reversing the relationship. A one-off cannot unset a named lead.
+        writer = _now(world, mine)
+        return writer not in known.words and bool(known.unclear.get(writer))
+    return (
+        whose(world, mine) in known.unclear.get(_now(world, to), ())
+        or _matches(world, mine, to) is None
+    )
+
+
+def names(world: World, mine: Address, to: Address) -> bool:
+    """Whether a report can name a lead. Check the original recipient's project before following the desk."""
+    known, writer, recipient = _known(world), _now(world, mine), _now(world, to)
+    if writer in known.whole or recipient == NOBODY or recipient[0] == desk.PART:
+        return False
+    holder, target = whose(world, mine), whose(world, to)
+    if (
+        holder == target
+        or (holder, recipient) in known.inherited
+        or holder in known.unclear.get(recipient, ())
+    ):
+        return False
+    if whose(world, known.began.get(recipient, NOBODY)) == holder:
+        return False
+    if above(world, mine, recipient) or (
+        target != recipient and above(world, mine, target)
+    ):
+        return False
+    return _matches(world, mine, to) is True
 
 
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
-    """The next hand-in uses the same lead as the desk, even after a direct note to another project."""
-    mine = _now(world, mine)
-    lead = began or NOBODY
-    for to in (_known(world).leads.get(mine), last):
-        if to and to != NOBODY and _prefers(world, mine, lead, to, True):
-            lead = to
-    return lead if lead != NOBODY else None
+    """Use the same decision even for a thread not yet registered in the shared list."""
+    if began and mine not in world.led:
+        world.led[mine], world.known = began, None
+        bring(world)
+    if last and not by_name(world, mine) and names(world, mine, last):
+        return whose(world, last)
+    return _above(world, _now(world, mine), None)
+
+
+def brought(world: World, x: Address, lead: Address, when: float, asks: bool = False, *, route: str = "", unit: str = "", tip: str = "") -> Address:  # fmt: skip
+    """Deliver work by assignment, never by a report or refresh time. Only an old message needs inference."""
+    known, writer = _known(world), _now(world, x)
+    word = known.words.get(writer)
+    if tip:
+        route = known.hands.get((writer, unit, tip), route)
+    if route == desk.ONCE or lead[0] == desk.PART:
+        return lead
+    if not word:
+        # An older --to may only become provable when the original machine's next list arrives.
+        # A routine line written in the gap is not a newer decision.
+        named = known.reports.get(writer)
+        if named and route == desk.FOLLOW:
+            return named
+        return lead
+    _, to, olds = word
+    if route == desk.FOLLOW or lead == NOBODY:
+        return to
+    if any(_succeeds(world, _now(world, lead), old) for old in olds):
+        return to
+    return to if not asks and names(world, x, lead) else lead
+
+
+def bring(world: World) -> None:
+    """Recompute the delivery view after a move or a fresh look. Keep the written addresses as evidence."""
+    if not world.words and not _known(world).reports:
+        return
+
+    def deliver[T: (Line, Ask)](one: T) -> T:
+        original = one.original or one.lead
+        to = brought(
+            world, one.sender, original, one.when, isinstance(one, Ask), route=one.route
+        )
+        if to == one.lead:
+            return one
+        return one._replace(lead=to, original=original)
+
+    world.lines = [deliver(one) for one in world.lines]
+    world.asks = [deliver(one) if one.kind in desk.KINDS else one for one in world.asks]
 
 
 def may_lead(world: World, mine: Address) -> bool:
@@ -287,14 +510,6 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
     if state == "failed":
         return LATER, "Its own last turn ended with an error, so it hears this once it goes on"  # fmt: skip
     return UNKNOWN, f"This harness doesn't know what `{threads.one_line(state, 40)}` means"  # fmt: skip
-
-
-def _shares(world: World, a: Address, b: Address) -> bool:
-    """Whether two work in the same place: in one repository, or in the same project if the first one works in none."""
-    if repos := {*world.repos.get(a, ())}:
-        return not repos.isdisjoint(world.repos.get(b, ()))
-    project = world.projects.get(a, "")
-    return bool(project) and world.projects.get(b) == project
 
 
 def belongs(world: World, repos: Collection[str], about: str = "") -> Address:
@@ -432,7 +647,18 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
     if lead[0] == desk.PART:
         return _whole(world, lead, me, waited)
     who = whose(world, lead, at) if lead != NOBODY else NOBODY
-    return _up(world, who, me, waited)
+    found = _up(world, who, me, waited)
+    if not found.whom and me and (word := _known(world).words.get(me)) and who == whose(world, word[1]):  # fmt: skip
+        # Try the assignment's own chain first. A former lead is better than leaving the work with nobody.
+        seen = {me, who, *(one for one, _ in found.passed)}
+        for previous in reversed(word[2]):
+            other = whose(world, previous)
+            if other != NOBODY and other not in seen:
+                seen.add(other)
+                before = _up(world, other, me, waited)
+                if before.whom:
+                    return before._replace(passed=[*found.passed, *before.passed])
+    return found
 
 
 def of(world: World, x: Address, at: float | None = None, waited: float = 0) -> Hears:  # fmt: skip
@@ -538,7 +764,7 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
     # A harness from before notes only that it was read. That was whoever it was said to.
     name = news.key if isinstance(news, Line) else news.id
     anybody = known.read.get(name, 0) < news.at <= world.mark(name).seen
-    return anybody and same(world, news.lead, whom)
+    return anybody and same(world, news.original or news.lead, whom)
 
 
 # ---- With T3 ------------------------------------------------------------------------------------------------------------
@@ -588,12 +814,24 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     world.done = {who for who in world.done if who[0] != here}
     world.queue_held = {who for who in world.queue_held if who[0] != here} | held
     world.moving = {who for who in world.moving if who[0] != here}
+    # A thread can start in a known checkout before its own row is published.
+    by_root = {
+        one.folder or one.root: repos
+        for one in look.threads
+        if (one.folder or one.root) and (repos := world.repos.get((here, one.id)))
+    }
     for one in (*look.threads, *rested):
         who = here, one.id
+        if not world.repos.get(who) and (folder := one.folder or one.root) in by_root:
+            world.repos[who] = by_root[folder]
         if one.id in open_:
             world.states[who], world.projects[who] = one.state, one.project
         else:
             world.rested[who] = one.state
+            world.origins[who] = (
+                one.project,
+                world.repos.get(who) or world.origins.get(who, ("", ()))[1],
+            )
         world.began[who], world.titles[who] = one.began, (one.title, one.last)
         if one.moving:
             world.moving.add(who)
@@ -607,6 +845,7 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     world.left |= {(here, old): when for old, when in look.left.items()}
     world.machines[here], world.listed[here] = "", now
     world.known, world.fresh = None, True
+    bring(world)
     return True
 
 

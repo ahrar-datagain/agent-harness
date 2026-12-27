@@ -48,8 +48,18 @@ harness desk                                                      # what your le
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
   An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
-- If T3 names nobody who gave you your work, name your lead once: `--to THREAD`, and `--at MACHINE` for another machine.
-  You can address a note to a different project with the same flags. Your next hand-in still goes to your own project's lead.
+- To name your lead once or change leads, use `--to THREAD` in a report. Add `--at MACHINE` for another machine.
+  A shared repository counts even if project names differ. You can also return to a former lead, including whoever
+  started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
+  If both sides have known repositories and none match, matching project titles do not establish a relationship.
+- An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
+  your writers, including those several levels below you, or to another project is for that recipient alone.
+  In JSON, `names_lead` says whether a report with `--to` named your lead.
+- For an earlier report the harness checks the original recipient's project, even after they close their thread.
+  A handover transfers their desk. It cannot turn a note from another project into an assignment. If the project
+  cannot be confirmed, the CLI warns you and keeps your last known lead. A reply from the new desk cannot reverse
+  that relationship. The list carries the project and repository names still needed for this check. This gives
+  nobody permission to wake a closed thread.
 
 ## All the units of a project
 
@@ -72,6 +82,8 @@ harness desk answer ID "Yes"      # whoever asked reads it at their next step
 harness desk take UNIT ...        # dealt with. The next line of that unit comes back by itself
 harness desk take-over project    # you lead all of this project: said once
 harness desk take-over THREAD     # you lead in the place of that thread now
+harness desk mine                 # preview the writers you could take over
+harness desk mine --yes           # take responsibility for the selected writers
 ```
 
 **You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
@@ -123,6 +135,30 @@ The harness is a project like any other. If nobody leads it, its lines wait, and
 **When the lead changes, the new one runs `harness desk take-over THREAD` once,** with the ID of the one before, and
 `--at MACHINE` if that was elsewhere. All that lies there is theirs then, and whatever agents say to the old lead comes to
 them, and the whole project if the old lead led it. The old lead sees in `harness desk` who leads now, and takes it back in the same way.
+
+**To take over part of a desk, run `harness desk mine`.** It suggests open writers you wrote to at least three times in
+the last two days. It lists less frequent contacts, likely readers and leads separately. You get a daily reminder
+at five suggestions.
+
+- Without names, `--yes` takes the suggested writers. With title words, it takes eligible writers whose titles contain
+  any of those words, even if you wrote less often. Both selections require a shared repository or project.
+  `harness desk mine ORDERS --but ARCHIVE` previews the selection with an exclusion.
+- Give exact thread IDs or T3 links to choose specific writers, including across projects or when a title mentions
+  a lead. A moved ID follows the writer. Shared readers, desk holders, your own leads, owner conversations and
+  threads whose lead is unknown stay out. An unanswered question or untaken report keeps a lead's desk active
+  after the writer settles. A thread on a silent machine waits until there is a current list.
+- Add `--yes` to apply the selection at that moment. If another lead got there first or the clock went backwards,
+  look again. Each previous lead gets one notice for their writers in this selection.
+- Open work follows a writer's latest assignment, including hand-ins, pending readings, verdicts, stops and questions
+  to their lead. Moving a thread or handing over a desk keeps that relationship. If the lead stops, the harness tries
+  their own lead and then the writer's previous leads. Project ownership and project warnings stay as they were.
+- Older machines can pass assignments along. Until they upgrade or get the latest list they may send ordinary work
+  to the former lead. A machine that knows the assignment redirects it even when it arrived later. Older messages
+  did not distinguish an explicit question to the then-lead from an ordinary question. Those follow the work.
+- Notices last 14 days. The list keeps the current assignment while the writer or its work is active. At publication,
+  choices for closed writers without work expire after 42 days. Older choices for active writers last up to 90 days,
+  as long as a question can remain open. The board needs a writer's current lead for up to 84 days after either
+  a description or a hand-in, even if nobody reviewed the commit. A missing machine is no evidence of closure.
 
 **What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each
 thing that somebody has to do is one line, once, until it says something else, and it goes away when it is over. Such as: no
@@ -396,9 +432,11 @@ The first that is known counts.
 
 | No. | What is known | Who leads |
 | --- | --- | --- |
-| A1 | X has said something on a desk itself, at whichever address | the newest named lead, preferring X's own project, and whoever gave X its work, when both are known. A note to another project still reaches its addressee. What was only seen of X names nobody |
+| A1 | A lead confirmed `harness desk mine` or X named a lead in a report with `--to` | the latest assignment. If that lead is gone and nobody above them can hear, try earlier leads |
+| A1 | An earlier report names a lead | the most recent one in the same project. The person who started X and their successor count even in a different project |
 | A2 | T3 says who gave X its work | that one. Each machine notes it as long as X is there: after a move T3 keeps nothing of it |
 | A3 | T3 says that a person began X | the owner |
+| A3 | An older question in the same project is the only evidence of a lead | the person X asked. A question never replaces a known lead |
 | A4 | none of these, as with a thread that has moved and was never noted | not known. See C13 |
 | B1 | The lead has moved, however often, also back | the same person at the newest address |
 | B2–B5 | It has handed over, before or after a move, once or several times | whoever leads last. Any old address leads there |
