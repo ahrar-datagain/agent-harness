@@ -625,12 +625,20 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     if look is None or look.trouble:
         return [WAIT, look.trouble if look else "there is no T3 there"]
     # Whoever T3 itself has settled hears it like all that are open.
-    look = look._replace(threads=[*look.threads, *threads.put_to_rest({row.thread for row in rows})])  # fmt: skip
+    there = {one.id: one for one in look.threads}
+    missing = (
+        {row.thread for row in rows if row.id not in said}
+        - there.keys()
+        - look.moved.keys()
+    )
+    try:
+        there.update((one.id, one) for one in threads.put_to_rest(missing))
+    except OSError, sqlite3.Error, HarnessError:
+        return [WAIT, threads.REST_UNKNOWN]
     of = defaultdict[str, list[_One]](list)
     for row in sorted(rows, key=lambda one: one.wrote):
         if row.id not in said:
             of[row.thread].append(row)
-    there = {one.id: one for one in look.threads}
     # harness: allow-loop-io at most AT_ONCE threads get something, each by a command of T3
     for thread, its in of.items():
         one, full = there.get(thread), recent >= AT_ONCE or time.time() - now > GIVES_S

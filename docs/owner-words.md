@@ -73,6 +73,9 @@ in the queue indefinitely. The note itself sends nothing.
   an explicit queue hold or a move waiting for a click prevents a new assignment. The refusal leaves the note unchanged.
 - **After 15 minutes without a start, one line appears on the giver's desk.** It goes away when the turn starts.
   `done`, `waits`, `dropped`, `off` or another `--to` ends the previous assignment. Following a move uses the new address.
+  If a check fails, an existing line follows the giver's successor. The harness waits for evidence before adding a new
+  line and checks again within five minutes, sooner if a deadline comes first. If it can read a start but cannot save
+  it, `desk open` still shows the start and says so.
 
 Nobody enrols. A lead is a thread to which both the owner and other agents write. An ordinary conversation hears nothing.
 

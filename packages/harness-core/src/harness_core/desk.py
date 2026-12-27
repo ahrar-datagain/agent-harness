@@ -127,6 +127,7 @@ ENDED: Final = frozenset(("completed",))
 that somebody has settled it says nothing here."""
 NO_STOPS: Final = "could not read which threads have stopped"
 """What a look says of itself then."""
+NO_QUEUE: Final = "could not read which messages wait in T3's queue"
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS desk_lines(
@@ -723,7 +724,10 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
     found.queue_held.update(
         (machine, id_) for id_ in said.get("waits", {}).get("held", ())
     )
-    found.machines[machine] = said["trouble"]
+    # Earlier publishers reported a failed queue read only in the list of things they couldn't read.
+    found.machines[machine] = said["trouble"] or (
+        NO_QUEUE if NO_QUEUE in said["unread"] else ""
+    )
     found.listed[machine] = at
     for old, (lead, when) in said.get("desk", {}).get("led", {}).items():
         found.led[machine, old] = neighbours.address(lead) if lead else NOBODY
@@ -978,14 +982,16 @@ def state_of(world_: World, who: Address) -> str:
         who_hears.fresh(world_)
     if who in world_.moving:
         return threads.WAITS
+    if who in world_.states:
+        return world_.states[who]
     if who in world_.rested:
         return world_.rested[who]
-    if who[0] == world_.here and who not in world_.states:
+    if who[0] == world_.here:
         # A thread that somebody has settled can still have a turn, and no list has it.
         with suppress(HarnessError), _t3() as db:
             row = db.execute(_STATE, (who[1],)).fetchone()
             return str(row[0]) if row else ""
-    return world_.states.get(who, "")
+    return ""
 
 
 def held(world_: World, who: Address) -> str:
@@ -1040,8 +1046,8 @@ def address(machine: str, thread: str) -> Address:
     return found
 
 
-def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Address, dict[str, tuple[str, float]]]) -> None:  # fmt: skip
-    """All lines of one automatic writer, by lead and unit. What is no longer among them goes."""
+def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Address, dict[str, tuple[str, float]]]) -> bool:  # fmt: skip
+    """Replace this writer's lines together. Retry if somebody has changed them since the look."""
     before: defaultdict[str, Row] = defaultdict(dict)
     for line in world_.lines:
         if line.sender[0] == world_.here and line.sender[1].startswith(by):
@@ -1049,8 +1055,17 @@ def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Add
     new = {by + key(*to): (to, {unit: (threads.one_line(text, LETTERS), at) for unit, (text, at) in its.items()}) for to, its in said.items()}  # fmt: skip
     if before != {name: its for name, (_, its) in new.items()}:
         with writing(state) as db:
+            current: defaultdict[str, Row] = defaultdict(dict)
+            for sender, unit, text, at in db.execute(
+                "SELECT thread, unit, text, at FROM desk_lines WHERE thread GLOB ?",
+                (by + "*",),
+            ):
+                current[sender][unit] = text, at
+            if current != before:
+                return False
             _reports(db, before.keys() | new.keys(), new)
         spread(state, now)
+    return True
 
 
 def spread(state: Path, now: float) -> None:

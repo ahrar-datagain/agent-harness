@@ -72,9 +72,8 @@ def _json(row: str, *names: str) -> str:
 
 def began(row: str) -> str:
     """Whether a turn has begun. A message that waits in the queue has none yet, and one that was taken out of it never had."""
-    # SQLite may read the second half of an AND first, and what is no JSON would end the whole question there.
-    never = f"CASE WHEN json_valid({row}.payload_json) THEN json_extract({row}.payload_json, '$.startedAt') IS NULL ELSE 0 END"
-    return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT {never} ELSE 1 END"
+    # A damaged cancellation is no proof of a start and must not hide the previous turn.
+    return f"""CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN {_json(row, "startedAt")} IS NOT NULL ELSE 1 END"""
 
 
 def started(row: str) -> str:
@@ -153,8 +152,9 @@ _LINKED: Final = f"""
 # T3 settles a thread by itself as well: a child once its result is there, and each one that was begun from another machine whenever
 # a turn of it ends. The thread doesn't say who it was. The last order to settle it does: T3 has one of its own for that. T3 deletes
 # its events after some days, but keeps what came of each order.
-_BY_T3: Final = f"""{_json("t", "settledOverride")} = 'settled' AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
-         AND coalesce({_json("t", "handoff.state")}, '') <> 'departed'
+_SETTLED: Final = f"""{_json("t", "settledOverride")} = 'settled' AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+         AND coalesce({_json("t", "handoff.state")}, '') <> 'departed'"""
+_BY_T3: Final = f"""{_SETTLED}
          AND (SELECT c.command_type FROM {_RECEIPTS} c INDEXED BY idx_orch_command_receipts_aggregate
                WHERE c.aggregate_kind = 'thread' AND c.aggregate_id = t.thread_id AND c.status = 'accepted'
                  AND c.command_type IN ('thread.settle', 'thread.auto-settle')
@@ -164,9 +164,10 @@ _PUT_TO_REST: Final = _which(
 )
 # Of the children only those that somebody asks for. They are the many, and their lead has what they did. A lead whom a person has settled
 # has thousands of orders, so the number that T3 gives to its own says first whether it ever was T3.
+_RECENT: Final = f"""{_json("t", "updatedAt")} >= ? AND coalesce({_json("t", "lineage.relationshipToParent")}, '') <> 'subagent'"""
 _LATELY: Final = f"""
     SELECT t.thread_id FROM {_THREADS} t
-     WHERE {_json("t", "settledOverride")} = 'settled' AND {_json("t", "updatedAt")} >= ? AND coalesce({_json("t", "lineage.relationshipToParent")}, '') <> 'subagent'
+     WHERE {_json("t", "settledOverride")} = 'settled' AND {_RECENT}
        AND EXISTS (SELECT 1 FROM {_RECEIPTS} c WHERE c.command_id > 'server:auto-settle:' || t.thread_id || ':'
                       AND c.command_id < 'server:auto-settle:' || t.thread_id || ';')
 """
@@ -344,12 +345,41 @@ def look(since: float) -> Look | None:
     return Look(here, found, moved, heard, left=left)
 
 
+REST_UNKNOWN: Final = "T3 cannot say right now which threads it put to rest"
+
+
 def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thread]:
     """Those of this machine that T3 has settled by itself, and nobody else after it: of these names, and with `since` also all that
     changed later than that and are no children. A message takes one out of its rest. Whoever was settled by a person or an agent
-    is not among them, and nobody is if T3 can't say it."""
+    is not among them. A failed lookup raises so callers can keep their last picture and try again."""
     if not names and since is None:
         return []
+    begin = (
+        datetime.fromtimestamp(since, UTC).isoformat()[:19]
+        if since is not None
+        else None
+    )
+    try:
+        return _automatic(names, begin)
+    except HarnessError as exc:
+        if exc.code != "t3_run_schema":
+            raise
+        # Older T3 stores need no receipts if there is nobody settled to ask about. A missing receipt
+        # table must never turn a possible automatic rest into a manual closure.
+        functions = ("coalesce", "json_extract", "json_valid")
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=functions) as db:
+            named = f"SELECT 1 FROM {_THREADS} t WHERE t.thread_id IN (SELECT value FROM json_each(?)) AND {_SETTLED} LIMIT 1"
+            recent = (
+                f"SELECT 1 FROM {_THREADS} t WHERE {_SETTLED} AND {_RECENT} LIMIT 1"
+            )
+            if names and db.execute(named, (json.dumps(sorted(names)),)).fetchone():
+                raise
+            if begin and db.execute(recent, (begin,)).fetchone():
+                raise
+        return []
+
+
+def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
     columns: dict[str, Mapping[str, str]] = {
         **_COLUMNS,
         _RECEIPTS: {
@@ -359,10 +389,11 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
     }
     indexes = {**_INDEXES, "idx_orch_command_receipts_aggregate": ("aggregate_kind", "aggregate_id")}  # fmt: skip
     functions = ("coalesce", "json_extract", "json_valid", "max")
-    with suppress(OSError, sqlite3.Error, HarnessError), t3_runs.table_reader(columns, indexes, functions=functions, queries=("open",)) as db:  # fmt: skip
+    with t3_runs.table_reader(
+        columns, indexes, functions=functions, queries=("open",)
+    ) as db:
         its = {*names}
-        if since is not None:
-            begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
+        if begin is not None:
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
         stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())  # fmt: skip
@@ -377,7 +408,6 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
                 one = one._replace(state=WAITS, moving=True)
             found.append(one)
         return found
-    return []
 
 
 PERSON: Final = "person"

@@ -38,6 +38,21 @@ class Given(NamedTuple):
     why: str = ""
     unsure: bool = False
 
+    def reminder(self, world: desk.World) -> tuple[Address, str, float]:
+        """The same note follows the giver. Giving the matter again sets a different deadline."""
+        unit = f"given to {self.called}, matter {self.matter}"
+        return world.now((world.here, self.who)), unit, self.at + LATE_S
+
+
+def _before(world: desk.World) -> dict[tuple[Address, str, float], str]:
+    return {
+        (world.now(line.lead), line.unit, line.at): line.text
+        for line in world.lines
+        if line.sender[0] == world.here
+        and line.sender[1].startswith(BY)
+        and world.mark(line.key).over < line.at
+    }
+
 
 def works(world: desk.World, who: Address) -> bool:
     """Whether it is in a turn. Whoever waits for a person reads nothing before the answer."""
@@ -65,7 +80,11 @@ def _address(world: desk.World, name: str) -> Address | None:
         raw = hit[2]
         who = hit[1], raw if ":" in raw else unquote(raw)
     else:
-        who = next((x for x in (*world.titles, *world.moves) if x[1] == name), None)
+        # The preceding list carries the IDs of automatic rests without their titles.
+        who = next(
+            (x for x in (*world.titles, *world.rested, *world.moves) if x[1] == name),
+            None,
+        )
         if not who and name.startswith(("mcp:", "thread:", "node:")):
             who = world.here, name
     return threads.follow(world.moves, who) if who else None
@@ -117,6 +136,7 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
         for id_, at in t3.execute(words.BEGAN, (json.dumps(sorted(here)),)):
             began[world.here, id_] = words._seconds(at) if isinstance(at, str) else 0  # pyright: ignore[reportPrivateUsage]
     found: list[Given] = []
+    previous = None
     changed: list[tuple[int, float, float, float]] = []
     for one in rows:
         last = began.get(one.to, world.began.get(one.to))
@@ -129,10 +149,11 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
         since, why, unsure = 0.0, "", False
         if one.began > 0:
             since = one.began
+        # A direct observation of a start stands even if T3 cannot say who settled the thread.
+        elif last and last >= one.at - _BEFORE_S and (not silent or one.to in began):
+            since = last
         elif silent:
             why, unsure = _UNSEEN + silent, True
-        elif last and last >= one.at - _BEFORE_S:
-            since = last
         elif busy and works(world, one.to):
             since, why = BUSY, f"is at work{f', in a turn since {clock(last)}' if last else ''}"  # fmt: skip
         # The list may have been older than the end of that turn.
@@ -147,6 +168,11 @@ def read(db: sqlite3.Connection, t3: Any, world: desk.World, clock: Clock) -> tu
             why, unsure = _UNSEEN + why, True
         else:
             why = _why(world, one.to, clock) if state else "It was closed since, and nobody has seen it begin"  # fmt: skip
+        if unsure:
+            if previous is None:
+                previous = _before(world)
+            if one.reminder(world) in previous:
+                why = f"At the last check it had not begun since {clock(one.at)}. {why}"
         found.append(one._replace(began=since, why=why, unsure=unsure))
         if since != one.began and not unsure:
             changed.append((one.matter, one.at, one.began, since))
@@ -161,15 +187,31 @@ def said(one: Given, clock: Clock) -> str:
 
 def tell(state: Path, world: desk.World, its: Sequence[Given], now: float, clock: Clock) -> float:  # fmt: skip
     """One line on the desk of whoever gave it, until they have begun. When somebody has to look again."""
+    from harness_core import stopped
+
     lines = defaultdict[Address, dict[str, tuple[str, float]]](dict)
-    waits = [one for one in its if not one.began and not one.unsure]
-    due = [one for one in waits if now >= one.at + LATE_S]
+    waits = [one for one in its if not one.began]
+    again = [one.at + LATE_S for one in waits if one.at + LATE_S > now]
+    uncertain = any(one.unsure for one in waits)
+    if uncertain:
+        again.append(now + stopped.EACH_S)
+    due = [one for one in waits if one.at + LATE_S <= now]
     if due:
+        before = _before(world) if uncertain else {}
         names = defaultdict[str, list[Address]](list)
         for who, (title, _) in world.titles.items():
             names[desk.unit_of(title).casefold()].append(who)
         for one in due:
+            lead, unit, at = one.reminder(world)
+            if one.unsure:
+                if old := before.get((lead, unit, at)):
+                    lines[lead][unit] = old, at
+                continue
             others = _others(world, one.called, clock, one.to, names[one.called.casefold()])[1]  # fmt: skip
-            lines[world.now((world.here, one.who))][f"given to {one.called}, matter {one.matter}"] = f"Matter {one.matter}, {one.title}. {said(one, clock)}{others}", one.at + LATE_S  # fmt: skip
-    desk.tell_each(state, world, now, BY, lines)
-    return min((one.at + LATE_S for one in waits if one.at + LATE_S > now), default=0)
+            lines[lead][unit] = (
+                f"Matter {one.matter}, {one.title}. {said(one, clock)}{others}",
+                at,
+            )
+    if not desk.tell_each(state, world, now, BY, lines):
+        again.append(now + stopped.EACH_S)
+    return min(again, default=0)

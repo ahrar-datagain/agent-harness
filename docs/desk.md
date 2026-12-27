@@ -447,6 +447,9 @@ Such a line lies on the desk of the project, and who that is, is asked when some
 **`takes_work(world, x)`** says whether X can take a new assignment. An ordinary thread that T3 put to rest can still take one.
 A completed child, a thread somebody closed or stopped, a pending move and an explicitly held queue cannot. Someone waiting for
 a person's answer reads the assignment after the answer. A failed lookup gives no permission to wake a thread.
+If T3 cannot say which queues it holds or which threads it put to rest, the machine reports the problem with its last
+known list. Other machines wait for a successful check. A kept message waits for another attempt when its recipient's
+settlement cannot be checked.
 The shared list keeps the three values in `rested` for older readers. The title and start of an automatically rested thread
 travel beside them. A missing start from an older reader leaves the answer unknown. An explicit zero means no turn began.
 

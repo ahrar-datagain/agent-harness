@@ -793,7 +793,7 @@ def _due(state: Path, t3: Any, me: str, now: float, room: int, leads: bool) -> s
 
 def wake(state: Path, world: desk.World, now: float) -> float:
     """The same promises for leads who rest, and what nobody has begun. Return when someone has to look again."""
-    from harness_core import given_to, promised
+    from harness_core import given_to, promised, stopped
 
     with _opened(state) as db:
         if db is None:
@@ -807,12 +807,14 @@ def wake(state: Path, world: desk.World, now: float) -> float:
             groups = promised.addressed(
                 db, world, all_.values(), lambda ids: _where(t3, ids)
             )
-            its = _given(state, db, t3, now, world)[0]
+            its, _, retry = _given(state, db, t3, now, world)
 
     clock = partial(_clock, now=now, at=at)
     again = given_to.tell(state, world, its, now, clock)
     promise = promised.wake(state, world, now, groups, clock) if all_ else 0
-    return min(filter(None, (again, promise)), default=0)
+    return min(
+        filter(None, (again, promise, now + stopped.EACH_S if retry else 0)), default=0
+    )
 
 
 def _open_ones(
@@ -1285,25 +1287,36 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
     }
 
 
-def _given(state: Path, db: sqlite3.Connection, t3: Any, now: float, world: desk.World | None = None) -> tuple[list[given_to.Given], dict[int, tuple[str, str]]]:  # fmt: skip
+def _given(state: Path, db: sqlite3.Connection, t3: Any, now: float, world: desk.World | None = None) -> tuple[list[given_to.Given], dict[int, tuple[str, str]], bool]:  # fmt: skip
     """What was given to somebody, and of each matter whether they have begun. That is kept: a thread can be closed soon after."""
     from harness_core import desk, given_to
 
     if not db.execute("SELECT 1 FROM given LIMIT 1").fetchone():
-        return [], {}
+        return [], {}, False
     clock = partial(_clock, now=now, at=zone())
     # A new assignment can precede the first list of local threads. Absence there is no evidence of closure.
     world = world or desk.world(state, threads.machine(), _STEP_S)
     its, changed = given_to.read(db, t3, world, clock)
+    unsaved: set[int] = set()
     if changed:
         # A newer note or another observation can have won while T3 was being read.
-        with _writing(state, _STEP_S) as write:
-            write.execute(
-                """UPDATE given SET began = value ->> 3 FROM json_each(?)
-                    WHERE matter = value ->> 0 AND at = value ->> 1 AND began = value ->> 2""",
-                (json.dumps(changed),),
-            )
-    return its, {one.matter: (WORKING if one.began or one.unsure else HEARD, given_to.said(one, clock)) for one in its}  # fmt: skip
+        try:
+            with _writing(state, _STEP_S) as write:
+                write.execute(
+                    """UPDATE given SET began = value ->> 3 FROM json_each(?)
+                        WHERE matter = value ->> 0 AND at = value ->> 1 AND began = value ->> 2""",
+                    (json.dumps(changed),),
+                )
+        except OSError, HarnessError:
+            # The observation is still good. Say which ones couldn't be saved and retry at the next look.
+            unsaved = {matter for matter, *_ in changed}
+    shown: dict[int, tuple[str, str]] = {}
+    for one in its:
+        text = given_to.said(one, clock)
+        if one.matter in unsaved:
+            text += " This check could not be saved yet."
+        shown[one.matter] = (WORKING if one.began or one.unsure else HEARD, text)
+    return its, shown, bool(unsaved)
 
 
 class Count(NamedTuple):

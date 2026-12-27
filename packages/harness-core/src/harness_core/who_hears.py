@@ -492,6 +492,9 @@ def reach(world: World, x: Address, *, returning: bool = False) -> Hears:
     how, why = _stands(world, who, returning=returning)
     if why == _HELD or why == CANCELLED and who in world.queue_held:
         return Hears(who, UNKNOWN, _HELD, [])
+    if how == STEP and who in world.queue_held and who not in world.moving:
+        # It can hear in this turn, but a new assignment would stay in the queue.
+        why = _HELD
     if how:
         return Hears(who, how, why, [])
     if why == CANCELLED and world.began.get(who) == 0 and world.states.get(who, world.rested.get(who)) == "cancelled":  # fmt: skip
@@ -561,7 +564,16 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
     lately = [who for table in (_known(world).came, world.alive) for who, at in table.items() if at > last]  # fmt: skip
     known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}  # fmt: skip
     open_ = {one.id for one in look.threads}
-    rested = threads.put_to_rest((known | set(also)) - open_, since)
+    gone = {(here, old): to for old, (to, _) in look.moved.items()}
+    moves = world.moves | gone
+    # The first look after a move may already find the destination at rest, even after a round trip.
+    targets = (threads.follow(moves, (here, name)) for name in known.union(also))
+    try:
+        rested = threads.put_to_rest({name for machine, name in targets if machine == here} - open_, since)  # fmt: skip
+    except OSError, sqlite3.Error, HarnessError:
+        world.machines[here] = threads.REST_UNKNOWN
+        world.fresh = False
+        return False
 
     for table in (
         world.states,
@@ -589,8 +601,7 @@ def fresh(world: World, *, also: Collection[str] = (), since: float | None = Non
             world.done.add(who)
         else:
             world.last[who] = one.last
-    gone = {(here, old): to for old, (to, _) in look.moved.items()}
-    world.moves |= gone
+    world.moves = moves
     # Whoever has taken over still leads.
     world.moved = {**gone, **world.moved}
     world.left |= {(here, old): when for old, when in look.left.items()}

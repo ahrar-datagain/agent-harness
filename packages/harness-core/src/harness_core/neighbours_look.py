@@ -738,7 +738,7 @@ class _Look:
         try:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
-            broken.add("could not read which messages wait in T3's queue")
+            return self.troubled(seen._replace(trouble=desk.NO_QUEUE))
         led = {*(one.id for one in seen.threads), *seen.moved}
         out_ = set[str]()
         try:
@@ -747,7 +747,10 @@ class _Look:
             broken.add("could not read what was handed out")
         led |= out_
         # A child that has nothing out needs no word here: whatever is said of it goes to its lead.
-        rested = threads.put_to_rest(out_ - {one.id for one in seen.threads}, now - handed.KEPT_S)  # fmt: skip
+        try:
+            rested = threads.put_to_rest(out_ - {one.id for one in seen.threads}, now - handed.KEPT_S)  # fmt: skip
+        except OSError, sqlite3.Error, HarnessError:
+            return self.troubled(seen._replace(trouble=threads.REST_UNKNOWN))
         # The original triple must still fit the preceding reader.
         more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
