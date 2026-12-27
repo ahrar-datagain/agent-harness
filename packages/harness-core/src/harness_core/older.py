@@ -241,9 +241,17 @@ def alike(a: str, b: str) -> bool:
 _NAME: Final = re.compile(r"[\w.$<>-]+")
 
 
+def one_file(a: Fault, b: Fault) -> bool:
+    """Whether both name one file. Without a repository nobody has found it, and then one can have left out its folder."""
+    if a.repo and b.repo:
+        return a.path == b.path and a.repo == b.repo
+    long, short = sorted((a.path, b.path), key=len, reverse=True)
+    return bool(short) and f"/{long}".endswith(f"/{short}")
+
+
 def near(a: Fault, b: Fault) -> bool:
     """Whether both are at one function, or close to each other where one of them has none."""
-    if not a.path or a.path != b.path or (a.repo and b.repo and a.repo != b.repo):
+    if not a.path or not one_file(a, b):
         return False
     if _NAME.fullmatch(a.place) and _NAME.fullmatch(b.place):
         return a.place == b.place
@@ -254,8 +262,11 @@ def same(a: Fault, b: Fault) -> bool:
     """Whether two reports are about one fault. A line too many costs a look, and one line for two faults loses one."""
     if a.id == b.id:
         return True
-    if a.piece or b.piece:
-        return a.piece == b.piece and (not a.path or not b.path or a.path == b.path) and alike(a.what, b.what)  # fmt: skip
+    # Of one page read twice one reading says with which piece it is due, and the other one doesn't. Two pieces are two faults.
+    if a.piece and b.piece and a.piece != b.piece:
+        return False
+    if a.piece and a.piece == b.piece and (not a.path or not b.path or a.path == b.path) and alike(a.what, b.what):  # fmt: skip
+        return True
     if near(a, b):
         return alike(a.what, b.what)
     if a.path != b.path or a.repo != b.repo:

@@ -189,15 +189,16 @@ When: on the day on which an order is cancelled after the first count
 `When:` gives a real day and a real client, or says that nobody knows one. `With: EX-17` names the ticket with which it came, if that isn't live
 yet. A list, a table or another order of the words is understood as well. A place that nobody finds in Git loses no fault: the line
 has it as the reader wrote it.
+Below a "None." only a point with a weight counts: what else stands there was looked at and is in order.
 
 ### What happens by itself
 
 | When | What |
 | --- | --- |
 | Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
-| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one. Whoever passes a page on is no second reader of it. |
+| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one, also if only one of them says with which piece it is due. Whoever passes a page on is no second reader of it. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
-| It is new | The writer who has changes in that file hears of it. If nobody has, everybody hears it who works on the ticket of the piece in which it was seen, and whoever has written the file takes it. |
+| It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
 | Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. A fault that only waits for its repair to go live doesn't count, here and in `harness older`. |
 | The repair runs | The line gets its tick, whoever has made it. [What runs](#when-a-repair-is-live) is asked at one place. The tick holds also if the lead has put it together anew: then nine tenths of the lines that it added stand in the live version. |

@@ -768,7 +768,9 @@ def test_a_report_that_only_the_last_message_names_is_taken_once_and_names_no_pr
 ) -> None:
     base = garden.commit("Begin", SUM)
     page = tmp_path / "REPORT.md"
-    page.write_text("IS IT THAT: part\n\n" + fault("a cancelled order still counts in the total", base))  # fmt: skip
+    order = fault("a cancelled order still counts in the total", base)
+    clean = "\n## SAME DAY\n\nNone.\n\n### Verified clean, No. 7\n- `sum.py:1` keeps its name.\n"
+    page.write_text(f"IS IT THAT: part\n\n{order}{clean}")
     last = older_read.Said(("here", "r"), garden.now + 1, "", f"It is all in {page}.", str(garden.on.root), thread="r")  # fmt: skip
     monkeypatch.setattr(older_read, "messages", partial(_says, ([last], {})))
     for minutes in (1, 2):
@@ -791,6 +793,12 @@ def test_a_report_that_only_the_last_message_names_is_taken_once_and_names_no_pr
     said = str(garden.found.all)
     assert "HELPER" not in said and "again a reader with a private name, " in said
     assert "left out here" not in said, said
+    # Read once more it is due with a piece, in other words and without the folder. With another piece, or of something else, it is another one.
+    one = older.Fault("1", "HIGH", "a cancelled order still counts in the total", "", "app/sum.py", 3, piece="EX-1")  # fmt: skip
+    again = "EX-1 (0123456): the total still counts a cancelled order in it"
+    assert older.same(one, one._replace(id="2", what=again, path="sum.py", piece=""))
+    for more in ({"piece": "EX-2"}, {"path": "b/sum.py", "piece": ""}, {"what": "an order without rows ends the program", "piece": ""}):  # fmt: skip
+        assert not older.same(one, one._replace(id="2", **more)), more
 
 
 def test_what_a_person_says_of_a_fault_stays_and_a_lost_answer_makes_no_second_line(

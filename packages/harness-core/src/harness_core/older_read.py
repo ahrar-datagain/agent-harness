@@ -91,7 +91,7 @@ _BASE: Final = re.compile(
     r"(?i)(?:\b(?:in|at|base)\s+)?(?<![\w/.-])([0-9a-f]{7,64})\b:?"
 )
 _NONE: Final = re.compile(
-    r"(?i)\W*(?:none|nothing|no other findings?|no\s+[^\n.]*?\b(?:older|additional|separate|further))\b"
+    r"(?i)\W*(?:none|nothing|(?:verified|checked)\s+clean|no other findings?|no\s+[^\n.]*?\b(?:older|additional|separate|further))\b"  # fmt: skip
 )
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
 _CAME: Final = re.compile(r"([A-Z][A-Z0-9_]*-\d+|(?i:[a-f0-9]{7,64}))\b")
@@ -120,8 +120,9 @@ def _tidy(text: str) -> str:
     return " ".join(text.replace("**", "").split()).strip(" ·—–*_").removesuffix(".")
 
 
-def _finding(row: str) -> Finding | None:
-    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more."""
+def _finding(row: str, none: bool = False) -> Finding | None:
+    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more. Below a
+    "None" only a weight counts: what else stands there was looked at and is in order."""
     row = _LINK.sub(r"\1", row)
     row = _LETTER.sub(lambda hit: hit[0].upper(), row[:80]) + row[80:]
     if hit := _BEGINS.match(row):
@@ -130,7 +131,7 @@ def _finding(row: str) -> Finding | None:
         return None
     elif (hit := _NEAR.match(row)) and (not _PASSING.match(hit[1]) or re.match(r"[*`)\]]*\s*[:·—–)\]]", hit[3])):  # fmt: skip
         weight, text = hit[2], f"{hit[1]} {'`' * hit[3].endswith('`')}{hit[4]}"
-    elif _PLACE.search(row):
+    elif not none and _PLACE.search(row):
         # Somebody has to look at it to know how grave it is.
         weight, text = "MEDIUM", row
     else:
@@ -219,8 +220,9 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
     wrong: list[str] = []
     for part, due in zip(parts, (False, True), strict=True):
         good, rest_, _ = pieces.findings(part)
+        none = bool(_NONE.match(part.strip()))
         for row in (rows := [*good, *rest_]):
-            if not (one := _finding(row)) or (one.weight == GONE and not due):
+            if not (one := _finding(row, none)) or (one.weight == GONE and not due):
                 continue
             if not safe(row):
                 wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")  # fmt: skip

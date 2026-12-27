@@ -79,9 +79,13 @@ def _answer(args: argparse.Namespace) -> Answer:
     if args.verb == "add":
         said = older_read.Said(me, now, "", args.file.read_text(encoding="utf-8-sig"), str(Path.cwd()), args.file.name)  # fmt: skip
         words, wrong = older_take.take(state, world, [said], now)
-        _says(state, now, words)
+        # Whoever brings a report by hand gives it to somebody as well. Of 7 on one day all 7 had been given out before the program did it.
+        _says(state, now, [word._replace(told=True) for word in words])
         ids = [word.id for word in words]
-        return {"ok": not wrong, "ids": ids, "wrong": [why for _, why in wrong]}, [f"Taken: {', '.join(ids) or 'nothing'}", *(why for _, why in wrong)]  # fmt: skip
+        rows = [f"Taken: {', '.join(ids) or 'nothing'}", *(why for _, why in wrong)]
+        if ids:
+            rows.insert(1, "Whoever is to repair them hears it from you, with these numbers. The program tells nobody.")  # fmt: skip
+        return {"ok": not wrong, "ids": ids, "wrong": [why for _, why in wrong]}, rows
 
     def about(kind: str, one: Open, **more: Any) -> Word:
         return Word(kind, now, one.id, one.weight, repo=one.repo, by=name, who=me, **more)  # fmt: skip

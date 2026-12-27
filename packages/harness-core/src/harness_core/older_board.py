@@ -416,8 +416,8 @@ class _Board:
     def again(self, word: Word, one: Fault, old: Fault) -> Fault | None:
         """A fault that stands there already, with what this word adds to it. The words that are there stay, and so does a tick from
         anybody but this program. None if it has to wait, because nobody can say yet whether its reader has seen the repair."""
-        adds = {name: value for name in ("also", "day", "came", "known") if (value := getattr(one, name)) and not getattr(old, name)}  # fmt: skip
-        if one.repo and not old.repo and one.path in (old.path, "") or not old.path:
+        adds = {name: value for name in ("also", "day", "came", "known", "piece") if (value := getattr(one, name)) and not getattr(old, name)}  # fmt: skip
+        if not old.path or (not old.repo and older.one_file(old, one) and (one.repo or len(one.path) > len(old.path))):  # fmt: skip
             adds |= {name: getattr(one, name) for name in ("repo", "path", "line", "place")}  # fmt: skip
         if one.id != old.id and one.id not in old.ids and len(old.ids) < 100:
             adds["ids"] = f"{old.ids}, {one.id}".strip(", ")
@@ -669,23 +669,33 @@ class _Board:
                 self.run.fails(self.row["bad"].setdefault(one.key, {}), ticket_writer.reason(exc))  # fmt: skip
 
     def tells(self) -> None:
-        """Whoever works on a ticket hears once of a fault that has come there, unless they have heard of it with their verdict. Of several
-        it is the one who changes that file, so that no two repair the same. Only if none of them does, all are asked who has written it."""
+        """Whoever works on a ticket hears once of a fault that has come there, unless they have heard of it with their verdict. What one
+        report has found belongs to one piece. So of several it goes to the one who changes most of its files, at least half of them, and
+        only if there is none, all are asked who has written it. On 27 December 2026 19 of 30 faults went to more than one, up to five."""
         by = defaultdict[tuple[str, Address, bool], list[Fault]](list)
+        reports = defaultdict[tuple[str, str, str], list[tuple[Fault, Word]]](list)
         changes: Mapping[tuple[str, str], Mapping[Address, Mapping[str, float]]] = {}
         if self.new:
             with suppress(*neighbours.broken()), neighbours.opened(self.state) as db:
                 changes = neighbours_list.active(db).changes if db else {}
         for id_, (one, word) in self.new.items():
             key = next((x.key for x in self.there.values() if id_ in x.now and not x.shut), "")  # fmt: skip
-            all_ = self.who.get(key) or self.who.get(one.came) or () if key else ()
-            here = {self.run.world.now(who): max(at.values(), default=0) for who, at in changes.get((word.repo, word.path), {}).items()}  # fmt: skip
-            mine = sorted(
-                (who for who in all_ if who in here), key=lambda who: here[who]
-            )
+            if key:
+                reports[key, one.came, "\t".join([*word.who, word.by])].append(
+                    (one, word)
+                )
+        for (key, came, _), rows in reports.items():
+            all_ = self.who.get(key) or self.who.get(came) or ()
+            many, last = Counter[Address](), dict[Address, float]()
+            for _, word in rows:
+                for who, at in changes.get((word.repo, word.path), {}).items():
+                    many[now_ := self.run.world.now(who)] += 1
+                    last[now_] = max(last.get(now_, 0), *at.values(), 0)
+            mine = [who for who in all_ if 2 * many[who] >= len(rows)]
+            mine.sort(key=lambda who: (many[who], last[who]))
             for who in mine[-1:] or all_:
-                if [*who] != [*word.who]:
-                    by[key, who, len(all_) > 1 and not mine].append(one)
+                if [*who] != [*rows[0][1].who]:
+                    by[key, who, len(all_) > 1 and not mine] += [one for one, _ in rows]
         for (key, who, several), its in by.items():
             text = older_told.given(key, its, any(one.piece for one in its), several)
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip

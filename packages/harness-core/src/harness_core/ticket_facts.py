@@ -46,11 +46,12 @@ _LINE: Final = ("sender", "unit", "lead", "ready", "text", "unchecked", "branch"
 
 def remembers(world: desk.World, of: Row) -> Row:
     """Which thread worked on which ticket, and since when. `of` is what was known, and it is brought up to date."""
+    builds = {world.now(line.sender) for line in world.lines if line.tip}
     for machine, (shift, said) in world.tickets.items():
         for id_, one in said.get("threads", {}).items():
             title = world.titles.get((machine, id_), ("", 0))[0]
-            if one["helps"] or goes_on.reads(title):
-                # Whoever helps or reads is no reason to say who builds it.
+            if one["helps"] or (goes_on.reads(title) and (machine, id_) not in builds):
+                # Whoever helps or reads is no reason to say who builds it. FRESH READER had handed in a commit, and no reader does that.
                 continue
             its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
             if not its["on"] or its["on"][-1][0] != one["ticket"]:

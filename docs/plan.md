@@ -726,6 +726,9 @@ The newest first. One or two lines each: what happened, and what follows for the
   once.
 - **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
   a state of its own, beside working and being finished.
+- **27 Dec, 11:40.** The program gave out 30 known faults in a morning, and 19 of them to more than one agent, up to five. 6 were doubles, because one reading called them older and the next one due today. 7 had been given
+  out by a person's agent two minutes before. 10 went to everybody but their writer, who was called FRESH READER and so was taken for a reader. Follows: count what went out to whom before you change the rule for it.
+  And a name says nothing for sure about what somebody does, what they have handed in does.
 - **27 Dec, 10:45.** Three places decided for themselves whether a repair is live, and each had another answer: one took the hour of the hand-in, one the main line, one said yes for a commit that it couldn't find.
   Two tickets said "Live" too early because of that, and 138 repairs were never looked up because nobody had said in which repository they are. Follows: a word that a person relies on is decided at one place, and
   "I can't see it" is an answer of its own there, never a yes.
