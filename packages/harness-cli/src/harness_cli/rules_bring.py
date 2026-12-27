@@ -45,7 +45,8 @@ type Row = dict[str, Any]
 LIMIT_S: Final = 60
 YOUNG_S: Final = 600
 """A program that was changed so lately waits: somebody may still be at it."""
-SLEEPS_S: Final = 3600
+TRIES_S: Final = 3600
+AWAY: Final = shared.ended(255)
 ANTIGRAVITY_READS: Final = 24_000
 TOLD_S: Final = 3 * 86_400
 _KINDS: Final = {"Claude Code": "claude", "Codex": "codex"}
@@ -342,7 +343,12 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
         for name, (answer, why) in answers.items():
             was: Row = rows.get(name, {})
             why = why or str(answer.get("why") or "")
-            since = was.get("since") or now
+            # An hour counts from when it answered again, not from when it fell asleep.
+            since = (
+                (was.get("since") or now)
+                if (was.get("why") == AWAY) == (why == AWAY)
+                else now
+            )
             rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since}  # fmt: skip
     _note(config, "brought", {"to": rows, "stamps": stamps, "trouble": trouble, "at": now})  # fmt: skip
     return {name: rows[name]["why"] for name in loads}
@@ -463,8 +469,8 @@ def checks(config: paths.HarnessPaths) -> list[Check]:
         row = to.get("to", {}).get(name, {})
         if row and not row.get("why"):
             continue
-        # A machine that sleeps gets it when it is awake. So nobody hears of it at once.
-        soon = bool(row) and now - row["since"] < SLEEPS_S
+        # One that can't be reached gets it as soon as it answers, and a laptop can sleep for days. Nobody has to do anything about that.
+        soon = bool(row) and (row["why"] == AWAY or now - row["since"] < TRIES_S)
         why = f"{row['why']}, since {day(row['since'])}" if row else "nobody has sent them yet"  # fmt: skip
         out.append(one(f"machine.{name}", f"{name} doesn't have the general rules of now ({why}).", f"It is tried again by itself. At once: harness rules bring {name}", note=soon))  # fmt: skip
     if to.get("trouble"):

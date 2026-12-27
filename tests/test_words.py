@@ -678,9 +678,25 @@ def test_a_machine_that_lacks_the_rules_is_asked_again_and_named(tmp_path: Path,
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 61)
     assert rules_bring.bring(config, due=True) == {"c": "no connection"}
-    monkeypatch.setattr(time, "time", lambda: now + 7200)
-    [open_] = [one for one in rules_bring.checks(config) if one.state == "you" and not one.note]  # fmt: skip
-    assert "c doesn't have the general rules of now (no connection" in open_.message
+
+    def faults() -> list[str]:
+        return [one.message for one in rules_bring.checks(config) if one.state == "you" and not one.note]  # fmt: skip
+
+    # A laptop that has slept for days is no fault. One that answers and can't take them is one, an hour later.
+    later = now + 3 * 86_400
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert (
+        rules_bring.bring(config, due=True) == {"c": "no connection"} and not faults()
+    )
+    monkeypatch.setattr(rules_bring, "ask", lambda *_: ({}, "no harness there"))  # pyright: ignore  # fmt: skip
+    later += 7200
+    assert (
+        rules_bring.bring(config, due=True) == {"c": "no harness there"}
+        and not faults()
+    )
+    later += 3700
+    [fault] = faults()
+    assert "c doesn't have the general rules of now (no harness there" in fault
 
 
 def test_only_what_is_proven_changes_a_rule_and_theirs_never_go_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip

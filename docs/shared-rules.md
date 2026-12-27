@@ -102,8 +102,9 @@ The [listener](listener.md) looks every two seconds whether the source has chang
 one writes its own files from its copy, so its own accounts and its own part count. Once an hour each looks again, also for a file that was
 changed by hand.
 
-- **A machine that doesn't answer** is asked again after a minute, then every ten minutes, until it has the rules. After an hour
-  `harness doctor` names it, and it is one line on the desk of whoever leads the harness.
+- **A machine that doesn't answer** is asked again after a minute, then every ten minutes, until it has the rules. A laptop can sleep for
+  days, so that is no fault, and only `harness doctor` names it. One that answers and can't take them is one line on the desk of whoever leads the
+  harness, after an hour.
 - **`own_rules = true`** in its row of host.toml: a person has written the rules there themselves, and nobody writes over them.
   **`no_agents = true`**: no agent works there, so of [what holds on every machine](everywhere.md) nothing has to.
 - **What goes along:** that list, and every file that a row of it calls [`same = true`](everywhere.md#a-row). A program among them goes only
