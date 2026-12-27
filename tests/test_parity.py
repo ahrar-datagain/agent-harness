@@ -265,6 +265,60 @@ def test_a_typed_name_belongs_to_the_folder_where_it_is_typed(
     assert radar_cli.names_typed(shop, ["read.md"], shop) == ["read.md"]
 
 
+def test_what_leads_out_of_a_link_is_where_the_file_system_says(
+    cfg: paths.HarnessPaths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`current/..` is the folder that holds what the link leads to. A hook, a claim and a formatter mean the same file."""
+    shop = tmp_path / "shop"
+    for name in ("config.py", "api/config.py", "api/versions/config.py"):
+        (shop / name).parent.mkdir(parents=True, exist_ok=True)
+        (shop / name).touch()
+    (shop / "api/versions/v2").mkdir()
+    (shop / "api/current").symlink_to("versions/v2")
+    (shop / "latest").symlink_to("api/versions")
+    writer, other = (radar.Actor(f"thread-{n}", "codex", True) for n in (1, 2))
+    config = "api/versions/config.py"
+    for stands, typed, named, meant in (
+        ("api", "current/../config.py", None, config),
+        (".", "api/current/../config.py", None, config),
+        ("api", "api/current/../config.py", shop, config),
+        ("api", str(shop / "api/current/../config.py"), None, config),
+        ("api", "current/../../config.py", None, "api/config.py"),
+        ("api", "current/../new.py", None, "api/versions/new.py"),
+        ("api", "nothing/../config.py", None, "api/config.py"),
+        ("api", "current/..//config.py", None, config),
+        ("api", "current/..", None, "api/versions"),
+        # A link that nothing leads out of stays as it is typed: a review keeps it beside the file.
+        ("api", "../latest/config.py", None, "latest/config.py"),
+        ("api", "current/../../../latest/config.py", None, "latest/config.py"),
+        # What lies outside stays outside.
+        ("api", "current/../../../../else.py", None, "../else.py"),
+    ):
+        monkeypatch.chdir(shop / stands)
+        assert radar_cli.names_typed(shop, [typed], named) == [meant], typed
+        if named or meant.startswith("../"):
+            continue
+        # Whoever edits it and whoever claims it meet, whatever way each of them names it.
+        call = {"tool_input": {"file_path": typed}, "cwd": str(shop / stands)}
+        patch_ = {"command": f"*** Update File: {typed}\n"}
+        for said in (
+            {**call, "tool_name": "Edit"},
+            {**call, "tool_name": "apply_patch", "tool_input": patch_},
+        ):
+            (edited,) = radar.edited_paths(said)
+            assert edited == str(shop / meant)
+            radar.claim_paths(cfg, shop, writer, [edited], source="auto")
+            _, (held,) = radar.claim_paths(cfg, shop, other, [meant])
+            assert held.path == (config if "latest" in meant else meant)
+            for actor in (writer, other):
+                radar.release_paths(cfg, shop, actor.thread_id)
+    # Of a hook that names no folder, and of a name that no file can have, nobody asks the file system.
+    for odd in ("a/../b.py", "/a/../b\0.py"):
+        call = {"tool_name": "Edit", "tool_input": {"file_path": odd}}
+        assert radar.edited_paths(call) == [odd]
+    assert radar.led_out("/..") == "/"
+
+
 def test_nobody_asks_each_of_very_many_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

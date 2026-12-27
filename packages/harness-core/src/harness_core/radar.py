@@ -711,6 +711,15 @@ def discover_repos(workspace: Path) -> list[Path]:
     return found
 
 
+def led_out(path: str) -> str:
+    """A whole path without `..`. What that leads out of can be a link, so only the file system knows where it is. After the
+    last one every link stays as it was named. Whoever makes a name shorter or measures it from another folder asks here first."""
+    before, back, after = f"{path}/".rpartition("/../")
+    if not back or not os.path.isabs(path) or "\0" in path:
+        return path
+    return str(Path(os.path.realpath(before + "/.."), after.strip("/")))
+
+
 def normalize_claim_path(workspace: Path, raw: str | Path) -> str | None:
     """Normalize a workspace-relative POSIX path; return None if outside workspace or invalid."""
     text = str(raw).strip()
@@ -2795,13 +2804,13 @@ def edited_paths(data: dict[str, Any]) -> list[str]:
                 if line.startswith(prefix):
                     target = line[len(prefix) :].strip()
                     if target:
-                        found.append(os.path.join(at, target))
+                        found.append(led_out(os.path.join(at, target)))
         return found
     if tool in ("Write", "Edit", "MultiEdit", "write_file", "edit_file"):
         for key in ("file_path", "Path", "path"):
             val = typed.get(key)
             if isinstance(val, str) and val.strip():
-                return [os.path.join(at, val.strip())]
+                return [led_out(os.path.join(at, val.strip()))]
     return []
 
 

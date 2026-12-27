@@ -70,6 +70,8 @@ is no workspace of the repositories in it.
 **A file name that you type** belongs to the folder where you type it. If it
 isn't there, it is named from the workspace. With `--workspace` it always is. A
 name without a folder in what a hook reports belongs to the folder of the hook.
+In both, `link/..` is the folder that holds what the link leads to, as for every
+other program.
 
 The folder of a T3 thread has no mark of its own. It goes the way of the folder
 that its checkouts come from.

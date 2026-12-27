@@ -62,21 +62,24 @@ def names_typed(
     its folder tells which. Whoever has `named` the workspace names the files from there.
     """
     here = Path.cwd()
-    if named is not None or here == ws or not here.is_relative_to(ws):
-        return [*(names or ())]
+    if named is not None or not here.is_relative_to(ws):
+        here = ws
 
     def local(name: str) -> bool:
-        if not name.strip() or os.path.isabs(name):
+        if here == ws or not name.strip() or os.path.isabs(name):
             return False
         there = ws / name
         if (here / name).exists() or there.exists():
             return (here / name).exists()
         return (here / name).parent.exists() or not there.parent.exists()
 
-    return [
-        os.path.relpath(here / name, ws) if local(name) else name
-        for name in names or ()
-    ]
+    def typed(name: str) -> str:
+        own = local(name)
+        at = os.path.join(here if own else ws, name)
+        way = radar.led_out(at)
+        return os.path.relpath(way, ws) if own or way != at else name
+
+    return [*map(typed, names or ())]
 
 
 # A command of ours in a line, up to where its own words begin. The proof check ends a
