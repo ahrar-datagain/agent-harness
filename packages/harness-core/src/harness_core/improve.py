@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import files, halves, texts
+from harness_core import files, halves, starts, texts
 
 if TYPE_CHECKING:
     from harness_core import paths, said_once
@@ -249,7 +249,8 @@ def own(state: Path) -> Row:
     said.load()
     sums = [[[*one] for one in _sums([row for key, row in said.cases.items() if key[0] == side])] for side in "+-"]  # fmt: skip
     trial = {"name": said.trial, "since": said.since} if said.trial else {}
-    return {"days": dict(sorted(said.days.items())[-SAID_DAYS:]), "trial": trial, "sums": sums}  # fmt: skip
+    days = dict(sorted(said.days.items())[-SAID_DAYS:])
+    return {"days": days, "trial": trial, "sums": sums, "starts": starts.own(state, time.time())}  # fmt: skip
 
 
 def _sums(rows: Sequence[list[int]]) -> list[sure.Sums]:
@@ -363,10 +364,12 @@ def look(config: paths.HarnessPaths, now: float) -> None:
 
     if (place := shared.place(config)) and not place.here:
         return
-    before = decisions(config.state)
-    if (decided := after(before, everywhere(config), now)) != before:
+    before, said = decisions(config.state), everywhere(config)
+    if (decided := after(before, said, now)) != before:
         _decide(config.state, decided)
     who_hears.matter(config.state, PART, "THE HARNESS", week(found(decided), now))
+    grown = starts.tell(config.state, [one["starts"] for one in said if one.get("starts")], now)  # fmt: skip
+    who_hears.matter(config.state, starts.PART, "THE HARNESS", grown)
 
 
 def week(known: dict[str, Found], now: float) -> str:
@@ -391,8 +394,9 @@ def shown(config: paths.HarnessPaths, now: float) -> list[str]:
     """For `harness listener texts`: what each of our texts costs a day on all machines, and what we know of it. The dearest first."""
     said, decided = everywhere(config), decisions(config.state)
     daily, known, trial = each_day(said, now), found(decided), _trial(decided)
+    sizes = starts.shown([one.get("starts") for one in said], now)
     if not daily:
-        return ["No day is over yet since we count by name."]
+        return ["No day is over yet since we count by name.", *sizes]
     out = [f"{sum(words for _, words in daily.values()):,} words a day from us, in the conversations of {len(said)} machines"]  # fmt: skip
     for name, (times, words) in sorted(daily.items(), key=lambda row: -row[1][1]):
         its, one = texts.TEXTS.get(name), known.get(name)
@@ -410,4 +414,4 @@ def shown(config: paths.HarnessPaths, now: float) -> list[str]:
         else:
             why = "not tried yet" if times >= OFTEN else "comes too seldom to be tried"  # fmt: skip
         out.append(f"  {name:<26} {words:>8,} words {times:>7,} times  {why}")
-    return out
+    return [*out, *sizes]

@@ -469,6 +469,14 @@ def _improves(ask: Ask) -> str:
     return ""
 
 
+def _begun(ask: Ask) -> str:
+    """Once an hour: with how much the conversations begin that are new. It reads the head of each, so it has a process of its own."""
+    from harness_core import migration_view
+
+    migration_view.away("from harness_core.starts import away; away()")
+    return ""
+
+
 def _counted(ask: Ask) -> str:
     """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
     from harness_core import packet
@@ -573,6 +581,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("known", _known),
             ("packet", _counted),
             ("unread", _unread),
+            ("starts", _begun),
             ("improve", _improves),
         )
     },

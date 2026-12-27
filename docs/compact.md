@@ -42,7 +42,9 @@ everything that was said before. Nobody orders it, and no rule mentions it. It h
 **With the order it gets a packet of at most 3,000 words** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A
 program puts it together, never a model: the person's own words with their times, the files and lines with what the helper has changed
 there, what the lead and the helper have written to each other, the checkout with everything that isn't committed, and the last checks
-word for word. Its first line names the thread for `t3_thread_read` and says "Check it, don't believe it".
+word for word. Its first line names the thread for `t3_thread_read` and says "Check it, don't believe it". Its last one says how a helper
+[passes on](memory.md#recording-a-note) what others will stumble over as well: what it writes into Claude's own memory in a worktree lies in a folder of
+that worktree on some machines, and nobody finds it there.
 
 **It never happens** in a thread in which a person has ever written or answered something, or that came from another machine, because
 T3 no longer says whose words those are. Nor while the helper works, waits, asks something, has a command in the background or a helper of

@@ -206,15 +206,20 @@ def table_reader(
 
 
 def thread_of(driver: str, session: str) -> str:
-    """The thread that a session of this provider belongs to, or nothing if T3 knows none. T3 has an index for it."""
+    """The thread that a session of this provider belongs to, or nothing if T3 knows none."""
+    return threads_of(driver, [session]).get(session, "")
+
+
+def threads_of(driver: str, sessions: Collection[str]) -> dict[str, str]:
+    """The thread of each session of this provider that T3 knows, in one question. T3 has an index for it."""
     table = "orchestration_v2_projection_provider_threads"
     columns: _Columns = {table: dict.fromkeys(("thread_id", "driver", "updated_at", "payload_json"), "TEXT")}  # fmt: skip
     # The same words as in T3's index, or it would not be used.
     native = "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.nativeThreadRef.nativeId') END"
-    ask = f"SELECT thread_id FROM {table} WHERE driver=? AND {native}=? AND {native} IS NOT NULL ORDER BY updated_at DESC LIMIT 1"
+    ask = f"SELECT its.value, thread_id FROM json_each(?) its CROSS JOIN {table} WHERE driver=? AND {native}=its.value AND {native} IS NOT NULL ORDER BY updated_at"
     with table_reader(columns, {}, functions=("json_extract", "json_valid")) as db:
-        row = db.execute(ask, (driver, session)).fetchone()
-    return (row and row[0]) or ""
+        # The one that was changed last holds.
+        return dict(db.execute(ask, (json.dumps([*sessions]), driver)).fetchall())
 
 
 def _field(row: str, path: str) -> str:

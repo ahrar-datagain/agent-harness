@@ -6,6 +6,7 @@ led once and works alone since gets them again with the next helper that they be
 began nobody. What was said before in the same conversation goes out again in `said_once`, so this is asked at each beginning and doesn't
 need to remember anything."""
 
+import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -29,23 +30,29 @@ _INDEXES: Final = {
     _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id"),
 }
 # A helper that the provider itself runs inside a turn makes nobody a lead: it reads the file of its provider and nothing else.
+_ITS, _SINCE = "json_extract(its.value, '$[0]')", "json_extract(its.value, '$[1]')"
 _LEADS: Final = f"""
-    SELECT 1 FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ?1 AND c.origin = 'app_owned'
-       AND (c.started_at >= ?2 OR c.status = 'running')
-    UNION ALL
-    SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ?1 AND m.updated_at >= ?2 AND m.role = 'user' AND ({words.TYPED} OR {words.BROUGHT}) LIMIT 1
+    SELECT {_ITS} FROM json_each(?) its
+     WHERE EXISTS (SELECT 1 FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = {_ITS} AND c.origin = 'app_owned'
+                      AND (c.started_at >= {_SINCE} OR c.status = 'running'))
+        OR EXISTS (SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+                    WHERE m.thread_id = {_ITS} AND m.updated_at >= {_SINCE} AND m.role = 'user' AND ({words.TYPED} OR {words.BROUGHT}))
 """
 
 
 def leads(state: Path, thread: str, now: float) -> bool:
-    """Whether a person has typed in this thread of T3 in the last day, here or before it came to this machine, or it has a helper that
-    works or began in that time, or it has taken over somebody's desk."""
-    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - LEADS_S))
+    """Whether this thread leads now."""
+    return thread in leading(state, {thread: now})
+
+
+def leading(state: Path, at: Mapping[str, float]) -> set[str]:
+    """In which of these threads of T3 a person has typed since a day before that moment, here or before it came to this machine, or
+    which have a helper that works or began since then, or have taken over somebody's desk. One question for all of them."""
+    since = {thread: when - LEADS_S for thread, when in at.items()}
+    ask = [(thread, time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))) for thread, when in since.items()]  # fmt: skip
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("coalesce", "glob", "json_extract", "json_valid")) as db:  # fmt: skip
-        if db.execute(_LEADS, (thread, since)).fetchone():
-            return True
-    return desk.took_over(state, thread, now - LEADS_S)
+        out = {str(thread) for (thread,) in db.execute(_LEADS, (json.dumps(ask),))}
+    return out | desk.took_over(state, since)
 
 
 def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:

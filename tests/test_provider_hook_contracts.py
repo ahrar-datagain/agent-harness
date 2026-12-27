@@ -27,7 +27,16 @@ import pytest
 
 from harness_cli import compact as compact_cli
 from harness_cli import review_hooks
-from harness_core import compact, paths, radar, scale, telemetry, verify
+from harness_core import (
+    compact,
+    everywhere,
+    neighbours,
+    paths,
+    radar,
+    scale,
+    telemetry,
+    verify,
+)
 from harness_core.guard import settings
 from harness_core.processes import finish_group
 
@@ -657,3 +666,55 @@ def test_a_quiet_commit_counts_and_that_of_somebody_else_does_not(
     compact.handle("PostToolUse", data, tmp_path / "compact", 10_000, 10_000, [])
     kept = [one.read_text() for one in (tmp_path / "compact").rglob("*.json")]
     assert [own in one for one in kept] == ([True] if counts else [])
+
+
+def test_a_row_for_all_machines_comes_follows_and_goes_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The way back for every machine is the row itself, and what a person has done to the same list stays."""
+    config, file = paths.resolve(), tmp_path / "home/.claude/settings.json"
+    file.parent.mkdir(parents=True)
+
+    def called(_: Path) -> str:
+        return "here"
+
+    monkeypatch.setattr(neighbours, "name_here", called)
+    config.config.mkdir(parents=True, exist_ok=True)
+    text = '{\n  "permissions": {"defaultMode": "x"},\n  "ä": [1, {"b": "é, ]"}]\n}\n'
+    file.write_text(text)
+    file.chmod(0o600)
+    row = '[[row]]\nid = "claude.tools"\nwhat = "It"\nsetting = "~/.claude/settings.json"\nkey = ["permissions", "deny"]\n'
+
+    def turn(
+        names: list[str] | None, more: str = "", rest: str = ""
+    ) -> tuple[Any, str]:
+        body = "" if names is None else f"{row}holds = {json.dumps(names)}\nadd = true\n{more}\n"  # fmt: skip
+        (config.config / everywhere.NAME).write_text(f"{body}{rest}\n[end]\n")
+        for _ in range(2):
+            everywhere.put_right(config)
+        said = " ".join(one.message for one in everywhere.found(config)[0])
+        return json.loads(file.read_text())["permissions"].get("deny"), said
+
+    assert turn(["A", "B"]) == (["A", "B"], "")
+    assert file.read_text().replace(',\n  "deny": ["A","B"]', "") == text
+    assert turn(["B", "C"]) == (["B", "C"], "")
+    said = json.loads(text)
+    said["permissions"]["deny"] = ["Mine", "B"]
+    file.write_text(json.dumps(said))
+    there, why = turn(["B", "C"])
+    assert there == ["Mine", "B"] and "(C) is missing again" in why
+    # The next name comes all the same. A list that can't be read as a whole takes nothing away from anybody.
+    assert turn(["B", "C", "D"])[0] == ["Mine", "B", "D"]
+    assert turn(None, rest="[[row]]\nid = 'x'\nnew = 1")[0] == ["Mine", "B", "D"]
+    (config.config / everywhere.NAME).unlink()
+    everywhere.put_right(config)
+    assert "D" in file.read_text()
+    assert turn(["Mine", "B"], 'but = { here = "why" }') == (["Mine"], "")
+    # What a command had put there before there was this way goes with the row as well.
+    old = f"printf %s '{json.dumps({'permissions': {'deny': ['A']}})}' > .claude/settings.json"
+    file.write_text(text)
+    (config.state / "everywhere.json").unlink()
+    (config.config / everywhere.NAME).write_text(f'{row}is = ["A"]\nadd = {json.dumps(old)}\n[end]\n')  # fmt: skip
+    everywhere.put_right(config)
+    assert "A" in json.loads(file.read_text())["permissions"]["deny"]
+    assert turn(["A"]) == (["A"], "") and turn([]) == ([], "")

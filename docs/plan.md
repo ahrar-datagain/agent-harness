@@ -39,6 +39,9 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | 7,092 runs: the harness hardly changes the result, but the cost by up to 5 times. One with four tools is among the best | [HarnessTax](https://arxiv.org/abs/2612.05657) |
 | 35 versions of harnesses with the same model: no better results, nearly twice the tokens | [Don't Blame the LLM](https://arxiv.org/abs/2607.03691) |
 | 97 % of all tokens are the same conversation, read again at each step | [12,000 real sessions](https://arxiv.org/abs/2612.11778) |
+| In a start stand only the tools that many conversations use, the others come when they are asked for: 60 % less text of tools, tried on real users, as good as before. Most tools were needed in fewer than 20 % of the conversations | [Cursor](https://cursor.com/blog/improved-token-efficiency) |
+| Too many tools cost up to 4 times the tokens and hardly change the result | [Route, Don't Overload](https://neurips.cc/virtual/2026/169814) |
+| A warning: fewer tokens are not always less cost, because an agent that misses something goes another way | [Token Reduction Is Not Cost Reduction](https://arxiv.org/abs/2607.12161) |
 | Parallel helpers bring 1 to 5 points for up to 3.8 times the cost. A conversation begun anew gets on faster than one that goes on | [Parallel subagents](https://arxiv.org/abs/2611.33893) |
 | Rule files triple in size, because nobody knows any more why a rule is there. With the reason beside each rule that stops | [1,867 repositories](https://arxiv.org/abs/2608.11095) |
 | A harness improved on one set of tasks gets worse on others. Keep a change only if it helps on tasks it wasn't made from | [TransHarness](https://arxiv.org/abs/2611.33757) |
@@ -109,6 +112,9 @@ From the harness itself and the providers' records:
 - **Length is the bill.** On one day Claude's agents on one machine took 38,566 steps and read 401,000 tokens for each. 69 % of the
   steps read more than 300,000. A conversation grows by 4,400 tokens a step: about half is what tools return, 30 % what the agent
   itself writes and thinks, a tenth comes from us.
+- **What stands there before the order** is a tenth of that: in T3 a helper began with 47,000 to 70,000 tokens, the same kind of work with Codex with
+  20,000 to 23,000. Three of Claude's own tools were 11,000 of it, and nobody called one of them in 310,094 steps. They are out since 27 December
+  ([the count](listener.md#what-a-conversation-begins-with)).
 
 ## What the person asked for, and where it is
 
@@ -433,6 +439,9 @@ releases.
    night, because a harm has to end within the hour, and it is gone everywhere without waiting for a version. The version takes out the code.
    Not a number of steps ends it but an interval that is right at every look: the same 200 steps can be one thread. The four numbers of piece 3
    don't decide, because in two weeks no text moves them by more than chance.
+   **And what we don't write ourselves:** `harness listener texts` shows with how much a conversation begins, by kind, and says so when it grows. What
+   nobody uses there goes out by one row for all machines ([how](everywhere.md#names-in-a-list-of-settings)). Which that is, a person or a lead
+   decides, with the count: a tool that is out can no longer show that somebody needs it.
 2. **Change a question or a sentence:** from the largest group of objections that occurs in at least two projects. Tried on the bench, on
    projects it doesn't come from, then for every second thread. It goes out by itself only if it makes nothing longer.
 3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
@@ -560,11 +569,23 @@ happening.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 06:45.** 4,079 tests were green on another machine, and not one had seen the change: what isn't committed doesn't travel, and the first line of the run says so.
+  Follows: commit first, then the full run, and look whether the new tests are in its list.
+- **27 Dec, 06:35.** An alarm for a larger start rang at once, and it was wrong twice: one day had more of the project with the longer rules, and on another
+  T3 had handed over old conversations as orders. Follows: a number is compared only within one project, and a new alarm runs on the days
+  that are recorded before it goes on.
+- **27 Dec, 06:35.** The look that takes 3 seconds on two machines took 25 on the one with the largest store, because it asked once for each
+  conversation. Follows: such a part is tried where most data lies, not only where nobody is disturbed.
 - **27 Dec, 06:20.** An order as a whole finds fewer of its places than its title alone, 22 against 29 %. Both asked apart and then put together find 33.
   Follows: a long text is never one question to a search.
 - **27 Dec, 06:20.** Whether an order wants a change can't be read from its words, but from what its lead has given along: a worktree of its own, or the role. Right in
   56 of 62, and wrong in one. Follows: first look at what somebody did, then at what they wrote.
 - **27 Dec, 06:20.** Where a person's sentence led straight to changes it mostly said "yes, go ahead". What was meant stood in what the agent had said before.
+- **27 Dec, 06:20.** "Hardly any helper opens a note" was right (4 of 198 because of the index), and the reason to take the index away was not: it is large on
+  one machine only, and the folder in which somebody works doesn't say whether they lead. Notes that helpers had written lay in folders that nobody reads. Follows:
+  before something is taken away, look who has it, on every machine, and what those do who don't.
+- **27 Dec, 06:10.** The largest text in every conversation wasn't ours: the description of one tool of Claude, 8,500 tokens, and nobody ever called it.
+  Follows: measure the whole start, not only what we write into it.
 - **27 Dec, 06:05.** Of 445 known faults 92 open ones stood in no ticket, although every machine had a list and a program that compared them. Follows: what a person has to see is
   kept where they look, and a machine keeps only what hasn't arrived there yet.
 - **27 Dec, 06:05.** Known faults were to be read by whoever opens a file. Over three real days that came to 6,100 letters for a conversation, 98 % of them about files that it never changed. Follows:

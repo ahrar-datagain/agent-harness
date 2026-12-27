@@ -29,7 +29,8 @@ exception in the list, and nobody hears of it again.
 cut off as well, by a restart for example, and has left something there, that may be only half and is said. If nobody knows how it
 went for two hours, that is said too.
 
-**A new value in the list doesn't reach a machine that has the old one.** It is said there as well, once for each machine.
+**A new value in the list doesn't reach a machine that has the old one.** It is said there as well, once for each machine. Only
+[names in a list of settings](#names-in-a-list-of-settings) follow by themselves, in both directions.
 
 ## A row
 
@@ -50,7 +51,7 @@ Each row has exactly one of these:
 | --- | --- |
 | `program = ["jq", "rg"]` | the shell of every agent finds all of them. A login shell finds more, so that is not asked. With `least = "1.7"` none is older than that, by the numbers at the beginning. One that doesn't say its version counts as good |
 | `file = "~/a/file"` | it is there. With `holds = ["text"]` all of these are in it, with `is = "text"` that is all of it. `*` stands for any name of a file or folder, and one that fits is enough. If several fit, all have to be as in the list |
-| `setting = "~/a/file.json"`, `key = ["a", "b"]` | the key is in that JSON or TOML file, with `is` also with that value |
+| `setting = "~/a/file.json"`, `key = ["a", "b"]` | the key is in that JSON or TOML file, with `is` also with that value, with `holds = ["x"]` if it is a list that has all of these |
 | `names_from_there = true` | Git knows a name and an address for commits in every project of T3. A missing one comes from the same project on the machine that [keeps the commits](commits.md), and is set in that repository only |
 
 - **`add`** is a command that puts it there. It runs in the home folder, nobody is there to answer it, and after five minutes it is
@@ -63,6 +64,26 @@ Each row has exactly one of these:
   Machines are called as in `[machines.NAME]` of host.toml.
 - A row that can't be used costs only itself. A slip is said on the desk by the machine on which the list is written. Elsewhere it
   is a note in `harness doctor`, because an older harness may just not know a new word yet.
+
+### Names in a list of settings
+
+```toml
+[[row]]
+id = "claude.unused-tools"
+what = "The list of Claude's tools that nobody here uses"
+setting = "~/.claude/settings.json"
+key = ["permissions", "deny"]
+holds = ["Workflow", "ScheduleWakeup", "ReportFindings"]
+add = true
+```
+
+With `holds` and `add = true` the harness puts these names into that list on every machine, and takes them out again as soon as the row
+doesn't name them any more, is gone, or makes an exception of the machine. **So the way back for all machines is this one row.**
+
+- Each machine notes which names came from here. What somebody else has put into the same list stays, also if the row names it too.
+- A name that somebody has taken out by hand stays out, and that is said.
+- If the list is missing, cut off, or has a row that can't be read here, nothing is taken out: that row may be the one that wants them.
+- The rest of the file stays letter for letter. A file that is a link, lies in a repository or is no JSON is left alone, and it is said why.
 
 **Never give these an `add`:** sign-ins and keys, the entries for hooks, T3's list of tool servers, packages of the system, and
 whatever can't be undone at once. A row without one is good enough to be told.

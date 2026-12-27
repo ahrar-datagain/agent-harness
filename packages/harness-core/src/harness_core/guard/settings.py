@@ -6,9 +6,10 @@ import re
 import secrets
 import stat
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from harness_core import files
 from harness_core.errors import HarnessError
@@ -260,8 +261,8 @@ def _place(hooks: dict[str, files.JSON], groups: list[dict[str, files.JSON]]) ->
     return place
 
 
-def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
-    """Write one value for the whole file if the file doesn't have it at all. One that is there stays, whatever it says."""
+def _opened(path: Path, state: Path) -> tuple[Change, str, int]:
+    """A whole file of settings, its text and where its JSON begins. An empty one counts as one without any setting."""
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, forget=True)
     # One that was cut off left its draft there. Nobody could write this file again before that is gone.
@@ -271,21 +272,64 @@ def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
         change.planned_stage = PlannedStage(stage, draft=draft if isinstance(draft, str) else None)  # fmt: skip
     text = (raw or b"").decode("utf-8-sig")
     bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
-    blank = not text.strip(" \t\r\n")
-    root: Any = {} if blank else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)  # fmt: skip
+    text = bom + (text if text.strip(" \t\r\n") else "{}\n")
+    root: Any = json.loads(text[len(bom) :], object_pairs_hook=_unique, parse_constant=_invalid)  # fmt: skip
     if not isinstance(root, dict):
         raise ValueError
-    if missing := name not in root:
-        text, new = bom + text, compact(name) + ": " + compact(value)
-        if blank:
-            change.splice(text, len(bom), len(text), "{" + new + "}\n")
-        else:
-            members = _members(text, start := _skip(text, len(bom)))
-            at = next(reversed(members.values())).end if members else start + 1
-            change.splice(text, at, at, (",\n  " if members else "") + new)
+    return change, text, _skip(text, len(bom))
+
+
+def _put_in(change: Change, text: str, start: int, name: str, value: files.JSON) -> None:  # fmt: skip
+    """One more member behind the others of the object that begins there."""
+    members = _members(text, start)
+    at = next(reversed(members.values())).end if members else start + 1
+    change.splice(text, at, at, (",\n  " if members else "") + compact(name) + ": " + compact(value))  # fmt: skip
+
+
+def fill_in(path: Path, state: Path, name: str, value: files.JSON) -> bool:
+    """Write one value for the whole file if the file doesn't have it at all. One that is there stays, whatever it says."""
+    change, text, start = _opened(path, state)
+    if missing := name not in _members(text, start):
+        _put_in(change, text, start, name, value)
     if missing or change.planned_stage:
         change.save()
     return missing
+
+
+def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], out: Sequence[str]) -> list[str]:  # fmt: skip
+    """Put these names into a list of the file and take those out, and say which of them were not there yet. A list that is missing is
+    begun, and all else stays as it is, letter for letter."""
+    change, text, start = _opened(path, state)
+    *above, last = keys
+    for number, key in enumerate(above):
+        its = _members(text, start).get(key)
+        if not its:
+            value: files.JSON = [*add]
+            for one in reversed(keys[number + 1 :]):
+                value = {one: value}
+            if add:
+                _put_in(change, text, start, key, value)
+                change.save()
+            return [*add]
+        start = its.value
+        if text[start] != "{":
+            raise ValueError
+    if not (its := _members(text, start).get(last)):
+        if add:
+            _put_in(change, text, start, last, [*add])
+            change.save()
+        return [*add]
+    there: Any = json.loads(text[its.value : its.end])
+    if not isinstance(there, list):
+        raise ValueError
+    was = cast(list[files.JSON], there)
+    new = [one for one in add if one not in was]
+    now = [*(one for one in was if one not in out), *new]
+    if now != was:
+        change.splice(text, its.value, its.end, json.dumps(now, ensure_ascii=False))
+    if now != was or change.planned_stage:
+        change.save()
+    return new
 
 
 def _validate(

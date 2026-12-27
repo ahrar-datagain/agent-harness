@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -33,6 +34,7 @@ from harness_core import (
     neighbours_list,
     radar,
     said_once,
+    starts,
     t3_runs,
     telemetry,
     texts,
@@ -40,8 +42,11 @@ from harness_core import (
     who_hears,
 )
 from harness_core.bench import sure
+from harness_core.errors import HarnessError
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
+
+T3 = "orchestration_v2_projection_"
 ME = "mcp:alpha"
 RUNS = "orchestration_v2_projection_runs"
 MIN = 60
@@ -300,7 +305,7 @@ def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) ->
     assert names - said_once.STATES == {
         *("clock", "checks", "waiting", "notices", "kept", "leftovers", "tickets"),
         *("places", "turn ended", "released", "dear", "unheard", "known"),
-        *("packet", "reader", "unread", "improve", "where"),
+        *("packet", "reader", "unread", "improve", "where", "starts"),
     }
     # It goes along to the next release. A conversation that knows nothing any more hears everything again.
     told.save()
@@ -342,6 +347,90 @@ def test_no_trial_takes_a_warning_and_none_runs_without_end(tmp_path: Path) -> N
     assert all(said.lets((n, ""), n, clean, late) == clean for n in without)
     few = [sure.Sums(3, 9, 27, 3, 3, 9)] * 3
     assert improve.judge("checks: clean", few, few, improve.LONGEST_S) == ("stays", improve.OPEN)  # fmt: skip
+
+
+def test_a_start_that_has_grown_is_said_once_and_only_within_one_project(one: Machine) -> None:  # fmt: skip
+    """Before this there was an alarm because on one day more of another project was done, and one because of long orders."""
+    now, state = 1_800_000_000.0, one.config.state
+
+    def write(name: str, ago: float, rows: list[dict[str, Any]]) -> None:
+        at = datetime.fromtimestamp(now - ago * starts.DAY_S, UTC).isoformat()
+        file = one.home / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("".join(json.dumps({"timestamp": at, **row}) + "\n" for row in rows))  # fmt: skip
+        os.utime(file, (now - 60, now - 60))
+
+    def claude(number: int, ago: float, tokens: int, project: str = "shop", order: int = 260, by: str = "cli", thread: str = "") -> None:  # fmt: skip
+        used = {
+            "input_tokens": 2,
+            "cache_read_input_tokens": tokens - 2 + round(order / 2.6),
+        }
+        about = {
+            "cwd": f"/x/{project}",
+            "version": f"2.{int(9 - ago)}",
+            "entrypoint": by,
+        }
+        said = {"content": [{"type": "text", "text": "a" * order}]}
+        if thread:
+            native = {"nativeThreadRef": {"nativeId": f"{project}-{number}-{ago}"}}
+            one.sql(f"INSERT INTO {T3}provider_threads VALUES(?, 'claudeAgent', '2026', ?)", thread, json.dumps(native))  # fmt: skip
+        write(f".claude/projects/{project}/{project}-{number}-{ago}.jsonl", ago + number / 1000, [{"type": "user", "message": said}, {"type": "assistant", "message": {"usage": used}, **about}])  # fmt: skip
+
+    def codex(number: int, tokens: int, older: bool = False) -> None:
+        def message(role: str, text: str) -> dict[str, Any]:
+            return {"payload": {"type": "message", "role": role, "content": [{"text": text}]}}  # fmt: skip
+
+        meta = {"cli_version": "0.1", "originator": "codex-tui", "cwd": "/x/shop"}
+        rows = [{"type": "session_meta", "payload": meta}, message("user", "# AGENTS.md instructions" + "a" * 900)]  # fmt: skip
+        rows += [message("assistant", "long ago")] if older else []
+        rows += [{"payload": {"type": "task_started"}}, message("user", "b" * 400), message("assistant", "now")]  # fmt: skip
+        used = {"last_token_usage": {"input_tokens": tokens + 100}}
+        rows += [{"payload": {"type": "token_count", "info": None}}, {"payload": {"type": "token_count", "info": used}}]  # fmt: skip
+        name = f"rollout-2027-01-15T08-00-00-01a2b119-c117-7450-a995-{number:012}.jsonl"
+        write(f".codex/sessions/2027/01/15/{name}", number / 1000, rows)
+
+    # T3 is there and can't be asked now. Then nothing is written down, or its helpers would stand there as somebody at a terminal.
+    claude(0, 5, 36_000)
+    with pytest.raises(HarnessError):
+        starts.look(one.config, now)
+    assert not (state / "listener/starts.json").exists()
+    one.sql(f"CREATE TABLE {T3}provider_threads(thread_id TEXT, driver TEXT, updated_at TEXT, payload_json TEXT)")  # fmt: skip
+    one.sql(f"CREATE TABLE {T3}subagents(subagent_id TEXT, thread_id TEXT, origin TEXT, status TEXT, started_at TEXT)")  # fmt: skip
+    one.sql(f"CREATE INDEX {T3}subagents_thread_idx ON {T3}subagents(thread_id, started_at, subagent_id)")  # fmt: skip
+    one.sql(f"INSERT INTO {T3}subagents VALUES('s', 'mcp:lead', 'app_owned', 'completed', '2027-01-15')")  # fmt: skip
+    for number in range(9):
+        claude(number, 5, 36_000 + number)
+        claude(number, 3, 47_000 + number)
+        claude(number, 0.5, 44_000 + number)
+        # Another project may be as large as it likes, an older conversation in front says nothing, and `claude -p` is nobody's.
+        claude(number, 5, 20_000, "small")
+        claude(number, 0.5, 60_000, "large", by="t3-code", thread=f"mcp:{number}")
+        claude(number, 0.5, 70_000, "led", by="t3-code", thread="mcp:lead")
+        claude(number, 0.5, 80_000, "nobody knows whose", by="t3-code")
+        claude(number + 20, 0.5, 90_000, order=starts.LONG + 1)
+        claude(number + 40, 0.5, 5_000, by="sdk-cli")
+        codex(number, 22_000)
+        codex(number + 20, 99_000, older=True)
+    starts.look(one.config, now)
+    starts.look(one.config, now + 60)
+    own = json.loads(json.dumps(starts.own(state, now)))
+    assert sorted(own["sizes"]) == [
+        ["claude", "helper", "large", 9, 60_000, "2.8", 0, ""],
+        ["claude", "lead", "led", 9, 70_000, "2.8", 0, ""],
+        ["claude", "terminal", "shop", 9, 44_004, "2.8", 36_004, "2.4"],
+        ["codex", "terminal", "shop", 9, 22_000, "0.1", 0, ""],
+    ]
+    text = starts.tell(state, [own, None], now)
+    assert (
+        "begins with 44,004 tokens, and it was 36,004, since 2.8 instead of 2.4" in text
+    )
+    # The same words as long as it is the same thing, or it would be news each hour.
+    assert starts.tell(state, [{**own, "sizes": [["claude", "terminal", "shop", 9, 44_500, "2.8", 36_004, "2.4"]]}], now) == text  # fmt: skip
+    assert starts.tell(state, [], now) == ""
+    assert not any("for hours" in line for line in starts.shown([own], now + 3_600))
+    assert any("for hours" in line for line in starts.shown([own], now + 5 * 3_600))
+    kept = (state / "listener/starts.json").read_text()
+    assert "aaa" not in kept and ".jsonl" not in kept
 
 
 def test_the_store_is_asked_every_twenty_seconds_and_at_each_turn(

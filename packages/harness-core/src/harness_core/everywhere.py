@@ -49,7 +49,7 @@ NAME: Final = "everywhere.toml"
 KINDS: Final[Mapping[str, tuple[str, ...]]] = {
     "program": ("least", "add"),
     "file": ("is", "holds", "add", "same"),
-    "setting": ("key", "is", "add"),
+    "setting": ("key", "is", "holds", "add"),
     "names_from_there": (),
 }
 SAME: Final = "same"
@@ -141,6 +141,11 @@ def _texts(one: object) -> bool:
     return isinstance(one, list) and bool(cast(list[object], one)) and all(map(_text, cast(list[object], one)))  # fmt: skip
 
 
+def _names_of(one: object) -> bool:
+    """Names for a list of settings. None at all is good as well: then those that came from here go again."""
+    return one == [] or _texts(one)
+
+
 def _file(one: object) -> bool:
     return isinstance(one, str) and one.startswith(("/", "~/"))
 
@@ -158,7 +163,9 @@ def _wrong(row: Row) -> str:
     good: dict[str, bool] = {
         "program": _texts(row.get("program")),
         "file": _file(row.get("file")) and ("holds" not in row or _texts(row["holds"])),
-        "setting": _file(row.get("setting")) and _texts(row.get("key")),
+        "setting": _file(row.get("setting"))
+        and _texts(row.get("key"))
+        and not ("holds" in row and ("is" in row or not _names_of(row["holds"]))),
         "names_from_there": row.get("names_from_there") is True,
     }
     if not good[of]:
@@ -171,7 +178,10 @@ def _wrong(row: Row) -> str:
         return "has an add = true, which needs one file. A path with *, ? or [ can be several"
     if SAME in row and not (row[SAME] is True and add is None and str(row[of]).startswith("~/") and not glob.has_magic(str(row[of]))):  # fmt: skip
         return "can be the same everywhere (same = true) only as one file below the home folder, and it needs no add"
-    first = of == "setting" and "is" in row and len(row["key"]) == 1 and str(row[of]).endswith(".json")  # fmt: skip
+    json_ = of == "setting" and str(row[of]).endswith(".json")
+    if json_ and "holds" in row and add not in (None, True):
+        return "has names for a list (holds), which come and go with add = true and with no command"
+    first = json_ and ("holds" in row or ("is" in row and len(row["key"]) == 1))
     if add is not None and not _text(add) and not (add is True and first):
         return "has an add that is no command, and no first line of a JSON file"
     but: object = row.get("but", {})
@@ -301,6 +311,12 @@ def _reads(file: Path, row: Row) -> tuple[str, str]:
         value: Any = text.strip()
     else:
         value, wants = _value(file, row["key"]), row.get("is")
+        if "holds" in row and (value is _NOTHING or isinstance(value, list)):
+            has = [] if value is _NOTHING else cast(list[object], value)
+            lacks = [one for one in row["holds"] if one not in has]
+            return MISSING if lacks else "", ", ".join(lacks)
+        if "holds" in row:
+            return OTHER, _said(value)
         if value is _NOTHING:
             return MISSING, ""
     if "is" in row and value != wants:
@@ -420,7 +436,8 @@ class _Kept:
     """What was put here by itself, and what could not be, each by its name. Written at once, so a break loses nothing.
 
     `began` is what somebody is putting here, or was when they were ended, and `stood` what was there before. `left` is what stood
-    there after an `add` that went wrong and had changed something: as long as it is still the same, it may be only half of it."""
+    there after an `add` that went wrong and had changed something: as long as it is still the same, it may be only half of it.
+    `ours` is what came from here into lists of somebody's settings, by row: the file, the way to the list, and the names."""
 
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.file = config, config.state / "everywhere.json"
@@ -430,10 +447,11 @@ class _Kept:
         self.began: dict[str, float] = said.get("began", {})
         self.left: dict[str, str] = said.get("left", {})
         self.stood: dict[str, str] = said.get("stood", {})
+        self.ours: dict[str, tuple[str, list[str], list[str]]] = {id_: tuple(one) for id_, one in said.get("ours", {}).items()}  # fmt: skip
         self.was = self._all()
 
     def _all(self) -> str:
-        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood})  # fmt: skip
+        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood, "ours": self.ours})  # fmt: skip
 
     def _write(self) -> None:
         if (now := self._all()) != self.was:
@@ -473,14 +491,59 @@ class _Kept:
 def put_right(config: paths.HarnessPaths) -> None:
     """Once an hour, before this machine is asked what is wrong with it."""
     try:
-        kept, me = _Kept(config), neighbours.name_here(config.state)
-        mine = [row for row in (rows(config) or ([],))[0] if me and here(row, me)]
+        kept, me, said = _Kept(config), neighbours.name_here(config.state), rows(config)
     except _PROBLEMS:
         return  # `found` says it.
+    if not said or not me:
+        return
+    mine = [row for row in said[0] if here(row, me)]
     for row in mine:
         # What is wrong with one of them, `found` says. The others come all the same.
         with suppress(*_PROBLEMS):
-            _puts(config, row, kept)
+            if not _follows(row):
+                _puts(config, row, kept)
+    lists = {row["id"]: row for row in mine if _follows(row)}
+    for id_ in {**kept.ours, **lists}:
+        # A row that nobody can read here may be the very one that still wants them.
+        if id_ in lists or not said[1]:
+            _keeps(config, id_, lists.get(id_), kept)
+
+
+def _follows(row: Row) -> bool:
+    """Whether a row puts names into a list of settings, which go again when it names them no more."""
+    return "setting" in row and "holds" in row and row.get("add") is True
+
+
+def _keeps(config: paths.HarnessPaths, id_: str, row: Row | None, kept: _Kept) -> None:  # fmt: skip
+    """Have in a list of somebody's settings what the row names, and nothing more that came from here: so the way back for all machines
+    is the row. What a person has put there stays, and what they have taken out stays out."""
+    try:
+        at, keys, names = kept.ours.get(id_) or ("", [], [])
+        if row and not at and id_ in kept.put:
+            # A command had put them there, before there was this way.
+            at, keys, names = row["setting"], row["key"], [one for one in row["holds"] if one not in look(config, row)[1].split(", ")]  # fmt: skip
+        same = row and (at, keys) == (row["setting"], row["key"])
+        folder = config.ensure_state_dir(config.state / "everywhere")
+        if names and not same:
+            if (file := host.place(config, at)).exists():
+                settings.keep_in(file, folder, keys, [], names)
+            names = []
+        if not row:
+            del kept.ours[id_]
+            kept.put.pop(id_, None)
+            kept.note(id_, None)
+            return
+        file, wants = host.place(config, row["setting"]), cast(list[str], row["holds"])
+        new, old = [one for one in wants if one not in names], [one for one in names if one not in wants]  # fmt: skip
+        if old or (new and look(config, row)[0]):
+            file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            new = settings.keep_in(file, folder, row["key"], new, old)
+        else:
+            new = []
+        kept.ours[id_] = (row["setting"], row["key"], [one for one in names if one in wants] + new)  # fmt: skip
+        kept.note(id_, "" if new else None)
+    except _PROBLEMS as exc:
+        kept.note(id_, _why(exc))
 
 
 def _puts(config: paths.HarnessPaths, row: Row, kept: _Kept) -> None:
@@ -638,13 +701,18 @@ def _one(
         least = f"at least {row['least']}" if "least" in row else ""
         wants = f", and the list says {least or _said(row['is'])}" if least or "is" in row else ""  # fmt: skip
         yield Found(code, f"{what}: here it {says if says == _UNREAD else f'is {says}'}{wants}. Nobody changes that by itself, because somebody may have meant it.", f"Put it right, or write the exception into the list: {where}")  # fmt: skip
-    elif state and row["id"] in kept.put:
+    elif state and row["id"] in kept.put and not _to_come(row, says, kept):
         yield Found(code, f"{lacks} again, after it was put there by itself on {day(kept.put[row['id']])}. So it stays away until somebody says what is meant.", step)  # fmt: skip
     elif state and "add" in row and row["id"] not in kept.why:
         yield Found(code, f"{lacks}.", "It comes by itself within the hour.", False)  # fmt: skip
     elif state:
         why = f", and could not be put there: {kept.why[row['id']]}" if row["id"] in kept.why else ""  # fmt: skip
         yield Found(code, f"{lacks}{why}.", step)
+
+
+def _to_come(row: Row, says: str, kept: _Kept) -> bool:
+    """Whether a list lacks a name that hasn't been there yet, because the row names it only now."""
+    return _follows(row) and not {*says.split(", ")} <= {*kept.ours.get(row["id"], ("", [], []))[2]}  # fmt: skip
 
 
 def _names(config: paths.HarnessPaths, row: Row, kept: _Kept) -> Iterator[Found]:

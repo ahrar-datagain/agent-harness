@@ -1807,16 +1807,19 @@ def last_lead(state: Path, thread: str) -> Address | None:
     return neighbours.address(row[0]) if row else None
 
 
-def took_over(state: Path, thread: str, since: float) -> bool:
-    """Whether this thread has taken over somebody's desk since then. If nobody can say it now, it hasn't."""
-    mine = "\t".join((threads.machine(), thread))
+def took_over(state: Path, since: Mapping[str, float]) -> set[str]:
+    """Which of these threads of this machine have taken over somebody's desk since then. If nobody can say it now, none has."""
+    here = threads.machine()
     with (
         suppress(sqlite3.Error, HarnessError),
         migration_view.opened(store(state), 0.1) as db,
     ):
-        ask = "SELECT 1 FROM desk_heirs WHERE new = ? AND at >= ? LIMIT 1"
-        return bool(db and db.execute(ask, (mine, since)).fetchone())
-    return False
+        rows = db.execute("SELECT new, MAX(at) FROM desk_heirs WHERE at >= ? GROUP BY new", (min(since.values(), default=0),)) if db else ()  # fmt: skip
+        last = {str(new): at for new, at in rows}
+        return {
+            one for one, then in since.items() if last.get(f"{here}\t{one}", -1) >= then
+        }
+    return set()
 
 
 def heir_of(mine: Address, heir: Address) -> str:

@@ -708,13 +708,21 @@ def first_line(thread: str) -> str:
     )
 
 
+NOTE: Final = (
+    "If you meet something that others will stumble over as well, such as a trap of a machine or of a tool: "
+    '`harness memory add --type reference --name short-name --description "one line"`. '
+    "What a helper writes into the memory of its provider in a worktree mostly reaches nobody."
+)
+"""Eight notes that helpers wrote from 23 to 26 December 2026 lay in the folders of their worktrees. Three of them others had needed."""
+
+
 def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece: Piece, which: str, line: Row, text: str) -> str:  # fmt: skip
     """The whole message: the line that says what has happened, the order as it was sent, and the packet. The order is never cut."""
     from harness_core import words
 
     first = first_line(who.thread)
     # An order that fills the packet alone still gets the state of the checkout and the last checks.
-    left = max(WORDS - _count(first) - _count(text) - 80, 400)
+    left = max(WORDS - _count(first) - _count(text) - _count(NOTE) - 80, 400)
     work = _worked(db, who)
     began, order = db.execute(_FIRST, (who.thread,)).fetchone() or ("", "")
     order = _plain(order or "")
@@ -776,7 +784,7 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
     names = (person, places, decided, handed, before, whole, checkout, shown)
     packet = "\n\n".join(f"## {name}\n{parts[name]}" for name in names if name in parts)
     # What came from commands can hold a password that was typed there.
-    return f"{first}\n\n{text}{_BELOW}{words.credential_text_without(packet)}"
+    return f"{first}\n\n{text}{_BELOW}{words.credential_text_without(packet)}\n\n{NOTE}"
 
 
 # ---- The two doors ------------------------------------------------------------------------------------------------------

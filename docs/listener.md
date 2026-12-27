@@ -1,6 +1,7 @@
 # One listener for all hooks
 
-`harness listener` shows availability, time per step and cost by part, and `harness listener texts` [what each of our texts costs](#what-changes-nothing-goes-by-itself). `harness doctor` and `harness machines` include the average.
+`harness listener` shows availability, time per step and cost by part, and `harness listener texts` [what each of our texts costs](#what-changes-nothing-goes-by-itself)
+and [with how much a conversation begins](#what-a-conversation-begins-with). `harness doctor` and `harness machines` include the average.
 The installed harness starts `harness-listener.service` on Linux or `agent-harness.listener` on macOS.
 Workers share loaded code and reopen replaced stores. Only local requests with the user's key reach them.
 
@@ -120,6 +121,40 @@ stood there and where it didn't.
 | "Checks: clean" | checks by hand in 37 and 20 % after an edit | the first trial |
 
 A start has about 50 words of ours now instead of 200 to 260.
+
+## What a conversation begins with
+
+All that stands in a conversation before its order is read again at every step: the tools of the provider, its instructions, the files of
+rules, the index of notes, what T3 and the hooks say. `harness listener texts` shows below our own texts how much that is, by provider,
+project, machine and kind: whoever leads, a helper, a reader that the harness has started, a person in a terminal.
+
+- **Counted from what was recorded** (`harness_core/starts.py`): the size of the first step, less the order. Once an hour each machine
+  reads the head of each new conversation of Claude and Codex, the first time those of two weeks. That takes 0.1 to 0.3 seconds, and 3 to 24 the
+  first time. Kept are 14 days of numbers, without a thread or a text.
+- **If it has grown** by an eighth and by 2,500 tokens, whoever leads the harness gets one line, with the version of the provider before and
+  after, and with the command that shows what is in it. It is compared with the smallest that it was in two days before, and only within
+  one project: mixed, there was an alarm because on one day more was done in the project with the longer rules.
+- **Not in it:** an order of more than 8,000 letters, because that is an older conversation which T3 hands over, a thread that T3 doesn't know
+  yet, and Gemini, which tells nobody how large its first step was.
+
+**What nobody uses is left out by one row for all machines** ([how](everywhere.md#names-in-a-list-of-settings)). A tool that stands with its bare name in
+`permissions.deny` leaves Claude's context altogether, and a name that Claude doesn't know does no harm.
+
+| Of Claude's own tools | Tokens at every step | Called in 310,094 steps of 429 conversations, 23 to 26 December 2026 |
+| --- | --- | --- |
+| `Workflow` | 8,500 | never, out since 27 December |
+| `ScheduleWakeup` | 1,600 | never, out |
+| `ReportFindings` | 900 | never, out |
+| `Agent` | 3,400 | 179 times, by 45 of them |
+| `ListAgents` | 500 | twice, so it stays |
+| `AskUserQuestion` | in T3 only | once. It stays: it is how a person is asked |
+
+On the machine where most agents work a conversation begins with 21,000 tokens since then instead of 32,200, by `claude -p "/context"`, and
+in T3 with 13,000 to 17,000 more.
+
+**The index of notes stays with everybody.** It has 7,500 tokens on one machine and 200 to 300 on the others. Claude can leave it out for a folder
+(`autoMemoryEnabled` in `.claude/settings.local.json` of a worktree, tried on 2.1.358), but no folder says who works there: 43 of 47 who lead
+work in a worktree of T3 as well.
 
 ## A new check
 
