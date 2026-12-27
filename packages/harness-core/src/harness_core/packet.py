@@ -12,7 +12,7 @@ before T3 does it (`at_end`). Whatever goes wrong, the message goes as it was, o
 If the two sit on two machines, the helper's own one is asked at that moment (`asked`, `found`). It decides, makes the packet and writes
 the row, because only there somebody can see how the helper is and what it has changed.
 
-It is on for every second piece (`halves`). Each time is one row, without a word of what anybody has said. `docs/compact.md` has the rest.
+Every piece begins like this. Each time is one row, without a word of what anybody has said. `docs/compact.md` has the rest.
 """
 
 import json
@@ -25,11 +25,11 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
-    halves,
     migration_view,
     neighbours,
     parity,
@@ -51,9 +51,7 @@ LETTERS: Final = 120_000
 """T3 takes no longer message from an agent."""
 NEW: Final = "new piece"
 FOUND: Final = "findings"
-PART: Final = "packet"
 LATE: Final = "too late for T3"
-WITHOUT: Final = "its piece is without"
 KEPT_S: Final = 90 * 86_400
 OVER_S: Final = 86_400
 """If nothing has happened for a piece for so long after its last turn, it counts as ended."""
@@ -464,7 +462,8 @@ CREATE VIEW IF NOT EXISTS packet_pieces AS
          sum(tokens) AS tokens, sum(steps) AS steps, sum(moment = 'findings') AS rounds
     FROM packets GROUP BY thread, piece;
 """
-"""`half` is 1 for a piece that gets the packet and 0 for one that only is counted. `before` is the length of the conversation before,
+"""`half` is 0 for a piece from before every one got the packet, that was only counted. Every other one has 1, as the version before writes and
+reads it. `before` is the length of the conversation before,
 `words` those of the packet, and `anew` whether T3 has begun anew. `tokens` and `steps` are those from this moment to the next one in the thread, and `ended` is when that was over. `packet_pieces` adds them up
 for each piece, and `rounds` is how often it came back with findings. `packet_asked` is at the machine that has asked another one: how long
 the agent's step has waited, whether an answer came, and why the message went as it was, if it did. Under this
@@ -490,18 +489,17 @@ def anew_at(state: Path, thread: str) -> float:
         return (db.execute(ask, (thread,)).fetchone()[0] or 0.0) if db else 0.0
 
 
-def _note(state: Path, who: Helper, piece: str, half: bool, which: str, now: float, words: int) -> None:  # fmt: skip
+def _note(state: Path, who: Helper, piece: str, which: str, now: float, words: int) -> None:  # fmt: skip
     """Only once the message is on its way. What was too late has never been."""
     with _writes(state) as db:
         db.execute(
             """INSERT OR REPLACE INTO packets(thread, piece, project, provider, half, moment, at, before, words)
-               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES(?, ?, ?, ?, 1, ?, ?, ?, ?)""",
             (
                 who.thread,
                 piece,
                 who.project,
                 who.provider,
-                half,
                 which,
                 now,
                 who.tokens,
@@ -1113,19 +1111,18 @@ def _anew(config: paths.HarnessPaths, to: str, text: str, sender: Address, now: 
         if which == NEW and (who.tokens is None or who.tokens < LONG):
             return _Made("", "short")
         piece = Piece(_named(text), _iso(now)) if which == NEW else old
-        half = halves.with_it(PART, piece.name)
-        said = build(config, db, who, piece, which, line, text, sender, wrote, old) if half else ""  # fmt: skip
+        said = build(config, db, who, piece, which, line, text, sender, wrote, old)
     if letters(said) > LETTERS:
         return _Made("", "longer than T3 takes")
-    if half and _asks(to):
+    if _asks(to):
         return _Made("", "waits for an answer")
     if time.monotonic() > until:
         return _Made("", LATE)
 
     def counts() -> None:
-        _note(config.state, who, piece.name, half, which, now, _count(said))
+        _note(config.state, who, piece.name, which, now, _count(said))
 
-    return _Made(said, "" if half else WITHOUT, counts)
+    return _Made(said, "", counts)
 
 
 def before_send(config: paths.HarnessPaths, call: Row, me: str, now: float, until: float) -> Row | None:  # fmt: skip
@@ -1338,7 +1335,7 @@ def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now
     if not its:
         return False
     began = time.monotonic()
-    if halves.with_it(PART, its.piece.name) and (began > decides or not holds()):
+    if began > decides or not holds():
         why = LATE
     else:
         why = _gives(config, its, (threads.machine(), me), now, until)
@@ -1350,9 +1347,6 @@ def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now
 def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, until: float) -> str:  # fmt: skip
     """Send a writer on this machine the findings with its packet, if that is ready by then. Empty if T3 has them, or why it hasn't."""
     who, piece, line = its.writer, its.piece, its.line
-    if not halves.with_it(PART, piece.name):
-        _note(config.state, who, piece.name, False, FOUND, now, 0)
-        return WITHOUT
     from harness_core import move_t3
 
     # Either it goes out or the time is over, and whoever has the lock decides which. So nothing goes out afterwards.
@@ -1411,7 +1405,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
             time.sleep(0.2)
     if not gone:
         return LATE
-    _note(config.state, who, piece.name, True, FOUND, now, _count(text))
+    _note(config.state, who, piece.name, FOUND, now, _count(text))
     return ""
 
 
@@ -1419,14 +1413,20 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
 
 
 def own(state: Path, now: float, days: int = 30) -> Row:
-    """What this machine tells the others: of each piece whether it had a packet and is over, its tokens, steps and rounds and the project,
-    how often each provider could not begin anew, how long other machines were asked in all and at most, and how often with which answer."""
+    """What this machine tells the others: of each piece whether it had a packet and is over, its tokens, steps and rounds, and the project.
+    How each has begun: with a packet or not, how long the conversation before was and how many words the packet had. How often each provider
+    could not begin anew, how long other machines were asked in all and at most, and how often with which answer."""
     with _rows(state) as db:
         if not db:
             return {}
         since = (now - days * 86_400,)
         away = (*since, threads.machine())
-        pieces = db.execute("SELECT half, ended IS NOT NULL, coalesce(tokens, 0), coalesce(steps, 0), rounds, project FROM packet_pieces WHERE began >= ? ORDER BY began DESC", since).fetchall()  # fmt: skip
+        # Those without a packet are all from before every piece got one, and stay for as long as their rows, so that there is a before. One
+        # that was under way then counts by how it began.
+        ask = """SELECT f.half, p.ended IS NOT NULL, coalesce(p.tokens, 0), coalesce(p.steps, 0), p.rounds, p.project, coalesce(f.before, 0), f.words
+                   FROM packet_pieces p JOIN packets f ON f.thread = p.thread AND f.at = p.began
+                  WHERE p.began >= ? OR NOT f.half ORDER BY p.began DESC"""
+        pieces = db.execute(ask, since).fetchall()
         missed = db.execute("SELECT provider, count(*) FROM packets WHERE half = 1 AND why = '' AND anew = 0 AND looked > 0 AND at >= ? GROUP BY provider", since).fetchall()  # fmt: skip
         # A version before had no such table.
         there = db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'packet_asked'").fetchone()  # fmt: skip
@@ -1434,7 +1434,9 @@ def own(state: Path, now: float, days: int = 30) -> Row:
         whys: list[tuple[str, int]] = db.execute("SELECT CASE WHEN answered THEN why ELSE 'no answer: ' || why END, count(*) FROM packet_asked WHERE at >= ? AND machine != ? GROUP BY 1", away).fetchall() if there else []  # fmt: skip
         late = db.execute("SELECT count(*) FROM packet_asked WHERE at >= ? AND machine = ?", away).fetchone()[0] if there else 0  # fmt: skip
     return {
-        "pieces": [[*row] for row in pieces],
+        # A version before takes a piece in this form only, and else refuses all that this machine says of its packets.
+        "pieces": [[*row[:6]] for row in pieces],
+        "begins": [[row[0], *row[6:]] for row in pieces if row[6]],
         "missed": dict(missed),
         "took": [round(1000 * one) for one in took],
         "asked": {why or "begins anew": many for why, many in whys},
@@ -1446,7 +1448,8 @@ def everywhere(config: paths.HarnessPaths, now: float) -> list[Row]:
     """What all machines have counted, this one as of now and the others as of their last word."""
     from harness_core import neighbours_list
 
-    here, said = threads.machine(), [own(config.state, now)]
+    # Through the same door as what the others say: what they would refuse shows here first.
+    here, said = threads.machine(), [neighbours_list.plain(neighbours_list.PACKETS, own(config.state, now))]  # fmt: skip
     with neighbours.opened(config.state) as db:
         rows = neighbours_list.parts(db, neighbours_list.PACKETS) if db else []
     said += [row.said for row in rows if row.machine != here]
@@ -1455,14 +1458,23 @@ def everywhere(config: paths.HarnessPaths, now: float) -> list[Row]:
 
 def summary(said: Sequence[Row]) -> Iterable[str]:
     pieces = [row for one in said for row in one["pieces"]]
-    for half, name in ((1, "with a packet"), (0, "without")):
-        its = [row for row in pieces if row[0] == half]
+    for packet, name in ((0, "Before, without a packet"), (1, "Since, with a packet")):
+        its = [row for row in pieces if row[0] == packet]
+        if not its and not packet:
+            # Nobody has any left from before.
+            continue
         over = [row for row in its if row[1] and row[2]]
-        line = f"{name}: {len(its)} pieces in {len({row[5] for row in its})} projects, {len(over)} ended"  # fmt: skip
+        yield f"{name}: {len(its)} pieces in {len({row[5] for row in its})} projects, {len(over)} ended"  # fmt: skip
+        # A machine with a version before doesn't say it.
+        begins = [
+            row for one in said for row in one.get("begins", ()) if row[0] == packet
+        ]
+        if begins:
+            long, words = (median(row[n] for row in begins) for n in (1, 2))
+            yield f"  begins with {f'a packet of {words:,.0f} words instead of ' if packet else ''}{long:,.0f} tokens of conversation, in the middle of {len(begins)}"  # fmt: skip
         if over:
-            tokens, steps, rounds = (sum(row[n] for row in over) / len(over) for n in (2, 3, 4))  # fmt: skip
-            line += f", {tokens / 1e6:.1f} million tokens, {steps:.0f} steps and {rounds:.1f} rounds each"
-        yield line
+            steps, rounds = (sum(row[n] for row in over) / len(over) for n in (3, 4))
+            yield f"  finished with {median(row[2] for row in over) / 1e6:.1f} million tokens, in the middle, {steps:.0f} steps and {rounds:.1f} rounds each"  # fmt: skip
 
     def sums(name: str) -> list[tuple[str, int]]:
         out: dict[str, int] = {}

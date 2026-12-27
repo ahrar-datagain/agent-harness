@@ -27,8 +27,8 @@ RULE: Final = 2
 OUTSIDE: Final = "outside:"
 """So begins the ID of a project that T3 doesn't know here. Behind it stands the first commit of its repository."""
 DAY_S: Final = 86_400
-KEPT: Final = 35
-"""Five weeks. Two are compared, and the rest shows on a page how it went."""
+KEPT: Final = 42
+"""Six weeks. Two are compared, and the rest shows on a page how it went. Thirty days after a part went on, the week before that is still there."""
 AGAIN: Final = 3
 """So many days are counted once more: whether a change had to be repaired is known two days after it went out."""
 HOURS: Final = (0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 16, 24, 36, 48, 72, 96, 168, 336)

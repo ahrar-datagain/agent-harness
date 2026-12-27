@@ -5,8 +5,7 @@ waits for something that the agent could do itself now, the agent gets one line 
 only noted. What the model says counts only as far as it has copied it from exactly the word that it names, and a second look finds nothing
 against it. The line quotes whole sentences of the texts themselves and never the model. In doubt nobody is told anything.
 
-It is on for every second thread (`halves`). Each reading is one row, and so is each end in the other half, so that both can be compared.
-`docs/reader.md` has the whole of it."""
+It is on in every thread. Each end is one row, also one that isn't read, with the reason. `docs/reader.md` has the whole of it."""
 
 import json
 import re
@@ -20,7 +19,6 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     ask,
-    halves,
     handed,
     handed_turns,
     history_text,
@@ -31,7 +29,6 @@ from harness_core import (
     words,
 )
 
-PART: Final = "reader"
 DAY_S: Final = 86_400
 WAITS_S: Final = 19.3
 """So long after `decided` the end of a turn may wait for all of it, in the threads that are read. The listener lets go of it after 20
@@ -39,6 +36,8 @@ seconds, and `decided` is 0.2 after its beginning."""
 RESTS_S: Final = 15
 """So long after the reading T3 may take until it says that a turn is over. Then nobody writes into the thread any more."""
 KEPT_S: Final = 90 * DAY_S
+IN_ALL: Final = "2026-12-27"
+"""The day on which it came on in every thread. It is the same for all machines, as the objections before and since are those of all of them."""
 MOST: Final = 10
 LETTERS: Final = 9_000
 MESSAGE: Final = 4_500
@@ -100,8 +99,8 @@ CREATE TABLE IF NOT EXISTS readings(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS readings_thread ON readings(thread, id);
 """
-"""`half` is 1 for a thread that is read. In the other one a row only says that a turn has ended, with an empty `model`. `why` is why the
-agent got nothing, and empty if it got its line, at `said`. `wrote` is when the person typed `theirs`. `next` is what the agent did
+"""`half` is 0 for an end from before the reader was on in every thread, in a thread that wasn't read. Every other one has 1, as the version
+before writes and reads it. `model` is empty if none was asked. `why` is why the agent got nothing, and empty if it got its line, at `said`. `wrote` is when the person typed `theirs`. `next` is what the agent did
 then, and `steps` with how many calls."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
@@ -195,13 +194,13 @@ _STANDS: Final = f"""
             WHERE n.thread_id = t.thread_id AND n.role = 'user' ORDER BY n.updated_at DESC LIMIT 1)
      WHERE t.thread_id = ?1
 """
-# An answer on a card is a message of its own only on one of T3's ways, and a refusal nearly never is one. Here all of them stand. T3 has
-# no index for the time, so all requests of the thread are looked at: 58 at most on nucleus in two months (27 Dec 2026), and 5,000 take 10 ms.
+# An answer on a card is a message of its own only on one of T3's ways, and a refusal nearly never is one. Here all of them stand. Whatever
+# is older than all that counts of what they have typed isn't opened.
 _CLICKED: Final = f"""
     SELECT r.resolved_at, {_json("r", "answers", "decision", "feedback")}, {_json("i", "questions", "prompt", "reason")}
       FROM {_REQUESTS} r INDEXED BY {_REQUESTS}_thread_status_idx
       LEFT JOIN {_ITEMS} i INDEXED BY {_ITEMS}_node_ordinal_idx ON i.node_id = r.node_id AND i.type IN ('user_input_request', 'approval_request')
-     WHERE r.thread_id = ? AND r.status = 'resolved' AND {_spoken("r")} ORDER BY r.resolved_at DESC LIMIT ?
+     WHERE r.thread_id = ? AND r.status = 'resolved' AND r.resolved_at >= ? AND {_spoken("r")} ORDER BY r.resolved_at DESC LIMIT ?
 """
 _BEFORE: Final = f"""
     SELECT {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
@@ -292,9 +291,8 @@ def _t3() -> Generator[sqlite3.Connection]:
 
 
 def stands(thread: str, now: float) -> Stands | None:
-    since = datetime.fromtimestamp(now - DAY_S, UTC).isoformat()[:19]
     with _t3() as db:
-        row = db.execute(_STANDS, (thread, since)).fetchone()
+        row = db.execute(_STANDS, (thread, _second(now - DAY_S))).fetchone()
     if not row:
         return None
     project, run, status, queued, card, began, last, begins, typed, clicked, behind, helpers, child = row  # fmt: skip
@@ -303,9 +301,11 @@ def stands(thread: str, now: float) -> Stands | None:
 
 def said_last(thread: str, child: bool) -> list[Said]:
     """What the person has said last in this thread, the newest first, without passwords."""
-    with _t3() as db:
-        rows = db.execute(_CLICKED, (thread, MOST)).fetchall()
     said = [Said(at, text) for at, text in words.typed_last(thread, MOST)]
+    # With so many typed words none that was clicked before them is among the last.
+    since = _second(said[-1].at) if len(said) == MOST else ""
+    with _t3() as db:
+        rows = db.execute(_CLICKED, (thread, since, MOST)).fetchall()
     return sorted([*said, *_clicks(rows, child)], key=lambda one: -one.at)[:MOST]
 
 
@@ -548,25 +548,23 @@ def at_end(provider: str, said: Mapping[str, Any], state: Path, me: str, decided
     `ready` is called as soon as it is clear that nobody has to wait, and `holds` before the model is asked. If that says no, or the
     time `decided` has passed, whoever asks has gone on already."""
     now = time.time()
-    waits, with_it = provider == "claude", halves.with_it(PART, me)
+    waits = provider == "claude"
     again = bool(said.get("stop_hook_active") or said.get("continuationActive"))
-    if not with_it or again or not waits:
+    if again or not waits:
         ready()
     now_ = stands(me, now)
     if now_ is None or not now_.spoke and not again:
         ready()
         return ""
-    last = _last(state, me) if with_it else None
+    last = _last(state, me)
     # This turn has gone on, or was begun, for an earlier line. Or they have said nothing since that line, whoever else has written: all
     # that they had said was weighed then, and a second line could only be about the same.
     ours, rests = again or now_.begins == _OURS, bool(last and last.at >= _time(now_.spoke))  # fmt: skip
     if ours or rests:
         ready()
-    why = "not read"
-    if with_it:
-        why = REMINDED if rests else _why_not(said, now_, _handed_out(state, me, now))
+    why = REMINDED if rests else _why_not(said, now_, _handed_out(state, me, now))
     message = _message(said)
-    if not message and with_it and not waits and not (now_.asks if ours else why):
+    if not message and not waits and not (now_.asks if ours else why):
         message = _from_t3(me, now_)
     # Only the turn that has got the line says what followed it. If that one was broken off, nobody knows.
     if last and not last.next and (_time(now_.began) <= last.at if waits else now_.begins == _OURS):  # fmt: skip
@@ -701,6 +699,11 @@ def _time(at: str) -> float:
     return datetime.fromisoformat(at).timestamp() if at else 0.0
 
 
+def _second(at: float) -> str:
+    """As T3 writes it, up to the second, so nothing of that second is before it."""
+    return datetime.fromtimestamp(at, UTC).isoformat()[:19]
+
+
 def _note(state: Path, at: float, me: str, provider: str, its: Stands, reply: ask.Reply | None, point: Point | None, why: str) -> tuple[int, str]:  # fmt: skip
     """Which row it is, and why the agent gets nothing. Two ends of one thread can be read at the same moment, and only one is told."""
     one, now = point or Point("", "", 0.0, "", 0), time.time()
@@ -709,7 +712,7 @@ def _note(state: Path, at: float, me: str, provider: str, its: Stands, reply: as
         if point and not why and db.execute("SELECT 1 FROM readings WHERE thread = ? AND said > ?", (me, at)).fetchone():  # fmt: skip
             why = REMINDED
         said = now if point and not why else 0.0
-        row = (at, me, its.project, provider, int(halves.with_it(PART, me)), *cost, why, *one[:5], said)  # fmt: skip
+        row = (at, me, its.project, provider, 1, *cost, why, *one[:5], said)  # fmt: skip
         id_ = db.execute(
             "INSERT INTO readings(at, thread, project, provider, half, model, tokens_in, tokens_out, seconds, why, kind, theirs, wrote, its, sure, said)"
             f" VALUES({', '.join('?' * len(row))})",
@@ -742,10 +745,10 @@ def _settle(state: Path, last: Last, its: Stands, message: str) -> None:
 
 
 def rows(state: Path, since: float = 0) -> list[dict[str, Any]]:
-    """All that is kept, the oldest first."""
+    """Every end that the reader has had, the oldest first. One from before it was on in every thread says nothing of it."""
     with migration_view.opened(store(state)) as db:
         if db is None:
             return []
-        found = db.execute("SELECT * FROM readings WHERE at >= ? ORDER BY id", (since,))
+        found = db.execute("SELECT * FROM readings WHERE at >= ? AND half ORDER BY id", (since,))  # fmt: skip
         names = [str(one[0]) for one in found.description]
-        return [dict(zip(names, row, strict=True)) for row in found]
+        return [{name: one for name, one in zip(names, row, strict=True) if name != "half"} for row in found]  # fmt: skip

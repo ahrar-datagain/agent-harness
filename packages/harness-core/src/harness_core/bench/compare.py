@@ -33,12 +33,8 @@ _USED: Final = f"""
 """
 
 
-_OWN: Final = {
-    "packet": ("packets/packets.sqlite3", "packets", "packet_pieces"),
-    "reader": ("reader/readings.sqlite3", "readings", ""),
-}
-"""Parts that keep rows of their own: the file, the table whose first row says since when the part is on, and the one with its finished
-pieces if it counts pieces and not threads."""
+FOR_ALL: Final = ("packet", "reader")
+"""Parts that divided the threads until they went on for everybody. By the same names both halves have them now, and would look alike."""
 
 
 FEW: Final = 6
@@ -104,15 +100,6 @@ def _look(path: Path, ask: str, given: Sequence[object] = ()) -> list[tuple[Any,
         return db.execute(ask, given).fetchall()
 
 
-def began(state: Path, name: str) -> float:
-    """Since when a part is on, by its own rows."""
-    if own := _OWN.get(name):
-        for (at,) in _look(state / own[0], f"SELECT min(at) FROM {own[1]}"):
-            if at:
-                return float(at)
-    raise HarnessError("bench_no_since")
-
-
 def _handed_in(state: Path, since: float) -> list[tuple[str, float, float, int]]:
     """Each piece of a thread of this machine that a reader has said yes to: from when to when it was worked on, and how often
     it came back before."""
@@ -128,12 +115,9 @@ def _handed_in(state: Path, since: float) -> list[tuple[str, float, float, int]]
     return found
 
 
-def pieces(state: Path, name: str, since: float) -> list[Piece]:
-    """The finished pieces since then. A part that counts pieces has them itself. For any other one they are those a reader has said yes
-    to, with the tokens of their threads until then. T3 has them for every provider."""
-    if (own := _OWN.get(name)) and own[2]:
-        ask = f"SELECT piece, thread, project, tokens, rounds FROM {own[2]} WHERE ended >= ? AND tokens > 0"
-        return [Piece(*row) for row in _look(state / own[0], ask, (since,))]
+def pieces(state: Path, since: float) -> list[Piece]:
+    """The finished pieces since then: those a reader has said yes to, with the tokens of their threads until then. T3 has them for every
+    provider."""
     found = _handed_in(state, since)
     if not found:
         return []
@@ -158,9 +142,11 @@ def pieces(state: Path, name: str, since: float) -> list[Piece]:
 
 def halves_of(state: Path, name: str, since: float, done: Sequence[Piece] | None = None) -> list[Half]:  # fmt: skip
     """Objections for 100 answers, tokens for a finished piece, and pieces that came back, for each project and for all."""
+    if name in FOR_ALL:
+        raise HarnessError("bench_for_all")
     with store.writing(state) as db:
         said = db.execute("SELECT project, thread, kind = 'A' FROM moments WHERE kind <> '' AND at >= ?", (since,)).fetchall()  # fmt: skip
-    done = pieces(state, name, since) if done is None else done
+    done = pieces(state, since) if done is None else done
     counted: list[tuple[str, list[tuple[str, str, float]]]] = [
         ("objections for 100 answers", [(p, t, 100.0 * a) for p, t, a in said]),
         ("tokens for a finished piece", [(x.project, x.key, x.tokens) for x in done]),

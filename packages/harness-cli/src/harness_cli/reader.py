@@ -1,5 +1,5 @@
-"""harness reader: how many ends of turns were read in the person's place on this machine, what that cost, and what the agents did with
-the points it raised."""
+"""harness reader: how many ends of turns were read in the person's place on this machine, what that cost, what the agents did with the
+points it raised, and how often a person objects since it is on in every thread."""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from harness_core import paths, reader, threads, words
+from harness_core.numbers import table
 
 
 def _count(n: int, one: str, more: str = "") -> str:
@@ -31,12 +32,24 @@ def _numbers(rows: list[dict[str, Any]]) -> dict[str, object]:
         "raised": len(raised),
         "next": dict(Counter(row["next"] or "not known yet" for row in raised)),
         "no_point": dict(Counter(row["why"] for row in asked if not row["said"])),
-        "not_asked": dict(Counter(row["why"] for row in rows if row["half"] and not row["model"])),
-        "other_half": sum(not row["half"] for row in rows),
+        "not_asked": dict(Counter(row["why"] for row in rows if not row["model"])),
     }  # fmt: skip
 
 
-def _show(rows: list[dict[str, Any]], days: int, last: int) -> None:
+def _objections(day: str, found: table.Number) -> str:
+    """How often a person objected in the week before that day, and does since."""
+    said = f"On in every thread since {table.date(day)}. Of 100 answers of a person, in all projects on all machines,"  # fmt: skip
+    before = f"{table.amount(found.before)} objected in the week before ({found.cases_before:,} answers)"  # fmt: skip
+    if found.before is None:
+        return f"{said} nobody knows any more how many objected in the week before."
+    if found.value is None:
+        return f"{said} {before}. {found.sentence}"
+    many = table.days_since(day, found.until)
+    span = "in the week up to" if many == table.WEEK else f"in the {many} days up to" if many > 1 else "on"  # fmt: skip
+    return f"{said} {before} and {table.amount(found.value)} since, {span} {table.date(found.until)} ({found.cases:,}): {found.verdict}."  # fmt: skip
+
+
+def _show(rows: list[dict[str, Any]], days: int, last: int, brought: str) -> None:
     asked = [row for row in rows if row["model"]]
     raised = [row for row in rows if row["said"]]
     if not rows:
@@ -52,9 +65,10 @@ def _show(rows: list[dict[str, Any]], days: int, last: int) -> None:
         print(f"{_count(len(raised), 'point')} raised, {worked} of them led to work{'. The others: ' + _listed(rest) if rest else ''}.")  # fmt: skip
     if none := Counter(row["why"] for row in asked if not row["said"]):
         print(f"No point: {_listed(none)}.")
-    if off := Counter(row["why"] for row in rows if row["half"] and not row["model"]):
+    if off := Counter(row["why"] for row in rows if not row["model"]):
         print(f"Not asked: {_listed(off)}.")
-    print(f"{_count(sum(not row['half'] for row in rows), 'end')} in the other half of the threads, which is not read.")  # fmt: skip
+    if brought:
+        print(brought)
     zone = words.zone()
     for row in [*reversed(raised)][:last]:
         after = f" ({_count(row['steps'], 'step')})" if row["steps"] else ""
@@ -72,9 +86,17 @@ def run(argv: Sequence[str]) -> int:
     parser.add_argument("--json", action="store_true", help="the numbers and every row")
     args = parser.parse_args(argv)
     days = max(1, args.days)
-    rows = reader.rows(paths.resolve().state, time.time() - days * reader.DAY_S)
+    config = paths.resolve()
+    rows = reader.rows(config.state, time.time() - days * reader.DAY_S)
+    found = table.around(config, reader.IN_ALL)
     if args.json:
-        print(json.dumps({"schema": 1, "days": days, **_numbers(rows), "rows": rows}, ensure_ascii=False))  # fmt: skip
+        brought = {"in_all_since": reader.IN_ALL, "objections": found._asdict() if found else None}  # fmt: skip
+        print(json.dumps({"schema": 1, "days": days, **_numbers(rows), **brought, "rows": rows}, ensure_ascii=False))  # fmt: skip
     else:
-        _show(rows, days, max(0, args.last))
+        _show(
+            rows,
+            days,
+            max(0, args.last),
+            _objections(reader.IN_ALL, found) if found else "",
+        )
     return 0

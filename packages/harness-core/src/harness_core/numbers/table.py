@@ -368,11 +368,22 @@ def _chance(key: str, before: tuple[Case, ...], now: tuple[Case, ...]) -> float 
     return sure.shuffled(before, now, KINDS[key].value)
 
 
-def number(project: Project, key: str) -> Number:
-    """This week against the week before it."""
+def around(config: paths.HarnessPaths, day: str) -> Number | None:
+    """How often people object in all projects together, the week before a day on which something was changed against the last week since.
+    The day itself belongs to neither. Nothing if nobody has counted yet."""
+    known = together(everywhere(config, time.time()))
+    return number(all_(known), "objections", day) if known else None
+
+
+def number(project: Project, key: str, changed: str = "") -> Number:
+    """This week against the week before it, or against the one before the day on which something was changed."""
     kind = KINDS[key]
     end = later(project.until, -kind.lag)
-    now, before = (tuple(case for _, case in project.cases(key, one, WEEK)) for one in (end, later(end, -WEEK)))  # fmt: skip
+    many, last = WEEK, later(end, -WEEK)
+    if changed:
+        many, last = days_since(changed, end), later(changed, -1)
+    now = tuple(case for _, case in project.cases(key, end, many))
+    before = tuple(case for _, case in project.cases(key, last, WEEK))
     new, old = kind.value(now), kind.value(before)
     word = NOTHING if new is None else OPEN
     alike = new is not None and old is not None and kind.alike(new, old)
@@ -380,9 +391,9 @@ def number(project: Project, key: str) -> Number:
         chance = _chance(key, before, now)
         if chance is not None and abs(chance) <= CHANCE:
             word = WORSE if chance > 0 else BETTER
-    sentence = _nothing(project, key, later(end, 1 - WEEK), end)
+    sentence = _nothing(project, key, end, many) if new is None else ""
     if new is not None:
-        was = f"The week before it was {amount(old)}" if old is not None else "There is no week before to compare it with"  # fmt: skip
+        was = f"The week before{' that day' if changed else ''} it was {amount(old)}" if old is not None else "There is no week before to compare it with"  # fmt: skip
         end_ = {BETTER: ", and that is more than chance.", WORSE: ", and that is more than chance."}.get(word, ". Whether that is more than chance can't be told yet." if old is not None else ".")  # fmt: skip
         if old is not None and not alike:
             end_ = f". In one of the two weeks it is less than {kind.least:.0f} million: then others have often done the work from another project, so this can't be compared."  # fmt: skip
@@ -390,10 +401,19 @@ def number(project: Project, key: str) -> Number:
     return Number(new, old, kind.many(now), kind.many(before), word, end, sentence)
 
 
-def _nothing(project: Project, key: str, first: str, end: str) -> str:
-    """Why there is no number. Nothing that is missing may look like a good one."""
-    week = [row for day, row in project.days.items() if first <= day <= end]
-    if not any(day not in project.blank.get(key, ()) for day in (later(end, -n) for n in range(WEEK))):  # fmt: skip
+def days_since(changed: str, end: str) -> int:
+    """How many days up to this one count as those since a change: the last seven, and none before the day after it."""
+    return max(0, min(WEEK, round((days.begins(end) - days.begins(changed)) / days.DAY_S)))  # fmt: skip
+
+
+def _nothing(project: Project, key: str, end: str, many: int) -> str:
+    """Why there is no number for so many days up to this one. Nothing that is missing may look like a good one."""
+    if not many:
+        return (
+            "The days since then aren't counted yet: each night counts the one before."
+        )
+    week = [row for day, row in project.days.items() if later(end, 1 - many) <= day <= end]  # fmt: skip
+    if not any(day not in project.blank.get(key, ()) for day in (later(end, -n) for n in range(many))):  # fmt: skip
         return "Nobody has told these days yet."
     if key == "objections" and any(row["unsorted"] for row in week):
         return "The answers of this week aren't sorted yet."

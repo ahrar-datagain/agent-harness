@@ -17,7 +17,8 @@ _WHY = {
     "bench_no_moments": "There is no moment for this. Run `harness bench collect` and `harness bench label` first. For the second sample "
     "other trials may have used up all there are, under whatever name: new ones come with each day of work.",
     "bench_no_trial": "There is no such trial. `harness bench try PART` makes one.",
-    "bench_no_since": "Nobody has noted when this part was switched on. Say it: --since 2026-12-27",
+    "bench_no_since": "Say when this part was switched on: --since 2026-12-27",
+    "bench_for_all": "This part is on for everybody, so there are no halves any more. `harness reader` and `harness compact packets` say what the two have brought, before and since.",
     "bench_no_answers": "There is nothing to compare: either the trial has raised no point, or nobody has written the answers yet.",
     "bench_answers_broken": "The answers aren't JSON.",
 }
@@ -29,7 +30,7 @@ _EXAMPLES = """\
                                                          new against old, on the sample that is kept apart
   harness bench check-the-judge                          the last trial's points for a model of another company
   harness bench check-the-judge --answers FILE           how often the two agree
-  harness bench halves reader                            threads with a part against threads without it
+  harness bench halves NAME --since 2026-12-27           threads with a part against threads without it
 
 A part is a function that takes a moment (docs/bench.md) and returns {"points": [{"do": "..."}], "tokens": 0, "seconds": 0.0}.
 No point: it says nothing at that moment. It never sees what the person wrote next.
@@ -171,7 +172,8 @@ def _judge(state: Path, name: str, answers: Path | None) -> tuple[dict[str, Any]
 def _halves(state: Path, name: str, since: float) -> tuple[dict[str, Any], str]:
     from harness_core.bench import compare
 
-    since = since or compare.began(state, name)
+    if not since and name not in compare.FOR_ALL:
+        raise HarnessError("bench_no_since")
     found = compare.halves_of(state, name, since)
     said, what = [f"Threads with {screen.name(name)} against those without it, since {datetime.fromtimestamp(since):%d %b %H:%M}"], ""  # fmt: skip
     for one in found:
@@ -222,7 +224,7 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("--answers", type=Path, metavar="FILE", help="compare what came back")  # fmt: skip
     one = command("halves", "threads with a part against those without it")
     one.add_argument("name", metavar="NAME", help="the name under which the part divides the threads")  # fmt: skip
-    one.add_argument("--since", type=_when, default=0.0, metavar="DAY", help="when it was switched on, if the part doesn't say so itself")  # fmt: skip
+    one.add_argument("--since", type=_when, default=0.0, metavar="DAY", help="when it was switched on")  # fmt: skip
     return parser
 
 

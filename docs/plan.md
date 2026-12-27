@@ -173,8 +173,9 @@ happened, in projects it wasn't made for, before anybody gets it.
 - `check-the-judge` and `halves NAME`, see below.
 
 **What recordings can't tell:** they only try what reads or speaks once, such as a reader, a hint or the moment for a text. What
-changes how agents work, such as a packet, a limit or a part that goes, is switched on for every second thread (`halves.with_it`,
-the only place that decides it), and the numbers are compared between the two halves. `harness bench halves NAME` shows them.
+changes how agents work, such as a packet, is on for everybody as soon as it is finished, and the week before is held against the last week
+since. A text of ours of which nobody knows whether it is any good goes to every second thread (`halves.with_it`, the only place that
+decides it), and `harness bench halves NAME` compares the two halves.
 Objections alone need many answers: with 200 of them only a difference of about 35 in 100 is certain, with 1,650 one of 10. So a
 part also counts what the agent does right after it.
 
@@ -214,8 +215,8 @@ in half, those of the kind "open" in a fifth.** That was so in both samples and 
 | The finished reader, on 51 moments nobody had seen | silence | 0 of 1 | can't be told | 1 |
 
 What stands and what doesn't: that the agent hears only where it waits **stands**, and more firmly than before. That the reader is **not proven** stands. That it had been confirmed "in both samples"
-**doesn't**: its second sample was the one that the form before it had been tried on 13 minutes earlier, only under another name. So it is on for every second thread as a trial, and the bench
-gives no reason to put it on for all.
+**doesn't**: its second sample was the one that the form before it had been tried on 13 minutes earlier, only under another name. The bench
+gives no reason to put it on for all. It's on for all since 27 December because the person wants what is finished to be used, and [a number says when it goes](#2-the-reader-at-the-end-of-a-turn).
 
 **Where:** `harness_core/bench/` and `harness_cli/bench.py`. What the person typed comes from `shared_words.py`, which already knows
 it for all machines. Moments stay in the private state folder with owner-only rights. They never go into a repository, a ticket or
@@ -283,10 +284,17 @@ the same each time: 9 of the 39 went one way and the other.
 through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
 cost, for pieces 1 and 3. `harness reader` shows them.
 
-**How we see that it helps:** it is on for every second thread at first. After 200 answers of the person, objections are lower with it than
-without it, in at least two projects, and at least half of its points led to something being done. Then it's on for all.
+**On for all** since 27 December 2026, in every thread on every machine. Until then it was every second one: in the first eight hours on the
+machine with the most threads 38 ends fell into the half without it, 2 of the other 3 had something running in the background, and one was
+read. With so few, 200 answers would never have come together.
 
-**When it goes:** if there is no difference.
+**How we see that it helps:** `harness reader` says how many of its points led to work, and how often a person objected in the week before
+that day and in the last week since. The second number can't say which change of that day it was, so the first one decides.
+
+**When it goes:** if on 26 January 2027, after 30 days, fewer than half of its points have led to work, or a person objects more often than in
+the week before and that is more than chance. Half, because on the bench the person came back to 13 of 26 points of this kind: below that it says
+less than it did there. It takes 20 points on all machines together, so ask `harness reader` on each on which people write to agents. By the last trial (16 lines in four days) there should be about 120. If really only three of ten were
+any good, 20 would still look like half in one of 20 cases. If nine of ten are, fewer than half practically never comes by chance.
 
 **Next, once this has shown that it helps:** the messages in between, with the question that was tried for them. Its line comes with the
 agent's next step, so nobody waits for it.
@@ -385,14 +393,16 @@ what the new conversation can't know. The place where orders pass is the one tha
 
 **How we see that it helps:** tokens for one finished piece fall, and not more pieces come back with a "no". Worked out from ten pieces,
 one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both
-ways one needed more. So it's on for every second piece first, 20 with it and 20 without, in at least three projects.
+ways one needed more. **Every piece begins like this** since 27 December 2026. `harness compact packets` holds what a piece begins with, and what a finished one
+took, against the pieces from before.
 
 **Since 27 December 2026** it is built as [compact.md](compact.md#a-piece-begins-with-a-small-conversation) says. Three packets made by
 hand from real pieces had shown what was missing: the helper's own half of the exchange, open changes, the last checks word for word, and
 the folder in which it really worked. It also works if the two sit on two machines: of 801 messages in a week that gave a piece or findings to a
 helper that had handed in, 231 came from another one, into conversations of 328,000 tokens (a piece) and 487,000 (findings) in the middle.
 
-**When it goes:** if pieces come back more often, or the tokens for a finished piece don't fall.
+**When it goes:** if on 26 January 2027, after 30 days, a finished piece in the middle takes no fewer tokens than the ones before did, or comes back
+more often. Only five pieces are left from before, all from one project. So the tokens for a change that went out (`harness numbers`) have to say the same.
 
 ### 7. Finished means live
 
@@ -656,10 +666,13 @@ The newest first. One or two lines each: what happened, and what follows for the
   used, and only then ask whether more is wanted.
 - **27 Dec, 14:50.** The guard of `git push` was changed so that a lead between two turns may push. With it came helpers of other machines and threads that had been stopped. Follows: before a rule is loosened, list every kind of
   thread there is, and say for each whether it may.
+- **27 Dec, 14:57.** What each machine says of its pieces had got two more numbers. The trial gave these rows straight to the page of either version, and all was well. On their way to another machine they go through a
+  door that takes six numbers and no eight, and with them everything a machine says would have stayed at home. Follows: what travels is tried on its whole way, with the version that is live at the other end.
 - **27 Dec, 14:45.** A piece of four commits had its yes, and the release still held it for refused. On the main line each commit has another number, and only the last one of a piece was compared with what
   the reader had read. Follows: when a piece is put on the line under other numbers, ask for each of its commits whether its yes was found. Of 230 commits 16 had one that nobody saw.
 - **27 Dec, 14:25.** Two parts were on for every second thread only, so that somebody could count later whether they help. The threads in which the person writes had nearly all fallen into the other half: in nine hours 1 end of
-  a turn was read and 38 weren't. Follows: what is finished is on for everybody, and what it brings is seen in the days before and after.
+  a turn was read and 38 weren't. Follows: what is finished is on for everybody the same day, is held against the week before,
+  and has a day and a number by which it goes again.
 - **27 Dec, 14:20.** The person asked for features, and beside ten of them they got an agent that took parts out. They had said the evening before: "we need to make things better not just remove things". Follows: nothing
   is begun that leaves people with nothing new to use, as long as something they asked for is open.
 - **27 Dec, 14:15.** The next reader found the rule of 12:15 broken once more, inside the very function that was written for it: a ticket with work in two repositories asked the first one, which had never had

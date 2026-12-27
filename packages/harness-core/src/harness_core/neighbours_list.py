@@ -37,6 +37,7 @@ NEW: Final = (
     "which threads T3 itself has put to rest with something still out, and how their last turn ended",
     "whose turn it is to write the tickets, and which versions went back",
     "turn starts including no start, titles and starts in automatic rest, pending moves and explicitly held queues",
+    "how each piece has begun: the conversation before it, and the words of its packet",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -754,11 +755,16 @@ def _pieces(said: Row) -> Row:
             raise ValueError("no piece")
         return [*map(_number, counts), _texts(80)(project)]
 
+    def begun(row: Any) -> list[int]:
+        packet, before, words = row
+        return [_number(packet), _number(before), _number(words)]
+
     if not said:
         return {}
     took, longest = said["took"]
     return {
         "pieces": _list(said["pieces"], piece),
+        "begins": _list(said.get("begins", []), begun),
         "missed": _table(said["missed"], _texts(40), _number),
         "took": [_number(took), _number(longest)],
         "asked": _table(said["asked"], _texts(80), _number),

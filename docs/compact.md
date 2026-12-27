@@ -100,9 +100,10 @@ out, one lock decides between "sent" and "too late". If T3 never says whether it
 A question takes about a second over the connection that stays open for two minutes, and three to four with a new one. It is only asked about a
 message that one of the two moments could be in, and only by whoever leads the helper, as far as that is known.
 
-**It is on for every second piece,** chosen by the piece's name (`halves.with_it`). `harness compact packets` says for all machines together what both
-halves cost, which provider could not begin anew, how long the other machine was asked, and for which reason a message went as it was. Each time is a row in `packets/packets.sqlite3` in the state folder, without a word of what
+**Every piece begins like this,** since 27 December 2026. Before that it was every second one. `harness compact packets` says for all machines together with
+how many words a piece begins now and with how many tokens of conversation it began before, what a finished one took before and since, which provider could not begin anew, how long the other machine was asked, and for which reason a message went as it was. Each time is a row in `packets/packets.sqlite3` in the state folder, without a word of what
 anybody has said, on the machine of the helper. `packet_pieces` there adds them up for each piece: tokens, steps and how often it came back.
+The pieces from before stay in the list for 90 days. One that was under way when that changed counts by how it began.
 
 | | Begins anew | A lead there sends the packet along |
 | --- | --- | --- |

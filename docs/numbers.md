@@ -106,7 +106,7 @@ A smaller change shows in the weeks, not in two days.
 ## Where it is kept
 
 - Each machine counts its own finished days (UTC) into `numbers/own.json` in the state folder: sums, IDs of threads and commits, and no word
-  of anybody. Five weeks stay. The last days are counted again, because a repair shows later. When the way of counting changes (`days.RULE`), all five weeks
+  of anybody. Six weeks stay. The last days are counted again, because a repair shows later. When the way of counting changes (`days.RULE`), all six weeks
   are counted anew as soon as the version is there, and what a machine has counted by an older rule isn't held against ours.
 - The exchange between the machines takes that file along like everything else (`neighbours_list`, part `numbers`). There is no second store.
 - Two folders are the same project if they share more than half of their repositories, known by their first commit. Answers and
@@ -140,7 +140,7 @@ how many versions of the harness went out on each day.
 ## What it costs
 
 Sorting takes about 1,000 tokens for an answer. The last line of `harness numbers` says what a week took, also what somebody sorted by hand. Before 27 December 2026 that
-wasn't noted, and the line says so. Counting asks no model. The first night reads five weeks of each repository, up to a minute for a large one, behind everybody
+wasn't noted, and the line says so. Counting asks no model. The first night reads six weeks of each repository, up to a minute for a large one, behind everybody
 else. After that only the last days. T3 is asked only for the threads that have changed since then: 0.7 seconds on the machine with the largest store (50 GB), where going
 through all turns took 9.
 

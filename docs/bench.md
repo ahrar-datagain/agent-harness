@@ -10,7 +10,7 @@ harness bench try my_part.py:look --at end          # a new part against saying 
 harness bench try my_part.py:look --old old.py:look # new against old, on the same moments
 harness bench try my_part.py:look --second          # the sample that is kept apart
 harness bench check-the-judge                       # another company's model judges 40 again
-harness bench halves NAME                           # threads with a part against threads without it
+harness bench halves NAME --since 2026-12-27        # threads with a part against threads without it
 ```
 
 Each of them takes `--json`.
@@ -101,13 +101,14 @@ saw the person come back twice as often. With the present one, on 40 cases of th
 
 ## Two halves
 
-Recordings can only try what reads or speaks once. What changes how agents work is on for every second thread:
+What is finished is on for everybody, and is held against the week before (`harness reader`, `harness compact packets`, `harness numbers`). Two halves are for
+what nobody knows yet whether it is any good, and what a recording can't tell. [Our own texts](listener.md#what-changes-nothing-goes-by-itself) are tried like that:
 
 ```python
 from harness_core import halves
 
 # The same answer on every machine, for as long as the thread lives.
-halves.with_it("reader", thread_id)
+halves.with_it("hint", thread_id)
 ```
 
 This is the only place that decides it. Each part divides anew, or the threads with one part would have all the others too. A part
@@ -115,8 +116,9 @@ that counts pieces instead of threads gives the ID of the piece.
 
 `harness bench halves NAME` compares objections for 100 answers, tokens for a finished piece, and pieces that came back with a
 "no". What one person writes in one thread hangs together, so whole threads are drawn for the interval. With fewer than six on a side there is none: with
-three it was wrong in 19 of 100 cases. Beside it stands whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases. Since when a part is on, the parts that keep rows of their own say themselves (`_OWN` in `bench/compare.py`). For
-others: `--since DAY`.
+three it was wrong in 19 of 100 cases. Beside it stands whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases.
+`--since DAY` says when the part was switched on. The reader and the packet were tried like this until 27 December 2026. They are on for
+everybody now, so the command refuses their names.
 
 **How many answers that takes** was tried with parts that never existed, so the true difference was nothing:
 

@@ -1223,7 +1223,8 @@ def _say_all(
             new[TEXTS] = said_
             # A text that is missed has to be back everywhere at once. What was only counted goes along some time.
             decided = said_["decided"] != last.get("decided")
-    with suppress(HarnessError, OSError, sqlite3.Error):
+    # In a form that nobody takes it stays here alone, and `harness compact packets` says so. All the rest goes out.
+    with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
         # As it stands in the list, or a name with a quote in it would be news each minute.
         pieces = plain(PACKETS, packet.own(work.config.state, now))
         if {**pieces, "made": 0} != {**before.get(PACKETS, (0, {}))[1], "made": 0}:
