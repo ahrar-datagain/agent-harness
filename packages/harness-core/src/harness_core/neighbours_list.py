@@ -238,6 +238,12 @@ def _thread(said: Row) -> Row:
     }
 
 
+def _rested(said: Any) -> list[Any]:
+    """How the last turn ended of a thread that T3 has settled by itself, whether it is a child that is done, and since when."""
+    state, finished, last = said
+    return [_texts(160)(state), int(bool(finished)), _time(last)]
+
+
 def _ref(said: object) -> str:
     """What a branch is called: nothing that could be an option or a sentence."""
     fits = isinstance(said, str) and _REF.fullmatch(said) and ".." not in said
@@ -783,6 +789,7 @@ def plain(name: str, said: Row) -> Row:
             return {
                 "threads": _table(said["threads"], _id, _thread),
                 "moved": _table(said["moved"], _id, _addresses),
+                "rested": _table(said.get("rested", {}), _id, _rested),
                 "heard": _table(said["heard"], _addresses, _time),
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),

@@ -105,6 +105,22 @@ time of your last message.
 **Nothing of it needs T3, except to wake a thread that rests.** If T3 does not answer then, the end stays unread, it is tried
 again after ten minutes, and it is read at the next turn in any case.
 
+## When T3 itself settles a thread
+
+T3 settles a thread by itself once it counts it as a delegated one and it rests: each child, and **each thread that was begun from another machine**,
+whenever a turn of it ends. A thread that was begun on its own machine it leaves alone. On 26 and 27 Dec 2026 that were 89 of 100 such threads on three
+machines, some 350 times, and none of about 200 others. Nobody has closed those. If one had something out, its lead was told instead, with the words
+"handed this out and cannot hear the result". It was rare: 6 of 2,200 ends in 36 hours.
+
+- **What T3 has recorded says who it was.** T3 names its own order `server:auto-settle:<thread>:…`. The thread itself doesn't say it. If such an order
+  is there and no other `thread.settled` came after it, it was T3 (`threads.put_to_rest`). Everything else was somebody, also an agent that asked for it
+  at the end of its turn.
+- **Such a thread hears everything as before:** the end of a run, of a thread that it has begun, and answers to its questions. A message takes it out of
+  its rest, and T3 settles it again after that turn. If somebody has stopped its last turn, that holds, and it isn't woken.
+- **A child** is woken only for the end of what it has handed out itself. All else goes to its lead, as before.
+- **Each machine says it of its own threads,** once a minute, for the last 14 days (`rested` in the list). Before a message goes out T3 is asked again.
+  If T3 can't say it, the thread counts as settled.
+
 ## The days it has to hold
 
 | Day | What you read |
@@ -116,7 +132,8 @@ again after ten minutes, and it is read at the next turn in any case.
 | Your own machine was asleep | Nothing. Only a visit that has failed half an hour after the last word says that another one can't be reached |
 | Its last line looks like a password | That it does, and the line stays there. What a command was given goes nowhere either, so choose a name |
 | Whoever handed it out has moved | The end follows them, and what they have read already doesn't come again. That something takes too long is only said on the machine where it was handed out |
-| A person stopped or settled the helper, its account ran out, or its thread is gone | The lead hears how the command ended. If no lead is known the result stays on the list |
+| T3 itself has settled whoever handed it out | They are woken for it, as if they were open. [How we know](#when-t3-itself-settles-a-thread) |
+| A person or an agent stopped or settled the helper, its account ran out, or its thread is gone | The lead hears how the command ended. If no lead is known the result stays on the list |
 | Whoever handed it out waits for a person | They read it at their next step. T3 would take a message for the answer |
 | Somebody else leads in their place (`harness desk take-over`) | That one hears of all that was out by then, commands and threads. What the first one starts later is its own. What had come back to the first one in the last day is one line: "12 ended earlier … and that went to whoever led until now", with the names. Nobody is woken for it. The same holds for whoever is above |
 | A Mac | It has no systemd, so nothing can be handed to it, and that is said. It can hand out. Its clock is a shell that sleeps, which is gone after a restart until somebody works there again |

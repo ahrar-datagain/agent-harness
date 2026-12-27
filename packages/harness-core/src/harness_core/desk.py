@@ -300,6 +300,9 @@ class World:
     left: dict[Address, float] = field(default_factory=dict[Address, float])
     # Children of T3 that have done their task. A message to one starts a new task.
     done: set[Address] = field(default_factory=set[Address])
+    # How the last turn ended of each thread that T3 has settled by itself. It isn't open, but nobody has closed it, so what it
+    # has out still comes back to it.
+    rested: dict[Address, str] = field(default_factory=dict[Address, str])
     # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
     led: dict[Address, Address] = field(default_factory=dict[Address, Address])
     # When that was noted.
@@ -680,6 +683,12 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         else:
             # Of a child of T3 that has done its task the lead has the result.
             found.last[machine, id_] = row["last"] + shift
+    for id_, (state, finished, last) in said.get("rested", {}).items():
+        found.rested[machine, id_] = state
+        if finished:
+            found.done.add((machine, id_))
+        else:
+            found.last[machine, id_] = last + shift
     found.machines[machine] = said["trouble"]
     found.listed[machine] = at
     for old, (lead, when) in said.get("desk", {}).get("led", {}).items():

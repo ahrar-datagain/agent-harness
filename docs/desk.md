@@ -412,6 +412,7 @@ The first that is known counts.
 | C3, C4 | rests because its last turn has ended by itself, or has had no turn yet after a move | L | `wake` |
 | C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
 | C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |
+| C6 | was settled by T3 itself, and by nobody after that ([why](handed-out.md#when-t3-itself-settles-a-thread)) | L, as if it were open. A child only what it has out itself | by its last turn |
 | C9 | was stopped by hand, and nobody but the owner is above | the owner, after an hour: they did it themselves | `owner` |
 | C10 | is X itself, which has taken over | whoever led the one before. For what X had said to that one before nobody needs to ask: it is on its own desk | by their state |
 | C12 | nobody: a person began X | the owner | `owner` |
@@ -437,7 +438,7 @@ Such a line lies on the desk of the project, and who that is, is asked when some
 | D4 | It is about our machines | whoever leads them, or else the harness. If it lies in a project that somebody leads, that one |
 | D5 | Nobody leads the harness either | the owner, at a shell |
 
-**`reach`** goes no way up. E1: a thread that isn't among the open ones is `unknown`, because T3 settles its own children when
+**`reach`** goes no way up. E1: a thread that isn't among the open ones, and that T3 hasn't settled by itself, is `unknown`, because T3 settles its own children when
 they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.
 
 Only the end of a command the helper handed out can wake a normally completed child. A failed, stopped or closed

@@ -253,7 +253,8 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
     machine = who[0]
     if trouble := world.machines.get(machine, "it was never heard"):
         return UNKNOWN, f"Its machine can't say right now how it is: {trouble}"
-    state = world.states.get(who)
+    # A person or an agent who settles a thread takes it out of both. T3 does that by itself as well, in the middle of the work.
+    state = world.states.get(who, world.rested.get(who))
     if state is None:
         came = _known(world).came.get(who, 0)
         room = 0 if machine == world.here else ROOM_S
@@ -521,6 +522,9 @@ def fresh(world: World) -> bool:
     """Take the states of this machine anew from T3, which takes some 20 ms. The last look may be a minute old, and who rested
     then may wait for a person by now. False, if T3 can't say it."""
     here, now = world.here, time.time()
+    # Whoever was open a moment ago, or has come since then, may be at rest by now. The list knows all others.
+    lately = [who for who, at in _known(world).came.items() if at > world.listed.get(here, 0)]  # fmt: skip
+    known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}  # fmt: skip
     look, world.fresh = threads.look(now), True
     if look is None or look.trouble or look.machine != here:
         world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
@@ -529,9 +533,17 @@ def fresh(world: World) -> bool:
         for who in [who for who in table if who[0] == here]:
             del table[who]
     world.done = {who for who in world.done if who[0] != here}
+    world.rested = {who: how for who, how in world.rested.items() if who[0] != here}
     for one in look.threads:
         who = here, one.id
         world.states[who], world.projects[who] = one.state, one.project
+        if one.finished:
+            world.done.add(who)
+        else:
+            world.last[who] = one.last
+    for one in threads.put_to_rest(known - {one.id for one in look.threads}):
+        who = here, one.id
+        world.rested[who] = one.state
         if one.finished:
             world.done.add(who)
         else:

@@ -740,10 +740,15 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read which messages wait in T3's queue")
         led = {*(one.id for one in seen.threads), *seen.moved}
+        out_ = set[str]()
         try:
-            led.update(handed.pending(state))
+            out_ = handed.pending(state)
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
+        led |= out_
+        # A child that has nothing out needs no word here: whatever is said of it goes to its lead.
+        rested = threads.put_to_rest(out_ - {one.id for one in seen.threads}, now - handed.KEPT_S)  # fmt: skip
+        more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
         try:
             led = desk.above(state, seen.machine, led)
             if desk.remember(state, led, now):

@@ -28,6 +28,7 @@ takes its place.
 | It can't be kept: T3's record of it was cut (long calls of Antigravity), it is a command such as `/compact`, it asked for a fresh session, for data or for `restart`, or this machine has no way to that one | That, with the request to send it again |
 
 If they have moved, the line follows them. A message that is up to them again goes to whoever has taken over.
+A thread that [T3 itself has settled](handed-out.md#when-t3-itself-settles-a-thread) counts as open.
 
 **Claude reads it with the call that failed or one step later, the others within 20 seconds of work.** Codex runs no hook after a call
 that has failed, so there it comes after the next one that works.

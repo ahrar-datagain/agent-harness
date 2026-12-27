@@ -295,6 +295,17 @@ def test_c6_whoever_is_settled_is_passed() -> None:
     assert heard(found) == (B, STEP) and [*found.passed] == [(L, "settled")]
 
 
+@pytest.mark.parametrize(
+    ("state", "whom", "how"),
+    [("completed", L, WAKE), ("failed", L, LATER), ("interrupted", B, STEP)],
+)
+def test_c6_whoever_t3_has_settled_by_itself_hears_it_as_before(state: str, whom: Address, how: str) -> None:  # fmt: skip
+    """T3 does that whenever a turn ends of a thread that was begun from another machine, and nobody has closed that one."""
+    found = world(led={X: L, L: B}, states={B: "running"}, rested={L: state})
+    assert heard(who_hears.of(found, X)) == (whom, how)
+    assert who_hears.return_to(found, L) == (L if how == WAKE else B), "its own run"
+
+
 def test_c7_a_child_that_has_done_its_task_is_passed() -> None:
     """A message would begin a new task, and its parent would get one more result."""
     states = {L: "completed", B: "completed"}

@@ -31,6 +31,8 @@ _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
 _LINKS: Final = "peer_environment_links"
+_EVENTS: Final = "orchestration_events"
+_RECEIPTS: Final = "orchestration_command_receipts"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _THREADS: dict.fromkeys(
         ("thread_id", "project_id", "title", "payload_json"), "TEXT"
@@ -92,22 +94,29 @@ _ASKED: Final = f"""
                         ELSE r.status IN ('completed', 'interrupted')
                              AND q.created_at >= coalesce({_json("r", "startedAt")}, r.requested_at) END)
 """
-# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
-# went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
-_OPEN: Final = f"""
+
+
+def _which(of: str) -> str:
+    return f"""
     WITH open AS MATERIALIZED (
       SELECT t.thread_id, t.project_id, t.title,
              {_json("t", "worktreePath", "branch", "lineage.parentThreadId", "lineage.relationshipToParent")} about,
              {_json("t", "handoff.state", "handoff.environmentId", "handoff.threadId")} gone,
              {_json("t", "updatedAt")} updated
-        FROM {_THREADS} t
-       WHERE {_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
-         AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled')
+        FROM {_THREADS} t WHERE {of})
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
            CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
       LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
 """
+
+
+# Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
+# went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
+_OPEN: Final = _which(
+    f"""{_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
+         AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
+)
 _HEARD: Final = f"""
     SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,
            {_json("m", "linkedSender.environmentId")} machine, max(m.updated_at)
@@ -134,6 +143,24 @@ _LINKED: Final = f"""
            {_json("t", "archivedAt", "deletedAt", "settledOverride", "lineage.parentThreadId", "handoff.state", "handoff.environmentId", "handoff.threadId")}
       FROM {_THREADS} t
      WHERE coalesce(many, '[]') <> '[]' OR one IS NOT NULL
+"""
+# T3 settles a thread by itself as well: a child once its result is there, and each one that was begun from another machine whenever
+# a turn of it ends. The thread doesn't say who it was. The number of T3's own command does, and T3 goes by that itself. Whoever
+# settles such a thread afterwards leaves one more event.
+_OWN: Final = f"""FROM {_RECEIPTS} c WHERE c.command_id > 'server:auto-settle:' || t.thread_id || ':'
+                        AND c.command_id < 'server:auto-settle:' || t.thread_id || ';' AND c.status = 'accepted'"""
+_BY_T3: Final = f"""{_json("t", "settledOverride")} = 'settled' AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+         AND coalesce({_json("t", "handoff.state")}, '') <> 'departed' AND EXISTS (SELECT 1 {_OWN})
+         AND NOT EXISTS (SELECT 1 FROM {_EVENTS} e INDEXED BY idx_orchestration_events_agent_stream_sequence
+                          WHERE e.stream_id = t.thread_id AND e.application_event_version = 2 AND e.aggregate_kind = 'thread'
+                            AND e.sequence > (SELECT max(c.result_sequence) {_OWN}) AND e.event_type = 'thread.settled')"""
+_PUT_TO_REST: Final = _which(
+    f"t.thread_id IN (SELECT value FROM json_each(?)) AND {_BY_T3}"
+)
+# Of the children only those that somebody asks for. They are the many, and their lead has what they did.
+_LATELY: Final = f"""
+    SELECT t.thread_id FROM {_THREADS} t
+     WHERE {_json("t", "settledOverride")} = 'settled' AND {_json("t", "updatedAt")} >= ? AND coalesce({_json("t", "lineage.relationshipToParent")}, '') <> 'subagent'
 """
 _QUOTES: Final = str.maketrans('`"', "''")
 TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
@@ -297,6 +324,32 @@ def look(since: float) -> Look | None:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
         heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
     return Look(here, found, moved, heard, left=left)
+
+
+def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thread]:
+    """Those of this machine that T3 has settled by itself, and nobody else after it: of these names, and with `since` also all that
+    changed later than that and are no children. A message takes one out of its rest. Whoever was settled by a person or an agent
+    is not among them, and nobody is if T3 can't say it."""
+    if not names and since is None:
+        return []
+    columns: dict[str, Mapping[str, str]] = {
+        **_COLUMNS,
+        _RECEIPTS: {"command_id": "TEXT", "status": "TEXT", "result_sequence": "INTEGER"},
+        _EVENTS: {
+            **dict.fromkeys(("stream_id", "aggregate_kind", "event_type"), "TEXT"),
+            **dict.fromkeys(("sequence", "application_event_version"), "INTEGER"),
+        },
+    }  # fmt: skip
+    indexes = {**_INDEXES, "idx_orchestration_events_agent_stream_sequence": ("stream_id", "sequence")}  # fmt: skip
+    functions = ("coalesce", "json_extract", "json_valid", "max")
+    with suppress(OSError, sqlite3.Error, HarnessError), t3_runs.table_reader(columns, indexes, functions=functions, queries=("open",)) as db:  # fmt: skip
+        its = {*names}
+        if since is not None:
+            begin = datetime.fromtimestamp(since, UTC).isoformat()[:19]
+            its.update(name for (name,) in db.execute(_LATELY, (begin,)))
+        rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
+        return [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
+    return []
 
 
 PERSON: Final = "person"

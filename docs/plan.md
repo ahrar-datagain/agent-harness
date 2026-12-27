@@ -667,6 +667,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   wish.
 - **27 Dec, 12:50.** The lead had read a piece whole and had nothing against it. A reader of another provider then found six grave faults, and all six broke three rules: what stands there now is the truth, a list
   belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
+- **27 Dec, 13:30.** T3 puts a thread to rest by itself whenever a turn of it ends, if it was begun from another machine, and our own words for that were "somebody has
+  settled it". Follows: what T3 does by itself and what somebody has done look the same in its list. Who it was stands in the name of the order.
 - **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
   such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
 - **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also

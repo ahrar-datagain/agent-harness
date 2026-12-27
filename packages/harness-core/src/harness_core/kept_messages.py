@@ -624,6 +624,8 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     look = threads.look(now)
     if look is None or look.trouble:
         return [WAIT, look.trouble if look else "there is no T3 there"]
+    # Whoever T3 itself has settled hears it like all that are open.
+    look = look._replace(threads=[*look.threads, *threads.put_to_rest({row.thread for row in rows})])  # fmt: skip
     of = defaultdict[str, list[_One]](list)
     for row in sorted(rows, key=lambda one: one.wrote):
         if row.id not in said:
