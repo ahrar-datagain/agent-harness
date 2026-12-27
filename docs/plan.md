@@ -251,11 +251,6 @@ turn ends, and the line comes as a message a few seconds later, which the person
 **Which model:** the cheapest one that is as good on the bench as the best, today Sonnet 5.6 with low thinking. Another company's
 model than the agent's, once one has been as good on the bench.
 
-**What it really costs:** 2,650 tokens for a reading, answer included, and in about one of twelve ends of a turn the agent goes on, which is
-at least one more step of 400,000 tokens from the store. By the judge of the bench the person came back to 13 of 26 points where an agent
-waited, and only to 5 of 28 where something was left open. That is why the agent hears only of the first kind. The finished part has 1 to 2 of 7
-on the first sample, 5 of 9 on the second, which wasn't unseen any more, and 0 of 1 on 51 fresh ones. That is **not proven**, neither for nor against
-([counted anew](#1-the-bench-every-change-is-tried-on-real-work-first)), so what agents do with its points in real use decides.
 **What it really costs:** about 2,400 tokens and 2.5 seconds for a reading, the second look included, and one more step of the agent where
 it gets a line. A fifth to a quarter of the ends are left alone before any model is asked.
 
@@ -275,6 +270,10 @@ made-up reversals the old version went against three, each time: an answer on a 
 against none in three rounds. What it costs is six right lines: a wrong one weighs more than ten of those. By the first trial the person
 came back to 13 of 26 points where an agent waited, and only to 5 of 28 where something was left open. That is why the agent hears only of
 the first kind.
+
+The form before this one is **not proven** by the bench, neither for nor against ([counted anew](#1-the-bench-every-change-is-tried-on-real-work-first)):
+1 to 2 of 7 on the first sample, 5 of 9 on the second, which wasn't unseen any more, and 0 of 1 on 51 fresh ones. This one hasn't been on the bench
+yet. So what agents do with its points in real use decides.
 
 After that trial one sentence came in: whether something is right as it is shown stays with the person. With it the 39 ends that had got a
 line from either version were asked again, three times each, and no question about a picture or a design got one any more. An answer isn't
@@ -640,6 +639,10 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
+  because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
+- **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
+  agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
 - **27 Dec, 11:10.** One machine nearly stood still, and the largest single program on it was one of ours: to keep 2 GB of a store in memory it read and took apart 186,000 messages every two minutes. To touch
   the same pages costs a sixth. Follows: whatever runs all the time says what it costs in the hour, and it does only the part that is needed for its purpose.
 - **27 Dec, 11:05.** Our own call for the tickets of one project had listed those of every project for weeks. The other program took an option that it doesn't have without a word. Follows: a command that gets a word it
