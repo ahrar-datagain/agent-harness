@@ -49,7 +49,9 @@ the oldest. As soon as the old ones have left the queue, T3 lets automatic messa
 | Codex | After each tool. Hosted ones such as web search start no hook | none, the listener brings it, once a person has approved [its entries](listener.md#where-a-hook-has-to-be-a-program) |
 
 - T3 is asked every 20 seconds for each thread at most, and at the beginning of each turn. In between
-  nothing is started for it.
+  nothing is started for it. The listener only looks at each step whether T3 has just called a helper
+  [cancelled](#cancelled-of-a-helper-that-works-on), which takes 2 ms.
+- A message that its sender has changed since is shown once more, and says so.
 - What does not fit comes at the next step. Of a very long message the beginning is shown, with the call that reads the rest.
 - One that was sent for a later turn on purpose says so.
 - **Nothing is lost by following the calls.** One with an attachment is never to be dropped, because only T3 can hand that over.
@@ -100,17 +102,22 @@ As soon as the message of a task leaves the queue without a turn of its own, T3 
 reads as if the helper was stopped, and it begins a turn of the lead. In the three days before 27 December 2026 it was said about 620 times on one machine,
 to six leads, and of 716 such helpers nobody had stopped one.
 
-- **`harness radar drop RUN` takes a message out so that nobody hears that.** It first tells T3 that nobody waits for this task
-  (`delegated_task.completion-delivery.dispose`) and then takes the message out, in one connection of under two seconds (`move_t3.drop`). From then on T3
-  wouldn't tell how the task ends either. So it does that only while the message still waits and the task has had no turn. If its turn begins in that very
-  moment, whoever dropped it is told to answer the sender. A thread drops only its own messages, and none that its user has typed.
-- **If T3 says it all the same,** the lead reads beside it, before its first step (`waiting._works_on`):
+- **`harness radar drop RUN` takes a message out so that nobody hears that.** It takes the message out, and in the next moment tells T3 that nobody
+  waits for this task (`delegated_task.completion-delivery.dispose`), in one connection of under two seconds (`move_t3.drop`). In that order, because
+  T3 never takes this word back and wouldn't tell how the task ends either. If anything fails in between, the lead hears "cancelled" with the line
+  below, and never nothing. There is time for it: of 160 such messages T3 told the lead of the quickest after 90 ms, and after 1.4 s on the busy
+  machine. Our word is there after 25.
+- **It drops only what was read.** If the sender has changed the message since it was shown, it stays and is shown once more. If that happens in the very
+  moment in which it goes, whoever dropped it gets the new text. A thread drops only its own messages, and none that its user has typed. A shell
+  that doesn't say which thread it belongs to drops none.
+- **If T3 says it all the same,** the lead reads beside it, at its next step (`waiting._works_on`):
 
   > "REVIEW K3" works on. It has read your message of 12:12 IST and taken it out of its queue, and T3 calls that "cancelled".
 
-  That happens when a message is taken into the turn that runs, when somebody drops one with T3's own call, and for a helper on another machine.
+  That happens when a message is taken into the turn that runs, when somebody drops one with T3's own call, and for a helper on another machine. Of
+  that one it is said once its machine has been heard after the "cancelled", for an hour at most. Until then nobody here knows whether it works on.
 - **Whoever was really stopped is still called stopped.** T3 calls a turn that somebody has ended "interrupted", and says why it never began one. Of those
-  nothing is said here.
+  nothing is said here, and nothing of a helper that was stopped after its message had gone: how it is comes from the same look as the "cancelled".
 
 ## What everybody sees
 

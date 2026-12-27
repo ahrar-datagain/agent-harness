@@ -363,25 +363,21 @@ def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
     raise Changed("T3 does not understand the request as it did")
 
 
-def drop(thread: str, run: str, parent: str, task: str, waits: Callable[[], bool]) -> Literal["gone", "left", "began"]:  # fmt: skip
+def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:  # fmt: skip
     """Take a message out of the queue of a thread that has read it, and have T3 say nothing of that to the `parent` that waits for
     this `task`, if there is one. T3 calls the task cancelled, and whoever reads that takes the helper for stopped.
 
-    First what is not to be said, because T3 says it at once. From then on it doesn't tell either how the task ends, so `waits` says
-    right before that whether the message still stands there. It had `left` by then, or its turn `began` in that moment all the same."""
+    First the message goes. T3 tells the parent of it only after a moment: 90 ms at the least, 1.4 s on a busy machine. What it is to
+    keep quiet about it never tells again, whatever becomes of the task. So if anything fails between the two, the parent hears too
+    much and not too little. Right before each of them `may` looks whether it still holds. What came of it stands in T3's store."""
     with _signed_in() as asked:
         cancel = _known(asked, "queued-run.cancel", {"runId": _NOBODY})
         its = {"parentThreadId": _NOBODY, "taskId": _NOBODY}
         hush = _known(asked, "delegated_task.completion-delivery.dispose", its) if parent else None  # fmt: skip
-        if not waits():
-            return "left"
-        if hush:
-            hush(thread, {"parentThreadId": parent, "taskId": task})
-        try:
+        if may("go"):
             cancel(thread, {"runId": run})
-        except Refused:
-            return "began" if hush else "left"
-    return "gone"
+            if hush and may("hush"):
+                hush(thread, {"parentThreadId": parent, "taskId": task})
 
 
 @contextmanager

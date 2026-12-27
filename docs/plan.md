@@ -659,6 +659,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   if the one needs the other.
 - **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
   everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
+  such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
 - **27 Dec, 12:10.** T3 told leads 620 times in three days that a helper was "cancelled" which worked on, and one of them told the owner that it had been stopped. Our own text had asked
   the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
 - **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found

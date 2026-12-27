@@ -31,7 +31,6 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
-from harness_core.threads import Address
 
 EVENTS: Final = ("PostToolUse",)
 """Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
@@ -74,7 +73,7 @@ _INDEXES: Final = {
 _OF_TASKS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: _COLUMNS[_RUNS],
     _MESSAGES: dict.fromkeys(("message_id", "thread_id", "run_id", "role", "updated_at", "payload_json"), "TEXT"),
-    _TASKS: dict.fromkeys(("subagent_id", "thread_id", "child_thread_id", "status", "started_at", "payload_json"), "TEXT"),
+    _TASKS: dict.fromkeys(("subagent_id", "thread_id", "child_thread_id", "status", "started_at", "completed_at", "payload_json"), "TEXT"),
 }  # fmt: skip
 _BY_TASK: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")
@@ -112,7 +111,8 @@ _QUEUE: Final = f"""
            coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NOT NULL,
            {_json("r", "freshContext")}, {_json("r", "outputSchema")} IS NOT NULL, {_json("r", "delegatedTaskId")} IS NOT NULL,
            CASE WHEN {_json("m", "attachments")} IS NULL THEN 0 WHEN json_type(m.payload_json, '$.attachments') = 'array'
-             THEN json_array_length(m.payload_json, '$.attachments') ELSE 1 END, substr({_json("m", "text")}, 1, 200))
+             THEN json_array_length(m.payload_json, '$.attachments') ELSE 1 END, substr({_json("m", "text")}, 1, 200),
+           CASE WHEN coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL THEN {_json("m", "updatedAt")} END)
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.thread_id = ? AND r.status = 'queued' ORDER BY r.requested_at, r.ordinal
@@ -173,22 +173,28 @@ _CHANGED: Final = f"""
 _DROP: Final = f"""
     SELECT r.thread_id, r.status, {_json("m", "createdBy")}, coalesce(s.thread_id, ''), coalesce(s.subagent_id, ''),
            (SELECT count(*) FROM {_RUNS} o INDEXED BY {_RUNS}_delegated_task_idx
-             WHERE o.thread_id = r.thread_id AND json_valid(o.payload_json) AND json_extract(o.payload_json, '$.delegatedTaskId') = s.subagent_id)
+             WHERE o.thread_id = r.thread_id AND json_valid(o.payload_json)
+               AND json_extract(o.payload_json, '$.delegatedTaskId') = {_json("r", "delegatedTaskId")}),
+           {_json("m", "updatedAt")}, {_json("m", "text")}
       FROM {_RUNS} r LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
       LEFT JOIN {_TASKS} s ON s.subagent_id = {_json("r", "delegatedTaskId")} AND s.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
      WHERE r.run_id = ?
 """
-# What T3 has told a thread lately of tasks that ended, if it calls one cancelled.
+# What T3 has told a thread since then of tasks that ended, if it calls one cancelled. Nobody asks for more than the last hour.
 _CALLED: Final = f"""
     SELECT {_json("m", "delegatedCompletion.taskIds")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "delegatedCompletion")} IS NOT NULL
-       AND instr({_json("m", "text")}, '[cancelled]') ORDER BY m.updated_at DESC LIMIT 20
+       AND instr({_json("m", "text")}, '[cancelled]')
 """
 # Those of them that never began, and nobody has stopped: their message has left the queue. On another machine nobody sees the turn
-# here, but T3 says there what it says of a turn without an end, and of one that somebody has stopped it says that.
+# here, but T3 says there what it says of a turn without an end, and of one that somebody has stopped it says that. How the helper is
+# comes from the same look, because it may have been stopped a second ago.
 _NEVER: Final = f"""
     SELECT s.subagent_id, coalesce({_json("s", "remoteChild.environmentId")}, ''), coalesce(s.child_thread_id, {_json("s", "remoteChild.threadId")}),
-           s.started_at, {_json("s", "title")}, coalesce(m.message_id, ''), coalesce(m.run_id <> r.run_id, 0)
+           s.started_at, {_json("s", "title")}, coalesce(m.message_id, ''), coalesce(m.run_id <> r.run_id, 0),
+           s.child_thread_id IS NULL OR coalesce({_json("m", "senderThreadId")} = s.thread_id, 0), s.completed_at,
+           (SELECT l.status FROM {_RUNS} l INDEXED BY {_RUNS}_thread_ordinal_idx
+             WHERE l.thread_id = s.child_thread_id AND {threads.began("l")} ORDER BY l.ordinal DESC LIMIT 1)
       FROM json_each(?) k CROSS JOIN {_TASKS} s ON s.subagent_id = k.value
       LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_delegated_task_idx ON r.thread_id = s.child_thread_id AND json_valid(r.payload_json)
             AND json_extract(r.payload_json, '$.delegatedTaskId') = s.subagent_id
@@ -201,7 +207,8 @@ _NEVER: Final = f"""
 
 class One(NamedTuple):
     """A message that waits. `alone` says why nobody but T3 can deliver it, and `with_` how many attachments it has. `first`
-    is how it begins, and `left` is with which provider and model it would run, if the thread no longer works with that."""
+    is how it begins, `left` is with which provider and model it would run, if the thread no longer works with that, and
+    `changed` is when its sender last wrote it."""
 
     run: str
     at: float
@@ -217,6 +224,7 @@ class One(NamedTuple):
     alone: str
     with_: int
     first: str
+    changed: float
 
 
 class Closed(HarnessError):
@@ -250,7 +258,7 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
     active, *goes = db.execute(_ACTIVE, (thread,)).fetchone() or ("", None, None)
     found: list[One] = []
     for run, at, message, about in db.execute(_QUEUE, (thread,)).fetchall():
-        held, later, ready, by, sender, machine, there, its, *alone, with_, first = json.loads(about)  # fmt: skip
+        held, later, ready, by, sender, machine, there, its, *alone, with_, first, changed = json.loads(about)  # fmt: skip
         found.append(
             One(
                 *(run, _seconds(at), str(message or ""), bool(held), bool(later)),
@@ -259,7 +267,7 @@ def _queue(db: Any, thread: str) -> tuple[list[One], str]:
                 # What the turn or the thread runs with, whichever of them is newer.
                 str(its) if its and None not in goes and its not in goes else "",
                 next((why for why, so in zip(_ALONE, alone, strict=True) if so), ""),
-                *(int(with_ or 0), str(first or "").lstrip()),
+                *(int(with_ or 0), str(first or "").lstrip(), _seconds(changed)),
             )
         )
     return found, active
@@ -475,6 +483,11 @@ def _ways(one: One, active: str) -> str:
     return f"{maybe}Take it into this turn: {take}. {drop}"
 
 
+def _unread(one: One, shown: Mapping[str, list[float]]) -> bool:
+    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown."""
+    return one.run not in shown or one.changed > shown[one.run][0]
+
+
 def _show(
     db: Any,
     queue: list[One],
@@ -485,7 +498,7 @@ def _show(
     names: Callable[[], Mapping[str, str]],
 ) -> tuple[list[str], bool]:
     """Each one in full once, as many as there is room for, and whether more are to come at once."""
-    new = [one for one in queue if one.run not in shown]
+    new = [one for one in queue if _unread(one, shown)]
     out: list[str] = []
     if first := new[:MOST]:
         texts = dict(
@@ -497,6 +510,7 @@ def _show(
         for one in first:
             text = said_once.foreign(str(texts.get(one.message) or "")) or "(without a text)"  # fmt: skip
             later = ", sent for a later turn on purpose" if one.later else ""
+            later += ", and changed since you read it" if one.run in shown else ""
             head = f"From {_who(one, titles, known)}, {since(now - one.at)} ago{later}:"
             tail = f"-> {_ways(one, active)}"
             around = len(HEAD) + len(TAIL) + len(head) + len(tail) + 250
@@ -529,74 +543,115 @@ def _again(
     return [said_once.once(line)]
 
 
-_WORKS_ON: Final = frozenset(("preparing", "starting", "running", "waiting"))
+_WORKS_ON: Final = frozenset(("preparing", "starting", "running"))
+_CALLED_S: Final = 3600
+"""So long after T3 has called a helper cancelled we still say that it works on."""
 
 
-def _works_on(state: Path, me: str, kept: Row, before: float, now: float) -> list[str]:
+def _called(db: Any, me: str, since_: float) -> set[str]:
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since_))
+    return {
+        str(id_) for (ids,) in db.execute(_CALLED, (me, at)) for id_ in json.loads(ids)
+    }
+
+
+def _just_called(me: str, before: float) -> bool:
+    """T3 puts most of these into a turn that runs, and the next step is to say what is true. This costs 2 ms."""
+    with suppress(ValueError, sqlite3.Error, HarnessError), t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:  # fmt: skip
+        return bool(_called(db, me, before))
+    return False
+
+
+def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: int) -> list[str]:  # fmt: skip
     """That a helper works on of which T3 has just said "cancelled". T3 says so of each message that leaves a queue without a turn of
-    its own, also if the helper has taken it into the turn that runs. Of one that somebody has stopped nothing is said here."""
-    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(max(before - 60, now - 3600)))
-    with t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:
-        called = {str(id_) for (ids,) in db.execute(_CALLED, (me, at)) for id_ in json.loads(ids)}  # fmt: skip
-        told = {id_: when for id_, when in kept.get("works", {}).items() if now - when < 7200}  # fmt: skip
-        new = called - told.keys()
+    its own, also if the helper has taken it into the turn that runs. Of one that somebody has stopped nothing is said here. As long as
+    another machine hasn't said how its helper is since then, that stays open, and so does what there is no room for."""
+    told, open_ = ({id_: when for id_, when in kept.get(part, {}).items() if now - when < 2 * _CALLED_S} for part in ("works", "open"))  # fmt: skip
+    with t3_runs.table_reader(_OF_TASKS, {**_BY_TASK, _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal")}, functions=_FUNCTIONS) as db:  # fmt: skip
+        new = (_called(db, me, max(before - 60, now - _CALLED_S)) | open_.keys()) - told.keys()  # fmt: skip
         rows = db.execute(_NEVER, (json.dumps(sorted(new)),)).fetchall() if new else []
-    here, its = threads.machine(), dict[tuple[Address, str], list[tuple[float, str]]]()
-    for _, machine, thread, sent, title, message, taken in rows:
+    here, its = threads.machine(), dict[tuple[str, ...], list[tuple[float, str, str]]]()
+    world = desk.glimpse(state, here) if any(row[1] for row in rows) else None
+    later: set[str] = set()
+    for id_, machine, thread, sent, title, message, taken, mine, ended, is_ in rows:
+        if machine:
+            if not world or world.listed.get(machine, 0) < _seconds(ended):
+                later.add(id_)
+                continue
+            is_ = desk.state_of(world, (machine, thread))
+        goes = "works on" if is_ in _WORKS_ON else "was not stopped" if is_ in ("waiting", "completed") else ""  # fmt: skip
         # What another machine has shown to its thread nobody knows here.
-        read = not machine and message in _kept_of(state, thread, "read")
-        its.setdefault(((machine or here, thread), "taken" if taken else "read" if read else ""), []).append((_seconds(sent), str(title or thread)))  # fmt: skip
-    world = desk.glimpse(state, here) if its else None
+        how = "taken" if taken else "read" if not machine and message in _kept_of(state, thread, "read") else ""  # fmt: skip
+        if goes:
+            its.setdefault((machine, thread, goes, how, "your" if mine else "the"), []).append((_seconds(sent), str(title or thread), id_))  # fmt: skip
     out: list[str] = []
-    for (who, how), sent_ in its.items():
-        state_ = desk.state_of(world, who) if world else ""
-        if state_ not in _WORKS_ON and state_ != "completed":
-            continue
-        one, when = len(sent_) == 1, " and ".join(desk.clock(at) for at, _ in sorted(sent_))  # fmt: skip
-        what = f"your {'message' if one else 'messages'} of {when}"
+    for (_, _, goes, how, whose), sent_ in its.items():
+        one, at = len(sent_) == 1, [*dict.fromkeys(desk.clock(at) for at, _, _ in sorted(sent_))]  # fmt: skip
+        when = " and ".join(at) if len(at) < 3 else f"{at[0]} to {at[-1]}"
+        what = f"{whose} {'message' if one else f'{len(sent_)} messages'} of {when}"
         did = {
             "taken": f"It has taken {what} into its turn",
             "read": f"It has read {what} and taken {'it' if one else 'them'} out of its queue",
             "": f"Only {what} {'has' if one else 'have'} left its queue",
         }[how]
-        goes = "works on" if state_ in _WORKS_ON else "was not stopped"
-        out.append(f'"{threads.one_line(sent_[0][1], 90)}" {goes}. {did}, and T3 calls that "cancelled".')  # fmt: skip
-    kept["works"] = told | dict.fromkeys(new, now)
+        line = f'"{threads.one_line(sent_[0][1], 90)}" {goes}. {did}, and T3 calls that "cancelled".'  # fmt: skip
+        if out and sum(map(len, [*out, line])) > room:
+            later |= {id_ for *_, id_ in sent_}
+        else:
+            out.append(line)
+    kept["works"] = told | dict.fromkeys(new - later, now)
+    kept["open"] = {id_: when for id_ in later if now - (when := open_.get(id_, now)) < _CALLED_S}  # fmt: skip
     return out
 
 
 def drop(run: str) -> tuple[bool, str]:
     """Take a message that was read and done out of the queue of its own thread, without T3 calling the helper cancelled to whoever
     leads it. Whether it is out now, and what to say to whoever did it."""
-    from harness_core import move_t3
+    from harness_core import move_t3, paths
 
+    if not (me := os.environ.get("T3CODE_THREAD_ID", "")):
+        return False, "Only the thread for which a message waits can drop it, and nothing here says which thread this is."  # fmt: skip
     columns = {**_OF_TASKS, _MESSAGES: _COLUMNS[_MESSAGES]}
+    # What was done is what was shown. If nobody has shown it here, it counts as read now.
+    seen = _kept_of(paths.resolve().state, me, "shown").get(run, [time.time()])[0]
 
-    def stands() -> tuple[str, str, str, str, str, int] | None:
+    def stands() -> tuple[str, str, str, str, str, int, bool, str] | None:
         with t3_runs.table_reader(columns, {}, functions=_FUNCTIONS) as db:
-            return db.execute(_DROP, (run,)).fetchone()
+            if not (row := db.execute(_DROP, (run,)).fetchone()):
+                return None
+            *its, changed, text = row
+            return (*its, _seconds(changed) > seen, str(text or ""))
 
-    came, me = "", os.environ.get("T3CODE_THREAD_ID", "")
+    def may(what: Literal["go", "hush"]) -> bool:
+        # A task that has had another turn ends with that, and whoever gave it is to hear of it. The same for one that is new by now.
+        return bool(row := stands()) and row[1] == ("queued" if what == "go" else "cancelled") and not row[6] and (what == "go" or row[5] == 1)  # fmt: skip
+
+    no = f"T3 can't be asked for that right now. Drop it with {_call('cancel', queuedRunId=run)}."
     try:
         if not (row := stands()):
             return False, "T3 knows no such message."
-        thread, status, by, parent, task, turns = row
-        if me and thread != me:
+        thread, status, by, parent, task, *_ = row
+        if thread != me:
             return False, "That message waits for another thread, so it stays there."
         if by == "user":
             return False, "Your user typed it, so it stays in the queue."
         if status == "queued":
-            # A task that has had a turn already ends with that, and whoever gave it is to hear of it.
-            parent = parent if turns == 1 else ""
-            came = move_t3.drop(thread, run, parent, task, lambda: stands() == row)
-    except sqlite3.Error, HarnessError, move_t3.Changed, move_t3.Refused, move_t3.Lost:
-        with suppress(sqlite3.Error, HarnessError):
-            came = "gone" if (row := stands()) and row[1] == "cancelled" else ""
-        if not came:
-            return False, f"T3 can't be asked for that right now. Drop it with {_call('cancel', queuedRunId=run)}."  # fmt: skip
-    if came == "began":
-        return False, "Its turn has begun in this moment, so do it there. T3 won't tell how it ends: tell whoever sent it."  # fmt: skip
-    return True, "It is out of the queue." if came == "gone" else "It no longer waits."
+            with suppress(HarnessError, move_t3.Changed, move_t3.Refused, move_t3.Lost):
+                move_t3.drop(thread, run, parent, task, may)
+            # Whatever came back, or didn't: this is how it is.
+            row = stands() or row
+    except sqlite3.Error, HarnessError:
+        return False, no
+    _, status, *_, changed, text = row
+    if status == "cancelled":
+        if changed:
+            return False, f"It is out of the queue, but its sender had just changed it, and nobody else brings you that. If a file belongs to it, ask them for it. It says now:\n{said_once.foreign(text)}"  # fmt: skip
+        return True, "It is out of the queue."
+    if status != "queued":
+        return False, "It has a turn of its own already. Do there what it asks for."
+    if changed:
+        return False, "Its sender has changed it since you read it, so it stays. You get it once more at one of your next steps."  # fmt: skip
+    return False, no
 
 
 HEAD: Final = "Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn."
@@ -657,7 +712,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
     said also if something goes wrong here after that. What waits is only noted here at the end, and comes again."""
     began = time.monotonic()
     before, _ = _looked(state, me)
-    if not first and 0 <= now - before < EVERY_S:
+    if not first and 0 <= now - before < EVERY_S and not _just_called(me, before):
         return ""
     with _kept(state, me) as kept:
         if kept is None:
@@ -669,7 +724,7 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         said: list[str] = kept.pop("notes", [])
         out: list[str] = []
         with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
-            said += _works_on(state, me, kept, before, now)
+            said += _works_on(state, me, kept, before, now, room // 3)
         with suppress(Closed), _reader() as db:
             queue, active = _queue(db, me)
             # One that is to go into the turn as soon as T3 can do it needs nobody.
@@ -690,11 +745,11 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
                             )
                     return {}
 
-                out, more = _show(db, queue, active, shown, room, now, names)
+                out, more = _show(db, queue, active, shown, room - sum(len(text) + 2 for text in said), now, names)  # fmt: skip
                 if more:
                     # The next step brings them.
                     _next(state, me, now, always)
-                    left = sum(one.run not in shown for one in queue)
+                    left = sum(_unread(one, shown) for one in queue)
                     out.append(
                         f"{left} more come{'s' if left == 1 else ''} at your next step."
                     )
