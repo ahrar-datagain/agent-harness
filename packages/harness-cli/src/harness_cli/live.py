@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     those = parser.add_subparsers(dest="action")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")  # fmt: skip
+    go.add_argument("--unseen", action="store_true", help="You have looked yourself: send it even if nobody can go its main ways. That is written down.")  # fmt: skip
     go.add_argument("--ahead", action="store_true", help="As the harness calls it while the last version is watched: look at the next one, and send nothing.")  # fmt: skip
     yes = those.add_parser("yes", help="Yes to the version that waits for one.")
     no = those.add_parser("no", help="No to it, and why.")
@@ -61,7 +62,11 @@ def _me() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.action == "go" and args.unseen and args.by_itself:
+        # What runs by itself has looked at nothing.
+        parser.error("--unseen is only for whoever has looked themselves")
     config, root = paths.resolve(), _root(args.workspace)
     if not workspace_policy.load_section(root, live.SECTION):
         print(json.dumps({"live": None}) if args.json else _BEGIN)
@@ -69,7 +74,12 @@ def run(argv: Sequence[str]) -> int:
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
     if args.action == "go":
         return _go(
-            config, root, by_itself=args.by_itself, ahead=args.ahead, as_json=args.json
+            config,
+            root,
+            by_itself=args.by_itself,
+            ahead=args.ahead,
+            unseen=args.unseen,
+            as_json=args.json,
         )
     if args.action in ("yes", "no"):
         who = _me()
@@ -83,7 +93,7 @@ def run(argv: Sequence[str]) -> int:
     return 0
 
 
-def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, as_json: bool) -> int:  # fmt: skip
+def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, unseen: bool, as_json: bool) -> int:  # fmt: skip
     how = live.plan(root)
     if not live.mine(config, how):
         on = how.on or "the machine that keeps the commits of all"
@@ -97,7 +107,7 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
             one = live.Go(root, by).ahead()
             print("\n".join(live.shown(config, root, time.time())[1]))
             return 1 if one and one.state == live.NOT_OUT else 0
-        done = live.Go(root, by, by_hand=not by_itself).all()
+        done = live.Go(root, by, by_hand=not by_itself, unseen=unseen).all()
     except live.Unseen as exc:
         print(f"Nobody can see what is live, so nothing goes out: {exc.said}", file=sys.stderr)  # fmt: skip
         return 1

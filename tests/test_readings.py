@@ -560,10 +560,10 @@ class Shop:
     def runs(self) -> list[str]:
         return [(self.site / at).read_text().strip() for at in ("east", "west")]
 
-    def go(self, *, by_hand: bool = True, meanwhile: Callable[[], object] = lambda: None) -> live.Run:  # fmt: skip
+    def go(self, *, by_hand: bool = True, unseen: bool = False, meanwhile: Callable[[], object] = lambda: None) -> live.Run:  # fmt: skip
         self.on.look()
         self.on.here()
-        run = live.Go(self.on.root, "alpha", by_hand=by_hand)
+        run = live.Go(self.on.root, "alpha", by_hand=by_hand, unseen=unseen)
         # Minutes go by without anybody waiting for them.
         clock = [0.0]
 
@@ -740,6 +740,11 @@ def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
     two = its.go(by_hand=False)
     assert two.id == one.id and two.ended > ended and two.state == live.NOT_OUT
     assert [said] == re.findall(r"Nobody could go .*?desk answer (\w+)", lead.run()), "it is said once"  # fmt: skip
+    assert its.go().state == live.NOT_OUT and its.runs() == [first, first]
+    seen = its.go(unseen=True)
+    assert (seen.id, seen.state, its.runs()) == (one.id, live.LIVE, [seen.new] * 2)
+    assert "nobody has seen it work" in seen.notes[0] and "alpha has sent it" in seen.notes[0]  # fmt: skip
+    first = seen.new
     away.rename(own)
     # Now the ways are gone, but whoever builds it had no time. That is no fault of the version either.
     busy = its.on.home / "busy"

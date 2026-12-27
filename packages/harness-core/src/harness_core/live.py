@@ -673,9 +673,10 @@ def _of_place(sign: str, all_: Collection[str]) -> str:
 class Go:
     """One version on its way, from the first look to the last. Everything it does is in one log that stays."""
 
-    def __init__(self, root: Path, by: str, *, by_hand: bool = False) -> None:
+    def __init__(self, root: Path, by: str, *, by_hand: bool = False, unseen: bool = False) -> None:  # fmt: skip
         self.config, self.root = paths.resolve(), root
-        self.by, self.by_hand = by, by_hand
+        # `unseen`: whoever calls it has looked themselves, and sends it even if nobody can go its main ways.
+        self.by, self.by_hand, self.unseen = by, by_hand, unseen
         self.how = plan(root)
         self.folder = _store(self.config, root).parent
         self.sleep: Callable[[float], None] = time.sleep
@@ -696,7 +697,7 @@ class Go:
                         # If this program itself is what went out, the new one goes on with the look of the next minute (`due`).
                         break
                     # Whoever has called it has said yes to what was there then, and not to what came later.
-                    self.by_hand = False
+                    self.by_hand = self.unseen = False
                 if not done and self.now:
                     self._come_back(self.now)
         except HarnessError as exc:
@@ -843,7 +844,7 @@ class Go:
         again = tried if tried and tried.unsure else None
         one = asked or ahead or again or _run(self.root, old.commit, found.commit, now)
         one.old, one.places, one.away = old.commit, old.places, old.away
-        one.by = one.by or self.by
+        one.by = self.by if self.by_hand else one.by or self.by
         if one.state == ASKS:
             if not one.yes:
                 return None
@@ -928,11 +929,9 @@ class Go:
         try:
             result = ways.run(self.root, one.old, one.new, purpose="release", stop=self.stop, tell=partial(self._does, one))  # fmt: skip
         except HarnessError as exc:
-            one.unsure = True
-            return [f"{_NOT_GONE}: {exc.code}"]
+            return self._not_gone(one, exc.code)
         if result.nobody:
-            one.unsure = True
-            return [f"{_NOT_GONE}: {result.ways[0].said}"]
+            return self._not_gone(one, result.ways[0].said)
         for way in result.ways:
             if way.alone:
                 one.notes.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip
@@ -942,10 +941,18 @@ class Go:
             one.notes.append(f"The main ways were not compared: {result.why}")
         return [f"`{way.name}` fails now and didn't before: {threads.one_line(way.said, 160)}" for way in result.ways if way.state == ways_go.FAILS]  # fmt: skip
 
+    def _not_gone(self, one: Run, why: str) -> list[str]:
+        why = f"{_NOT_GONE}: {threads.one_line(why, 160).rstrip('.')}"
+        if self.unseen:
+            one.notes.append(f"{why}. {one.by} has sent it all the same.")
+            return []
+        one.unsure = True
+        return [f"{why}. Whoever has looked themselves sends it with `harness live go --unseen`"]  # fmt: skip
+
     def _unseen(self, one: Run, why: str) -> list[str]:
         """A version that nobody has seen at work isn't a good one, and not a bad one either."""
         one.unsure = True
-        return [f"{threads.one_line(why, 240).rstrip('.')}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
+        return [f"{threads.one_line(why, 360).rstrip('.')}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
 
     def _asks(self, one: Run) -> None:
         """Once. Whoever leads the project passes it on where the person has to say it, in words that they understand. The answer counts

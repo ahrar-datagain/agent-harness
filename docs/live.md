@@ -5,7 +5,7 @@ in its `.harness.toml`. Without that table nothing happens.
 
 ```sh
 harness live                  # five lines: live, ready, on its way, what went back, what waits and why
-harness live go               # put out what is ready now
+harness live go               # put out what is ready now, and with --unseen also if nobody could go its main ways
 harness live yes [LIVE-ID]    # the person's yes, or the lead's
 harness live no LIVE-ID WHY
 ```
@@ -42,6 +42,8 @@ wait for it, and `seen` still says whether it has arrived.
 3. **[The main ways](ways.md)** of the old and the new version, side by side on [whichever machine has room](ways.md#where-they-go), before everything else that
    waits there. `check` runs at the same time, and what it says against the version stops it as well. A way that fails now and didn't before, on two machines, stops it before anybody meets it. `harness live` says where they are gone, or what they wait for and since when.
    **If nobody could go a single one of them,** nobody has looked at this version, so it doesn't go out. That is said once, and it is tried again every ten minutes, without a new commit.
+   It is the same by hand. Whoever has looked themselves sends it with `harness live go --unseen`, for example where the old version is what is broken. Then the version keeps the line that
+   nobody has gone its ways, and who has sent it. What fails still stops it.
    The same if something of point 2 comes to no end, or if `check` or `put` ends with 75, which says that nobody could look and nothing was sent. If only one of several can't be gone, the version goes out and the lead reads which one.
 4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
    of what failed.
