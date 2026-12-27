@@ -576,6 +576,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   through at once, and "nobody could look" never reads like "it is held".
 - **27 Dec, 08:55.** Somebody tried on the live program what they were only to read about, and the command was gone for everybody for some seconds. Two others asked T3's whole store of 50 GB a question that ran for five
   minutes. Follows: a reader's order says at its top what must not be tried where, and what can exchange the live program asks who calls it.
+- **27 Dec, 08:50.** A version took nine minutes, and in five and a half of them it was only watched while the next one lay there. Follows: what waits for the end of something
+  is prepared while that lasts, and only the last step waits. And it is thrown away with what it was to follow, or it would go out against something that isn't there any more.
 - **27 Dec, 06:45.** 4,079 tests were green on another machine, and not one had seen the change: what isn't committed doesn't travel, and the first line of the run says so.
   Follows: commit first, then the full run, and look whether the new tests are in its list.
 - **27 Dec, 06:45.** Two versions of the harness went out although not one of its ways could be gone: a service has no `~/.local/bin` in its path, and by hand it had always worked. It stood in a note at the end. Follows: "nobody could look"

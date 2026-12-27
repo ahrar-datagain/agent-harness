@@ -35,7 +35,7 @@ wait for it, and `seen` still says whether it has arrived.
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
    `aside` need none. Where only a lead lands work, and only what they have read, `read = "landed"` says so; a reader's no
    stops it there too. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
-   goes with the next one, all together, and that one begins within a minute after the end of the first.
+   goes with the next one, all together.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.
 3. **[The main ways](ways.md)** of the old and the new version, side by side on [whichever machine has room](ways.md#where-they-go), before everything else that
@@ -48,6 +48,11 @@ wait for it, and `seen` still says whether it has arrived.
    is still there ten seconds later.
 6. **If it is worse, `back` runs by itself,** `seen` says whether that has worked, the lead gets one line and the writer gets the piece back. If only one
    place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back.
+
+**The next version is looked at while the last one is watched.** Points 2 and 3 then compare it with the one that is watched, in a program of its own that never
+sends anything. If something is wrong with it, its writer hears that at once. It goes out as soon as the last one has ended well, and what goes back takes it along: it
+counts only as what follows that one. What gets ready after it is looked at too, while there is time, and otherwise while the next one is watched. So a version that is
+ready goes out without waiting for one that came later.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

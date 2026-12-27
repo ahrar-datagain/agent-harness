@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     those = parser.add_subparsers(dest="action")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")  # fmt: skip
+    go.add_argument("--ahead", action="store_true", help="As the harness calls it while the last version is watched: look at the next one, and send nothing.")  # fmt: skip
     yes = those.add_parser("yes", help="Yes to the version that waits for one.")
     no = those.add_parser("no", help="No to it, and why.")
     yes.add_argument("id", nargs="?", default="", metavar="LIVE-ID")
@@ -67,7 +68,9 @@ def run(argv: Sequence[str]) -> int:
         # Whoever asked for more than a look got nothing.
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
     if args.action == "go":
-        return _go(config, root, by_itself=args.by_itself, as_json=args.json)
+        return _go(
+            config, root, by_itself=args.by_itself, ahead=args.ahead, as_json=args.json
+        )
     if args.action in ("yes", "no"):
         who = _me()
         one = live.answer(config, root, args.id, who, " ".join(getattr(args, "why", ())))  # fmt: skip
@@ -80,7 +83,7 @@ def run(argv: Sequence[str]) -> int:
     return 0
 
 
-def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, as_json: bool) -> int:  # fmt: skip
+def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool, as_json: bool) -> int:  # fmt: skip
     how = live.plan(root)
     if not live.mine(config, how):
         on = how.on or "the machine that keeps the commits of all"
@@ -90,6 +93,10 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, as_json: boo
     # It watches what it brings out, and that can be the harness: then its own files are exchanged while it runs.
     stays.load("harness_core", "harness_cli")
     try:
+        if ahead:
+            one = live.Go(root, by).ahead()
+            print("\n".join(live.shown(config, root, time.time())[1]))
+            return 1 if one and one.state == live.NOT_OUT else 0
         done = live.Go(root, by, by_hand=not by_itself).all()
     except live.Unseen as exc:
         print(f"Nobody can see what is live, so nothing goes out: {exc.said}", file=sys.stderr)  # fmt: skip

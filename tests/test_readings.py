@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Final
@@ -559,13 +560,18 @@ class Shop:
     def runs(self) -> list[str]:
         return [(self.site / at).read_text().strip() for at in ("east", "west")]
 
-    def go(self, *, by_hand: bool = True) -> live.Run:
+    def go(self, *, by_hand: bool = True, meanwhile: Callable[[], object] = lambda: None) -> live.Run:  # fmt: skip
         self.on.look()
         self.on.here()
         run = live.Go(self.on.root, "alpha", by_hand=by_hand)
         # Minutes go by without anybody waiting for them.
         clock = [0.0]
-        run.sleep, run.clock = lambda s: clock.append(s), lambda: sum(clock)
+
+        def sleep(seconds: float) -> None:
+            clock.append(seconds)
+            meanwhile()
+
+        run.sleep, run.clock = sleep, lambda: sum(clock)
         run.all()
         return live.runs(self.on.config, self.on.root)[-1]
 
@@ -667,6 +673,48 @@ def test_a_place_that_was_away_gets_what_is_live_as_soon_as_it_answers(
     (its.site / "worse").unlink()
     north.write_text(bad)
     assert its.go(by_hand=False).missed == [] and north.read_text().strip() == new
+
+
+def test_the_next_version_is_looked_at_while_the_last_is_watched_and_goes_back_with_it(
+    shop: Callable[[str], Shop], lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    its = shop("nobody")
+    config, root, looked = its.on.config, its.on.root, its.on.home / "looked"
+    settings = root / ".harness.toml"
+    text = settings.read_text().replace("[live]\n", '[live]\nread = "landed"\n')
+    text = text.replace('quick = "', f'quick = "echo $COMMIT >> {looked}; ')
+    first = its.commit("Say what is landed", **{".harness.toml": text})
+    begun: list[bool] = []
+
+    def begin(root: Path, *, ahead: bool = False) -> None:
+        begun.append(ahead)
+        run = live.Go(root, "beta")
+        # In a thread, because it is another program that holds the lock of the first one.
+        with ThreadPoolExecutor(1) as other:
+            assert other.submit(run.ahead if ahead else run.all).result() is not None
+
+    monkeypatch.setattr(live, "begin", begin)
+    came = dict[str, str]()
+
+    def lands(name: str) -> None:
+        """While a version is watched the next one lands, and then the minute comes round."""
+        if new := name not in came:
+            came[name] = its.commit(name, **{f"{name}.py": "a = 1\n"})
+        for _ in range(2):
+            live.due(config, root, desk.world(config.state, its.on.id), time.time())
+        assert not new or came[name] not in its.runs(), "nothing is sent before the last one has ended well"  # fmt: skip
+
+    one = its.go(by_hand=False, meanwhile=lambda: lands("b"))
+    assert [x.new for x in live.runs(config, root)] == [first, one.new] == [first, came["b"]]  # fmt: skip
+    assert its.runs() == [one.new] * 2 and begun == [True]
+    assert looked.read_text().split().count(one.new) == 1, "it is looked at once"
+    # The next one is worse. What was looked at after it goes with it, and nobody hears of that one.
+    bad = its.commit("Too fast", worse="it stands still\n")
+    two = its.go(by_hand=False, meanwhile=lambda: lands("c"))
+    assert (two.new, two.state, its.runs()) == (bad, live.BACK, [one.new] * 2)
+    assert begun == [True, True] and came["c"] in looked.read_text()
+    assert live.runs(config, root)[-1] == two and came["c"][:9] not in lead.run()
+    assert its.go(by_hand=False) == two and its.runs() == [one.new] * 2
 
 
 def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
