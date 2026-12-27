@@ -196,7 +196,7 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | When | What |
 | --- | --- |
 | Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
-| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one, also if only one of them says with which piece it is due. Whoever passes a page on is no second reader of it. |
+| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one, also if only one of them says with which piece it is due. A report that doesn't know its repository is only compared with what stands in its own project. Whoever passes a page on is no second reader of it. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |

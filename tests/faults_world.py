@@ -43,7 +43,11 @@ class Tickets:
         if self.away:
             raise colophon_tickets.TicketCallError("colophon_call_failed", "It doesn't answer.")  # fmt: skip
         if what in ("issue create", "work update"):
-            key = f"GARDEN-{len(self.all) + 1}" if what == "issue create" else args[2]
+            key = (
+                f"{of.get('--project')}-{len(self.all) + 1}"
+                if what == "issue create"
+                else args[2]
+            )
             at = self.all.setdefault(key, {"key": key, "version": 0, "items": {}, "summary": "Faults", "status": "todo", "status_category": "todo", "labels": ["older-faults"], "client_ref": of.get("--client-ref"), "transitions": []})  # fmt: skip
             assert int(of.get("--if-version", 0)) == at["version"]
             self.writes, at["version"] = self.writes + 1, at["version"] + 1
@@ -72,7 +76,11 @@ class Garden:
         self.state, self.world = paths.resolve().state, desk.World("here", self.now)
         first = on.git("rev-list", "--max-parents=0", "HEAD")
         patch.setattr(colophon_tickets, "call", self.found.call)
-        patch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
+        patch.setattr(
+            colophon_tickets,
+            "list_projects",
+            lambda: [{"key": "GARDEN"}, {"key": "OTHER"}],
+        )
         patch.setattr(ticket_writer, "turn", partial(says, True))
         patch.setattr("harness_core.older_board._Board.kind", partial(says, ("bug", False, "")))  # fmt: skip
         patch.setattr(older, "repositories", partial(says, {first: on.root}))

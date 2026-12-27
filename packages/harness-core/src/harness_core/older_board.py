@@ -367,7 +367,7 @@ class _Board:
         if word.kind == FOUND and not self.project(word):
             return None
         said = self.fault(word)
-        hit = self.find(said)
+        hit = self.find(word, said)
         if word.kind == FOUND:
             return self.found(word, said, hit)
         if not hit:
@@ -399,11 +399,16 @@ class _Board:
         ticket.now[old.id] = new
         return {ticket.key}
 
-    def find(self, one: Fault) -> tuple[Ticket, Fault] | None:
-        """Where the same fault stands already. Its own number goes first, and an open ticket before a closed one."""
+    def find(self, word: Word, one: Fault) -> tuple[Ticket, Fault] | None:
+        """Where the same fault stands already. Its own number goes first, and an open ticket before a closed one. Many projects have a file of
+        the same name. So of a report that doesn't know its repository only what stands in its own project can be the same."""
         its = [(ticket, old) for ticket in sorted(self.there.values(), key=lambda t: (t.shut, t.key)) for old in ticket.now.values()]  # fmt: skip
-        exact = next(((t, old) for t, old in its if one.id == old.id or one.id in old.ids), None)  # fmt: skip
-        return exact or next(((t, old) for t, old in its if older.same(old, one)), None)
+        project = self.project(word)
+        mine = {project, *(key.rpartition("-")[0] for key in (word.ticket, one.piece))} - {""}  # fmt: skip
+        here = [(t, old) for t, old in its if t.project in mine or (old.repo and old.repo == one.repo)]  # fmt: skip
+        ids = {one.id, _other(project, one.id)}
+        exact = next(((t, old) for t, old in (here if word.kind == FOUND and not one.repo else its) if old.id in ids or one.id in old.ids), None)  # fmt: skip
+        return exact or next(((t, old) for t, old in here if older.same(old, one)), None)  # fmt: skip
 
     def found(self, word: Word, one: Fault, hit: tuple[Ticket, Fault] | None) -> set[str] | None:  # fmt: skip
         if hit:
@@ -424,6 +429,8 @@ class _Board:
         ticket = self.there.get(word.ticket) or self.there.get(one.piece)
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)  # fmt: skip
+        if not hit and any(one.id in other.now for other in self.there.values()):
+            one = one._replace(id=_other(project, one.id))
         ticket.now[one.id] = one
         if not word.told:
             self.new[one.id] = one, word
@@ -781,6 +788,11 @@ class _Board:
 
 def _name(key: str) -> str:
     return f"{FAULTS} {key}"
+
+
+def _other(project: str, id_: str) -> str:
+    """The number of a fault whose own one stands in another project already. Without a repository both are made from the same words."""
+    return digest([project, id_])[:8]
 
 
 def _opens(one: Fault, why: str) -> Fault:

@@ -874,9 +874,7 @@ def test_only_one_machine_writes_also_when_one_sleeps_or_is_cut_off(
         assert row == {"turn": (turn if turn == 1 else 3) * writes, "asked": asked}
 
 
-def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
-    garden: Garden,
-) -> None:
+def test_a_repair_is_live_only_while_it_runs(garden: Garden) -> None:
     (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
     base = garden.commit("Begin", SUM)
     [id_] = garden.says(fault("a cancelled order still counts in the total", base))
@@ -947,9 +945,7 @@ def test_only_whoever_can_see_it_says_what_runs(garden: Garden) -> None:
     assert lives(desk.LIVE, known) and not lives(desk.LANDED, known)
 
 
-def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(
-    garden: Garden,
-) -> None:
+def test_a_known_fault_is_one_line_in_its_own_project(garden: Garden) -> None:
     one, found, looks = garden.on, garden.found, garden.looks
     base = garden.commit("Begin", SUM)
     # Two readers report it in the same minute, on two machines, and Colophon doesn't answer.
@@ -973,6 +969,11 @@ def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_liv
     assert [done for _, done in looks(120)] == [True]
     writes = found.writes
     assert len(looks(130)) == 1 and found.writes == writes
+    # Another project has a file of that name. A report that doesn't know its repository changes nothing outside its own project.
+    for n, project in enumerate(("OTHER", "GARDEN", "OTHER")):
+        garden.tells("b", older.Word(older.FOUND, garden.now + n, "e" * 8, "HIGH", title.partition(" · ")[2], path="sum.py", line=3, by=f"C{n}", project=project, day=project))  # fmt: skip
+    assert len(looks(200)) == 2 and len(looks(270)) == 2
+    assert [key for key, at in found.all.items() if "When: OTHER" in str(at)] == ["OTHER-2"]  # fmt: skip
 
 
 def test_what_nobody_can_take_says_whose_it_is_and_comes_only_from_a_reader(
