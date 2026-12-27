@@ -283,7 +283,7 @@ still use the newest turn, so a thread that has already resumed gets no second s
 | The account has room again in less than 20 minutes | It is left to T3 |
 
 It gets one message: when and why it stopped, with whom it worked until then and with whom it works from now on, because its
-title goes on naming the old model, and that it signs its commits with the new one from now on. Its task and every earlier instruction still stand, and it goes on where it stopped. **Each
+title goes on naming the old model, and that it signs its commits with the new one from now on. It goes on where it stopped. **Each
 message to a thread that stands still begins a turn that ends at once, so nobody has read it.** If any came in, the message
 says how many since when, and to read them first and answer what asks something. It quotes none of them.
 

@@ -976,7 +976,7 @@ def words(stop: Stop, way: Way, ended: bool = False, waited: str = "") -> str:
         behind += f" {_GIVES_BACK}"
     if waited:
         behind += f" You have stood still until now, because {waited}.{' Your lead has let you go there.' if stop.word == way.instance else ''}"
-    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} Your task and every earlier instruction still stand. {said_} {behind}"  # fmt: skip
+    return f"{_OURS}{desk.clock(stop.first)}, because {whose}'s account had no room left. {with_} {said_} {behind}"  # fmt: skip
 
 
 def _starts(
