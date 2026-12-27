@@ -188,7 +188,7 @@ def _answer(
         return {**found, "lines": lines}
     of: dict[Path, list[tuple[str, Path]]] = {}
     for name, repo in here.items():
-        ws = radar.canonical_workspace(radar.resolve_workspace(repo, config=config))
+        ws = radar.canonical_workspace(radar.resolve_workspace(repo))
         of.setdefault(ws, []).append((name, repo))
     listings: list[tuple[Path, Row]] = []
     meant: dict[Path, dict[str, str]] = {}

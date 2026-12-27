@@ -82,7 +82,7 @@ def test_isolated_wheels_and_resource_shadow(tmp_path: Path) -> None:
     # What was installed runs there, away from this checkout.
     (tmp_path / "work").mkdir()
     said = observe(ROOT, lib, tmp_path / "work")
-    assert "harness_cli" in said["packages"] and said["generation"]
+    assert "harness_cli" in said["packages"]
 
 
 def test_history_includes_superseded_files_identities_and_messages(
@@ -288,38 +288,6 @@ def test_human_findings_have_a_complete_json_view(
         assert str(size) in text and "--json" in text
     assert main(["release", "check", "--json"]) == 3
     assert len(json.loads(capsys.readouterr().out)["findings"]) == size
-
-
-def test_reader_bound_includes_new_decision_modules(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from fnmatch import fnmatch
-
-    from harness_cli.release_check import CORE, binding
-    from harness_core.leak.repository import Repository
-
-    def query(self: Repository, *args: str) -> bytes:
-        if args[0] == "log":
-            paths = args[args.index("--") + 1 :]
-            assert all(
-                any(fnmatch(str(CORE / "decisions" / module), p) for p in paths)
-                for module in (
-                    "model.py",
-                    "store.py",
-                    "storage.py",
-                    "contract.py",
-                    "database.py",
-                    "history.py",
-                    "audit.py",
-                )
-            )
-        return b"a" * 40
-
-    monkeypatch.setattr(Repository, "run", query)
-    data = {"generation": [1, 4], "marker": "agent-harness/decision-sqlite/1"}
-    result = binding(Repository(ROOT, ROOT, ROOT), "b" * 40, ROOT, data, None)
-    assert result["oldest_reader"] == "a" * 40
-    assert result["marker"] == data["marker"]
 
 
 @pytest.fixture

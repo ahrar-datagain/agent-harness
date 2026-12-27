@@ -80,7 +80,7 @@ def _run(cwd: str, settings: Mapping[str, Any]) -> str:
         return ELSEWHERE
     config = paths.resolve()
     here = Path(cwd).resolve()
-    root = radar.canonical_workspace(radar.resolve_workspace(here, config=config))
+    root = radar.canonical_workspace(radar.resolve_workspace(here))
     by_root = {
         host.place(config, name).resolve(): value for name, value in choices.items()
     }

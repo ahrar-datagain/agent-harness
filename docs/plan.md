@@ -514,6 +514,10 @@ releases.
 3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
    guards against something rare and grave, such as keys that leave the machine, isn't proposed because it was quiet.
 
+**What the person once asked for, and what this piece is for** (19 December 2026, 09:47, chosen from three answers): "Implement the missing Harness
+workflows too, including a recurring cleanup responsibility, with no automatic deletions." The old Team had such a duty, with a name and a day, and
+nobody ever did it. So nobody is given that duty again: what nobody uses comes up here by itself, with its proof, and a lead decides.
+
 **The first two, found by hand on 27 December and done the same day:** a known fault is [a line in the ticket of its group](readings.md#known-faults), written by
 one program, instead of a copy on each machine (6,855 lines of code became 2,500, and each open fault was found again in a ticket).
 The packet for handing over a lead, which no lead had ever saved on three machines, is gone (900 lines and its part of a skill).
@@ -636,6 +640,11 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 **When it goes:** if nobody has opened a ticket or the starting page for 60 days. That a ticket starts an agent goes if nobody has marked one for 30.
 
 ## Learned while building
+
+- **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on nucleus belong to their project. Follows:
+  before a store goes, ask old and new the same question for every folder that is in use, with a control that has to show a difference.
+- **27 Dec, 11:35.** A module that nobody imports can still be needed: a hook entry on some machine starts it by its name (`ticket_gate`, `team_gate`), and refuses
+  every step without it. Follows: before a module goes, look for its name in what earlier versions wrote into settings, too.
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 

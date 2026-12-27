@@ -107,7 +107,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
         ("src/shop.py", 0, "sensors: OK"),
         ("src/swallows.py", 3, "arch.silent_except"),
     ],
-    "t3-sync": [("--check", 0, "T3")],
     "onboard": [("--help", 0, HELP)],
     "readings": [("--days 1", 0, "")],
     "rules": [("", 0, "Nobody keeps general rules here."), ("why price", 1, "")],
@@ -127,7 +126,6 @@ STEPS: Final[dict[str, list[_Step]]] = {
     "memory": [("find price", 0, "No note matched."), ("status", 0, "project notes")],
     "verify-changed": [("src/shop.py", 0, "verify: OK")],
     "land-check": [("src/shop.py", 0, "land-check: OK")],
-    "team": [("status", 3, "team_no_session")],
     "tk": [("projects", 3, "tickets_unconfigured")],
     "project": [("nothing", 2, "usage: harness project add")],
     "release": [("--help", 0, HELP)],
@@ -211,7 +209,7 @@ def test_no_command_is_left_out(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_a_command_that_is_gone_says_what_does_its_job_now(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     there = harness_cli._COMMANDS  # pyright: ignore[reportPrivateUsage]
     for words in gone._GONE:  # pyright: ignore[reportPrivateUsage]
@@ -221,6 +219,13 @@ def test_a_command_that_is_gone_says_what_does_its_job_now(
         assert (out, was) == ("", f"`harness {' '.join(words)}`")
         named = [one.split() for one in now.split("`")[1::2]]
         assert all(one[1] in there for one in named if one[0] == "harness"), now
+    # A hook of an older version that is left somewhere disturbs nobody.
+    event = tmp_path / "event"
+    event.write_text('{"session_id": "x", "hook_event_name": "PreToolUse"}')
+    with event.open() as asked, monkeypatch.context() as given:
+        given.setattr(sys, "stdin", asked)
+        assert harness_cli.main(["team", "brief"]) == 0
+    assert capsys.readouterr() == ("", "")
     # The check that people also type like this is no landing, and stays.
     assert not gone.said(["land-check", "src"])
     assert harness_cli.main(["land", "check", "--help"]) == 0

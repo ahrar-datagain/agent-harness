@@ -347,11 +347,14 @@ def _with_guards(config: paths.HarnessPaths, claude: Path, antigravity: Path) ->
     library = str(Path(settings.__file__).resolve().parents[1])
     git = ["-I", "-S", "-B", "-c", _GUARD, library, "state"]
     ticket = ["-IB", "-m", "harness_guardd.ticket_gate", "x.json", "0"]
+    team = ["-IB", "-m", "harness_guardd.team_gate", "--dispatch"]
     for argv, says in (
         (git, b""),
         ([*ticket, "claude", "PreToolUse"], b""),
         ([*ticket, "codex", "SessionStart"], b""),
         ([*ticket, "antigravity", "PreToolUse"], b"{}\n"),
+        ([*team, "claude", "PreToolUse"], b""),
+        ([*team, "antigravity", "PreToolUse"], b"{}\n"),
     ):
         asked = subprocess.run([sys.executable, *argv], input=b"git add -A", capture_output=True, timeout=20)  # fmt: skip
         assert (asked.returncode, asked.stdout, asked.stderr) == (0, says, b"")

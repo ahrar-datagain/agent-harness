@@ -35,7 +35,6 @@ from harness_core import (
     paths,
     proof_plan,
     radar,
-    read_budget,
     selection,
     skills,
     t3_runs,
@@ -49,7 +48,7 @@ from harness_core.leak.scan import Scanner
 from harness_core.skills import bundle, manifest, tree, validation
 from harness_core.skills.snapshot import Visit
 
-from . import hooks, review_hooks, roster_runs, rules_bring, t3_sync
+from . import hooks, review_hooks, roster_runs, rules_bring
 from . import skills as authoring
 from .discovery import Agent, InvalidAgentHome, locations, skill_homes
 from .probes import (
@@ -752,39 +751,6 @@ def ui_policy_check(workspace: Path) -> Check:
     )
 
 
-def session_budget_check(workspace: Path, config: paths.HarnessPaths) -> Check:
-    code = "workspace.session_budget"
-    try:
-        team = radar.measure_session(config, parity.checked_workspace(workspace))
-    except OSError, sqlite3.Error, HarnessError, ValueError, KeyError:
-        return Check(
-            "workspace",
-            code,
-            "unknown",
-            "Session read cost unavailable.",
-            "Run harness brief to check this workspace.",
-            note=True,
-        )
-    warning = team.used * 5 >= team.limit * 4
-
-    def usage(meter: read_budget.Budget) -> str:
-        return (
-            f"{meter.steps} sampled SQLite steps and "
-            f"{meter.fetched_bytes} fetched bytes ({meter.used / meter.limit:.2%} of {meter.limit})"
-        )
-
-    return Check(
-        "workspace",
-        code,
-        "you" if warning else "ok",
-        f"Team board uses {usage(team)}.",
-        "Review the workload and harness radar config --session-step-budget."
-        if warning
-        else "",
-        note=True,
-    )
-
-
 @workspace_policy.only_shows()
 def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]:
     """Read-only workspace readiness audit (nested .git, t3.json, bloat, stale worktrees, checks, Colophon)."""
@@ -1391,9 +1357,6 @@ def inspect(
             )
         )
     result.checks.append(t3_check())
-    bridge = t3_sync.doctor_check(config)
-    if bridge is not None:
-        result.checks.append(bridge)
     return result
 
 
@@ -1625,8 +1588,6 @@ def run(command: str, argv: Sequence[str]) -> int:
             for item in workspace_checks(workspace_path, cfg)
             if not doubt or doubt.said.removesuffix(".") not in item.message
         )
-        if command == "doctor":
-            result.checks.append(session_budget_check(workspace_path, cfg))
     status = result.status()
     if json_mode:
         print(

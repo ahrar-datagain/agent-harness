@@ -71,9 +71,7 @@ def record_texts(
         sid = native_session(data.get("conversationId") or data.get("session_id"))
         label = hashlib.sha256(sid.encode()).hexdigest() if sid else "unattributed"
         config = paths.resolve()
-        workspace = radar.resolve_workspace(
-            Path(data.get("cwd") or os.getcwd()), config=config
-        )
+        workspace = radar.resolve_workspace(Path(data.get("cwd") or os.getcwd()))
         actor = radar.Actor(label, "hook", False)
         kind = "hook_busy" if skipped_busy else "hook_text"
         rows = [dict(kind=kind, rule=hook, count=size) for hook, size in sizes]

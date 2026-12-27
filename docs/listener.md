@@ -67,6 +67,9 @@ conversation has one gate for it, `radar.build_brief(advisory=True)`.
 | `host.toml`, new versions of models, the nightly text, a disk that will be full soon, a clean-up that leaves too much | whoever leads the harness or the machines, once. Of a new version each machine says what it alone has found |
 | Files left in `/dev/shm`, old worktrees, uncommitted files of others, threads that are stuck, locks of others | nobody. It is in `harness radar` |
 
+A start waits at most 15 seconds for its brief. Git gets half of that, and a repository that it doesn't answer for is named as `not read`.
+`harness brief` looks again and says more.
+
 ## Nothing is said twice
 
 Every text of a hook leaves through one place, `Front.reply`, on all three providers. There `said_once` remembers for each

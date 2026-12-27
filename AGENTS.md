@@ -57,12 +57,11 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 
 - `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts. Tests are in
   `tests/` and in each package.
-- `integrations/t3-delivery/` is the T3 delivery client, `skills/` the skills for all providers.
+- `skills/` has the skills for all providers.
 
 ## Deep Docs (Load On Demand)
 
 - Readiness, cleanup and how a change gets onto the line: [docs/parity.md](docs/parity.md)
-- Coordination & auto-forwarding: [docs/coordination.md](docs/coordination.md)
 - The one map of a program, how good it is, and its parts for a picture: [docs/where.md](docs/where.md)
 - Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
@@ -70,7 +69,6 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Room for heavy work, and which machine has it: [docs/room.md](docs/room.md)
 - Moving a thread or a project to another machine: [docs/move.md](docs/move.md)
 - Models, their versions in use and task preferences: [docs/roster.md](docs/roster.md)
-- T3 delivery bridge: [integrations/t3-delivery/README.md](integrations/t3-delivery/README.md)
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Daily text of what was said: [docs/history.md](docs/history.md)

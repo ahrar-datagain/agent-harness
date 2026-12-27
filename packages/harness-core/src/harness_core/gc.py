@@ -6,7 +6,6 @@ Audits (read-only by default; safe cleanup with --fix):
 3. Stale dead-PID `.git/index.t3-refresh-*.lock` files older than 24 hours.
 4. Unclaimed dirty-file buildup per repository.
 5. Rule-file bloat (`AGENTS.md` / `CLAUDE.md` exceeding recommended ~250-line / 20 KB map budget).
-6. T3 delivery bridge version/digest drift.
 """
 
 from __future__ import annotations

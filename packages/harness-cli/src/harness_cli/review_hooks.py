@@ -47,8 +47,12 @@ _AGENTS: Final = (
     ("Codex", "CODEX_HOME", "hooks.json", "codex"),
 )
 _BESIDE: Final = ("waiting", "handed")
-_GUARDS: Final = ("agent-harness-guard-v1", "agent-harness-ticket-v1-")
-"""The marks of two guards that are gone: one judged Git commands, one asked for a ticket before each edit."""
+_GUARDS: Final = (
+    "agent-harness-guard-v1",
+    "agent-harness-ticket-v1-",
+    "agent-harness-team-v1-",
+)
+"""The marks of three guards that are gone: one judged Git commands, one asked for a ticket before each edit, one belonged to the Team."""
 ASKS_A_PERSON: Final = frozenset(("codex",))
 """These providers run an entry only once a person has approved it, and ask again when a word of it has changed. So no repair
 writes there. Only a command does that somebody has typed for it."""

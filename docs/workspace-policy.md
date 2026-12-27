@@ -34,7 +34,7 @@ session in a repository that is one of two folders: the repository or the
 plain folder around it. The folder around it is the workspace if one of these
 holds:
 
-- **It has a mark:** a `.git`, a `t3.json` or an enrolled team.
+- **It has a mark:** a `.git` or a `t3.json`.
 - **Its repositories belong together:** it holds at least two different ones
   and does not merely hold projects beside each other.
 
@@ -43,8 +43,8 @@ repository in it is a workspace of its own:
 
 - It is the home folder, or its `Documents`, `Desktop` or `Downloads`.
 - Something in it is a workspace of its own: a folder with several
-  repositories, a plain folder with a `t3.json`, or an enrolled team. Linked
-  worktrees do not count, they belong to their main checkout.
+  repositories, or a plain folder with a `t3.json`. Linked worktrees do not
+  count, they belong to their main checkout.
 - It holds more than 1,000 folders, or more than 10,000 entries in them.
   Nobody looks further.
 
@@ -52,6 +52,13 @@ A `.harness.toml` in a folder with several repositories always keeps them
 together. **One case cannot be told apart:** single repositories in a folder
 such as `~/code`, unrelated and with nothing else beside them, count as one
 workspace.
+
+A session in a plain folder that is in no repository, such as `docs/` beside the
+repositories of a project, belongs to the marked folder around it. Without one
+it is on its own. A mark in the home folder, in its `Documents`, `Desktop` or
+`Downloads`, in `/tmp` or at the root of a disk counts for nothing that lies in
+it. Inside of a repository a `t3.json` counts only if the folder has
+repositories of its own.
 
 The folder of a T3 thread has no mark of its own. It goes the way of the folder
 that its checkouts come from.

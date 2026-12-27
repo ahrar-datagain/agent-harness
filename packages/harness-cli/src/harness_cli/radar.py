@@ -49,7 +49,7 @@ _CHANGING: Final = (
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
     if explicit is not None:
         return explicit.resolve()
-    return radar.resolve_workspace(config=config)
+    return radar.resolve_workspace()
 
 
 # A command of ours in a line, up to where its own words begin. The proof check ends a
@@ -81,7 +81,7 @@ def typed_here[T](value: T, ws: Path, config: paths.HarnessPaths) -> T:
     asked about another workspace than the one they are in, and there the command would
     act on theirs. Every command that prints such lines passes them through here.
     """
-    if radar.resolve_workspace(config=config) == ws:
+    if radar.resolve_workspace() == ws:
         return value
     option = shlex.quote(f"--workspace={ws}")
 
@@ -228,11 +228,6 @@ def run_radar(argv: Sequence[str]) -> int:
         "--lease-minutes",
         type=int,
         help="Inactivity lease expiry in minutes (5-10080).",
-    )
-    cfg_cmd.add_argument(
-        "--session-step-budget",
-        type=int,
-        help="Positive automatic read allowance in sampled SQLite steps plus fetched bytes.",
     )
     cfg_cmd.add_argument(
         "--scratch-warn-mb",
@@ -398,7 +393,6 @@ def run_radar(argv: Sequence[str]) -> int:
             ws,
             lease_minutes=opts.lease_minutes,
             scratch_warn_mb=opts.scratch_warn_mb,
-            session_step_budget=opts.session_step_budget,
             enabled=enabled_arg,
         )
         if as_json:
@@ -406,7 +400,6 @@ def run_radar(argv: Sequence[str]) -> int:
         else:
             print(
                 f"Radar settings ({ws.name}): enabled={saved['enabled']} "
-                f"session_step_budget={saved['session_step_budget']} "
                 f"lease_minutes={saved['lease_minutes']} scratch_warn_mb={saved['scratch_warn_mb']}"
             )
         return 0

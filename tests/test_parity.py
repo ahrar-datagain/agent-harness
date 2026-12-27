@@ -189,6 +189,34 @@ def test_task_folder_and_worktree_evidence(
     assert not any(git(ws / key, "branch", "--list", "t3/topic") for key in ("a", "b"))
 
 
+def test_a_plain_folder_belongs_to_the_marked_one_around_it(
+    cfg: paths.HarnessPaths, tmp_path: Path
+) -> None:
+    shop, alone = tmp_path / "work/shop", tmp_path / "work/alone/notes"
+    task = cfg.home / ".t3/worktrees/shop/t3-price"
+    for folder in (shop / "docs/plans", alone, task / "notes"):
+        folder.mkdir(parents=True)
+    (shop / "t3.json").write_text("{}")
+    git(init(shop / "api"), "worktree", "add", "-qb", "t3/price", str(task / "api"))
+    where = radar.resolve_workspace
+    assert where(shop / "docs/plans") == where(shop / "api") == where(shop) == shop
+    assert where(task / "notes") == task and radar.canonical_workspace(task) == shop
+    assert where(alone) == alone
+    # The nearest mark counts, whatever lies above it, and one in the home folder says nothing of what lies there.
+    git(tmp_path / "work", "init", "-q")
+    assert where(shop / "docs/plans") == shop
+    assert where(alone) == tmp_path / "work"
+    (shop / "api/app/src").mkdir(parents=True)
+    (alone / "app/src").mkdir(parents=True)
+    for app in (shop / "api/app", alone / "app"):
+        (app / "t3.json").write_text("{}")
+    assert where(shop / "api/app/src") == shop
+    assert where(alone / "app/src") == tmp_path / "work"
+    (cfg.home / "Documents/plans").mkdir(parents=True)
+    git(cfg.home, "init", "-q")
+    assert where(cfg.home / "Documents/plans") == cfg.home / "Documents/plans"
+
+
 def test_advisory_patch_and_dirty_protection(
     cfg: paths.HarnessPaths, tmp_path: Path
 ) -> None:

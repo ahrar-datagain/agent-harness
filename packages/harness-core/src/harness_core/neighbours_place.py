@@ -598,7 +598,7 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     from harness_core import places, radar, threads
 
     now = time.time()
-    ws = radar.canonical_workspace(radar.resolve_workspace(folder, config=config))
+    ws = radar.canonical_workspace(radar.resolve_workspace(folder))
     with neighbours.opened(config.state) as db:
         kept = migration_view.kept(db, "here", "offer") if db else {}
         if not db or "here" not in kept:

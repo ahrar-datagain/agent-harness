@@ -71,17 +71,18 @@ def found(config: paths.HarnessPaths) -> list[Late]:
 def _t3_command(config: paths.HarnessPaths, _: float) -> Iterator[Late]:
     """Whether the `t3` in the path is another one than the T3 that runs, or doesn't start. The harness asks the right one all the
     same (`move_there.t3_program`). But a person or an agent who types `t3` gets an error."""
-    from harness_core.coordination import delivery
+    from harness_core import move_there, processes
     from harness_core.everywhere import search_path
 
     where = search_path(config)
     # A link that leads nowhere is no program, and whoever typed it before misses it.
     links = (Path(one, "t3") for one in where.split(os.pathsep))
     typed = shutil.which("t3", path=where) or next((str(one) for one in links if one.is_symlink()), "")  # fmt: skip
-    if not typed or not delivery.t3_runs():
+    home = paths.t3_home().expanduser()
+    said = move_there.read(home / "userdata/server-runtime.json")
+    # A T3 that was killed leaves its file behind, and one that is just starting has not written its own yet.
+    if not typed or not processes.alive(said.get("pid", 0)) or not move_there.t3_owns_store(home / "userdata"):  # fmt: skip
         return
-    home = paths.t3_home()
-    said = json.loads((home / "userdata/server-runtime.json").read_bytes())
     if not (is_ := threads.one_line(said.get("serverVersion"), 60)):
         return
     try:

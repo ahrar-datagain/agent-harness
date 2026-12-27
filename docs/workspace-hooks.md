@@ -1,8 +1,5 @@
 # Workspace inbox and guard
 
-For linked assignments, peer updates and lead transfer, see
-[coordination](coordination.md#notices-in-t3).
-
 A project can already have an inbox reader and a guard that checks proposed
 writes. Starting an agent in a nested Git repository may leave the parent
 project's hooks behind. The workspace adapter reuses those two programs
@@ -107,6 +104,3 @@ files alone. Configuration lives under the harness config directory's
 ownership receipts and value-free callback results. No transcript or
 notice body belongs in these records. The project still owns its inbox
 and its retention policy.
-
-An active T3 conversation can also receive a notice before the next
-provider event through the [optional T3 delivery client](../integrations/t3-delivery/README.md).

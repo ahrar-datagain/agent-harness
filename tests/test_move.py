@@ -416,17 +416,9 @@ def test_a_password_in_the_conversation_is_said_and_never_shown(
     world.set(
         "a", "t1", pullRequests=[{"repository": "o/r", "number": 7, "watching": True}]
     )
-    team = world.home() / ".local/state/agent-harness/teams/shop/work.sqlite3"
-    team.parent.mkdir(parents=True, mode=0o700)
-    with closing(sqlite3.connect(team)) as db:
-        db.execute("CREATE TABLE routes(actor TEXT PRIMARY KEY, thread TEXT)")
-        db.execute("INSERT INTO routes VALUES('WRITER', 't1')")
-        db.commit()
-    team.chmod(0o600)
     assert command.run(["thread", "--thread", "t1", "--to", "b"]) == 0
     out = capsys.readouterr().out
     assert "The conversation goes along with a " in out and "24 Dec" in out
-    assert "the team ledger here still has its old address as WRITER" in out
     assert "“look every morning” stays here" in out and "o/r#7 stays here" in out
     everything = out + "".join(
         one.read_text()

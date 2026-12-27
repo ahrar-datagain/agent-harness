@@ -37,10 +37,9 @@ for name in names:
     origin=import_module(name).__file__
     assert origin and Path(origin).resolve()==lib/name/'__init__.py',f'{name} is not the installed one'
 from harness_cli import main
-from harness_core.decisions import database, model
 with contextlib.redirect_stdout(io.StringIO()):
     assert main(['--help'])==0,'harness --help failed'
-print(json.dumps(dict(packages=names,generation=(int(model.SCHEMA.rsplit("/",1)[1]),model.MEANING),marker=f'agent-harness/decision-sqlite/{database.FORMAT}')))
+print(json.dumps(dict(packages=names)))
 """
 
 
@@ -379,39 +378,11 @@ def checker_version(repo: Repository, base: str, candidate: str) -> str | None:
     return None
 
 
-def binding(
-    repo: Repository, commit: str, tree: Path, data: dict[str, Any], release: str | None
-) -> dict[str, Any]:
-    # The conservative reader floor starts at the last change of the record or storage reader.
-    decisions = CORE / "decisions"
-    floor = oid(
-        repo.run(
-            "log",
-            "-1",
-            "--format=%H",
-            commit,
-            "--",
-            str(decisions / "*.py"),
-        )
-        .decode()
-        .strip()
-    )
-    versions = {
-        p.stem: digest(p.read_bytes())
-        for p in sorted((tree / CORE / "checks").glob("*.py"))
-        if p.stem != "__init__"
-    }
+def binding(repo: Repository, commit: str, release: str | None) -> dict[str, Any]:
     return dict(
         commit=commit,
         tree=oid(repo.run("rev-parse", commit + "^{tree}").decode().strip()),
-        decision_format=data["generation"][0],
-        decision_meaning=data["generation"][1],
-        reads=[data["generation"]],
-        writes=data["generation"],
-        marker=data["marker"],
         skills=release,
-        rules=versions,
-        oldest_reader=floor,
     )
 
 
@@ -578,10 +549,9 @@ def check(args: argparse.Namespace, work: Path, report: dict[str, Any]) -> None:
         "Check the installed modules and dependencies in the candidate export."
     )
     with diagnostics("worker"):
-        data = observe(tree, lib, work)
+        observe(tree, lib, work)
     stage("installed")
-    report["retry"] = "Verify the decision and storage versions."
-    report["binding"] = binding(repo, candidate, tree, data, release)
+    report["binding"] = binding(repo, candidate, release)
 
 
 def unused(now: float) -> str:

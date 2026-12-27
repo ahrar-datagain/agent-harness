@@ -1430,7 +1430,7 @@ def project(config: paths.HarnessPaths, folder: Path) -> Path:
     from harness_core import radar
 
     try:
-        return radar.canonical_workspace(radar.resolve_workspace(folder, config=config))
+        return radar.canonical_workspace(radar.resolve_workspace(folder))
     except HarnessError, OSError:
         return folder
 

@@ -68,7 +68,7 @@ def _project(workspace: Path, config: paths.HarnessPaths) -> Path:
     """The same for each repository of a project, and for each of their checkouts, also for one that lies elsewhere."""
     try:
         main = radar.canonical_workspace(workspace)
-        return radar.resolve_workspace(main, config=config)
+        return radar.resolve_workspace(main)
     except HarnessError, OSError:
         return workspace
 

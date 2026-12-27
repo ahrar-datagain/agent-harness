@@ -51,7 +51,6 @@ _UTILITY_COMMANDS = {
     "skills": ("harness_cli.skills", "run"),
     "gc": ("harness_cli.radar", "run_gc"),
     "sensors": ("harness_cli.radar", "run_sensors"),
-    "t3-sync": ("harness_cli.t3_sync", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "main"),
     "history": ("harness_cli.history", "run"),
@@ -67,7 +66,6 @@ _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 
 _COMPAT_COMMANDS = {
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
-    "team": ("harness_cli.team", "run"),
     "tk": ("harness_tickets.cli", "run"),
     "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.version_out", "run"),
@@ -100,7 +98,7 @@ def _usage() -> str:
         f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
         f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
-        f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
+        f"  doctor      Environment, skills, T3, and workspace readiness audit (--workspace, --fix)\n"
         f"\n"
         f"Utilities & inspection:\n"
         f"  older       Known faults by ticket (KEY, group, no, mended, add)\n"
@@ -135,7 +133,6 @@ def _usage() -> str:
         f"  creds       The store of this machine behind the vault\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
-        f"  t3-sync     Verify or self-heal the T3 delivery bridge for the installed T3 version\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
         f"  rules       The person's general rules, one source for all providers and machines (say, why, show, back, bring, night)\n"
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
@@ -169,6 +166,8 @@ def _dispatch(argv: Sequence[str]) -> int:
     if list(argv[:2]) == ["land", "check"]:
         argv = ["land-check", *argv[2:]]
     if argv and argv[0] in gone.FIRST and (now := gone.said(argv)):
+        if gone.for_a_hook():
+            return 0
         print(now, file=sys.stderr)
         return 2
     if not argv or argv[0] not in _COMMANDS:

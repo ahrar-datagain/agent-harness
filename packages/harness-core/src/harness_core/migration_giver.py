@@ -371,7 +371,7 @@ def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:
     if do not in _ANSWERS:
         raise KeyError(do)
     row: Row = {}
-    ws = radar.resolve_workspace(main, config=config)
+    ws = radar.resolve_workspace(main)
     key = radar.repo_key(main, ws)
     slots, git = copy["slots"], parity.store(main)
     for name in own.keys() | copy["numbers"].keys():

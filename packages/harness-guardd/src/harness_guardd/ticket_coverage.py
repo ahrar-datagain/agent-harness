@@ -1,17 +1,11 @@
-"""Scoped ticket coverage, with an optional local join and no remote mutations."""
+"""Scoped ticket coverage, with no remote mutations."""
 
 from __future__ import annotations
 
 import argparse
 import re
-import sqlite3
 from collections import Counter
-from pathlib import Path
 
-from harness_core import paths
-from harness_core.coordination.store import Store, canonical, locate, session
-from harness_core.coordination.view import View
-from harness_core.errors import HarnessError
 from harness_tickets.cli import Parser, Usage
 from harness_tickets.contract import Document, Problem
 
@@ -38,11 +32,6 @@ def options(cli: Parser, investigation: bool) -> None:
     else:
         cli.description = "Identify missing owners, work, proof, context and deadlines in one live project page."
         cli.add_argument("--mine", action="store_true")
-        cli.add_argument(
-            "--team",
-            action="store_true",
-            help="Count visible local project references and revisions. No remote writes.",
-        )
         cli.set_defaults(view="recent", kind="issues")
 
 
@@ -52,69 +41,7 @@ def counts(data: Document, field: str) -> int:
     return value
 
 
-def local_matches(
-    loc: paths.HarnessPaths, scope: str, issues: dict[str, int], policy: Document
-) -> tuple[int, dict[str, Document]]:
-    try:
-        store = Store(loc, locate(loc, Path.cwd()))
-        # A ticket key alone is ambiguous across workspaces. Count a gate
-        # only with this project's reviewed tenant and client binding.
-        guarded = False
-        try:
-            enrolled = ticket_read.locate(loc, store.root)
-        except Problem as exc:
-            if exc.code != "no_ticket_policy":
-                raise
-        else:
-            guarded = all(
-                enrolled.get(k) == policy.get(k)
-                for k in ("project", "tenant", "client", "client_digest")
-            )
-        with store.open() as db:
-            v = View(store, db, session())
-            v.allowed()
-            # Join the local page in a single transaction *after* the network
-            # read. Do not send project identities, task IDs or claims upstream.
-            branches: list[str] = []
-            if v.meta["workflows"]:
-                branches.append("""SELECT j.key issue,l.task,l.revision=j.value matched,1 recorded,0 guarded
-                    FROM json_each(:page) j CROSS JOIN ticket_links l INDEXED BY by_issue
-                    ON l.scope=:scope AND l.issue=j.key""")
-            if guarded:
-                branches.append("""SELECT j.key,t.id,0,0,1 FROM json_each(:page) j
-                    CROSS JOIN tasks t ON t.ticket=j.key""")
-            if not branches:
-                return v.meta["updated"], {}
-            read = (
-                "WITH matched AS ("
-                + " UNION ALL ".join(branches)
-                + """)
-                SELECT m.issue, count(distinct m.task) total,sum(m.matched) matched,
-                sum(m.guarded) guarded,sum(m.recorded) recorded FROM matched m JOIN tasks t ON t.id=m.task
-                WHERE t.cancelled=0"""
-            )
-            if not v.wide:
-                read += " AND (t.owner=:me OR t.reviewer=:me)"
-            rows = db.execute(
-                read + " GROUP BY m.issue",
-                {"page": canonical(issues), "scope": scope, "me": v.actor},
-            )
-            return v.meta["updated"], {
-                r["issue"]: {
-                    "linked": r["total"],
-                    "matching_version": r["matched"],
-                    "observed_references": r["recorded"],
-                    "configured_ticket_checks": r["guarded"],
-                }
-                for r in rows
-            }
-    except HarnessError, OSError, sqlite3.Error:
-        raise Problem("team_unavailable") from None
-
-
-def read(
-    reader: Reader, policy: Document, args: argparse.Namespace, loc: paths.HarnessPaths
-) -> Document:
+def read(reader: Reader, policy: Document, args: argparse.Namespace) -> Document:
     page = ticket_inbox.read(reader, policy, args, coverage=True)
     records: list[Document] = []
     versions: dict[str, int] = {}
@@ -213,27 +140,6 @@ def read(
         "attention": dict(gaps),
         "next": page["next"],
     }
-    if args.team:
-        position, links = local_matches(loc, page["scope"], versions, policy)
-        output["team_position"] = position
-        for item in records:
-            local = links.get(
-                item["key"],
-                {
-                    "linked": 0,
-                    "matching_version": 0,
-                    "observed_references": 0,
-                    "configured_ticket_checks": 0,
-                },
-            )
-            item["team"] = local
-            if not local["linked"]:
-                item["missing"].append("local_reference")
-                gaps["local_reference"] += 1
-            elif local["observed_references"] != local["matching_version"]:
-                item["alerts"].append("reference_changed")
-                gaps["reference_changed"] += 1
-        output["attention"] = dict(gaps)
     return output
 
 

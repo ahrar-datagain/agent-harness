@@ -58,8 +58,8 @@ that T3 lists is what everybody gets:
 What a person left is none of the last three. If a person left every version that T3
 lists, every name of the line gives the same refusal, and the way out is `use` or `allow`.
 
-Whoever asks for the line gets that version, by whatever name: the line itself, an alias,
-the provider's `default`, or a team launch that copies the launching thread's model.
+Whoever asks for the line gets that version, by whatever name: the line itself, an alias
+or the provider's `default`.
 `roster resolve`, `roster advise` and `harness consult` all get the same one. An exact
 model that somebody wrote down stays as written. Two spellings of one name are one
 version, and T3's own spelling is used for the launch. A name that T3 gives to a line and
@@ -250,8 +250,8 @@ The next session that can write finds the same and writes it.
 
 **If the record cannot be read**, each line gives the newest version that T3 lists, as
 before there was a record. Nothing is written and nothing new is tried. A version that the
-owner left can be served then, so `harness brief`, doctor, `roster`, `resolve`,
-`advise` and a team launch say so, with what helps. If it cannot be opened, look at the
+owner left can be served then, so `harness brief`, doctor, `roster`, `resolve`
+and `advise` say so, with what helps. If it cannot be opened, look at the
 disk and at the rights of its folder. If it is damaged, move the folder away to begin anew.
 
 **There is no copy.** What our runs show comes back by itself with the next look. What is

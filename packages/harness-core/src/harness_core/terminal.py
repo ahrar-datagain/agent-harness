@@ -12,7 +12,7 @@ _AGENT_MARKERS = (
 )
 
 
-def refusal(*, output_redirected: bool = False) -> str | None:
+def refusal() -> str | None:
     """Explain a refused interaction without disclosing any variable's value."""
     for name in _AGENT_MARKERS:
         if name in os.environ:
@@ -20,14 +20,6 @@ def refusal(*, output_redirected: bool = False) -> str | None:
                 f"This terminal was started by an agent ({name} is set). "
                 "Open a normal terminal and run the command there."
             )
-    if not (
-        sys.stdin.isatty()
-        and (sys.stdout.isatty() or output_redirected and sys.stderr.isatty())
-    ):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return "Open a normal terminal and run the command there without pipes or redirection."
     return None
-
-
-def person_present() -> bool:
-    """Return whether the command may ask for interactive confirmation."""
-    return refusal() is None

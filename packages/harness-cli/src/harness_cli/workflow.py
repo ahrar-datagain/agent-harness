@@ -51,7 +51,7 @@ from . import radar as radar_cli
 def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
     if explicit is not None:
         return explicit.resolve()
-    return radar.resolve_workspace(config=config)
+    return radar.resolve_workspace()
 
 
 def run_stats(argv: Sequence[str]) -> int:

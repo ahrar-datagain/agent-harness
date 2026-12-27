@@ -1784,7 +1784,7 @@ def reader() -> None:
                     with suppress(*_ERRORS):
                         refresh_if_old(config, radar.canonical_workspace(folder))
                     maps, broken = each(
-                        config, radar.resolve_workspace(folder, config=config), git=git
+                        config, radar.resolve_workspace(folder), git=git
                     )
                     if not broken:
                         with suppress(*_ERRORS):

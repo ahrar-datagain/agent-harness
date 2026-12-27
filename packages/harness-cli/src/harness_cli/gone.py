@@ -1,5 +1,8 @@
 """What somebody hears who types a command that is gone: one sentence, with the command that does its job now."""
 
+import os
+import select
+import sys
 from collections.abc import Iterator, Sequence
 from typing import Final
 
@@ -13,6 +16,10 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "that has landed.",
     ("work", "handoff"): "`harness work handoff` is gone: whoever leads in another thread's place runs `harness desk "
     "take-over THREAD` there once, and a helper gets what it needs with its next piece by itself.",
+    ("team",): "`harness team` is gone: `harness desk` has what your agents handed in or asked, `harness desk units` how far each "
+    "piece is, `harness radar` who works where, and `harness desk take-over THREAD` hands over the lead.",
+    ("t3-sync",): "`harness t3-sync` is gone: nothing has to be built anew after an update of T3, because messages go through "
+    "T3's own `t3_thread_send` and through `harness desk`.",
     ("hooks", "team"): "`harness hooks team` is gone: who else changes the same place comes by itself, and "
     "`harness radar` shows it when asked.",
     ("hooks", "ticket"): "`harness hooks ticket` is gone: `harness work` acts on a ticket and says itself what is "
@@ -50,3 +57,15 @@ def said(argv: Sequence[str]) -> str:
     """Empty for a command that is there. It holds with `--help` too: nobody has to learn a command that is gone."""
     words = tuple(_words(argv))[:2]
     return _GONE.get(words[:1]) or _GONE.get(words, "")
+
+
+def for_a_hook() -> bool:
+    """A hook that some machine still has from an older version gets its event on the standard input. Nobody reads the sentence there,
+    and the end code of a wrong command would stop the step of the agent."""
+    try:
+        if sys.stdin.isatty() or not select.select([sys.stdin], [], [], 0.1)[0]:
+            return False
+        head = os.read(sys.stdin.fileno(), 65_536)
+    except AttributeError, OSError, ValueError:
+        return False
+    return b'"hook_event_name"' in head or b'"hookEventName"' in head

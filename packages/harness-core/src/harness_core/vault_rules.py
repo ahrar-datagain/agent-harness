@@ -127,7 +127,7 @@ def _marked(conf: paths.HarnessPaths, folder: Path) -> bool:
     from harness_core import radar
 
     alone = folder == conf.home or (folder / ".git").exists()
-    return not alone and radar.is_workspace(folder, conf.state)
+    return not alone and radar.is_workspace(folder)
 
 
 def _folder(conf: paths.HarnessPaths, ws: Path, repos: Sequence[Path]) -> str:

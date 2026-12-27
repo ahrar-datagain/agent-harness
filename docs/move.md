@@ -197,7 +197,7 @@ harness over there doesn't say it. Then go by the times, not by the places. With
 - It is a helper that runs inside its lead's own session. [Other helpers](#helpers) can go.
 - Helpers of its own still count as open.
 - Another open thread has the same folder, also one that rests. Archive it if it is finished. Finished helpers don't count.
-- It holds a [lock](coordination.md) that others here wait for.
+- It holds a lock that others here wait for (`harness lock status`).
 - It came from another machine, and its folder is not complete yet: `harness move finish MOVE` first.
 - A merge or rebase is half done, a conflict is open, or there is work in a submodule or in a repository inside a
   repository that would stay behind.

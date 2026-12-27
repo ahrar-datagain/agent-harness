@@ -22,7 +22,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import datetime
 from functools import partial
 from hashlib import file_digest, sha256
@@ -532,17 +532,6 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
         for where in [f"on {one['machine']}" if one["machine"] else "here"]
         if one.get("owner_thread") in mine
     ]
-    for store in (config.state / "teams").glob("*/work.sqlite3"):
-        with (
-            suppress(sqlite3.Error, HarnessError),
-            closing(files.open_sqlite(store, timeout=1)) as db,
-        ):
-            # harness: allow-loop-io one small ledger per workspace of this machine
-            rows = db.execute("SELECT actor FROM routes WHERE thread = ?", (thread,))
-            left += [
-                f"the team ledger here still has its old address as {row[0]}"
-                for row in rows
-            ]
     return left
 
 

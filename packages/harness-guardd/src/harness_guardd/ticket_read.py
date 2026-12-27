@@ -25,7 +25,6 @@ FEATURE = "ticket-gates"
 UNAVAILABLE = "The ticket could not be read. Check the connection and try again."
 MISSING = "This session has not read its ticket. Run harness tk refresh ISSUE."
 ELIGIBILITY = "The ticket is closed, unassigned, assigned elsewhere or outside an approved work status. Check the ticket and your project role."
-CHECK_SECONDS = 15
 REFRESH_SECONDS = 90
 
 

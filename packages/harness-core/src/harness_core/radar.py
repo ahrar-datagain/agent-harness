@@ -21,14 +21,14 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext, suppress
+from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
-from harness_core import files, inbox, paths, read_budget
+from harness_core import files, inbox, paths
 from harness_core.actor import Actor as Actor
 from harness_core.actor import actor_ids as actor_ids
 from harness_core.actor import current_actor as current_actor
@@ -42,6 +42,7 @@ EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
 MOVED: Final = "_moved"
 # Folders that everybody has in their home folder. What lies in one has nothing to do with each other.
 _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
+_TEMPORARY: Final = (Path("/tmp"), Path("/private/tmp"))
 # How much is looked at to see whether a folder merely holds projects. One with more in it is no single project.
 _MOST_INSIDE: Final = 10_000
 _MOST_BESIDE: Final = 1_000
@@ -52,12 +53,6 @@ DEFAULT_LEASE_MINUTES: Final = 240
 DEFAULT_SCRATCH_WARN_MB: Final = 256
 DEFAULT_SCRATCH_AGE_HOURS: Final = 12
 DEFAULT_SCRATCH_CACHE_SECONDS: Final = 600
-_BUDGET_SETTING: Final = "Adjust with harness radar config --session-step-budget N."
-TEAM_DEFERRED: Final = (
-    "Team board: open count not computed within the read budget. "
-    "Run harness brief for the full count or harness team catch-up for your assignments. "
-    + _BUDGET_SETTING
-)
 _MAX_SCRATCH_ENTRIES: Final = 2000
 _SHELL_TOOLS: Final[frozenset[str]] = frozenset(
     {"Bash", "run_command", "exec_command", "shell", "Shell"}
@@ -397,51 +392,44 @@ def _comes_from(
     return mains[0].parent if mains else folder
 
 
-def _teams(state: Path) -> frozenset[str]:
-    """The folders that are enrolled as teams, by their identity."""
-    try:
-        names = os.listdir(state / "teams")
-    except OSError:
-        return frozenset()
-    return frozenset(
-        n for n in names if (state / "teams" / n / "work.sqlite3").is_file()
-    )
-
-
-def _says_so(folder: Path, teams: frozenset[str]) -> bool:
+def _says_so(folder: Path) -> bool:
     """It has a mark that makes it a workspace, whatever is in it."""
-    return (
-        os.path.exists(folder / ".git")
-        or os.path.isfile(folder / "t3.json")
-        or (bool(teams) and inbox.identity(folder) in teams)
-    )
+    return os.path.exists(folder / ".git") or os.path.isfile(folder / "t3.json")
 
 
-def is_workspace(folder: Path, state: Path) -> bool:
+def is_workspace(folder: Path) -> bool:
     """It is marked as one. That its repositories look as if they belong together is a guess, and not enough to share
     something that only one of them may have."""
     return not _is_container_excluded(folder) and (
-        _says_so(folder, _teams(state)) or os.path.isfile(folder / ".harness.toml")
+        _says_so(folder) or os.path.isfile(folder / ".harness.toml")
     )
 
 
-def merely_holds(folder: Path, teams: frozenset[str] | None = None) -> bool:
+def _everybody_has(folder: Path) -> bool:
+    """The root of a disk, the folder for temporary files, the home folder, or one that comes with it."""
+    home = paths.resolve().home
+    return (
+        folder in (home, folder.parent, *_TEMPORARY)
+        or folder.parent == home
+        and folder.name in _HOME_FOLDERS
+    )
+
+
+def merely_holds(folder: Path) -> bool:
     """Whether a folder only holds projects beside each other, and so is no workspace.
 
     One with a mark is a workspace. So is one without, if its repositories belong together. They do not if something in it
-    is a workspace of its own: it is enrolled, a plain folder with a ``t3.json``, or it holds several repositories. A
-    linked checkout is none of those, it belongs to its main one.
+    is a workspace of its own: a plain folder with a ``t3.json``, or it holds several repositories. A linked checkout is
+    none of those, it belongs to its main one.
     """
-    enrolled = _teams(paths.resolve().state) if teams is None else teams
-    if _says_so(folder, enrolled) or os.path.isfile(folder / ".harness.toml"):
+    if _says_so(folder) or os.path.isfile(folder / ".harness.toml"):
         return False
-    home = paths.resolve().home
-    if folder == home or (folder.parent == home and folder.name in _HOME_FOLDERS):
-        return True
-    return _once("holds", folder, lambda: _has_a_workspace_in_it(folder, enrolled))
+    return _everybody_has(folder) or _once(
+        "holds", folder, lambda: _has_a_workspace_in_it(folder)
+    )
 
 
-def _has_a_workspace_in_it(folder: Path, enrolled: frozenset[str]) -> bool:
+def _has_a_workspace_in_it(folder: Path) -> bool:
     left = _MOST_INSIDE
     try:
         beside = folders_in(folder)
@@ -452,8 +440,6 @@ def _has_a_workspace_in_it(folder: Path, enrolled: frozenset[str]) -> bool:
     for entry in beside:
         if not _can_be_project(entry):
             continue
-        if enrolled and inbox.identity(Path(entry)) in enrolled:
-            return True
         if os.path.isfile(f"{entry.path}/t3.json") and not os.path.lexists(
             f"{entry.path}/.git"
         ):
@@ -549,53 +535,54 @@ def _once[T](what: str, where: Path, ask: Callable[[], T]) -> T:
 
 
 @one_look()
-def resolve_workspace(
-    start: Path | None = None,
-    *,
-    config: paths.HarnessPaths | None = None,
-) -> Path:
-    """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers)."""
+def resolve_workspace(start: Path | None = None) -> Path:
+    """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
+
+    A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
+    of a project would see none of its claims, locks and open work. A mark in the home folder says nothing of what lies there."""
     base = (Path.cwd() if start is None else start).resolve()
     if base.is_file():
         base = base.parent
-    cfg = paths.resolve() if config is None else config
-    # The board walk and parent inference can visit the same siblings. A later
+    # The walk upwards and the look at the parent can visit the same siblings. A later
     # hook must see a checkout added, removed or moved since this call.
     owner = cache(repo_owner)
     children = cache(_child_git_repos)
-    # 1. If an enrolled Harness team workspace exists on this path or an ancestor, anchor there.
-    #    Check enrolled team IDs once via a single listdir so we never stat /tmp or / children!
-    teams = _teams(cfg.state)
-    if teams:
-        for folder in (base, *base.parents):
-            if not _is_container_excluded(folder) and (
-                inbox.identity(folder) in teams
-                or inbox.identity(_canonical_workspace(folder, owner, children))
-                in teams
-            ):
-                return folder
-    # 2. Prefer an explicit parent or one whose distinct repositories belong together.
-    nearest_git: Path | None = None
+    nearest: Path | None = None
+    marked: Path | None = None
     for folder in (base, *base.parents):
-        if (folder / ".git").exists():
-            nearest_git = folder
+        if folder != base and _everybody_has(folder):
+            # Whoever keeps the settings of their home in Git has all their projects in that repository.
             break
-    if nearest_git is not None:
-        parent = nearest_git.parent
+        if (folder / ".git").exists():
+            nearest = folder
+            break
+        if marked is None and _says_so(folder) and not _is_container_excluded(folder):
+            marked = folder
+    # Inside of a repository a `t3.json` marks only a folder that has repositories of its own.
+    if marked is not None and (nearest is None or children(marked)):
+        return marked
+    if nearest is not None:
+        # Prefer an explicit parent or one whose distinct repositories belong together.
+        parent = nearest.parent
         if (
-            parent != nearest_git
+            parent != nearest
             and not _is_container_excluded(parent)
             and (
-                _says_so(parent, teams)
+                _says_so(parent)
                 # The folder of a thread has no mark. It is judged as the folder is that its checkouts come from.
                 or (
                     _multiple_repositories(children(parent), owner)
-                    and not merely_holds(_comes_from(parent, owner, children), teams)
+                    and not merely_holds(_comes_from(parent, owner, children))
                 )
             )
         ):
             return parent
-        return nearest_git
+        return nearest
+    for folder in (base, *base.parents):
+        if _is_container_excluded(folder) or _everybody_has(folder):
+            break
+        if _says_so(_canonical_workspace(folder, owner, children)):
+            return folder
     return base
 
 
@@ -777,12 +764,6 @@ def _parse_int_setting(
     return max(minimum, min(maximum, val))
 
 
-def _session_limit(value: int) -> int:
-    if type(value) is not int or value < 1:
-        raise HarnessError("radar_setting_invalid")
-    return value
-
-
 def effective_settings(
     conn: sqlite3.Connection | None,
     env: Mapping[str, str] | None = None,
@@ -796,7 +777,7 @@ def effective_settings(
                 for r in conn.execute(
                     "SELECT key, value FROM meta WHERE key IN "
                     "('enabled','lease_minutes','scratch_warn_mb',"
-                    "'scratch_cache_seconds','session_step_budget')"
+                    "'scratch_cache_seconds')"
                 )
             }
         except sqlite3.Error:
@@ -825,12 +806,7 @@ def effective_settings(
         enabled = env_flag.strip().lower() not in ("0", "false", "off", "no")
     else:
         enabled = stored.get("enabled", "1") != "0"
-    try:
-        limit = int(stored.get("session_step_budget", str(read_budget.DEFAULT_LIMIT)))
-    except ValueError as exc:
-        raise HarnessError("radar_setting_invalid") from exc
     return {
-        "session_step_budget": _session_limit(limit),
         "lease_minutes": lease,
         "scratch_warn_mb": scratch_mb,
         "scratch_cache_seconds": scratch_cache_s,
@@ -844,7 +820,6 @@ def configure(
     *,
     lease_minutes: int | None = None,
     scratch_warn_mb: int | None = None,
-    session_step_budget: int | None = None,
     enabled: bool | None = None,
 ) -> dict[str, Any]:
     """Persist per-workspace radar settings in SQLite."""
@@ -858,8 +833,6 @@ def configure(
         if scratch_warn_mb < 16 or scratch_warn_mb > 65_536:
             raise HarnessError("radar_setting_invalid")
         pairs.append(("scratch_warn_mb", str(scratch_warn_mb)))
-    if session_step_budget is not None:
-        pairs.append(("session_step_budget", str(_session_limit(session_step_budget))))
     if enabled is not None:
         pairs.append(("enabled", "1" if enabled else "0"))
     with open_db(config, ws, write=True) as conn:
@@ -1479,86 +1452,6 @@ def scratch_warnings(
     return sorted(warnings, key=lambda w: w.size_mb, reverse=True)
 
 
-def _read_team_context(
-    config: paths.HarnessPaths, workspace: Path
-) -> dict[str, Any] | None:
-    """Read-only peek at enrolled work.sqlite3 (if present) for brief generation."""
-    db_file = config.state / "teams" / workspace_id(workspace) / "work.sqlite3"
-    try:
-        db_file.stat()
-    except FileNotFoundError:
-        return None
-    from harness_core.coordination import focus
-    from harness_core.coordination.store import Store, check_layout
-    from harness_core.coordination.view import View
-
-    with (
-        closing(files.open_sqlite(db_file, timeout=1.0)) as conn,
-        read_budget.watch(conn),
-    ):
-        conn.row_factory = sqlite3.Row
-        conn.execute("BEGIN")
-        if conn.execute("SELECT 1 FROM project WHERE singleton=1").fetchone() is None:
-            return None
-        check_layout(conn)
-        # A workspace aggregate, without assuming the session has a team role.
-        view = View(Store(config, canonical_workspace(workspace)), conn, "")
-        proj = view.meta
-        keys, params = focus.open_tasks(view)
-        open_tasks = conn.execute(f"SELECT count(*) FROM ({keys})", params).fetchone()[
-            0
-        ]
-        topics = [
-            {
-                "id": str(r["id"]),
-                "origin": str(r["origin"]),
-                "note": " ".join(str(r["note"]).split())[:120],
-            }
-            for r in conn.execute(
-                "SELECT id, origin, note FROM topics "
-                "WHERE origin IN ('direction', 'decision', 'constraint') "
-                "ORDER BY seq DESC LIMIT 3"
-            )
-        ]
-        return {
-            "name": str(proj["name"]),
-            "generation": int(proj["generation"]),
-            "delivery": bool(proj["delivery"]),
-            "routing": str(proj["routing"]),
-            "open_tasks": int(open_tasks),
-            "decisions": topics,
-        }
-
-
-def session_limit(config: paths.HarnessPaths, workspace: Path) -> int:
-    with open_db(config, workspace) as db:
-        return int(effective_settings(db)["session_step_budget"])
-
-
-def _task_summaries(
-    config: paths.HarnessPaths, workspace: Path, limit: int | None
-) -> dict[str, Any]:
-    """Keep independent readers and their warnings when one exceeds its allowance."""
-    data: dict[str, Any] = {"team": None}
-    try:
-        with read_budget.scope(limit) if limit is not None else nullcontext():
-            data["team"] = _read_team_context(config, workspace)
-    except read_budget.Deferred:
-        data["team_deferred"] = True
-    except Exception:
-        # Never pass ledger contents or exception text to hooks.
-        data["team_error"] = "open_count_unavailable"
-    return data
-
-
-def measure_session(config: paths.HarnessPaths, workspace: Path) -> read_budget.Budget:
-    """Re-run the metered reader without storing a sample."""
-    limit = session_limit(config, workspace)
-    with read_budget.scope(limit, counting=True) as team:
-        _read_team_context(config, workspace)
-    return team
-
-
 def _all_repo_statuses(
     workspace: Path, *, directories: bool = False
 ) -> list[RepoStatus]:
@@ -1794,9 +1687,6 @@ def snapshot(
     from harness_core import watchdog as watchdog_mod
     from harness_core import work as work_mod
 
-    summaries = _task_summaries(
-        config, ws, cfg["session_step_budget"] if advisory else None
-    )
     work_summary = work_mod.read_summary(config, ws)
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
@@ -1889,7 +1779,6 @@ def snapshot(
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
         ],
-        **summaries,
         "work": work_summary,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
@@ -2041,8 +1930,6 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
             found["around"] = (
                 f"What is kept for the folder around can't be read: {', '.join(unread)}."
             )
-        if _task_summaries(config, workspace, None).get("team_error"):
-            found["board"] = "The team board can't be read."
     # harness: allow-loop-io one question for each repository of the folder
     for repo in discover_repos(workspace):
         found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
@@ -2102,7 +1989,6 @@ def build_brief(
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
-    team = cast(dict[str, Any] | None, data["team"])
     work_summary = cast(dict[str, Any] | None, data.get("work"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
@@ -2132,8 +2018,6 @@ def build_brief(
     reminders: list[str] = [*data["lost_commits"]]
     if work_summary and not advisory:
         reminders.extend(work_summary.get("waiting_tickets", []))
-    if data.get("team_error") and not advisory:
-        reminders.append("Team board open count unavailable.")
     if data["around_missing"] and not advisory:
         unread = ", ".join(data["around_missing"])
         reminders.append(
@@ -2231,8 +2115,6 @@ def build_brief(
         and not stuck_threads
         and not stale_wts
         and unclaimed < 20
-        and not (team and (advisory or team["decisions"]))
-        and not data.get("team_deferred")
         and not work_summary
     ):
         return "", data
@@ -2308,16 +2190,6 @@ def build_brief(
         lines.append(
             f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only."
         )
-    if team:
-        fwd = "auto-forward ON" if team["delivery"] else "forwarding manual"
-        if not advisory:
-            lines.append(
-                f"Team board: {team['name']} g{team['generation']} ({team['open_tasks']} open, {fwd})."
-            )
-        for dec in cast(list[dict[str, Any]], team["decisions"])[:2]:
-            lines.append(f"Recent {dec['origin']} ({dec['id']}): {dec['note']}")
-    elif data.get("team_deferred") and not advisory:
-        lines.append(TEAM_DEFERRED)
     if work_summary and work_summary.get("active_count") and not advisory:
         unsync = (
             f", {work_summary['unsynced']} pending sync"
@@ -2349,12 +2221,7 @@ def build_brief(
         lines.append(
             f"Scratch warning: {top['path']} is {top['size_mb']} MB ({top['age_hours']}h old)."
         )
-    # A missing count must not evict even a warning that follows its slot.
-    most = 10 + len(full)
-    if len(lines) > most and TEAM_DEFERRED in lines:
-        lines.remove(TEAM_DEFERRED)
-        lines[0] = f"{lines[0].removesuffix('.')} (team count not computed)."
-    return "\n".join(lines[:most]), data
+    return "\n".join(lines[: 10 + len(full)]), data
 
 
 def shown(config: paths.HarnessPaths, brief: Mapping[str, Any]) -> None:
@@ -3142,7 +3009,7 @@ def context(
         if event == "SessionStart" and not data.get("agent_id")
         else ""
     )
-    ws = resolve_workspace(start, config=cfg)
+    ws = resolve_workspace(start)
 
     if event == "SessionEnd":
         from harness_core import watchdog as watchdog_mod
@@ -3155,7 +3022,7 @@ def context(
     paths_list = edited_paths(data) if event == "PostToolUse" else []
     target_ws = ws
     if paths_list and (first := Path(paths_list[0])).is_absolute():
-        target_ws = resolve_workspace(first.parent, config=cfg)
+        target_ws = resolve_workspace(first.parent)
     helper = bool(data.get("agent_id")) or is_native_child(
         conversation=data.get("conversationId"), root=data.get("rootConversationId")
     )

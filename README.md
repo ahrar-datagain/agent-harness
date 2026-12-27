@@ -155,7 +155,6 @@ nothing by itself. More: [release check](docs/release-check.md).
 | --- | --- |
 | `packages/harness-cli`, `packages/harness-core` | The program: the commands, and what they do |
 | `skills/` | The skills |
-| `integrations/t3-delivery/` | The connection to T3 Code |
 | `docs/` | One page per subject, with all details |
 | `tests/`, `packages/*/tests/` | Tests, [at most 100 files](docs/release-check.md#at-most-100-test-files) |
 | `AGENTS.md` | The map of the code, for agents and developers |
@@ -210,7 +209,6 @@ and never keep an agent from working.
 | `harness work submit` | Hands in an exact commit and its checks |
 | `harness work done` | Closes, says what the close is worth, and refuses if work would be left behind |
 | `harness work status` · `sync` | What is open · sends what waited for a connection |
-| `harness team` | For a lead: who owes what, corrections that have to reach everybody, and handing over the lead |
 
 ### Checking code
 
@@ -284,7 +282,7 @@ and never keep an agent from working.
 | `harness disk` | Who has taken the disk of this machine, what nobody claims, and in how many days it is full. Whoever begins a session there hears of it in time |
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · a person's general rules, one source for every agent and machine |
-| `harness onboard` · `t3-sync` | Points this machine to this copy · repairs the connection after T3 Code was updated |
+| `harness onboard` | Points this machine to this copy |
 | `harness scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
 ### What works with what
@@ -411,16 +409,6 @@ one to remove stale links. [Check the messages](docs/adding-a-skill.md#common-pr
 
 ## Optional checks and shared rules
 
-For ongoing work with several agents, [set up project coordination](docs/coordination.md).
-`harness team catch-up` shows outstanding work and `harness team board --save`
-creates a private interactive handover. Use `harness team plan` to preserve
-the requested outcome and the evidence it needs. A recurring cleanup plan
-identifies obsolete material and its callers without removing anything.
-Use `harness team impact TOPIC` to follow a correction through its consumers,
-from notice to application and independent verification.
-The optional workspace hooks restore context and can pause edits on stale work.
-Lead terms default to 24 hours. An accepted handover keeps existing job identities.
-
 Choose each separately. Run `uv run` commands in the harness folder. After a wheel installation, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks) through the installed launcher.
 For project commands, [put the command on your path](docs/protect-a-repository.md) and open your project.
 
@@ -429,7 +417,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Say a general rule once, and every agent on every machine works by it. | `harness rules say "…"` | [General rules](docs/shared-rules.md) |
 | See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
-| Find missing ticket criteria, evidence and local links. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
+| Find missing ticket criteria and evidence. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
@@ -437,7 +425,7 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
-| Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Continuity and credentials](docs/coordination.md#continuity-standby-and-credentials) |
+| Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Kept on one machine](docs/vault.md#on-one-machine-for-90-days) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 | Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 

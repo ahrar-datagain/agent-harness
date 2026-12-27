@@ -177,7 +177,7 @@ its own project may have, and how many more there are.
 - **When a repository moves to another address, or loses the one it had**, it looks like a fork, so it gets nothing of what
   was given before. A person says it once, at a terminal in its folder: `harness vault sort NAME NAME --project .`
 - **Several repositories that belong together** are one project if the folder around them is marked: with a `t3.json` or
-  `.harness.toml`, or as a team of the harness. Then what is given in one of them is for each, also where one lies alone on
+  `.harness.toml`. Then what is given in one of them is for each, also where one lies alone on
   another machine. An empty `.harness.toml` is enough.
 - **Any other folder is only itself.** Many people have all their work in one, also that of several customers. Whoever
   stands in it gets nothing of what was given in the repositories, and these get nothing of what was given in it. So give
@@ -234,8 +234,12 @@ Whatever else is missing there comes once more.
 If one had to come over first, or can't be opened, it names it and leaves everything. Give the second kind anew, and then delete the
 files that it names. The list of uses from before does not come along.
 
-`harness creds` is something else: what is put there directly, on one machine, for 90 days. It has a store and a key of its
-own, so it can neither list nor run nor delete anything of the vault.
+### On one machine, for 90 days
+
+`harness creds` is something else: what is put there directly, on one machine. It has a store and a key of its own, so it can neither
+list nor run nor delete anything of the vault. A value lies in the keyring of the system (`macos-keychain`, `secret-service`) or sealed
+in a file that only you can read (`openssl-sealed`), and `--ref` keeps only the address in another vault. It is never printed.
+`harness creds exec` gives it to a command in a file that is destroyed at the end. What nobody has used for 90 days goes by itself.
 
 ## The server
 

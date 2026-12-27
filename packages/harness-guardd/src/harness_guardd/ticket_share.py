@@ -618,7 +618,7 @@ def command(argv: Sequence[str]) -> int:
             if coverage:
                 print(
                     json.dumps(
-                        ticket_coverage.read(reader, policy, args, loc), allow_nan=False
+                        ticket_coverage.read(reader, policy, args), allow_nan=False
                     )
                 )
             elif investigation:
@@ -673,10 +673,6 @@ def command(argv: Sequence[str]) -> int:
             hint = "Search for attachments needs ticket and site access on a service with artifact support. Use harness tk brief ISSUE to inspect existing evidence."
         if code == "feature_unavailable" and investigation:
             hint = "This personal connection does not offer authorized investigation metadata. No enrollment or capture was attempted."
-        if code == "team_unavailable":
-            hint = (
-                "Use an assigned Harness session in the local project or omit --team."
-            )
         if writing:
             hint += " Check the remote outcome before retrying. Reuse the same request ID and unchanged input."
         print(json.dumps({"code": code, "hint": hint}), file=sys.stderr)

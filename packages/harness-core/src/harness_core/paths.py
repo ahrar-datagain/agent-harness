@@ -208,15 +208,6 @@ class HarnessPaths:
         return self.state / "tickets"
 
     @property
-    def decisions_dir(self) -> Path:
-        return self.state / "decisions"
-
-    @property
-    def teams_dir(self) -> Path:
-        """Local work projections and receipts, isolated from the sealed decision log."""
-        return self.state / "teams"
-
-    @property
     def memory_dir(self) -> Path:
         """Notes the harness owns: the machine-wide ones, and an old archive."""
         return self.state / "memory"

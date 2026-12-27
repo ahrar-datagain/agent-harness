@@ -228,7 +228,7 @@ def _reach(*, project: bool = True) -> Reach:
     """The stores of this workspace. Without ``project`` none is looked for: what is only about machine-wide notes does not
     depend on them."""
     config = paths.resolve()
-    workspace = radar.resolve_workspace(config=config)
+    workspace = radar.resolve_workspace()
     provider = stores.caller()
     if not project:
         try:
