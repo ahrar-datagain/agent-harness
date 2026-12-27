@@ -15,6 +15,10 @@ _GIVEN: Final = re.compile(r"\b(?:given|gave|handed|passed|sent|went|goes) (?:\w
 
 _OPEN = """\
 For "what is open?" in any thread of the project: what waits for the owner comes first. Tell them the list in plain words.
+
+Run --words N inside the T3 thread where the owner typed the request. A name known only from a listing lasts 30 days.
+To restore it, increase N until the request appears. Check the displayed name with `harness desk open --word NAME`.
+If an older listing closed a request that needs work, use `harness desk note NAME --matter "What is needed"`.
 """
 _NOTE = """\
   harness desk note 3fa2 91bc --matter "The slow list" --state working --said "a writer is at it"
@@ -42,9 +46,11 @@ def _open(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         text = _tried(lambda: words.whole(state, me, opts.word))
         return {"ok": True, "text": text}, [text]
     if opts.words:
-        rows = words.earlier(state, me, opts.words)
+        rows = _tried(lambda: words.earlier(state, me, opts.words))
         out = [f"{name}  {when} {begins!r}" for name, when, begins in rows]
-        return {"ok": True, "words": rows}, out or ["The owner has typed nothing here."]
+        return {"ok": True, "words": rows}, out or [
+            "The owner has typed no requests in this thread."
+        ]
     found = words.listing(state, me, Path.cwd(), now)
     names, texts = found["names"], found["texts"]
 
@@ -122,7 +128,7 @@ def add(sub: Any) -> Mapping[str, Callable[..., Said]]:
         type=int,
         default=0,
         metavar="N",
-        help="the last N of this thread, also old ones",
+        help="the last N requests typed in this T3 thread, skipping commands",
     )
     note = sub.add_parser(
         *("note",),

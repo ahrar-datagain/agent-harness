@@ -15,12 +15,23 @@ harness desk open                 # what waits for the owner first and what was 
                                   # being worked on, heard, and done since yesterday
 harness desk open --full          # every word in full
 harness desk open --word 3fa2     # all of one word
-harness desk open --words 20      # the last 20 of this thread, also from before anybody kept this
+harness desk open --words 20      # the last 20 requests typed in this T3 thread, skipping commands
 ```
 
 It answers in any thread of the project. An agent that the owner asks tells them the list in plain words. The session of whoever leads begins
 with one line about it if anything is open. **The list stays on the machine of its thread.** Any other machine says how
 much is open, and in which thread the list is.
+
+**A name known only from `--words` lasts 30 days from the last listing that included it**, even for a lead. This
+doesn't change when the request arrived, restart a reminder or remove a note. To recover a name, run
+`harness desk open --words 20` in the original thread. Increase the number until you see the request and use the
+name now shown. If two requests in this project share a short name after a handover, the command gives longer
+names. Check each with `harness desk open --word NAME` before writing a note.
+
+Some older versions marked a request closed just by listing it. The record can look the same as a deliberate
+`--nothing`, so the harness leaves it closed. If the request still needs work, find and check it as above, then use
+`harness desk note NAME --matter "What is needed"` or give the number of its existing matter. Leave deliberate
+closures alone.
 
 ## As a lead
 

@@ -26,6 +26,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping, 
 from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, tzinfo
 from functools import cache, partial
+from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -136,7 +137,7 @@ _NEW: Final = f"""
 """
 _EARLIER: Final = f"""
     SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ? AND m.role = 'user' AND {TYPED} ORDER BY m.updated_at DESC LIMIT ?
+     WHERE m.thread_id = ? AND m.role = 'user' AND {TYPED} ORDER BY m.updated_at DESC
 """
 # Among the last 2,000 that came in, from whomever: a lead can have many thousands from its helpers.
 _LAST: Final = f"""
@@ -694,7 +695,9 @@ def _take_in(
         for came_at, at, by_hand, text, _ in rows
         if by_hand and not _COMMAND.match(str(text or ""))
     ]
-    came = [(me, at, came_at) for came_at, at, _ in typed]
+    # The vault can still need older messages after the ordinary list has forgotten them.
+    # Only the ordinary cursor decides what can be new, including ties at that instant.
+    came = [(me, at, came_at) for came_at, at, _ in typed if came_at >= read]
     if came:
         # The last message comes again at each look, because two can come at the same moment.
         ask = "SELECT thread, at FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
@@ -748,7 +751,14 @@ def _take_in(
                 # Of a conversation without another agent nothing is needed for long.
                 _expire_listed(db, now)
                 old = (_stamp(now - MONTH_S),)
-                db.execute("DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)", old)  # fmt: skip
+                # An empty arrival on an old closed word might mean --nothing. Removing it
+                # before its lookup expires would let the next intake open it again.
+                db.execute(
+                    """DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)
+                       AND NOT (came = '' AND closed AND EXISTS
+                           (SELECT 1 FROM listed l WHERE l.thread = words.thread AND l.at = words.at))""",
+                    old,
+                )
                 db.execute("DELETE FROM threads WHERE leads = 0 AND read < ?", old)
     # What the vault says is said once. So this must not take it along, and the next step tries it again.
     with suppress(HarnessError):
@@ -1267,6 +1277,14 @@ def _left(db: sqlite3.Connection, me: str) -> list[str]:
     return [*handles(_without(db, [me])).values()]
 
 
+def _no_word(name: str) -> Refused:
+    return Refused(
+        f"There is no word {name!r}. A name from a listing alone lasts 30 days. "
+        "Run `harness desk open --words 20` in the original thread. Increase the number until "
+        "the request appears and use the name shown there."
+    )
+
+
 def _named(
     db: sqlite3.Connection, t3: Any, me: str, here: Place | None, given: Sequence[str]
 ) -> list[Word]:
@@ -1303,14 +1321,17 @@ def _named(
         fits = sorted(
             word for full, word in by_start[name[:4]] if full.startswith(name)
         )
-        # The same word can be in a thread and in a copy of it.
-        fits = [word for word in fits if word[0] == me] or fits
         if not fits:
-            raise Refused(f"There is no word {name!r}. `harness desk open --words 20` has the last ones of this thread.")  # fmt: skip
+            raise _no_word(name)
+        # A move preserves the original time. Prefer a local copy only after ruling out
+        # a different request with the same prefix, including one inherited from another lead.
         if len({at for _, at in fits}) > 1:
-            longer = ", ".join(sorted(handles(fits).values()))
-            raise Refused(f"There are several {name!r}: {longer}. `harness desk open --word {longer.split(',')[0]}` has all of one.")  # fmt: skip
-        found.append(fits[0])
+            longer = ", ".join(sorted(set(handles(fits).values())))
+            raise Refused(
+                f"Several words match {name!r}. Their longer names are {longer}. "
+                "Check each with `harness desk open --word NAME`, then use the right name."
+            )
+        found.append(next((word for word in fits if word[0] == me), fits[0]))
     return found
 
 
@@ -1637,13 +1658,19 @@ def _expire_listed(db: sqlite3.Connection, now: float) -> None:
 
 def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
     """The last words of this thread, also those from before anybody kept this, with their short names."""
-    if not me:
-        return []
+    _in_a_thread(me)
     with _t3() as t3:
         # As in a normal desk open, capture new words before anybody can act on their names.
         # Only that intake may decide what is new or still due to the vault.
         _take_in(state, t3, me, time.time())
-        rows = [(me, str(at)) for at, _ in t3.execute(_EARLIER, (me, many)).fetchall()]
+        # A run of commands can be arbitrarily long. Stop the indexed read at the Nth request.
+        with closing(t3.execute(_EARLIER, (me,))) as messages:
+            requests = (
+                (me, str(at))
+                for at, text in messages
+                if not _COMMAND.match(str(text or ""))
+            )
+            rows = list(islice(requests, many if many >= 0 else None))
         with _writing(state) as db:
             # Only a reference, independent of the first hook, the vault and the lifetime of the conversation.
             now = time.time()
@@ -1670,7 +1697,7 @@ def whole(state: Path, me: str, name: str) -> str:
     _in_a_thread(me)
     with _t3() as t3, _opened(state) as db:
         if db is None:
-            raise Refused(f"There is no word {name!r}.")
+            raise _no_word(name)
         word, *_ = _named(db, t3, me, _where(t3, [me]).get(me), [name])
         return _texts(db, t3, [word])(word).whole
 
