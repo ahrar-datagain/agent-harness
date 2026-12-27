@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_cli import board as board_cli
-from harness_cli import reach, readings, words
+from harness_cli import graph, reach, readings, words
 from harness_core import (
     board,
     desk,
@@ -48,6 +48,7 @@ As an agent:
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
 For anyone:
+  harness desk graph [PROJECT] [--all]   every open piece under its ticket: who is at it, what it waits for, what comes next
   harness desk units [PROJECT] [--all]   latest line, branch and commit of each unit, newest first
   harness desk who-read BASE..TIP        which of these commits have a reader's yes, and where it stands
 
@@ -76,6 +77,7 @@ MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
     readings.add,
     words.add,
     board_cli.add,
+    graph.add,
 )  # fmt: skip
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""
@@ -725,6 +727,7 @@ def run(argv: Sequence[str]) -> int:
             "take",
             *readings.ANYBODY,
             *board_cli.ANYBODY,
+            *graph.ANYBODY,
         )
         mine = _anybody() if anybody else desk.me()
         result, out = does[opts.action](opts, state, mine, now)

@@ -263,26 +263,42 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
 def carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
     """Which of these stand on the live line although no commit there is the same: nearly all the lines they have added are in the files
     that they have changed. A lead often puts several repairs together anew."""
-    if not commits:
-        return set()
+    stands = stands_there(repo, [(one, live) for one in commits])
+    return {oid for (oid, _), (has, many) in stands.items() if many >= _ENOUGH and has >= _MOST * many}  # fmt: skip
+
+
+def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Collection[str] = ()) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
+    """Of each commit and a later one: of the lines that the first has added, how many stand in the second in the same file, and how many
+    they are. `without` are files that count for nothing. Git is asked twice, however many they are."""
+    if not pairs:
+        return {}
     added = defaultdict[str, dict[str, list[bytes]]](lambda: defaultdict(list))
-    raw = parity.read(repo, "log", "--no-walk", "--stdin", "--no-show-signature", "-m", "--first-parent", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--format=%x00%H", data=lines(sorted(commits)))  # fmt: skip
+    raw = parity.read(repo, "log", "--no-walk", "--stdin", "--no-show-signature", "-m", "--first-parent", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--format=%x00%H", data=lines(sorted({one for one, _ in pairs})))  # fmt: skip
     for block in raw.split(b"\0")[1:]:
         oid, path = block[: block.index(b"\n")].decode(), ""
         for row in block.splitlines()[1:]:
             if row[:4] == b"+++ ":
                 path = os.fsdecode(row[6:]) if row[4:6] == b"b/" else ""
-            elif row[:1] == b"+" and path and len(line := row[1:].strip()) > _SHORT:
+            elif row[:1] == b"+" and path and path not in without and len(line := row[1:].strip()) > _SHORT:  # fmt: skip
                 added[oid][path].append(line)
-    wanted = {(live, path) for its in added.values() for path in its}
-    there = {path: {*map(bytes.strip, body.splitlines())} for (_, path), body in blobs(repo, wanted)}  # fmt: skip
-    found: set[str] = set()
-    for oid, its in added.items():
-        many = sum(len(rows) for rows in its.values())
-        has = sum(row in there.get(path, ()) for path, rows in its.items() for row in rows)  # fmt: skip
-        if many >= _ENOUGH and has >= _MOST * many:
-            found.add(oid)
+    wanted = {(live, path) for oid, live in pairs for path in added.get(oid, ())}
+    there = {at: {*map(bytes.strip, body.splitlines())} for at, body in blobs(repo, wanted)}  # fmt: skip
+    found: dict[tuple[str, str], tuple[int, int]] = {}
+    for oid, live in pairs:
+        if its := added.get(oid):
+            has = sum(row in there.get((live, path), ()) for path, rows in its.items() for row in rows)  # fmt: skip
+            found[oid, live] = has, sum(map(len, its.values()))
     return found
+
+
+def deleted(repo: Path, live: str, days: int) -> set[str]:
+    """The files that the live line has taken out within these days and doesn't have now."""
+    raw = parity.read(repo, "log", "--first-parent", "-m", f"--since={days}.days", "--diff-filter=D", "--name-only", "--no-renames", "-z", "--format=", live)  # fmt: skip
+    names = {os.fsdecode(one.strip(b"\n")) for one in raw.split(b"\0")} - {""}
+    if not names:
+        return names
+    now = parity.read(repo, "ls-tree", "-r", "-z", "--name-only", live).split(b"\0")
+    return names - {os.fsdecode(one) for one in now}
 
 
 class Repairs(NamedTuple):

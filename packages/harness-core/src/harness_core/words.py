@@ -1358,6 +1358,17 @@ def _counts(held: _Held) -> dict[str, Count]:
     return found
 
 
+def waiting(state: Path, project: str, now: float) -> list[Matter]:
+    """What waits for the owner in the lists of this project on this machine, the oldest first."""
+    if not _any(state):
+        return []
+    with _t3() as t3, _opened(state) as db:
+        held = _held(db, t3, now)
+        its = [one for one in held.matters if one.state == WAITS]
+        where = held.where | _where(t3, {one.thread for one in its} - held.where.keys())
+    return sorted((one for one in its if one.thread in where and where[one.thread].title == project), key=lambda one: one.at)  # fmt: skip
+
+
 def everywhere(state: Path, now: float) -> Row:
     """For the other machines: how much is open in each thread, and of which project it is. No word and no title of a
     matter, because the list stays here."""

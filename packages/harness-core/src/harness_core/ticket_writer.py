@@ -87,6 +87,13 @@ def store(state: Path) -> Path:
     return state / "tickets" / "writer.sqlite3"
 
 
+def blockers(row: Row) -> list[str]:
+    """The tickets that have to be done before this one, as somebody has said it there."""
+    its: Row = row.get("links") or {}
+    links: list[Row] = its.get("items") or []
+    return [str(one["issue"]["key"]) for one in links if one["type"] == "blocks" and one["direction"] == "inward"]  # fmt: skip
+
+
 def kept(state: Path) -> Row:
     """What was written last. A damaged entry counts as forgotten: how its ticket stands is read again then."""
     with migration_view.opened(store(state), 0.25) as db:
@@ -401,6 +408,7 @@ class Run:
         """Read what is there, and write what differs. If somebody was there in between, all of it once more."""
         for number in range(TRIES):
             there = There(key)
+            mine["needs"] = blockers(there.row)
             if there.row.get("status_category") == "done":
                 # Colophon takes nothing more there, and whoever has closed it knows why.
                 mine.pop("sending", None)

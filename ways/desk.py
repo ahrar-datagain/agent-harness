@@ -1,4 +1,4 @@
-"""A helper hands in an order list, hears the answer and moves to the lead who handles deliveries."""
+"""A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."""
 
 import re
 
@@ -17,6 +17,7 @@ asked = harness("3-asked", "desk", me=lead)
 harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready", "--asked", "Open the list within one second.", "--seen", "The list opened in 0.2 s at 10:30.", "--not-done", "nothing", "--different", "nothing", me=helper)  # fmt: skip
 harness("5-desk", "desk", me=lead)
 harness("6-units", "desk", "units", me=lead)
+harness("6-graph", "desk", "graph", me=lead)
 number = re.search(r"harness desk answer (\w+)", asked)
 harness("7-answer", "desk", "answer", number[1] if number else "none", "Orders first", me=lead)  # fmt: skip
 harness("7-answer", "desk", me=helper)
