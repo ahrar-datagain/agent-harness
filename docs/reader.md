@@ -37,6 +37,8 @@ The model names the word it means by its number, and the program looks into exac
 - the copied words don't stand in that word, or stand there in two sentences, or their sentence is longer than 400 letters. The line quotes
   whole sentences only, a point of a list with what stands above the list: "don't" and "only when" are a part of what was said,
 - the word is a no, or the person has said something later that changes, limits or answers it,
+- the agent asks whether a picture, a page, a draft or a text is right as it is shown, or which of several to take. Only a person can look at
+  it, and a wish for the thing is no yes to a picture of it,
 - the sentence is the agent's own, which the person has pasted back to answer behind it,
 - the model is less than 45 % sure, so it only guesses,
 - a second look finds something against it. It gets the same and the point, and only looks for that: taken back, under way already, or only

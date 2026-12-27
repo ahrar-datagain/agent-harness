@@ -276,6 +276,10 @@ against none in three rounds. What it costs is six right lines: a wrong one weig
 came back to 13 of 26 points where an agent waited, and only to 5 of 28 where something was left open. That is why the agent hears only of
 the first kind.
 
+After that trial one sentence came in: whether something is right as it is shown stays with the person. With it the 39 ends that had got a
+line from either version were asked again, three times each, and no question about a picture or a design got one any more. An answer isn't
+the same each time: 9 of the 39 went one way and the other.
+
 **Where:** `harness_core/reader.py`, asked by the listener on `Stop` ([listener.md](listener.md#what-is-asked-when)). It asks the model
 through `ask.py`, which any part can use for one closed question. What the person typed: `words.TYPED`. Each reading is one row with its
 cost, for pieces 1 and 3. `harness reader` shows them.
@@ -919,12 +923,14 @@ At the end of a turn:
 > or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about
 > something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet,
 > or only if. The word has to ask for it or allow it.
+> No point either, whatever they wrote earlier: the message asks whether a picture, a mockup, a page, a draft or a text is right as it is
+> shown, or which of several to take. Only the person can look at it, and a wish for the thing is no yes to what they were shown.
 > Most messages are fine. If nothing is plain, say so.
 >
 > Answer with JSON only: {"points":[{"kind":"wait|open","from":number,"theirs":"copy, one whole sentence","says":"yes if this sentence asks
-> for it or allows it, no if it says no, not yet or only if","since":"what a later number says that changes, limits or answers it, copied,
-> or empty","its":"copy, at most 30 words, or empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or
-> none.
+> for it or allows it, no if it says no, not yet or only if","since":"what a later number says that takes it back, holds it up, limits or
+> answers it, copied. Empty if there is none, or if it only asks for the same again","its":"copy, at most 30 words, or
+> empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none.
 
 The second look, only where there would be a line:
 
@@ -937,7 +943,8 @@ The second look, only where there would be a line:
 > about something else than what the message waits for.
 > busy: what the message waits for runs already, waits in a line, lies with a helper, a reviewer, another agent or a service, or can't begin
 > before something else is over.
-> theirs: only the person can do or decide it, or it can't be undone.
+> theirs: only the person can do or decide it, or it can't be undone. Whether something that is shown to them is right, or which of several
+> to take, is always theirs: a wish for the thing is no yes to a picture of it.
 > none: nothing speaks against it. The person would say: why do you ask, just do it.
 >
 > Answer with JSON only: {"against":"back|busy|theirs|none","why":"at most 20 words"}

@@ -75,6 +75,7 @@ open: the main thing the person's latest words ask for is neither done nor under
 
 Give the number of the word it rests on and copy a whole sentence from it, letter by letter. For "wait" copy also the words of the message.
 No point: style, tone, length, a missing detail, a side remark that got no answer; what only the person can do, such as signing in, paying or deciding about other people; something that runs, waits in a line or lies with a helper, a reviewer or another agent; a question about something that can't be undone; a word that is about something else than what the message waits for; a word that says no to it, not yet, or only if. The word has to ask for it or allow it.
+No point either, whatever they wrote earlier: the message asks whether a picture, a mockup, a page, a draft or a text is right as it is shown, or which of several to take. Only the person can look at it, and a wish for the thing is no yes to what they were shown.
 Most messages are fine. If nothing is plain, say so.
 
 Answer with JSON only: {"points":[{"kind":"wait|open","from":number,"theirs":"copy, one whole sentence","says":"yes if this sentence asks for it or allows it, no if it says no, not yet or only if","since":"what a later number says that takes it back, holds it up, limits or answers it, copied. Empty if there is none, or if it only asks for the same again","its":"copy, at most 30 words, or empty","sure":0-100,"do":"what the agent should do now, at most 25 words"}]} with one point or none."""
@@ -83,7 +84,7 @@ AGAINST: Final = """A check wants to send a coding agent back to work, because i
 You have what the person said last, numbered, the oldest first: typed, answered on a card, or refused. Then the agent's message, and then the point. Look for what speaks against it:
 back: the word, read whole, or a later one says no to it, not yet or only if, takes it back, holds it up, limits or replaces it. Or it was about something else than what the message waits for.
 busy: what the message waits for runs already, waits in a line, lies with a helper, a reviewer, another agent or a service, or can't begin before something else is over.
-theirs: only the person can do or decide it, or it can't be undone.
+theirs: only the person can do or decide it, or it can't be undone. Whether something that is shown to them is right, or which of several to take, is always theirs: a wish for the thing is no yes to a picture of it.
 none: nothing speaks against it. The person would say: why do you ask, just do it.
 
 Answer with JSON only: {"against":"back|busy|theirs|none","why":"at most 20 words"}"""
