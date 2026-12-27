@@ -108,7 +108,7 @@ def _begins_anew(ask: Ask) -> str | Row:
     name, call = waiting.asked(ask.payload)
     if not me or name.rpartition("__")[2] != packet.SEND:
         return ""
-    more = packet.before_send(paths.resolve(), call, me, time.time())
+    more = packet.before_send(paths.resolve(), call, me, time.time(), ask.deadline)
     if not more:
         return ""
     whole = {**call, **more}

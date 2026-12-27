@@ -940,7 +940,7 @@ def ends(state: Path, name: str, code: int, said: str, result: str, now: float) 
 
 # ---- The way to the other machine ---------------------------------------------------------------------------------------
 
-_THERE: Final = 'exec "$HOME/.local/bin/harness" handed-there'
+THERE: Final = 'exec "$HOME/.local/bin/harness" handed-there'
 _WHY: Final = {
     2: "its harness is too old for this",
     126: "its harness can't be started by the user of this connection",
@@ -1001,10 +1001,10 @@ def there(config: paths.HarnessPaths, place: str, ask: Row) -> Row:
         known = ", ".join(sorted(machines.load(config))) or "none"
         raise No("handed_no_machine", f"No machine is called {place} in host.toml. There are: {known}.")  # fmt: skip
     reach = machines.reach(row)
-    first = f"{_THERE}\n" if reach.shell else ""
+    first = f"{THERE}\n" if reach.shell else ""
     try:
         done = subprocess.run(
-            [*reach.reach, reach.shell or _THERE],
+            [*reach.reach, reach.shell or THERE],
             input=first + json.dumps(ask),
             capture_output=True,
             text=True,
@@ -1061,10 +1061,17 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of `there`, started over ssh by a machine of the same owner."""
+    """The other end of `there` and of `in_time.ask`, started over ssh by a machine of the same owner."""
+    from harness_core import in_time
+
     said: Row
     try:
-        ask = cast(Row, json.loads(sys.stdin.read()))
+        # Not to the end: whoever waits for the answer keeps the way open and says more.
+        line = in_time.Line(sys.stdin.fileno(), sys.stdout.fileno())
+        ask = cast(Row, json.loads(line.hears() or ""))
+        if ask["do"] in in_time.DOES:
+            in_time.answer(paths.resolve().state, ask, line)
+            return 0
         said = DOES[ask["do"]](paths.resolve().state, ask)
     except No as exc:
         said = {"ok": False, "code": exc.code, "said": exc.said, "unknown": isinstance(exc, Unknown)}  # fmt: skip

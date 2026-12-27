@@ -32,6 +32,9 @@ If they have moved, the line follows them. A message that is up to them again go
 **Claude reads it with the call that failed or one step later, the others within 20 seconds of work.** Codex runs no hook after a call
 that has failed, so there it comes after the next one that works.
 
+A message around which the harness had put [a packet](compact.md#a-piece-begins-with-a-small-conversation) is kept as its sender wrote it. The packet was
+true for that moment only.
+
 ## What the other thread reads
 
 One message, as soon as T3 there has run for two minutes:

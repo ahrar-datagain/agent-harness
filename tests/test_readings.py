@@ -2,12 +2,13 @@
 
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Final
 
@@ -28,11 +29,17 @@ from harness_core import (
     desk,
     files,
     halves,
+    handed,
+    kept_messages,
     live,
+    machines,
     move_t3,
+    neighbours,
+    neighbours_list,
     packet,
     pieces,
     readings,
+    trip,
 )
 
 pytestmark = pytest.mark.usefixtures("isolated_agent_environment")
@@ -446,7 +453,16 @@ def told(on: Machine, text: str, how: dict[str, Any], to: str = "helper") -> Non
 
 def goes_out(on: Machine, text: str, sender: str = "mcp:lead", **more: Any) -> Any:
     call = {"threadId": "mcp:helper", "message": text, **more}
-    return packet.before_send(on.config, call, sender, time.time())
+    return packet.before_send(on.config, call, sender, time.time(), time.monotonic() + 30)  # fmt: skip
+
+
+def from_elsewhere(on: Machine, text: str, sender: tuple[str, str], left: float = 30) -> str:  # fmt: skip
+    """The same, asked by the machine of the lead."""
+    ask = {"thread": "mcp:helper", "text": text, "sender": [*sender], "wrote": []}
+    said, taken = packet.asked(on.config.state, ask, time.monotonic() + left)
+    if taken:
+        taken()
+    return said["message"]
 
 
 def test_a_new_piece_begins_anew_and_the_order_is_in_it_word_for_word(helper: Machine) -> None:  # fmt: skip
@@ -488,6 +504,146 @@ def test_a_conversation_that_somebody_needs_goes_on(helper: Machine, why: str) -
     else:
         told(helper, "And the colours?", what)
     assert goes_out(helper, f"Your next unit: {TICKET}.") is None
+    lead = helper.id, "mcp:lead"
+    assert not from_elsewhere(helper, f"Your next unit: {TICKET}.", lead)
+
+
+def away(on: Machine, delegated: bool) -> tuple[str, str]:
+    """The lead of the helper sits on another machine. It has delegated it from there, or has begun a thread of its own there."""
+    lead = "environment-b", "mcp:lead"
+    linked = {"environmentId": lead[0], "threadId": lead[1]}
+    # T3 puts a delegated one away as soon as it has begun.
+    about = {"delegatedFrom": linked, "settledOverride": "settled"} if delegated else {}  # fmt: skip
+    on.sql(f"UPDATE {P}threads SET payload_json = ? WHERE thread_id = 'mcp:helper'", json.dumps(about))  # fmt: skip
+    on.sql(f"DELETE FROM {P}messages")
+    told(on, "The first order", {"createdBy": "agent", "creationSource": "mcp", "linkedSender": linked})  # fmt: skip
+    return lead
+
+
+def test_a_lead_on_another_machine_gets_the_same_and_nobody_waits_longer(helper: Machine) -> None:  # fmt: skip
+    order = f"Your next unit: {TICKET}.\n\n---\n\n## What to do\n\n1. This.\n2. That."
+    lead = away(helper, delegated=True)
+    said = from_elsewhere(helper, order, lead)
+    assert packet.order_of(said) == order
+    assert "Your lead is the thread mcp:lead on the machine environment-b." in said
+    assert not from_elsewhere(helper, order, ("environment-b", "mcp:somebody"))
+    # The lead's step has gone on already.
+    assert not from_elsewhere(helper, order, lead, left=0)
+    told(helper, "And the colours?", {"createdBy": "user", "creationSource": "web"})
+    assert not from_elsewhere(helper, order, lead)
+
+
+def test_a_thread_of_its_own_has_handed_in_once_it_has_told_its_lead(helper: Machine) -> None:  # fmt: skip
+    order, lead = f"Your next unit: {TICKET}.", away(helper, delegated=False)
+
+    def wrote(text: str, ago: float) -> None:
+        given = {"environmentId": lead[0], "threadId": lead[1], "message": text}
+        call = {"toolName": "mcp__t3-code__t3_thread_send", "input": given, "completedAt": stamp(time.time() - ago)}  # fmt: skip
+        helper.sql(f"DELETE FROM {P}turn_items")
+        helper.sql(f"INSERT INTO {P}turn_items VALUES('mcp:helper', 'run:1', 'n', 1, 'dynamic_tool', 'completed', ?)", json.dumps(call))  # fmt: skip
+
+    assert not from_elsewhere(helper, order, lead)
+    wrote("Half of it is ready. I need your word: the first or the second?", 70)
+    assert not from_elsewhere(helper, order, lead)
+    # From before the order at hand.
+    wrote("Done, commit 0123456789ab.", 900)
+    assert not from_elsewhere(helper, order, lead)
+    # In the middle of it, though each names a commit or something that is done.
+    for text in (
+        "Update: checked commit 18ab2d688, starting the migration now.",
+        "Phase 1 is done, moving on to phase 2 now.",
+        "Yes, commit 0123456789ab has it.",
+    ):
+        wrote(text, 70)
+        assert not from_elsewhere(helper, order, lead), text
+    wrote("Done, commit 0123456789ab.", 70)
+    assert "0123456789ab" in from_elsewhere(helper, order, lead)
+    # Findings have come since, from T3 or from us, who name no sender, and then it repairs.
+    helper.sql(f"DELETE FROM {P}messages WHERE json_extract(payload_json, '$.text') LIKE 'You begin anew%'")  # fmt: skip
+    id_ = f"m{time.time_ns()}"
+    came = {"createdBy": "agent", "creationSource": "mcp", "text": "VERDICT ab12cd34 FIX\nHIGH a.py:1 · wrong"}  # fmt: skip
+    helper.sql(f"INSERT INTO {P}messages VALUES(?, 'mcp:helper', 'user', ?, ?, ?)", id_, stamp(time.time() - 40), json.dumps(came), stamp(time.time() - 40))  # fmt: skip
+    assert not from_elsewhere(helper, order, lead)
+    helper.sql(f"DELETE FROM {P}messages WHERE message_id = ?", id_)
+    assert from_elsewhere(helper, order, lead)
+    # It works on after its word.
+    edit = {"completedAt": stamp(time.time() - 65)}
+    helper.sql(f"INSERT INTO {P}turn_items VALUES('mcp:helper', 'run:1', 'n', 2, 'file_change', 'completed', ?)", json.dumps(edit))  # fmt: skip
+    assert not from_elsewhere(helper, order, lead)
+
+
+def test_a_message_goes_as_it_was_if_the_other_machine_does_not_answer(helper: Machine, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """The other side is a program of its own, as over SSH. Whatever comes after the time is neither sent nor written down."""
+    order = f"Your next unit: {TICKET}."
+
+    def begins(after: float) -> None:
+        serve = f"{sys.executable} -c 'from harness_core import handed; handed.serve()'"
+        monkeypatch.setattr(handed, "THERE", f"echo Welcome; sleep {after}; exec {serve}")  # fmt: skip
+
+    def sends(text: str = order) -> Any:
+        return goes_out(helper, text, environmentId="environment-b")
+
+    def rows(table: str) -> list[Any]:
+        with closing(sqlite3.connect(packet.store(helper.config.state))) as db:
+            return db.execute(f"SELECT * FROM {table}").fetchall()
+
+    def door(number: int) -> None:
+        with neighbours.writing(helper.config.state) as db:
+            said = neighbours_list.packed({}, 0, number)
+            db.execute("INSERT OR REPLACE INTO parts VALUES('environment-b', 'threads', 1, 1, ?)", (said,))  # fmt: skip
+
+    def load(_config: object) -> dict[str, dict[str, str]]:
+        return {"b": {}}
+
+    def reach(_row: object) -> trip.Machine:
+        return trip.Machine(("sh", "-c"), "", "", "")
+
+    begins(0)
+    monkeypatch.setattr(machines, "load", load)
+    monkeypatch.setattr(machines, "reach", reach)
+    # Nobody has heard of it, and then it is awake with a version that doesn't know the question.
+    assert sends() is None and not packet.store(helper.config.state).exists()
+    with neighbours.writing(helper.config.state) as db:
+        now = time.time()
+        db.execute("INSERT INTO machines VALUES('environment-b', 'b', ?, ?)", (now, now))  # fmt: skip
+        db.execute("INSERT INTO lines VALUES('b', ?, 0, '', '', 'environment-b')", (now,))  # fmt: skip
+    door(neighbours_list.IN_TIME - 1)
+    assert sends() is None and not packet.store(helper.config.state).exists()
+    door(neighbours_list.IN_TIME)
+    assert sends("Thanks, that is right.") is None and not packet.store(helper.config.state).exists()  # fmt: skip
+    said = sends()
+    assert said["freshContext"] and packet.order_of(said["message"]) == order
+    until = time.monotonic() + 10
+    while not rows("packets") and time.monotonic() < until:
+        time.sleep(0.05)
+    assert len(rows("packets")) == 1
+    # The way there takes most of the time. What is left when the program begins is too little, and it knows that.
+    begins(1.5)
+    monkeypatch.setattr(packet, "ASKS_S", 1.0)
+    assert sends() is None
+    monkeypatch.setattr(packet, "ASKS_S", 8.0)
+    # The next one doesn't wait for it again.
+    began = time.monotonic()
+    assert sends() is None and time.monotonic() - began < 1
+    time.sleep(2)
+    assert len(rows("packets")) == 1 and len(rows("packet_asked")) == 2
+
+
+def test_an_order_with_a_packet_is_kept_as_it_was_written_and_comes_once(helper: Machine) -> None:  # fmt: skip
+    order, (machine, lead) = f"Your next unit: {TICKET}. The rest of it.", away(helper, delegated=True)  # fmt: skip
+    said = from_elsewhere(helper, order, (machine, lead))
+    given = {"environmentId": "environment-c", "threadId": "mcp:helper", "message": said, "freshContext": True}  # fmt: skip
+    failed = {"toolName": "mcp__t3-code__t3_thread_send", "input": given, "output": "did not run there"}  # fmt: skip
+    a_call, a_row = kept_messages._call, kept_messages._one  # pyright: ignore[reportPrivateUsage]
+    new = kept_messages._new  # pyright: ignore[reportPrivateUsage]
+    call = a_call(("i", "mcp:lead", "failed", json.dumps(failed)), "here", 0)  # fmt: skip
+    assert call and (call.text, call.cannot) == (order, "")
+    # It has arrived after all, with the packet around it.
+    row = a_row({"id": "5c689b", "thread": "mcp:helper", "text": order, "wrote": time.time() - 900, "sender": [machine, lead], "who": [machine, lead], "title": "", "on": ""}, 0)  # fmt: skip
+    assert new(helper.id, "mcp:helper", [row])[2] == {}
+    linked = {"createdBy": "agent", "creationSource": "mcp", "linkedSender": {"environmentId": machine, "threadId": lead}}  # fmt: skip
+    told(helper, said, linked)
+    assert new(helper.id, "mcp:helper", [row])[2] == {"5c689b": ["arrived", ""]}  # fmt: skip
 
 
 @pytest.mark.parametrize("takes", [True, False])

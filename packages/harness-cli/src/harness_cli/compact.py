@@ -207,7 +207,7 @@ def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
     modes = cli.add_subparsers(dest="action", required=True)
     modes.add_parser("files", help="Show all files this thread edited, by checkout.")
-    modes.add_parser("packets", help="What the pieces cost that began with a small conversation, and those that did not.")  # fmt: skip
+    modes.add_parser("packets", help="What the pieces cost that began with a small conversation, and those that did not, on all machines.")  # fmt: skip
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)
         sub.add_argument("--agent", choices=("claude",))
@@ -224,9 +224,10 @@ def run(argv: Sequence[str]) -> int:
     if opts.action == "packets":
         now = time.time()
         waits = packet.count(config.state, now)
-        for line in packet.summary(packet.on_board(config.state, now), packet.missed(config.state, now)):  # fmt: skip
+        said = packet.everywhere(config, now)
+        for line in packet.summary(said):
             print(line)
-        print(f"{waits} moments are still open. See docs/compact.md, and harness bench for the comparison.")  # fmt: skip
+        print(f"Counted on {len(said)} machines. {waits} moments are still open here. See docs/compact.md, and harness bench for the comparison.")  # fmt: skip
         return 0
     root = config.state / "compact"
     try:

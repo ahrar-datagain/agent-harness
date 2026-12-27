@@ -10,11 +10,12 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Final, cast
+from typing import IO, Any, Final, cast
 
 from harness_core import content, files, host, paths, telemetry
 from harness_core.actor import current_actor
@@ -210,12 +211,21 @@ def reach(row: Mapping[str, Any]) -> Machine:
     return Machine((*_SSH, row["ssh"]), *there, shell=shell)
 
 
-def kept(machine: Machine) -> Machine:
+def _alone(lock: IO[str]) -> bool:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def kept(machine: Machine, most: float = 25) -> Machine:
     """The same machine over one connection that stays open for two minutes after its last use. A new one takes 1.7 seconds
     between our machines, and 5 to the one at home.
 
     A server takes ten at a time over one connection. For the eleventh, and wherever this doesn't work, ssh opens a new one
-    by itself. So it is never an error."""
+    by itself. So it is never an error, also not if it isn't open after `most` seconds."""
+    until = time.monotonic() + most
     place = Path(f"/run/user/{os.getuid()}")
     if _ALONE not in machine.reach or not place.is_dir():
         return machine
@@ -227,12 +237,16 @@ def kept(machine: Machine) -> Machine:
     try:
         place.mkdir(mode=0o700, exist_ok=True)
         with (place / f"{name}.lock").open("w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=5, **quiet):
+            # Somebody else may be opening it.
+            while not _alone(lock):
+                if time.monotonic() > until:
+                    return machine
+                time.sleep(0.05)
+            left = max(0.1, until - time.monotonic())
+            if subprocess.call([*over[:at], "-Ocheck", *over[at:]], timeout=min(5, left), **quiet):  # fmt: skip
                 start = ("-oControlMaster=yes", "-oControlPersist=120", "-fN")
-                if subprocess.call(
-                    [*over[:at], *start, *over[at:]], timeout=20, **quiet
-                ):
+                left = max(0.1, until - time.monotonic())
+                if subprocess.call([*over[:at], *start, *over[at:]], timeout=min(20, left), **quiet):  # fmt: skip
                     return machine
     except OSError, subprocess.TimeoutExpired:
         return machine
