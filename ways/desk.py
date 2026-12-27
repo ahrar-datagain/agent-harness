@@ -21,6 +21,9 @@ harness("6-graph", "desk", "graph", me=lead)
 number = re.search(r"harness desk answer (\w+)", asked)
 harness("7-answer", "desk", "answer", number[1] if number else "none", "Orders first", me=lead)  # fmt: skip
 harness("7-answer", "desk", me=helper)
+listed = harness("7-word", "desk", "open", "--words", "1", me=lead)
+word = re.search(r"^([0-9a-f]{4,64})\s", listed, re.MULTILINE)
+harness("7-word", "desk", "note", word[1] if word else "none", "--matter", "Show every delivery", "--to", helper, me=lead)  # fmt: skip
 harness("8-take", "desk", "take", "ORDERS", me=lead)
 harness("8-take", "desk", me=lead)
 harness("8-take", "desk", "open", me=lead)

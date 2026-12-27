@@ -182,13 +182,17 @@ BEGAN: Final = f"""
     SELECT k.value, (SELECT {threads.started("r")} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
                       WHERE r.thread_id = k.value AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1) FROM json_each(?) k
 """
-_FORM: Final = 4
+_FORM: Final = 5
 """One more for each table or column that comes to these."""
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS threads(
  thread TEXT PRIMARY KEY, read TEXT NOT NULL, shown TEXT NOT NULL, told REAL NOT NULL, leads INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS words(
  thread TEXT NOT NULL, at TEXT NOT NULL, came TEXT NOT NULL, closed INTEGER NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS words_came ON words(thread, came);
+CREATE TABLE IF NOT EXISTS listed(
+ thread TEXT NOT NULL, at TEXT NOT NULL, until REAL NOT NULL, PRIMARY KEY(thread, at)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS listed_until ON listed(until);
 CREATE TABLE IF NOT EXISTS matters(id INTEGER PRIMARY KEY, title TEXT NOT NULL, thread TEXT NOT NULL, project TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS about(
  matter INTEGER NOT NULL, thread TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY(matter, thread, at)) WITHOUT ROWID;
@@ -213,7 +217,8 @@ CREATE TABLE IF NOT EXISTS went(
 """
 """`threads.read` is up to when T3 was read, `shown` the last break after which the open words were brought back, and
 `told` when somebody was last asked for a note. `words.at` is the time of the owner's device, and `came` that of T3.
-`closed` is 1 for one that needs no note. `notes.seen` is what was seen where people use it. It is empty for a `done` from
+`closed` is 1 for one that needs no note. `listed` keeps a name shown by --words until it expires, without recording a new
+arrival or closing an open word. `notes.seen` is what was seen where people use it. It is empty for a `done` from
 before anybody asked for that, which counts as it did. `brought` has the text of words that came here with a thread that
 has moved, where T3 may have left them out. `going` has the threads that can go at any moment, with what this machine is called and
 when somebody last looked, and `packed` the text of the words of such a thread, `of`. `arrived` has the moves that brought a
@@ -288,8 +293,18 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         files.share_sqlite(db)
         db.execute("PRAGMA synchronous=FULL")
         at.chmod(0o600)
-        db.executescript(f"BEGIN IMMEDIATE;{_DDL}PRAGMA user_version = {_FORM};")
+        db.executescript(f"BEGIN IMMEDIATE;{_DDL}")
         try:
+            if db.execute("PRAGMA user_version").fetchone()[0] < _FORM:
+                # An older --words put closed names with no arrival in words. Give them one month
+                # from the upgrade, even if an older writer sets the form back between two commands.
+                db.execute(
+                    """INSERT OR IGNORE INTO listed SELECT thread, at, ? FROM words
+                       WHERE came = '' AND closed AND NOT EXISTS
+                         (SELECT 1 FROM threads t WHERE t.thread = words.thread AND t.leads)""",
+                    (time.time() + MONTH_S,),
+                )
+                db.execute(f"PRAGMA user_version = {_FORM}")
             if not db.execute("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'seen'").fetchone():  # fmt: skip
                 db.execute("ALTER TABLE notes ADD COLUMN seen TEXT NOT NULL DEFAULT ''")
             yield db
@@ -680,7 +695,6 @@ def _take_in(
         if by_hand and not _COMMAND.match(str(text or ""))
     ]
     came = [(me, at, came_at) for came_at, at, _ in typed]
-    typed = [one for one in typed if one[0] > since]
     if came:
         # The last message comes again at each look, because two can come at the same moment.
         ask = "SELECT thread, at FROM words WHERE thread = ? AND at IN (SELECT value FROM json_each(?))"
@@ -688,6 +702,8 @@ def _take_in(
             asked = (me, json.dumps([word[1] for word in came]))
             known = {*db.execute(ask, asked)} if db else set[Any]()
         came = [word for word in came if word[:2] not in known]
+    new = {at for _, at, _ in came}
+    typed = [one for one in typed if one[0] > since or one[1] in new]
     leads = int(bool(led or any(row[4] for row in rows)))
     upto = max([read, *(str(row[0]) for row in rows)])
     said = list[str]()
@@ -695,21 +711,42 @@ def _take_in(
         # Loaded here, because that takes a moment, and below nobody else can write.
         hand = _vault(t3, me) if vault and typed else None
         with _writing(state, wait) as db:
-            db.executemany("INSERT OR IGNORE INTO words VALUES(?, ?, ?, 0)", came)
+            added: set[str] = set()
+            if came:
+                saved = db.execute(
+                    """INSERT OR IGNORE INTO words SELECT value ->> 0, value ->> 1, value ->> 2, 0
+                       FROM json_each(?) RETURNING came""",
+                    (json.dumps(came),),
+                )
+                added = {at for (at,) in saved}
+            if not vault and typed:
+                # A hook may already have handled some or all of this snapshot.
+                current = db.execute(
+                    "SELECT read FROM threads WHERE thread = ?", (me,)
+                ).fetchone()
+                after = max(since, current[0]) if current else since
+                if after in added:
+                    # The handoff starts strictly after its cursor. Include this millisecond if we
+                    # actually inserted another word at the instant the hook had already read.
+                    after = _stamp(_seconds(after) - 0.001)
+                if after < typed[-1][0]:
+                    db.execute(
+                        "INSERT OR IGNORE INTO unhanded VALUES(?, ?)", (me, after)
+                    )
             db.execute(
                 "INSERT INTO threads VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread) DO UPDATE"
                 " SET read = max(read, excluded.read), leads = max(leads, excluded.leads)",
                 (me, upto, shown, told, leads),
             )
             if vault:
-                db.execute("DELETE FROM unhanded WHERE thread = ?", (me,))
+                if rows:
+                    _handed_through(db, me, since, str(rows[-1][0]), typed)
                 # If the time is over between this and the end, it goes there again, and the vault knows it.
                 # harness: allow-loop-io a message or two since the last look, and the vault takes each by itself
                 said = [hand(at, text) for _, at, text in typed] if hand else []  # fmt: skip
-            elif typed:
-                db.execute("INSERT OR IGNORE INTO unhanded VALUES(?, ?)", (me, since))
             if first:
                 # Of a conversation without another agent nothing is needed for long.
+                _expire_listed(db, now)
                 old = (_stamp(now - MONTH_S),)
                 db.execute("DELETE FROM words WHERE came < ? AND thread IN (SELECT thread FROM threads WHERE leads = 0)", old)  # fmt: skip
                 db.execute("DELETE FROM threads WHERE leads = 0 AND read < ?", old)
@@ -718,6 +755,36 @@ def _take_in(
         _keep_up(state, t3, me, now, wait)
     line = "\n".join(dict.fromkeys(filter(None, said)))
     return _Known(shown, told, bool(leads), arrived, line)
+
+
+def _handed_through(db: sqlite3.Connection, me: str, since: str, through: str, typed: list[tuple[str, str, str]]) -> None:  # fmt: skip
+    """A listing can have seen more than this hook. Leave the rest for the next step."""
+    pending = db.execute(
+        "SELECT since, read FROM unhanded JOIN threads USING (thread) WHERE thread = ?",
+        (me,),
+    ).fetchone()
+    if not pending or pending[0] < since:
+        return
+    # Two different words can arrive at the same time. Leave that instant together if this
+    # snapshot lacks one of them, even when its last timestamp matches the newer reader's.
+    at_end = {at for came, at, _ in typed if came == through}
+    last = db.execute(
+        "SELECT at FROM words WHERE thread = ? AND came = ?", (me, through)
+    )
+    missing = {at for (at,) in last} - at_end
+    if missing:
+        # A word T3 has since deleted must not hold up the others. Only a disagreement
+        # at this one instant needs a fresh snapshot.
+        ask = f"""SELECT m.created_at FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+                  WHERE m.thread_id = ? AND m.updated_at = ? AND m.role = 'user' AND {TYPED}"""
+        with _t3() as current:
+            if any(at in missing for (at,) in current.execute(ask, (me, through))):
+                typed[:] = [one for one in typed if one[0] < through]
+                through = typed[-1][0] if typed else since
+    if through >= pending[1]:
+        db.execute("DELETE FROM unhanded WHERE thread = ?", (me,))
+    elif through > pending[0]:
+        db.execute("UPDATE unhanded SET since = ? WHERE thread = ?", (through, me))
 
 
 def _vault(t3: Any, me: str) -> Callable[[str, str], str]:
@@ -1141,7 +1208,10 @@ def _noted(
         # Whoever writes notes keeps them, also if T3 names no agent that has ever written there.
         db.execute("UPDATE threads SET leads = 1 WHERE thread = ?", (me,))
         if nothing:
-            db.executemany("UPDATE words SET closed = 1 WHERE thread = ? AND at = ?", words)  # fmt: skip
+            db.execute(
+                "UPDATE words SET closed = 1 WHERE (thread, at) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))",
+                (json.dumps(words),),
+            )
             return {"matter": None, "left": _left(db, me)}
         if matter.isdecimal():
             found = _matters(db, [int(matter)])
@@ -1164,7 +1234,11 @@ def _noted(
             project = here.project if here else ""
             last = Matter(0, title, me, project, HEARD, "", now, [])
             id_ = int(db.execute("INSERT INTO matters(title, thread, project) VALUES(?, ?, ?)", (title, me, project)).lastrowid or 0)  # fmt: skip
-        db.executemany("INSERT OR IGNORE INTO about VALUES(?, ?, ?)", [(id_, *word) for word in words])  # fmt: skip
+        if words:
+            db.execute(
+                "INSERT OR IGNORE INTO about SELECT ?, value ->> 0, value ->> 1 FROM json_each(?)",
+                (id_, json.dumps(words)),
+            )
         holds = to or last.state
         if seen and holds not in (DONE, UNSEEN):
             raise Refused(
@@ -1202,9 +1276,10 @@ def _named(
     # A word also belongs where its matter is. After a move that can be another thread than the one it was typed in.
     ask = (
         "SELECT thread, at, thread, '' FROM words UNION"
+        " SELECT thread, at, thread, '' FROM listed WHERE until > ? UNION"
         " SELECT a.thread, a.at, m.thread, m.project FROM about a JOIN matters m ON m.id = a.matter"
     )
-    rows = db.execute(ask).fetchall()
+    rows = db.execute(ask, (time.time(),)).fetchall()
     where = _where(t3, {row[2] for row in rows})
     near = {
         (thread, at)
@@ -1214,13 +1289,20 @@ def _named(
         and here.project
         and here.project == (where[of].project if of in where else kept)
     }
+    # A single note can name the whole list. Hash each candidate just once.
+    by_start = defaultdict[str, list[tuple[str, Word]]](list)
+    for word in near:
+        full = _sum(word)
+        by_start[full[:4]].append((full, word))
     found: list[Word] = []
     for name in dict.fromkeys(one for part in given for one in part.split(",") if one):
         if not re.fullmatch(r"[0-9a-f]{4,64}", name):
             raise Refused(
                 f"{name!r} is no short name of a word. They look like `3fa2`."
             )
-        fits = sorted(word for word in near if _sum(word).startswith(name))
+        fits = sorted(
+            word for full, word in by_start[name[:4]] if full.startswith(name)
+        )
         # The same word can be in a thread and in a copy of it.
         fits = [word for word in fits if word[0] == me] or fits
         if not fits:
@@ -1541,16 +1623,42 @@ def render(found: Row, full: bool = False) -> list[str]:
     return [*out, "", *away] if away else out
 
 
+def _expire_listed(db: sqlite3.Connection, now: float) -> None:
+    # A lookup on an older version could leave a closed placeholder without even a thread row.
+    # Only the expiring keys can have one to remove. Keep every real arrival and a lead's record.
+    db.execute(
+        """DELETE FROM words WHERE (thread, at) IN (SELECT thread, at FROM listed WHERE until <= ?)
+           AND came = '' AND closed AND NOT EXISTS
+             (SELECT 1 FROM threads t WHERE t.thread = words.thread AND t.leads)""",
+        (now,),
+    )
+    db.execute("DELETE FROM listed WHERE until <= ?", (now,))
+
+
 def earlier(state: Path, me: str, many: int) -> list[tuple[str, str, str]]:
     """The last words of this thread, also those from before anybody kept this, with their short names."""
+    if not me:
+        return []
     with _t3() as t3:
+        # As in a normal desk open, capture new words before anybody can act on their names.
+        # Only that intake may decide what is new or still due to the vault.
+        _take_in(state, t3, me, time.time())
         rows = [(me, str(at)) for at, _ in t3.execute(_EARLIER, (me, many)).fetchall()]
         with _writing(state) as db:
-            # Nobody is asked about an old one. It is only there so that somebody can say something of it.
-            db.executemany("INSERT OR IGNORE INTO words VALUES(?, ?, '', 1)", rows)
+            # Only a reference, independent of the first hook, the vault and the lifetime of the conversation.
+            now = time.time()
+            _expire_listed(db, now)
+            db.execute(
+                """INSERT INTO listed SELECT ?, value, ? FROM json_each(?) WHERE true
+                   ON CONFLICT(thread, at) DO UPDATE SET until = max(until, excluded.until)""",
+                (me, now + MONTH_S, json.dumps([at for _, at in rows])),
+            )
             texts = _texts(db, t3, rows)
-            all_ = [(t, a) for t, a in db.execute("SELECT thread, at FROM words WHERE thread = ?", (me,))]  # fmt: skip
-    names, at, now = handles(all_), zone(), time.time()
+            ask = """SELECT thread, at FROM words WHERE thread = ?1
+                     UNION SELECT thread, at FROM listed WHERE thread = ?1
+                     UNION SELECT thread, at FROM about WHERE thread = ?1"""
+            all_ = [(t, a) for t, a in db.execute(ask, (me,))]
+    names, at = handles(all_), zone()
     return [
         (names[one], _clock(_seconds(one[1]), now, at), texts(one).begins)
         for one in reversed(rows)
