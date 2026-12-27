@@ -83,7 +83,8 @@ piece](#known-faults) within a minute or two, and whoever works there reads it o
 an older fault. In a later reading `GONE` and the same words say that it is repaired. The line gets its tick when what was read is live.
 
 What nobody can take out of a report comes back to its reader once, and so does a `READY` line in another form. If the reader has ended,
-it lies on the lead's desk. The verdict stands all the same, and nothing of this ever holds up a piece.
+it lies for a week with whoever leads the project in which they have read: whose answer or page it is, of when, and the line itself. The
+verdict stands all the same, and nothing of this ever holds up a piece.
 
 ## The verdict
 
@@ -159,7 +160,7 @@ has it as the reader wrote it.
 | It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
-| Nobody works on a ticket with a CRITICAL or a HIGH | Whoever leads the project has it on their desk, in one line for all such tickets. Start one agent for each. |
+| Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. A fault that only waits for its repair to go live doesn't count, here and in `harness older`. |
 | The repair is live | The line gets its tick, whoever has made it. That holds also if the lead has put it together anew: then nine tenths of the lines that it added stand in the live version. |
 | It is back | A reader finds it in a version that has the repair, or the repair is taken back: the same line is open again and says why. That commit ticks it no second time. |
 | All lines have their tick | The ticket closes. One that asks for a person or a proof doesn't. |
@@ -181,7 +182,7 @@ Mends: 3fa1b2c4 77b0c1d2
 That is all that a repair needs. The rest is seldom needed:
 
 ```sh
-harness older                                   # the tickets with open faults, the gravest first, and who works on each
+harness older                                   # the tickets with open faults, the gravest first, who works on each, and what only waits to go live
 harness older EX-24                             # its open lines, with their numbers
 harness older no 77b0c1d2 "The cancelled order already drops out before the count"       # no fault, for everybody
 harness older mended 3fa1b2c4 --commit COMMIT   # its commit has no line `Mends:`

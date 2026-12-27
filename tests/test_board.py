@@ -34,11 +34,13 @@ from harness_core import (
     calm_git,
     colophon_tickets,
     desk,
+    neighbours,
     neighbours_list,
     older,
     older_read,
     older_take,
     paths,
+    threads,
     ticket_of,
     ticket_shows,
     ticket_stays,
@@ -641,6 +643,7 @@ def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_liv
     monkeypatch.setattr(older, "has_list", lambda: True)
     world = desk.World("here", now)
     monkeypatch.setattr(desk, "world", partial(_says, world))
+    monkeypatch.setattr(neighbours, "begin", partial(_says, None))
 
     def commit(text: str, body: str) -> str:
         (one.root / "sum.py").write_text(f"def total(rows):\n{body}")
@@ -681,3 +684,28 @@ def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_liv
     assert [done for _, done in looks(120)] == [True]
     writes = found.writes
     assert len(looks(130)) == 1 and found.writes == writes
+
+
+def test_what_nobody_can_take_says_whose_it_is_and_comes_only_from_a_reader(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.here()
+    state, now = paths.resolve().state, time.time()
+    here = str(threads.machine())
+    world = desk.World(here, now)
+    world.titles[here, "r"] = ("OUTSIDE READER 7 · the total", 0)
+    monkeypatch.setattr(desk, "world", partial(_says, world))
+    monkeypatch.setattr(neighbours, "begin", partial(_says, None))
+    row = "7 READY yes ede76be90f47"
+    texts = [
+        older_read.Said((here, who), now, "", text, str(one.root), thread=who)
+        for who, text in (("r", f"IS IT THAT: yes\n\n{row}"), ("w", f"The page is written.\n{row}"))
+    ]  # fmt: skip
+    monkeypatch.setattr(older_read, "messages", partial(_says, (texts, {})))
+    for _ in range(2):
+        older_take.look(state, world, now)
+    with desk.writing(state) as db:
+        [(lead, text)] = db.execute("SELECT lead, text FROM desk_asks WHERE over = 0")
+    assert lead == f"part\t{one.git('rev-list', '--max-parents=0', 'HEAD')}"
+    assert "“OUTSIDE READER 7” has ended" in text
+    assert f"answer of {older_take.clock(now)}: Line 3 " in text and row in text

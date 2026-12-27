@@ -26,6 +26,7 @@ from harness_core import (
     read_words,
     readings,
     threads,
+    waiting,
     who_has,
     who_hears,
     words,
@@ -63,19 +64,13 @@ def look(state: Path, world: desk.World, now: float) -> None:
         said, read["cursor"] = older_read.messages(world.here, read["cursor"], now, MARKS)  # fmt: skip
         texts = [one for one in said if not one.first]
         pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
+        # A page can lie anywhere, so it belongs to the project of whoever wrote it.
+        roots = {one.reader: one.root for one in said if one.root}
         # Of a page that was there before anybody here looked nobody knows how old its lines are.
-        texts += [Said(one.who, one.at, "", one.text, str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if one.since is None and _ANSWERS.search(one.text)]  # fmt: skip
-        found, wrong = take(state, world, texts, now)
+        texts += [Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if one.since is None and _ANSWERS.search(one.text)]  # fmt: skip
+        found, odd = take(state, world, texts, now)
         new += _fresh(read, found, now)
-        read["wrong"] = {key: at_ for key, at_ in read.get("wrong", {}).items() if now - at_[0] < 7 * 86_400}  # fmt: skip
-        for reader, why in wrong:
-            if (key := digest([reader, why])) not in read["wrong"]:
-                heard = older_told.sends(state, world, reader, key, f"{why} Write it again in its form, under the same heading.", now)  # fmt: skip
-                read["wrong"][key] = [now, "" if heard else why]
-        if any(why for _, why in read["wrong"].values()) or read.get("late"):
-            # Its reader has ended and can't write it again.
-            read["late"] = sorted({why for _, why in read["wrong"].values() if why})
-            who_hears.matter(state, "faults:reports", "FAULTS", f"Nobody could take this out of a reader's report, and the reader has ended: {' '.join(read['late'])}"[: desk.LETTERS] if read["late"] else "")  # fmt: skip
+        _odd(state, world, read, odd, now)
         mends = repairs(state, world, now)
         had = older.over(state, world, mends, now)
         with migration_view.writing(state, older.store(state), 1) as db:
@@ -84,6 +79,29 @@ def look(state: Path, world: desk.World, now: float) -> None:
             out = {key: word for key, word in out.items() if key not in had}
             neighbours_list.keep(db, now, out=out, read=read, mends=mends)
     older_told.places(state, world)
+
+
+def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, str]], now: float) -> None:  # fmt: skip
+    """What nobody can take goes back to its reader. If that one has ended, it lies for a week with whoever leads the project in which
+    they have read, and says whose it is, where it stands and what."""
+    if read.pop("late", None):
+        # Until 27 December 2026 all of them were one line, with whoever leads the harness.
+        who_hears.matter(state, "faults:reports", "", "")
+    told: Row = read.setdefault("wrong", {})
+    for key in [key for key, row in told.items() if now - row[0] > 7 * 86_400]:
+        who_hears.matter(state, f"faults:report:{key}", "", "")
+        del told[key]
+    for one, why in odd:
+        if (key := digest([one.reader, why])) in told:
+            continue
+        told[key] = [now]
+        if older_told.sends(state, world, one.reader, key, f"{why} Write it again in its form, under the same heading.", now):  # fmt: skip
+            continue
+        title = world.titles.get(world.now(one.reader), ("", 0))[0]
+        with suppress(HarnessError):
+            title = title or waiting.titles([one.reader[1]]).get(one.reader[1], "")
+        text = f"“{desk.unit_of(title) or 'A reader'}” has ended, and nobody could take this out of its {one.file or 'answer'} of {clock(one.at)}: {why}"  # fmt: skip
+        who_hears.matter(state, f"faults:report:{key}", "FAULTS", text[: desk.LETTERS], folder=Path(one.root) if one.root else None)  # fmt: skip
 
 
 def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
@@ -102,7 +120,7 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
 # ---- Out of a text -------------------------------------------------------------------------------------------------------
 
 
-def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[threads.Address, str]]]:  # fmt: skip
+def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
     """The words of these texts, each fault with its place in Git, and what can't be taken."""
     if not texts:
         return [], []
@@ -114,16 +132,20 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
     asked = {one.id for one in known}
     roots: dict[str, dict[str, Path]] = {}
     rows: list[tuple[Word, Finding, list[str]]] = []
-    wrong: list[tuple[threads.Address, str]] = []
+    wrong: list[tuple[Said, str]] = []
     for said in sorted(texts, key=lambda one: one.at):
         own = not said.file and said.thread == said.reader[1]
-        report = older_read.parse(said.text, bool(said.file) and not _ANSWERS.search(said.text), own)  # fmt: skip
-        wrong += [(said.reader, why) for why in report.wrong]
-        if own and _ANSWERS.search(said.text) and (lines := read_words.odd(said.text)):
-            wrong.append((said.reader, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
+        reader, answers = world.now(said.reader), bool(_ANSWERS.search(said.text))
+        report = older_read.parse(said.text, bool(said.file) and not answers, own)
+        if said.file or answers or reader in readers:
+            # Whoever orders a report or passes it on has not written it.
+            wrong += [(said, why) for why in report.wrong]
+        if own and answers and (lines := read_words.odd(said.text)):
+            row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
+            shown = f": “{row}”" if older_read.safe(row) else ""
+            wrong.append((said, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
         if not report.faults:
             continue
-        reader = world.now(said.reader)
         reading = readers.get(reader)
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
         if said.root and not options:
