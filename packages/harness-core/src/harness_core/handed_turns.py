@@ -48,6 +48,7 @@ _PASSED: Final = {
     **{who_hears.SETTLED: "is settled", who_hears.DONE: "has done its task"},
     who_hears.CANCELLED: "was stopped by hand",
     who_hears.FAILED: "has stopped with an error",
+    who_hears.HELD: "gets nothing, because T3 holds back what comes for it",
     who_hears.ITSELF: "is the thread itself by now",
 }
 _ERRORS: Final = {

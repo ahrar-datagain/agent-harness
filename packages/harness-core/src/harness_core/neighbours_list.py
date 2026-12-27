@@ -36,6 +36,7 @@ NEW: Final = (
     "the T3 main thread reading, its time and the write log size",
     "which threads T3 itself has put to rest with something still out, and how their last turn ended",
     "whose turn it is to write the tickets, and which versions went back",
+    "turn starts including no start, titles and starts in automatic rest, pending moves and explicitly held queues",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -234,6 +235,9 @@ def _thread(said: Row) -> Row:
         **{key: _texts(160)(said[key]) for key in ("title", "ticket", "state")},
         **{"project": short(said["project"]), "branch": long(said["branch"])},
         **{"folder": long(said["folder"]), "last": _time(said["last"])},
+        "began": _time(said.get("began", 0)),
+        # Some readers insert a zero for a field lost in transit. Only an explicit mark proves no start.
+        **({"no_start": True} if said.get("no_start") is True else {}),
         **{key: bool(said[key]) for key in ("finished", "own")},
         "parent": _id_or_none(said["parent"]),
         "repos": _ids(said["repos"]),
@@ -244,6 +248,11 @@ def _rested(said: Any) -> list[Any]:
     """How the last turn ended of a thread that T3 has settled by itself, whether it is a child that is done, and since when."""
     state, finished, last = said
     return [_texts(160)(state), int(bool(finished)), _time(last)]
+
+
+def _rested_info(said: Any) -> list[Any]:
+    title, began = said
+    return [_texts(160)(title), _time(began)]
 
 
 def _ref(said: object) -> str:
@@ -375,6 +384,7 @@ def _waits(said: Any) -> Row:
         return {
             "of": dict(_those([*said["of"].items()], one)),
             "reads": _those(said["reads"], _id),
+            "held": _those(said.get("held", []), _id),
             # A machine with an older harness doesn't say it.
             "left": _those(said.get("left", []), _id),
         }
@@ -792,6 +802,8 @@ def plain(name: str, said: Row) -> Row:
                 "threads": _table(said["threads"], _id, _thread),
                 "moved": _table(said["moved"], _id, _addresses),
                 "rested": _table(said.get("rested", {}), _id, _rested),
+                "rested_info": _table(said.get("rested_info", {}), _id, _rested_info),
+                "moving": _ids(said.get("moving", [])),
                 "heard": _table(said["heard"], _addresses, _time),
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
@@ -816,6 +828,14 @@ def plain(name: str, said: Row) -> Row:
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
     raise ValueError("no such part")
+
+
+def given_to(said: Any) -> list[Any]:
+    """Who has a matter of the owner that came here with a thread. A harness from before doesn't say it."""
+    if not said:
+        return []
+    machine, thread, called, at, began = said
+    return [_id(machine), _id(thread), _texts(60)(called), _time(at), _time(began)]
 
 
 def _tickets(said: Any) -> Row:

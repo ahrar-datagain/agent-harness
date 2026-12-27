@@ -77,6 +77,12 @@ def began(row: str) -> str:
     return f"CASE {row}.status WHEN 'queued' THEN 0 WHEN 'cancelled' THEN NOT {never} ELSE 1 END"
 
 
+def started(row: str) -> str:
+    """The start, also on older T3s. A cancellation without a recorded start proves nothing, even with unreadable JSON."""
+    fallback = f"CASE WHEN {row}.status <> 'cancelled' THEN {row}.requested_at END"
+    return f"""CASE WHEN {began(row)} THEN coalesce({_json(row, "startedAt")}, {fallback}) END"""
+
+
 # The newest turn that has begun says whether the thread works. Only of a thread without any it is all there is.
 _LATEST: Final = f"""
     coalesce((SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
@@ -104,7 +110,8 @@ def _which(of: str) -> str:
              {_json("t", "updatedAt")} updated
         FROM {_THREADS} t WHERE {of})
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
-           CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at
+           CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at,
+           {started("r")}
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
       LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
 """
@@ -181,6 +188,10 @@ class Thread(NamedTuple):
     state: str
     last: float
     ticket: str
+    # When its newest turn began. A message that waits in the queue has none.
+    began: float = 0
+    # A click to move the thread is still outstanding. A message can prevent that move.
+    moving: bool = False
 
 
 RESTS: Final = frozenset(("completed", "interrupted", "new"))
@@ -243,7 +254,7 @@ def _seconds(text: object) -> float:
 
 
 def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
-    name, title, project, root, _, _, updated, state, began, ended = row
+    name, title, project, root, _, _, updated, state, asked, ended, began = row
     folder, branch, parent, kind = about
     known = TICKET.search(str(title or ""))
     return Thread(
@@ -257,8 +268,9 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
         parent=str(parent or ""),
         finished=kind == "subagent" and state in t3_runs.FINISHED,
         state=str(state or "new"),
-        last=max(map(_seconds, (updated, began, ended))),
+        last=max(map(_seconds, (updated, asked, ended))),
         ticket=known[0] if known else "",
+        began=_seconds(began),
     )
 
 
@@ -320,8 +332,8 @@ def look(since: float) -> Look | None:
                 left[row[0]] = _seconds(row[6])
             continue
         one = _thread(row, about)
-        if one.state in RESTS and _leaves(one.id, state, going):
-            one = one._replace(state=WAITS)
+        if _leaves(one.id, state, going):
+            one = one._replace(moving=True, state=WAITS if one.state in RESTS else one.state)  # fmt: skip
         found.append(one)
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
@@ -362,7 +374,7 @@ def put_to_rest(names: Collection[str], since: float | None = None) -> list[Thre
                 one = one._replace(state="interrupted", last=max(one.last, stop.at))
             # T3 settles nobody who works, so each of them only rests, also after an error.
             if _leaves(one.id, json.loads(row[5] or "[null]")[0], going):
-                one = one._replace(state=WAITS)
+                one = one._replace(state=WAITS, moving=True)
             found.append(one)
         return found
     return []

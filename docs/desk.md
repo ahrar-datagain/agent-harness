@@ -411,9 +411,10 @@ The first that is known counts.
 
 | No. | L | Who hears it | `how` |
 | --- | --- | --- | --- |
-| C1 | works, or its first turn waits in the queue | L | `step` |
+| C1 | works, or its first turn waits in a queue that is free to run | L | `step` |
 | C2 | waits for a person: for the answer to a question, also if its turn is over since. That is also whoever rests only until a click moves them to another machine, for a day | L, after the answer. T3 would take a message for the answer, and after the click it would keep them here. So whoever has news for them is told to send nothing, by every command that otherwise prints a message for them | `step` |
 | C3, C4 | rests because its last turn has ended by itself, or has had no turn yet after a move | L | `wake` |
+| | T3 holds the queue after an error or while L rests, even before a first turn | L when it goes on. A message cannot wake it. After an hour, whoever is above L hears it | `later` |
 | C5 | ended with an error | L, when it goes on. That it has stopped is news of its own. After an hour: whoever is above L | `later` |
 | C6–C8 | is settled, was stopped by hand, or is a child of T3 that has done its task | whoever is above L. `passed` names L and why | by their state |
 | C6 | was settled by T3 itself, and by nobody after that ([why](handed-out.md#when-t3-itself-settles-a-thread)) | L, as if it were open. A child only what it has out itself | by its last turn |
@@ -441,6 +442,12 @@ Such a line lies on the desk of the project, and who that is, is asked when some
 | D3 | Nobody has said it, or that one is settled, stopped by hand or done | whoever leads the harness. The line says why, and how to say it |
 | D4 | It is about our machines | whoever leads them, or else the harness. If it lies in a project that somebody leads, that one |
 | D5 | Nobody leads the harness either | the owner, at a shell |
+
+**`takes_work(world, x)`** says whether X can take a new assignment. An ordinary thread that T3 put to rest can still take one.
+A completed child, a thread somebody closed or stopped, a pending move and an explicitly held queue cannot. Someone waiting for
+a person's answer reads the assignment after the answer. A failed lookup gives no permission to wake a thread.
+The shared list keeps the three values in `rested` for older readers. The title and start of an automatically rested thread
+travel beside them. A missing start from an older reader leaves the answer unknown. An explicit zero means no turn began.
 
 **`reach`** goes no way up. E1: a thread that isn't among the open ones, and that T3 hasn't settled by itself, is `unknown`, because T3 settles its own children when
 they are done. If you want to know whether it is settled, look for `"settled"` in `hears(world, x).passed`.

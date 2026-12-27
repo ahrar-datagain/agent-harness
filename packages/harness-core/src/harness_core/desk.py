@@ -364,6 +364,10 @@ class World:
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
+    # When the newest turn of a thread began, and for whom T3 holds back messages in its queue.
+    began: dict[Address, float] = field(default_factory=dict[Address, float])
+    queue_held: set[Address] = field(default_factory=set[Address])
+    moving: set[Address] = field(default_factory=set[Address])
     # Whether T3 was asked how the threads of this machine are, and not only the last look.
     fresh: bool = False
     # What `who_hears` puts together once for all its answers.
@@ -696,6 +700,10 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.repos[machine, id_] = row["repos"]
         found.projects[machine, id_] = row["project"]
         found.titles[machine, id_] = row["title"], row["last"] + shift
+        if row.get("began"):
+            found.began[machine, id_] = row["began"] + shift
+        elif row.get("no_start"):
+            found.began[machine, id_] = 0
         if row["finished"]:
             found.done.add((machine, id_))
         else:
@@ -703,10 +711,18 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
             found.last[machine, id_] = row["last"] + shift
     for id_, (state, finished, last) in said.get("rested", {}).items():
         found.rested[machine, id_] = state
+        if info := said.get("rested_info", {}).get(id_):
+            title, began = info
+            found.titles[machine, id_] = title, last + shift
+            found.began[machine, id_] = began + shift if began else 0
         if finished:
             found.done.add((machine, id_))
         else:
             found.last[machine, id_] = last + shift
+    found.moving.update((machine, id_) for id_ in said.get("moving", ()))
+    found.queue_held.update(
+        (machine, id_) for id_ in said.get("waits", {}).get("held", ())
+    )
     found.machines[machine] = said["trouble"]
     found.listed[machine] = at
     for old, (lead, when) in said.get("desk", {}).get("led", {}).items():
@@ -960,6 +976,10 @@ def state_of(world_: World, who: Address) -> str:
         from harness_core import who_hears
 
         who_hears.fresh(world_)
+    if who in world_.moving:
+        return threads.WAITS
+    if who in world_.rested:
+        return world_.rested[who]
     if who[0] == world_.here and who not in world_.states:
         # A thread that somebody has settled can still have a turn, and no list has it.
         with suppress(HarnessError), _t3() as db:
@@ -1014,6 +1034,19 @@ def address(machine: str, thread: str) -> Address:
     if not all(map(_ID.fullmatch, found)):
         raise No("desk_no_such_thread", f"{threads.one_line(' '.join(found), 120)} is no thread: name it with its ID, as in the address of a message.")  # fmt: skip
     return found
+
+
+def tell_each(state: Path, world_: World, now: float, by: str, said: Mapping[Address, dict[str, tuple[str, float]]]) -> None:  # fmt: skip
+    """All lines of one automatic writer, by lead and unit. What is no longer among them goes."""
+    before: defaultdict[str, Row] = defaultdict(dict)
+    for line in world_.lines:
+        if line.sender[0] == world_.here and line.sender[1].startswith(by):
+            before[line.sender[1]][line.unit] = line.text, line.at
+    new = {by + key(*to): (to, {unit: (threads.one_line(text, LETTERS), at) for unit, (text, at) in its.items()}) for to, its in said.items()}  # fmt: skip
+    if before != {name: its for name, (_, its) in new.items()}:
+        with writing(state) as db:
+            _reports(db, before.keys() | new.keys(), new)
+        spread(state, now)
 
 
 def spread(state: Path, now: float) -> None:
@@ -1099,12 +1132,18 @@ def say(
 def reports(db: sqlite3.Connection, sender: str, lead: Address | None, lines: Mapping[str, tuple[str, float]]) -> None:  # fmt: skip
     """All current reports of one automatic writer. It has no turn to finish, commit or history of leads.
     Keep the original time for a change that doesn't warrant telling the lead again."""
-    db.execute("DELETE FROM desk_lines WHERE thread = ?", (sender,))
-    if lead and lines:
+    _reports(db, [sender], {sender: (lead, lines)} if lead and lines else {})
+
+
+def _reports(db: sqlite3.Connection, senders: Collection[str], current: Mapping[str, tuple[Address, Mapping[str, tuple[str, float]]]]) -> None:  # fmt: skip
+    """Replace the lines together, however many desks they belong to."""
+    db.execute("DELETE FROM desk_lines WHERE thread IN (SELECT value FROM json_each(?))", (json.dumps([*senders]),))  # fmt: skip
+    if current:
+        rows = [(sender, unit, "\t".join(lead), text, at) for sender, (lead, lines) in current.items() for unit, (text, at) in lines.items()]  # fmt: skip
         db.execute(
             """INSERT INTO desk_lines(thread, unit, lead, ready, text, unchecked, branch, tip, file, at)
-               SELECT ?, key, ?, 0, value ->> 0, '', '', '', '', value ->> 1 FROM json_each(?)""",
-            (sender, "\t".join(lead), json.dumps(lines)),
+               SELECT value ->> 0, value ->> 1, value ->> 2, 0, value ->> 3, '', '', '', '', value ->> 4 FROM json_each(?)""",
+            (json.dumps(rows),),
         )
 
 
@@ -1912,6 +1951,7 @@ GONE: Final = {
     "cancelled": "was stopped by hand",
     "done": "has done its task",
     "failed": "stopped with an error",
+    "held": "gets nothing, because T3 holds back what comes for it",
 }
 
 

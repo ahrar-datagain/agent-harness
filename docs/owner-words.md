@@ -26,6 +26,7 @@ much is open, and in which thread the list is.
 
 ```sh
 harness desk note 3fa2 91bc --matter "The slow list" --state working --said "a writer is at it"
+harness desk note --matter 4 --to "SLOW LISTS"    # that thread has it: its name, its ID or its link
 harness desk note --matter 4 --state done --said "live since 10:40" --seen "/walks/slow-list-1045.png"
 harness desk note --matter 7 --seen "0 test files in the live version at 10:45"
 harness desk note --matter 5 --state dropped --said "nobody has used it for a year"
@@ -44,6 +45,7 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
   Without `--seen` the note is taken all the same, and the matter stays open as "finished, not seen yet", here and in the
   numbers for other machines. A later note with `--seen` alone ends it.
 - **What is too long is not taken,** and you read by how many letters. It used to be cut, and what is still missing often stands at the end.
+  If `--seen` describes work still to come, the answer gives the command that opens the matter again.
 - **`dropped`: we don't do it.** `--said` says why. For a day it stands at the top beside what waits for the owner and counts
   with that, because they have to hear it. Something that another matter has overtaken is dropped, not done.
 - **`off`: it is built, and stands switched off.** `--said` says who turns it on and when. It stays open until another note.
@@ -55,6 +57,22 @@ harness desk note 1e5a,0c42 --nothing             # "yes" and "go on" need no ma
 - **After a summary, a fresh session or a move the open ones come back in short,** once, at your first step. What doesn't
   fit is counted. `harness desk open --word 3fa2` shows a word whole, with the paths of its pictures. What a finished thread has
   left open comes word for word.
+
+### When you give it to somebody
+
+Writing "Given to X" in `--said` records your words. **Use `--to` to see whether X has begun a turn.** A message can wait
+in the queue indefinitely. The note itself sends nothing.
+
+- The list shows "X has it, begun at 12:31" or "Given to X, not begun since 12:28" with the reason. A turn that began up
+  to ten minutes before the note counts, since the note can follow the message. A first turn cancelled before it started
+  still gets a reminder. If the other machine is silent or its version cannot report starts, the list says so.
+- If X was already in a longer turn, the list says "is at work" with the start time. Once the turn finishes it says
+  "was at work then". Neither tells you whether X read the message. Waiting for a person's answer counts separately.
+- **A thread T3 put to rest automatically keeps its assignment.** You can name it by ID or link, or by title among the recent
+  threads in the list. If several can take it, use the ID. A person or agent closing it, a manual stop, a finished child,
+  an explicit queue hold or a move waiting for a click prevents a new assignment. The refusal leaves the note unchanged.
+- **After 15 minutes without a start, one line appears on the giver's desk.** It goes away when the turn starts.
+  `done`, `waits`, `dropped`, `off` or another `--to` ends the previous assignment. Following a move uses the new address.
 
 Nobody enrols. A lead is a thread to which both the owner and other agents write. An ordinary conversation hears nothing.
 

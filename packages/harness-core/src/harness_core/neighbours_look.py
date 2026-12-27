@@ -748,7 +748,10 @@ class _Look:
         led |= out_
         # A child that has nothing out needs no word here: whatever is said of it goes to its lead.
         rested = threads.put_to_rest(out_ - {one.id for one in seen.threads}, now - handed.KEPT_S)  # fmt: skip
+        # The original triple must still fit the preceding reader.
         more["rested"] = {one.id: [one.state, int(one.finished), one.last] for one in rested}  # fmt: skip
+        more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
+        more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
         try:
             led = desk.above(state, seen.machine, led)
             if desk.remember(state, led, now):
@@ -1238,9 +1241,10 @@ def _say_all(
             for folder in there
             for _, git in work.folders.get(folder, {}).get("checkouts", ())
         ]
-        same = "title project branch parent finished state last".split()
+        same = "title project branch parent finished state last began".split()
         return {
             **{key: getattr(t, key) for key in same},
+            **({"no_start": True} if not t.began else {}),
             "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
             "repos": sorted({ids[git] for git in in_ if git in ids}),
@@ -1263,7 +1267,11 @@ def _say_all(
     # Who runs or rests changes all the time. It goes along with the next exchange, and is no reason for one. That somebody
     # waits for a person is rare, and as long as it stands nobody gets their address.
     calm = {
-        id_: {k: v for k, v in row.items() if k not in ("state", "last")}
+        id_: {
+            k: v
+            for k, v in row.items()
+            if k not in ("state", "last", "began", "no_start")
+        }
         | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()
     }

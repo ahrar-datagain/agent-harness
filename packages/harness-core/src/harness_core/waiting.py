@@ -134,7 +134,7 @@ _TITLES: Final = f"""
 # Each message, and whether nobody works there who could read it. The same words as in the index, or SQLite would not take it.
 _ALL: Final = f"""
     SELECT r.thread_id, r.run_id, r.requested_at,
-           coalesce({_json("r", "queueHeld")}, 0) OR NOT EXISTS (
+           coalesce({_json("r", "queueHeld")}, 0), NOT EXISTS (
              SELECT 1 FROM {_RUNS} a INDEXED BY {_RUNS}_thread_status_idx
               WHERE a.thread_id = r.thread_id AND a.status IN ('preparing', 'starting', 'running', 'waiting')),
            coalesce({KEEPS} AND {_with("r")} <> (SELECT {_with("t")} FROM {_THREADS} t WHERE t.thread_id = r.thread_id), 0)
@@ -1150,17 +1150,24 @@ def _kept_of(state: Path, thread: str, what: Literal["shown", "read"]) -> Row:
     return {}
 
 
+def held() -> set[str]:
+    """The threads of this machine in whose queue T3 holds something back."""
+    with _reader() as db:
+        return {row[0] for row in db.execute(_ALL) if row[3]}
+
+
 def everywhere(state: Path) -> Row:
     """How many wait for each thread of this machine that it hasn't been shown, since when, and whether they are held. Which
     threads are shown their queue at every step, and for which something waits that would take them back to a provider they have
     left. No text and no sender: this goes to the other machines."""
     with _reader() as db:
         rows = db.execute(_ALL).fetchall()
-    held = {id_ for id_, _, _, stopped, _ in rows if stopped}
+    # A queue with no active reader also belongs on the radar. Only an explicit hold prevents a wake.
+    held = {id_ for id_, _, _, blocked, idle, _ in rows if blocked or idle}
     # Whoever was stopped, by hand or by an error, has done nothing about what they were shown last either.
     seen = {id_: {} if id_ in held else _kept_of(state, id_, "shown") for id_ in {row[0] for row in rows}}  # fmt: skip
     unread: dict[str, list[float]] = {}
-    for id_, run, at, _, _ in rows:
+    for id_, run, at, _, _, _ in rows:
         if run not in seen[id_]:
             unread.setdefault(id_, []).append(_seconds(at))
     reads: list[str] = []
@@ -1185,6 +1192,7 @@ def everywhere(state: Path) -> Row:
             if at
         },
         "reads": sorted(reads),
+        "held": sorted({row[0] for row in rows if row[3]}),
         "left": sorted({id_ for id_, *_, left in rows if left} & unread.keys()),
     }
 

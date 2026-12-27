@@ -1,20 +1,24 @@
 """`harness desk open` and `harness desk note`: what the owner has said, and what became of it."""
 
 import argparse
+import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from harness_core import desk, words
 from harness_core.threads import Address
 
 type Said = tuple[dict[str, Any], list[str]]
 
+_GIVEN: Final = re.compile(r"\b(?:given|gave|handed|passed|sent|went|goes) (?:\w+ ){0,3}to\b", re.I)  # fmt: skip
+
 _OPEN = """\
 For "what is open?" in any thread of the project: what waits for the owner comes first. Tell them the list in plain words.
 """
 _NOTE = """\
   harness desk note 3fa2 91bc --matter "The slow list" --state working --said "a writer is at it"
+  harness desk note --matter 4 --to "SLOW LISTS"     that thread has it. The list says when it has begun
   harness desk note --matter 4 --state done --said "live since 10:40" --seen "/walks/slow-list-1045.png"
   harness desk note --matter 7 --seen "0 test files in the live version at 10:45"
   harness desk note --matter 5 --state dropped --said "nobody has used it for a year"
@@ -55,6 +59,7 @@ def _open(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         ],
         "without_a_note": [*map(word, found["bare"])],
         **{"elsewhere": found["elsewhere"], "unread": found["unread"]},
+        "given": found["given"],
     }
     return answer, words.render(found, opts.full)
 
@@ -68,6 +73,7 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             said=opts.said,
             seen=opts.seen,
             nothing=opts.nothing,
+            give=opts.to,
             now=now,
         )
     )
@@ -84,6 +90,10 @@ def _note(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         answer["next"] = ends
     if matter and opts.seen and matter.state == words.DONE:
         out.append(f'The owner now reads that this is done. If a part of it is still to come: `harness desk note --matter {matter.id} --state working --said "what is missing, and when it comes"`.')  # fmt: skip
+    if matter and opts.to:
+        out.append("`harness desk open` says when they have begun. If not after 15 minutes, you read it on your desk.")  # fmt: skip
+    elif matter and matter.state == words.WORKING and _GIVEN.search(opts.said):
+        out.append(f"Nobody checks that sentence. This says whether they have begun: `harness desk note --matter {matter.id} --to THREAD`")  # fmt: skip
     if left:
         out.append(f"Still without a note: {', '.join(left[:10])}")
     return {"ok": True, **answer}, out
@@ -130,6 +140,12 @@ def add(sub: Any) -> Mapping[str, Callable[..., Said]]:
         default="",
         metavar="WHAT",
         help="what was seen where people use it, and when: a picture, or place and hour",
+    )
+    note.add_argument(
+        *("--to",),
+        default="",
+        metavar="THREAD",
+        help="who works on it now: a name, an ID or a link",
     )
     note.add_argument("--nothing", action="store_true", help="these need no note")
     for one in (open_, note):

@@ -25,7 +25,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime, tzinfo
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -33,7 +33,7 @@ from harness_core import files, migration_view, neighbours, paths, t3_runs, thre
 from harness_core.errors import HarnessError
 
 if TYPE_CHECKING:
-    from harness_core import desk, promised
+    from harness_core import desk, given_to, promised
 
 HEARD: Final = "heard"
 WORKING: Final = "working"
@@ -177,7 +177,12 @@ _WHERE: Final = f"""
      WHERE t.thread_id = k.value
 """
 
-_FORM: Final = 3
+# The newest turn of a thread, also of one that is closed by now.
+BEGAN: Final = f"""
+    SELECT k.value, (SELECT {threads.started("r")} FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+                      WHERE r.thread_id = k.value AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1) FROM json_each(?) k
+"""
+_FORM: Final = 4
 """One more for each table or column that comes to these."""
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS threads(
@@ -200,6 +205,9 @@ CREATE TABLE IF NOT EXISTS packed(
  thread TEXT NOT NULL, at TEXT NOT NULL, of TEXT NOT NULL, said TEXT NOT NULL, PRIMARY KEY(thread, at, of)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS going(thread TEXT PRIMARY KEY, called TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS arrived(move TEXT PRIMARY KEY, thread TEXT NOT NULL, at TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS given(
+ matter INTEGER PRIMARY KEY, machine TEXT NOT NULL, thread TEXT NOT NULL, called TEXT NOT NULL, at REAL NOT NULL, who TEXT NOT NULL,
+ began REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS went(
  thread TEXT PRIMARY KEY, machine TEXT NOT NULL, there TEXT NOT NULL, at REAL NOT NULL) WITHOUT ROWID;
 """
@@ -784,20 +792,27 @@ def _due(state: Path, t3: Any, me: str, now: float, room: int, leads: bool) -> s
 
 
 def wake(state: Path, world: desk.World, now: float) -> float:
-    """The same promises for leads who rest. Return when someone has to look again."""
-    from harness_core import promised
+    """The same promises for leads who rest, and what nobody has begun. Return when someone has to look again."""
+    from harness_core import given_to, promised
 
     with _opened(state) as db:
         if db is None:
             return 0
         at = zone()
-        if not (all_ := _promises(db, at)):
+        all_ = _promises(db, at)
+        told = any(line.sender[1].startswith(given_to.BY) for line in world.lines)
+        if not (all_ or told or db.execute("SELECT 1 FROM given LIMIT 1").fetchone()):
             return 0
         with _t3() as t3:
             groups = promised.addressed(
                 db, world, all_.values(), lambda ids: _where(t3, ids)
             )
-    return promised.wake(state, world, now, groups, lambda t: _clock(t, now, at))
+            its = _given(state, db, t3, now, world)[0]
+
+    clock = partial(_clock, now=now, at=at)
+    again = given_to.tell(state, world, its, now, clock)
+    promise = promised.wake(state, world, now, groups, clock) if all_ else 0
+    return min(filter(None, (again, promise)), default=0)
 
 
 def _open_ones(
@@ -830,7 +845,7 @@ def _open_ones(
                 most, room = _START, min(room, _AFTER)
             else:
                 of -= old
-            again = _again(db, t3, held, of, why, now, room, most)
+            again = _again(state, db, t3, held, of, why, now, room, most)
             if again is None:
                 return ""
             said = again
@@ -922,6 +937,7 @@ def _asks(mine: Sequence[Word], texts: Callable[[Word], _Text], now: float) -> s
 
 
 def _again(
+    state: Path,
     db: sqlite3.Connection,
     t3: Any,
     held: _Held,
@@ -954,9 +970,12 @@ def _again(
 
     # First those of which nobody has said anything.
     parts = [("Without a note yet:", bare)] if bare else []
+    given = _given(state, db, t3, now)[1] if open_ else {}
     for one in open_:
-        head = f"Matter {one.id}, {_CALLED[one.state].lower()}: {one.title}"
+        stands, gave = given.get(one.id, (one.state, ""))
+        head = f"Matter {one.id}, {_CALLED[stands].lower()}: {one.title}"
         head += f" ({_clock(one.at, now, at)}: {one.said})" if one.said else ""
+        head += f" {gave}" if gave else ""
         parts.append((head, one.words))
     ends = f"A new note: {_HOW}. {_MORE}"
     left = room - len(why) - len(ends) - 100
@@ -1011,12 +1030,12 @@ def _own(text: str, most: int) -> str:
     return threads.one_line(credential_text_without(text), most)
 
 
-def _uncut(text: str, name: str) -> str:
+def _uncut(text: str, name: str, most: int = SAID) -> str:
     """The same, never cut: what is still missing often stands at the end of a note."""
     text = credential_text_without(text)
     all_ = threads.one_line(text, len(text) + 1)
-    if (more := len(all_) - SAID) > 0:
-        raise Refused(f"`{name}` may have {SAID} letters, and this has {more} too many. Nothing was written.")  # fmt: skip
+    if (more := len(all_) - most) > 0:
+        raise Refused(f"{name} may have {most} letters, and this has {more} too many. Nothing was written.")  # fmt: skip
     return all_
 
 
@@ -1030,12 +1049,13 @@ def note(
     said: str = "",
     seen: str = "",
     nothing: bool = False,
+    give: str = "",
     now: float | None = None,
 ) -> Row:
-    """Say what became of some words. `matter` is a number, or the title of a new one."""
+    """Say what became of some words. `matter` is a number, or the title of a new one. `give` is the thread that has it now."""
     now = time.time() if now is None else now
     _in_a_thread(me)
-    if nothing and (matter or to or said or seen):
+    if nothing and (matter or to or said or seen or give):
         raise Refused(
             "`--nothing` closes the words by themselves. Leave the rest away."
         )
@@ -1045,20 +1065,41 @@ def note(
         raise Refused('Say what it is about: `--matter "a few words"`, or the number of one that is there.')  # fmt: skip
     if to and to not in STATES:
         raise Refused(f"There is no state {to!r}. There are: {', '.join(STATES)}.")
-    said, seen = _uncut(said, "--said"), _uncut(seen, "--seen")
+    if give and (to not in ("", HEARD, WORKING) or seen):
+        raise Refused("`--to` is for what somebody works on. Leave the state away with it.")  # fmt: skip
+    said, seen = _uncut(said, "`--said`"), _uncut(seen, "`--seen`")
     if to in _WHY and not said:
         raise Refused(f"The owner has to hear {_WHY[to]}. Say it with `--said`.")
     if seen and not re.search(r"[\d/]", seen):
-        raise Refused("Say what was seen, where and when: a picture by its path or address, or a sentence with place and hour.")  # fmt: skip
+        of = matter if matter.isdecimal() else "NUMBER"
+        raise Refused(
+            "Say what was seen, where and when: a picture by its path or address, or a sentence with place and hour. Is something still"
+            f' to come? This opens the matter again: `harness desk note --matter {of} --state working --said "what is missing"`.'
+        )
     with _t3() as t3:
+        gave = _gave(state, t3, give, now) if give else None
+        to = to or (WORKING if gave else "")
         _take_in(state, t3, me, now)
-        found = _noted(state, t3, me, given, matter, to, said, seen, nothing, now)
+        found = _noted(state, t3, me, given, matter, to, said, seen, nothing, now, gave)
         if one := found["matter"]:
             # It can be with another thread that waits for a click. The note is written, whatever happens here, and the next
             # step of that thread tries it again.
             with suppress(HarnessError):
                 _keep_up(state, t3, one.thread, now)
         return found
+
+
+def _gave(state: Path, t3: Any, name: str, now: float) -> tuple[threads.Address, str, bool]:  # fmt: skip
+    """Whom this name means, what they are called, and whether they are at work right now."""
+    from harness_core import desk, given_to
+
+    def closed(thread: str) -> str:
+        here = _where(t3, [thread]).get(thread)
+        return here.called if here else ""
+
+    world = desk.world(state, threads.machine())
+    who, called = given_to.find(world, name, closed, partial(_clock, now=now, at=zone()), now=now)  # fmt: skip
+    return who, called, given_to.works(world, who)
 
 
 def _in_a_thread(me: str) -> None:
@@ -1078,7 +1119,10 @@ def _noted(
     seen: str,
     nothing: bool,
     now: float,
+    gave: tuple[threads.Address, str, bool] | None,
 ) -> Row:
+    from harness_core import given_to
+
     with _writing(state) as db:
         here = _where(t3, [me]).get(me)
         words = _named(db, t3, me, here, given)
@@ -1101,7 +1145,7 @@ def _noted(
                 # Nobody reads anything in that thread any more. Whoever goes on with it has it from now on.
                 db.execute("UPDATE matters SET thread = ? WHERE id = ?", (me, id_))
         else:
-            if not (title := _own(matter, TITLE)):
+            if not (title := _uncut(matter, "The title of a matter", TITLE)):
                 raise Refused("A matter needs a title that people understand.")
             if not words:
                 raise Refused("Say which words of the owner a new matter is about.")
@@ -1117,12 +1161,16 @@ def _noted(
         if not (to or seen) and holds in OVER and {*words} - {*last.words}:
             # So the owner says that it still isn't there. It is open until somebody has looked with this word in mind.
             holds, said = HEARD, said or f"It was {holds} before this new word"
-        elif not to:
+        elif not to or gave and last.state in (HEARD, WORKING):
             # Whatever was said last still stands there.
             said, seen = said or last.said, seen or last.seen
         if seen or to == DONE:
             holds = DONE if seen else UNSEEN
         db.execute("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", (id_, now, holds, said, me, seen))  # fmt: skip
+        if gave or holds not in (HEARD, WORKING):
+            db.execute("DELETE FROM given WHERE matter = ?", (id_,))
+        if gave:
+            db.execute("INSERT INTO given VALUES(?, ?, ?, ?, ?, ?, ?)", (id_, *gave[0], gave[1], now, me, given_to.BUSY if gave[2] else 0))  # fmt: skip
         return {"matter": _matters(db, [id_])[0], "left": _left(db, me)}
 
 
@@ -1226,12 +1274,36 @@ def listing(state: Path, me: str, folder: Path, now: float | None = None) -> Row
                 if db
                 else {}
             )
+            given = _given(state, db, t3, now)[1] if db else {}
+    matters = [one._replace(state=given[one.id][0]) if one.id in given else one for one in held.matters]  # fmt: skip
     return {
-        **{"project": title, "matters": held.matters, "bare": held.bare, "now": now},
+        **{"project": title, "matters": matters, "bare": held.bare, "now": now},
         **{"texts": texts, "names": handles(words), "unread": unread},
         "elsewhere": elsewhere(state, me, title, away),
         "promises": times,
+        "given": {one.id: given[one.id][1] for one in matters if one.id in given},
     }
+
+
+def _given(state: Path, db: sqlite3.Connection, t3: Any, now: float, world: desk.World | None = None) -> tuple[list[given_to.Given], dict[int, tuple[str, str]]]:  # fmt: skip
+    """What was given to somebody, and of each matter whether they have begun. That is kept: a thread can be closed soon after."""
+    from harness_core import desk, given_to
+
+    if not db.execute("SELECT 1 FROM given LIMIT 1").fetchone():
+        return [], {}
+    clock = partial(_clock, now=now, at=zone())
+    # A new assignment can precede the first list of local threads. Absence there is no evidence of closure.
+    world = world or desk.world(state, threads.machine(), _STEP_S)
+    its, changed = given_to.read(db, t3, world, clock)
+    if changed:
+        # A newer note or another observation can have won while T3 was being read.
+        with _writing(state, _STEP_S) as write:
+            write.execute(
+                """UPDATE given SET began = value ->> 3 FROM json_each(?)
+                    WHERE matter = value ->> 0 AND at = value ->> 1 AND began = value ->> 2""",
+                (json.dumps(changed),),
+            )
+    return its, {one.matter: (WORKING if one.began or one.unsure else HEARD, given_to.said(one, clock)) for one in its}  # fmt: skip
 
 
 class Count(NamedTuple):
@@ -1416,6 +1488,7 @@ def render(found: Row, full: bool = False) -> list[str]:
             line = f"  {one.id:>3}  {_end(one.title)}"
             line += f" {_CALLED[UNSEEN]}." if one.state == UNSEEN else ""
             line += f" {_end(one.said)}" if one.said else ""
+            line += f" {given}" if (given := found["given"].get(one.id)) else ""
             if one.seen:
                 lies = not full and _PICTURE.fullmatch(one.seen)
                 line += f" Seen: {'[picture].' if lies else _end(one.seen)}"
@@ -1600,6 +1673,12 @@ def leaving(state: Path, thread: str, now: float) -> Row:
             # An older harness over there takes three things and no more, and a state it does not know is open there.
             notes[matter].append((at, to, said))
             seen[matter].append(what)
+        gave: dict[int, list[Any]] = {}
+        for matter, *to in db.execute(
+            "SELECT matter, machine, thread, called, at, began FROM given WHERE matter IN (SELECT value FROM json_each(?))",
+            (json.dumps([one.id for one in goes.matters]),),
+        ):
+            gave[matter] = to
         whole = _packed(db, thread)
     return {
         "thread": thread,
@@ -1607,6 +1686,7 @@ def leaving(state: Path, thread: str, now: float) -> Row:
             {
                 **{"title": one.title, "words": one.words},
                 **{"notes": notes[one.id], "seen": seen[one.id]},
+                "given": gave.get(one.id),
             }
             for one in goes.matters
         ],
@@ -1701,6 +1781,7 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
             )
             for one in gives["matters"]
         ]
+        gave = [neighbours_list.given_to(one.get("given")) for one in gives["matters"]]
     except FileNotFoundError:
         return True  # Another command has just done it.
     except (OSError, *neighbours_list.ODD):
@@ -1709,7 +1790,12 @@ def _unpack(state: Path, t3: Any, file: Path, wait: float) -> bool:
     with _writing(state, wait) as db:
         ask = "SELECT 1 FROM arrived WHERE move = ?"
         if not db.execute(ask, (file.stem,)).fetchone():
-            _lay(db, new, there.project if there else "", texts, bare, matters)
+            first = _lay(db, new, there.project if there else "", texts, bare, matters)
+            db.execute(
+                """INSERT INTO given SELECT ? + key, value ->> 0, value ->> 1, value ->> 2, value ->> 3, ?, value ->> 4
+                     FROM json_each(?) WHERE json_array_length(value) > 0""",
+                (first, new, json.dumps(gave)),
+            )
             # The thread that had left this machine is back under another address, and what is open stands here.
             db.execute("UPDATE went SET machine = '', there = ? WHERE there = ?", (new, old))  # fmt: skip
             db.execute("INSERT INTO arrived VALUES(?, ?, ?)", (file.stem, new, now))
@@ -1729,7 +1815,7 @@ def _lay(
     texts: Sequence[tuple[str, str, str]],
     bare: Sequence[tuple[str, str, str]],
     matters: Sequence[tuple[str, list[Word], list[tuple[float, str, str, str, str]]]],
-) -> None:
+) -> int:
     if gone := db.execute("SELECT at FROM went WHERE thread = ?", (thread,)).fetchone():
         # It was here before. What it took along has come back with it, as it is now.
         db.execute("DELETE FROM went WHERE thread = ?", (thread,))
@@ -1738,8 +1824,8 @@ def _lay(
             for one in _matters(db)
             if one.thread == thread and _listed(one, gone[0])
         }
-        for table, key in (("about", "matter"), ("notes", "matter"), ("matters", "id")):
-            # harness: allow-loop-io three tables, however many matters there are
+        for table, key in (("about", "matter"), ("notes", "matter"), ("given", "matter"), ("matters", "id")):  # fmt: skip
+            # harness: allow-loop-io four tables, however many matters there are
             db.execute(f"DELETE FROM {table} WHERE {key} IN (SELECT value FROM json_each(?))", (json.dumps([*old]),))  # fmt: skip
         db.execute("UPDATE words SET closed = 1 WHERE thread = ?", (thread,))
     db.executemany("INSERT OR REPLACE INTO brought VALUES(?, ?, ?)", texts)
@@ -1749,3 +1835,4 @@ def _lay(
     db.executemany("INSERT INTO matters VALUES(?, ?, ?, ?)", [(id_, title, thread, project) for id_, (title, _, _) in of])  # fmt: skip
     db.executemany("INSERT OR IGNORE INTO about VALUES(?, ?, ?)", [(id_, *word) for id_, (_, words, _) in of for word in words])  # fmt: skip
     db.executemany("INSERT INTO notes(matter, at, state, said, who, seen) VALUES(?, ?, ?, ?, ?, ?)", [(id_, *note_) for id_, (_, _, notes) in of for note_ in notes])  # fmt: skip
+    return first

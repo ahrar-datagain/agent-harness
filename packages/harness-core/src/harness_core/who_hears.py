@@ -11,6 +11,7 @@ project hears it. Who that is, somebody has said once (`desk.leads`). It is neve
 All of it goes by what was read already, so a hook can ask for many threads at once. Only `fresh`, `wake` and `woken` look at
 T3 or into the store."""
 
+import sqlite3
 import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
@@ -19,8 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, NamedTuple, cast
 
-from harness_core import desk, migration_view, threads
+from harness_core import desk, migration_view, threads, waiting
 from harness_core.desk import NOBODY, Ask, Line, World
+from harness_core.errors import HarnessError
 from harness_core.threads import Address
 
 STEP: Final = "step"
@@ -38,6 +40,8 @@ SETTLED: Final = "settled"
 DONE: Final = "done"
 CANCELLED: Final = "cancelled"
 FAILED: Final = "failed"
+HELD: Final = "held"
+_HELD: Final = "T3 holds back what comes for it, so a message cannot wake it"
 ITSELF: Final = "itself"
 ROOM_S: Final = 120
 """The list of another machine that is so little younger than a move may not have the thread yet."""
@@ -267,8 +271,17 @@ def _stands(world: World, who: Address, *, returning: bool = False) -> tuple[str
     # include failures and cancellations. A person settling it removes it from the list.
     if who in world.done and not (returning and state in ("completed", threads.WAITS)):
         return "", DONE
-    if state in desk.WORKS or state == "queued":
+    if who in world.moving:
+        return STEP, "It waits for a click to move, so send nothing until it arrives"
+    if state == threads.WAITS:
+        return STEP, "It waits for a person, and reads this after the answer"
+    if state in desk.WORKS:
         return STEP, "It works, and reads this between two steps"
+    if who in world.queue_held:
+        # A held queue after an error can clear when the account is back. It is no manual stop.
+        return LATER, _HELD
+    if state == "queued":
+        return STEP, "Its turn begins in a moment, and reads this"
     if state in threads.RESTS:
         return WAKE, "It rests, and a message wakes it"
     if state == "failed":
@@ -297,7 +310,7 @@ def belongs(world: World, repos: Collection[str], about: str = "") -> Address:
 def _how(world: World, who: Address, me: Address | None, waited: float) -> tuple[str, str]:  # fmt: skip
     how, why = ("", ITSELF) if who == me else _stands(world, who)
     if how == LATER and min(waited, world.at - world.last.get(who, 0)) >= HOUR_S:
-        return "", FAILED
+        return "", HELD if why == _HELD else FAILED
     return how, why
 
 
@@ -477,14 +490,24 @@ def reach(world: World, x: Address, *, returning: bool = False) -> Hears:
     so nobody can say of one that is not there what has become of it."""
     who = _now(world, x)
     how, why = _stands(world, who, returning=returning)
+    if why == _HELD or why == CANCELLED and who in world.queue_held:
+        return Hears(who, UNKNOWN, _HELD, [])
     if how:
         return Hears(who, how, why, [])
+    if why == CANCELLED and world.began.get(who) == 0 and world.states.get(who, world.rested.get(who)) == "cancelled":  # fmt: skip
+        return Hears(who, UNKNOWN, "Its first turn was cancelled before it began", [])
     why = {
         SETTLED: "It isn't among the open threads of its machine",
-        CANCELLED: "It was stopped by hand, and reads this once somebody lets it go on",
+        CANCELLED: "Its last turn was stopped by hand, and it reads this once somebody lets it go on",
         DONE: "It has done its task, and a message would start a new one",
     }[why]
     return Hears(who, UNKNOWN, why, [])
+
+
+def takes_work(world: World, x: Address) -> bool:
+    """Whether somebody can give this thread new work now. The one place for it."""
+    who = _now(world, x)
+    return who not in world.moving and who not in world.queue_held and reach(world, who).how in (STEP, WAKE, LATER)  # fmt: skip
 
 
 def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited: float | None = None) -> bool:  # fmt: skip
@@ -518,33 +541,50 @@ def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
 # ---- With T3 ------------------------------------------------------------------------------------------------------------
 
 
-def fresh(world: World) -> bool:
-    """Take the states of this machine anew from T3, which takes some 20 ms. The last look may be a minute old, and who rested
-    then may wait for a person by now. False, if T3 can't say it."""
+def fresh(world: World, *, also: Collection[str] = (), since: float | None = None) -> bool:  # fmt: skip
+    """Ask T3 again before acting. Include named recipients that may already be at rest, even before their first list.
+    A lookup by title also needs those put to rest since the shared list's usual cutoff."""
     here, now = world.here, time.time()
-    # Whoever was open a moment ago, or has come since then, may be at rest by now. The list knows all others.
+    look = threads.look(now)
+    if look is None or look.trouble or look.machine != here:
+        world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
+        world.fresh = False
+        return False
+    # Read the queue before replacing any of the old picture. A failed read must leave no permission to wake.
+    try:
+        held = {(here, id_) for id_ in waiting.held()}
+    except OSError, sqlite3.Error, HarnessError:
+        world.machines[here] = "T3's queue cannot be read right now"
+        world.fresh = False
+        return False
     last = world.listed.get(here, 0)
     lately = [who for table in (_known(world).came, world.alive) for who, at in table.items() if at > last]  # fmt: skip
     known = {who[1] for who in (*world.states, *world.rested, *lately) if who[0] == here}  # fmt: skip
-    look, world.fresh = threads.look(now), True
-    if look is None or look.trouble or look.machine != here:
-        world.machines[here] = look.trouble if look and look.trouble else "it has no T3"
-        return False
-    for table in (world.states, world.projects, world.last):
+    open_ = {one.id for one in look.threads}
+    rested = threads.put_to_rest((known | set(also)) - open_, since)
+
+    for table in (
+        world.states,
+        world.projects,
+        world.last,
+        world.began,
+        world.titles,
+        world.rested,
+    ):
         for who in [who for who in table if who[0] == here]:
             del table[who]
     world.done = {who for who in world.done if who[0] != here}
-    world.rested = {who: how for who, how in world.rested.items() if who[0] != here}
-    for one in look.threads:
+    world.queue_held = {who for who in world.queue_held if who[0] != here} | held
+    world.moving = {who for who in world.moving if who[0] != here}
+    for one in (*look.threads, *rested):
         who = here, one.id
-        world.states[who], world.projects[who] = one.state, one.project
-        if one.finished:
-            world.done.add(who)
+        if one.id in open_:
+            world.states[who], world.projects[who] = one.state, one.project
         else:
-            world.last[who] = one.last
-    for one in threads.put_to_rest(known - {one.id for one in look.threads}):
-        who = here, one.id
-        world.rested[who] = one.state
+            world.rested[who] = one.state
+        world.began[who], world.titles[who] = one.began, (one.title, one.last)
+        if one.moving:
+            world.moving.add(who)
         if one.finished:
             world.done.add(who)
         else:
@@ -554,7 +594,8 @@ def fresh(world: World) -> bool:
     # Whoever has taken over still leads.
     world.moved = {**gone, **world.moved}
     world.left |= {(here, old): when for old, when in look.left.items()}
-    world.machines[here], world.listed[here], world.known = "", now, None
+    world.machines[here], world.listed[here] = "", now
+    world.known, world.fresh = None, True
     return True
 
 
