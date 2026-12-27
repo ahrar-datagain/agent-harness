@@ -94,11 +94,12 @@ def _file(state: Path) -> Path:
     return state / "listener" / "starts.json"
 
 
-def _letters(content: object) -> int:
+def letters(content: object) -> int:
+    """How many letters of text stand in a part of a record."""
     if isinstance(content, str):
         return len(content)
     rows = cast(list[object], content) if isinstance(content, list) else []
-    return sum(_letters(cast(Row, one).get("text") or cast(Row, one).get("content")) for one in rows if isinstance(one, dict))  # fmt: skip
+    return sum(letters(cast(Row, one).get("text") or cast(Row, one).get("content")) for one in rows if isinstance(one, dict))  # fmt: skip
 
 
 def first(file: Path, claude: bool) -> Begun | None:
@@ -114,7 +115,7 @@ def _claude(rows: Iterable[Row]) -> Begun | None:
     for row in rows:
         said = cast(Row, row.get("message") or {})
         if row.get("type") == "user":
-            order += _letters(said.get("content"))
+            order += letters(said.get("content"))
         elif row.get("type") == "assistant" and said.get("model") != "<synthetic>":
             used = cast(Row, said["usage"])
             tokens = sum(int(used.get(name) or 0) for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))  # fmt: skip

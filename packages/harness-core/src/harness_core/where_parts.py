@@ -155,11 +155,14 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     while len(found) > MOST and fine > 0.3:
         fine -= 0.1
         found = cut(fine)
-    # A folder of scripts that have nothing to do with each other, for example: then only the folders say what belongs together.
-    found = found or _folders(near, size)
     while len(found) > MOST - _ROOM and swallows(size, found) and fine > 0.3:
         fine -= 0.1
         found = cut(fine)
+    # A folder of scripts that have nothing to do with each other, for example: then only the folders say what belongs together.
+    whole, held = sum(size.values()), {file for some in found for file in some}
+    left = _folders(near.keys() - held, size)
+    if sum(_lines(size, some) for some in left) > LARGE * whole:
+        found += [some for some in left if not found or _lines(size, some) >= SMALLEST * whole][: MOST - len(found)]  # fmt: skip
     parts = divide(near, size, dict(enumerate(found)), len(found))
     return sorted(parts.values(), key=lambda some: (-_lines(size, some), min(some)))
 
@@ -200,12 +203,12 @@ def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> li
     return found if len(found) > 1 and quality(inner, found) >= DIVIDED else []
 
 
-def _folders(near: Around, size: Mapping[str, int]) -> list[set[str]]:
+def _folders(near: Iterable[str], size: Mapping[str, int]) -> list[set[str]]:
     """The files by their folder, the largest ones."""
     found = defaultdict[str, set[str]](set)
     for file in near:
         found[file.rpartition("/")[0]].add(file)
-    return sorted(found.values(), key=lambda some: (-sum(size[file] for file in some), min(some)))[:MOST]  # fmt: skip
+    return sorted(found.values(), key=lambda some: (-_lines(size, some), min(some)))
 
 
 def _homes(left: Collection[str], of: Mapping[str, int]) -> dict[str, int]:

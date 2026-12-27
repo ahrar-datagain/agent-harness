@@ -617,11 +617,11 @@ def _short(path: str) -> str:
     return screen.name(f"{folder}/{file}" if file.partition(".")[0] in _EVERYWHERE and folder else file)  # fmt: skip
 
 
-def in_a_line(one: Place) -> str:
+def in_a_line(one: Place, letters: int = IN_A_LINE) -> str:
     """Where it is and what it does, for whoever gets only this line. If it doesn't say what it does, who uses it says most about it."""
     does = one.doc or ", ".join(f"{name} ({_short(path)})" for path, name, _ in one.used_by[:2])  # fmt: skip
     says = f"{'' if one.doc else 'used by '}{does}" if does else ""
-    return f"{_path(one)}:{one.a} {screen.name(one.name)}{f': {screen.line(says, IN_A_LINE)}' if says else ''}"
+    return f"{_path(one)}:{one.a} {screen.name(one.name)}{f': {screen.line(says, letters)}' if says and letters else ''}"
 
 
 def _near(one: Place, most: int) -> str:

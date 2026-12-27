@@ -54,8 +54,12 @@ Before you search by hand, ask: `harness where "what you want to change or find"
   took three seconds, and after 80 minutes for a program of 22,000 files, where it takes 48.
 - **It says what it lacks.** If a tenth of the program or more is in a language that nobody reads here, that stands below. If it is more than four fifths, one line says
   that there is no map and why, and that `git grep` is the way there.
-- **Files that nothing binds together are grouped by their folders,** such as fifty scripts that each do one thing.
-- **Copied code isn't in it:** what lies in a folder whose name begins with a dot, wherever that is. In one program that was five files of six, and nothing else was to be seen.
+- **The ways in it are those of the same commit.** They are looked for first, and everybody has the text of before meanwhile. If they can't be had, it goes out without
+  them and is made again later. Only the first one of a program is there sooner, for the case that somebody stops the process. For five minutes nobody gets it:
+  whoever begins then has it with the ways, at one of their next steps.
+- **Files that nothing binds together are grouped by their folders,** such as fifty scripts that each do one thing. So they are beside others that hang together, if they are more
+  than a fourth of the lines.
+- **Copied code isn't in it, and gives no ways:** what lies in a folder whose name begins with a dot, wherever that is. In one program that was five files of six, and nothing else was to be seen.
 
 Whether it helps isn't settled. [A study of 138 tasks](https://arxiv.org/html/2602.11988v1) found that files of context which a model had written cost a fifth more, and that an overview in
 them brought agents no sooner to the first right file. That's why there is no advice in it, only names, files and what to ask.
@@ -110,7 +114,7 @@ before. Is one of them among the first five files?
 **When they come.** Nobody waits for them. The prompt goes on after 20 ms, and the places come with the next step. 107 of 114 helpers
 hadn't searched for anything until then. If there is no map yet, that order goes without, and the next one has it.
 
-**All others get what their message names itself** (`where_named.py`): what a person types, in T3 or in a terminal, and an order to look at something or to answer.
+**All others get what their message names itself** (`where_named.py`): what a person types, in T3 or in a terminal, and what another agent writes: an order to look at something, or a word in the middle of a piece.
 
 ```text
 Named in this message, looked up by a program:
@@ -119,7 +123,8 @@ Named in this message, looked up by a program:
 ```
 
 A file or a name from the code, letter by letter, in at most five lines or 200 tokens. A name counts if up to four places have it. A plain word in backticks doesn't, and what stands
-in quotation marks neither. The best places for the whole message were wrong more often than right, so they stay away:
+in quotation marks neither. In a project with several repositories `server/src/bills.py` is the file of `server` alone. If 200 tokens are too few, what the places do is said in fewer
+letters, and then the last ones go. The best places for the whole message were wrong more often than right, so they stay away:
 
 | One of the five was changed or opened | Right | By chance |
 | --- | --- | --- |
@@ -340,6 +345,7 @@ None is built yet. The first project that needs one brings it.
 ## Whoever changes it
 
 - `where_map.FORM` goes up with every change of the tables or of what goes into them. Old maps are then left alone. So it is if `where_facts` reads
-  something else out of the code. `ways_found.FORM` goes up if the ways are told in another way: then they are made anew.
+  something else out of the code. `ways_found.FORM` goes up if the ways are told in another way: then they are made anew, and
+  keep their names (`_NAMED`).
 - A map that went on for long is made anew now and then: SQLite weighs words by all places there ever were (`where_map.worn`).
 - The weights are fitted, not chosen. Whoever changes a sign measures again, on programs that the weights have not seen.

@@ -60,6 +60,22 @@ A version of the harness reaches all projects at once. So the first row holds th
 each day, and a project that began last week has no week before of its own. The other three numbers differ too much between
 projects to be one.
 
+## Whom the picture of the program reaches
+
+Below the four stand two lines for each project in which somebody began with [the picture of the program](where.md#everybody-begins-with-the-picture):
+
+```text
+  Began with the picture of the program: 41 of 44 conversations since 2026-12-28
+  Of their first ten steps this week: 4.2 with a search by hand, 61,000 letters read (30 conversations). In the week before the picture: 5.9 …
+```
+
+- **Whether it reaches them:** all conversations of Claude and Codex that began since the first one had it, and in how many of them it really stands, also if it came late or after a rest of days.
+  It is read from their own records, once an hour: what a hook has said there, and not a text that quotes it. One that T3 has handed out is a conversation of its own, and a helper inside one isn't.
+- **Whether it helps:** in how many of the first ten steps somebody searched by hand (`rg`, `grep`, `find`, a glob, a listing), and how many letters came back in them. This week, of those that had
+  the picture by then, against the week before it came, because everybody gets it. So a large difference says something, and a small one can come from other work or another model.
+- **What isn't counted:** the way to the first change. Three attempts had to guess what a change is, from the answers of two providers and every shell command, and each time a reader found cases in which that was wrong.
+- **Gemini** doesn't count: its records don't say what it was told.
+
 ## How sure it is
 
 "Better" and "worse" stand there only with 20 cases or more in both weeks, and if days in any other order would show a difference as large in fewer than 1 of 40 cases

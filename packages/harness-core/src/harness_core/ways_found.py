@@ -28,7 +28,10 @@ from harness_core.where_ways import WRITES, Deed, Way
 
 type Row = dict[str, Any]
 
-FORM: Final = 1
+FORM: Final = 2
+"""It goes up when the same commit gives other ways."""
+_NAMED: Final = frozenset((1, FORM))
+"""From a row in one of these forms the names are taken over, so that nobody is asked for them again."""
 WAIT_S: Final = 120.0
 EACH: Final = 3
 """In so many ways a place can lie at most. What lies in more is there for all of them and says nothing."""
@@ -288,7 +291,11 @@ def _free(name: str, taken: Collection[str]) -> str:
 
 def _kept(at: Path) -> Row:
     said = files.read_state(at)
-    return said if isinstance(said, dict) and said.get("form") == FORM and said.get("map") == where_map.FORM else {}  # fmt: skip
+    return said if isinstance(said, dict) and said.get("form") in _NAMED and said.get("map") == where_map.FORM else {}  # fmt: skip
+
+
+def _is_of(kept: Row, commits: Mapping[str, str]) -> bool:
+    return kept.get("form") == FORM and kept.get("commits") == commits
 
 
 def keep(root: Path, wait_s: float = WAIT_S) -> Row:
@@ -296,12 +303,12 @@ def keep(root: Path, wait_s: float = WAIT_S) -> Row:
     now, project = where_picture.now(root)
     at = _store(root)
     kept = _kept(at)
-    if kept.get("commits") == now:
+    if _is_of(kept, now):
         return kept
     of = where_picture.part_of(root, wait_s)
     with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=wait_s):
         kept = _kept(at)
-        if kept.get("commits") != now:
+        if not _is_of(kept, now):
             with where.of_the_line(root, wait_s) as maps:
                 prefixes = [f"{one.repo.name}/" if len(maps) > 1 else "" for one in maps]  # fmt: skip
                 kept = _make(project, kept, list(zip(prefixes, maps, strict=True)), of, time.time())  # fmt: skip
@@ -360,7 +367,11 @@ def _read(root: Path) -> Row:
 
 def ways(root: Path) -> list[Row]:
     """The ways with their steps, for whoever may not wait. Empty if there are none yet."""
-    kept = _read(root)
+    return whole(_read(root))
+
+
+def whole(kept: Mapping[str, Any]) -> list[Row]:
+    """The ways of a row (`keep`), each with all of its steps."""
     steps = {step["id"]: {key: step[key] for key in ("name", "at", "kind", "label")} for step in kept.get("steps", [])}  # fmt: skip
     return [{**{key: way[key] for key in ("id", "name", "says")}, "steps": [steps[one] for one in way["steps"]]} for way in kept.get("ways", [])]  # fmt: skip
 

@@ -18,7 +18,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import files, neighbours, neighbours_list, paths, screen, threads
 from harness_core.bench import sure
 from harness_core.errors import HarnessError
-from harness_core.numbers import days, lines
+from harness_core.numbers import began, days, lines
 from harness_core.numbers.days import later
 
 type Row = dict[str, Any]
@@ -149,6 +149,8 @@ class Project:
     days: dict[str, Row] = field(default_factory=dict[str, Row])
     keys: tuple[str, ...] = tuple(KINDS)
     """What is counted of it."""
+    began: list[Row] = field(default_factory=list[Row])
+    """What each machine knows of the conversations that began in it (`began`)."""
     examples: list[tuple[str, str, Row]] = field(default_factory=list[tuple[str, str, Row]])  # fmt: skip
     """The machine, the day, and what stands for that day."""
 
@@ -248,6 +250,7 @@ def together(said: Said) -> list[Project]:
             found.append(its)
         its[0].repos |= repos
         its[1].append((id_, own, one))
+        its[0].began.append(days.part(said[id_].said, "began", own))
     for project, parts in found:
         project.repos = {one for one in project.repos if not one.startswith(_NAMED)}
         _worked(project, parts, said, untold)
@@ -492,6 +495,7 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
                     if later(project.until, -WEEK) < day <= project.until
                 ),
                 "line": line(numbers),
+                "began": began.told(project.began, project.until),
                 "numbers": {
                     key: {
                         **one._asdict(),
@@ -525,6 +529,11 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
         if until
         else {},  # fmt: skip
         "little": sorted({project.name for project in known if not shown(project)}),
+        "little_began": [
+            {"project": project.name, **row}
+            for project in known
+            if not shown(project) and (row := began.told(project.began, project.until))
+        ],  # fmt: skip
         "sorting": sum(tokens for day, tokens in costs if day >= week),
         "sorting_before": sum(tokens for day, tokens in costs if last <= day < week),
         # Before that day nobody noted it when somebody sorted by hand.
@@ -568,6 +577,7 @@ def text(found: Mapping[str, Any]) -> str:
                 continue
             before = f"before {amount(number_['before'])}, from {number_['cases_before']:,}" if number_["before"] is not None else "no week before"  # fmt: skip
             said.append(f"  {number_['title']:<48}{amount(number_['value']):>7}  {number_['verdict']:<18}({number_['cases']:,} {number_['of']}; {before})")  # fmt: skip
+        said += began.shown(one["began"])
         if one["unsorted"]:
             said.append(f"  {one['unsorted']} answers of this week aren't sorted yet, so they are in no number. A model does it each night: `harness bench label` says why it can't.")  # fmt: skip
         if one["no_hours"] > 0:
@@ -585,6 +595,8 @@ def text(found: Mapping[str, Any]) -> str:
         said += ["", *stands]
     if found["little"]:
         said.append(f"\nToo little happened in: {screen.line(', '.join(found['little']))}.")  # fmt: skip
+        for one in found["little_began"]:
+            said += [f"{screen.name(one['project'])}:", *began.shown(one)]
     for key, day in found["goes"].items():
         if day <= until:
             said.append(f"Gone since {date(day)}, because nobody had acted on it for {GOES} days: {KINDS[key].title}.")  # fmt: skip

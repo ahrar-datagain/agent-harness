@@ -61,7 +61,7 @@ READ: Final = "read"
 READ_BEFORE: Final = "read-before"
 """What readers have said, today and before. Only whoever asks for it reads these two. See `who_read`."""
 NUMBERS: Final = "numbers"
-"""What each day has brought in each project (`numbers.days`). It is new once a night, and only whoever asks for it reads it."""
+"""What each day has brought in each project (`numbers.days`). It is new once a night, and what `numbers.began` counts once an hour. Only whoever asks for it reads it."""
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
@@ -711,6 +711,9 @@ def _numbers(said: Row) -> Row:
     def examples(rows: Any) -> dict[str, Any]:
         return _table(rows, _id, lambda some: _list(some, lambda one: [*map(_id_or_none, one)]))  # fmt: skip
 
+    def began(rows: Any) -> dict[str, Any]:
+        return _table(rows, day, lambda some: _list(some, lambda one: [*map(_number, one)]))  # fmt: skip
+
     def acted(row: Any) -> list[Any]:
         at, what = row
         return [_time(at), _texts(200)(what)]
@@ -729,6 +732,7 @@ def _numbers(said: Row) -> Row:
         ),  # fmt: skip
         "spent": _table(said["spent"], day, _number),
         "acted": _table(said["acted"], _id, acted),
+        "began": _table(said.get("began", {}), _id, began),
     }
 
 

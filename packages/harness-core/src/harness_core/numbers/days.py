@@ -96,14 +96,14 @@ def later(day: str, days: int) -> str:
     return day_of(begins(day) + days * DAY_S)
 
 
-class _T3(NamedTuple):
+class T3(NamedTuple):
     projects: dict[str, tuple[str, str]]
     """By its ID: the title and the folder."""
     threads: dict[str, str]
     used: list[tuple[str, str, int]]
 
 
-def _t3(since: str) -> _T3:
+def t3_of(since: str) -> T3:
     """Tokens come from here for every provider. A machine without T3 has none."""
     functions = ("coalesce", "json_extract", "json_valid", "substr", "sum")
     try:
@@ -114,8 +114,8 @@ def _t3(since: str) -> _T3:
     except HarnessError as exc:
         if exc.code != "t3_run_source_missing":
             raise
-        return _T3({}, {}, [])
-    return _T3({id_: (title, folder.removesuffix(migration_view.MOVED)) for id_, title, folder in rows}, dict(threads), used)  # fmt: skip
+        return T3({}, {}, [])
+    return T3({id_: (title, folder.removesuffix(migration_view.MOVED)) for id_, title, folder in rows}, dict(threads), used)  # fmt: skip
 
 
 class _Answer(NamedTuple):
@@ -147,7 +147,7 @@ def _took(state: Path, since: str) -> dict[str, int]:
         return dict(db.execute("SELECT day, tokens FROM costs WHERE day >= ?", (since,)).fetchall())  # fmt: skip
 
 
-class _Whose:
+class Whose:
     """To which project an answer belongs whose thread T3 doesn't know here: by the folder in which the agent worked, then by the repository
     in it. The name alone counts only if that folder is gone and just one project has it."""
 
@@ -169,13 +169,13 @@ class _Whose:
     def of(self, one: _Answer) -> str:
         """The ID of the project, or nothing if nobody can say it."""
         if one.folder and one.folder not in self.found:
-            self.found[one.folder] = self._by(one.folder)
+            self.found[one.folder] = self.by(one.folder)
         if (whose := self.found.get(one.folder)) is not None:
             return whose
         its = self.names.get(one.name, set[str]())
         return next(iter(its)) if len(its) == 1 else ""
 
-    def _by(self, folder: str) -> str | None:
+    def by(self, folder: str) -> str | None:
         at = Path(folder)
         around = [(len(root), id_) for id_, (_, root) in self.projects.items() if at.is_relative_to(root)]  # fmt: skip
         if around:
@@ -259,7 +259,7 @@ class _Night:
 
     def projects(self) -> tuple[dict[str, Row], dict[str, Path]]:
         """What T3's projects here have brought, and where their repositories lie."""
-        t3, last = _t3(self.first), part(self.last, "projects")
+        t3, last = t3_of(self.first), part(self.last, "projects")
         tokens = defaultdict[str, Counter[str]](Counter)
         for thread, day, used in sorted(t3.used, key=lambda row: -row[2]):
             if day <= self.until and (whose := t3.threads.get(thread)):
@@ -268,7 +268,7 @@ class _Night:
                 self.show(whose, day, {"tokens": rows[:SHOWN]})
         answers = _answers(self.state, begins(self.oldest), t3.threads)
         said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), Counter[bool]()  # fmt: skip
-        whose_is = _Whose(t3.projects)
+        whose_is = Whose(t3.projects)
         for one in answers:
             whose, day = t3.threads.get(one.thread) or whose_is.of(one), day_of(one.at)
             if not whose:
@@ -352,8 +352,8 @@ def count(config: paths.HarnessPaths, now: float) -> tuple[Row, list[str]]:
         }
 
         def write(last: Any) -> Any:
-            # What somebody has done about a number can have been noted in the meantime.
-            return row | {"acted": part(last, "acted")}
+            # What somebody has done about a number can have been noted in the meantime, and `began` counts every hour.
+            return row | {key: part(last, key) for key in ("acted", "began")}
 
         files.update_state(file(config.state), write)
         return own(config.state), night.trouble

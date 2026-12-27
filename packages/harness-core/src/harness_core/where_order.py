@@ -72,9 +72,7 @@ def said(payload: Row, me: str) -> str:
     message = moments.asked(payload)
     if body := moments.sent(payload):
         came = moments.arrived(me, body) if me else None
-        if came is None or not (its := wishes(came)):
-            return ""
-        if _changes(came, me):
+        if came and (its := wishes(came)) and _changes(came, me):
             return where.places(Path(folder), its, ABOVE, WAIT_S)
-        message = came.text
+        message = came.text if came else body
     return where_named.said(Path(folder), message, WAIT_S)

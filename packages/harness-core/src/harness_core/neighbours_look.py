@@ -1224,7 +1224,7 @@ def _say_all(
     }
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
-        # New once a night. Every other look leaves it at that.
+        # New once a night, and once an hour if somebody has begun (`numbers.began`). Every other look leaves it at that.
         if counted.get("until") and {**counted, "made": 0} != {**last, "made": 0}:
             new[NUMBERS] = counted
     decided = False

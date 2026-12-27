@@ -52,6 +52,7 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
     if project:
         found["projects"] = [one for one in found["projects"] if project.casefold() in one["project"].casefold()]  # fmt: skip
         found["little"] = [one for one in found["little"] if project.casefold() in one.casefold()]  # fmt: skip
+        found["little_began"] = [one for one in found["little_began"] if project.casefold() in one["project"].casefold()]  # fmt: skip
         if not found["projects"] and not found["little"]:
             print(f"No project here has {screen.name(project)} in its name.", file=sys.stderr)  # fmt: skip
             return 1

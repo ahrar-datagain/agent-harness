@@ -573,6 +573,14 @@ def _all_drawn(ask: Ask) -> str:
     return ""
 
 
+def _began(ask: Ask) -> str:
+    """Once an hour: whom the picture of the program has reached, and how much somebody searched in their first steps."""
+    from harness_core import migration_view
+
+    migration_view.away("from harness_core.numbers.began import away; away()", idle=True)  # fmt: skip
+    return ""
+
+
 def _counted(ask: Ask) -> str:
     """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
     from harness_core import packet
@@ -692,6 +700,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("unread", _unread),
             ("starts", _begun),
             ("drawn", _all_drawn),
+            ("began", _began),
             ("improve", _improves),
         )
     },

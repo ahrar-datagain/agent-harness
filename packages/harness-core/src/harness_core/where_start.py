@@ -33,15 +33,17 @@ from harness_core.needs import ONE_PROJECT
 
 type Row = dict[str, Any]
 
-FORM: Final = 5
+FORM: Final = 6
 """It goes up with every change of the text. Then each one is written anew."""
 MOST: Final = 900
-"""So many tokens it has at most, however large the program is, by a careful count (`_tokens`)."""
+"""So many tokens it has at most, however large the program is, by a careful count (`tokens`)."""
 LIMIT_S: Final = 1800
 LOOKS_S: Final = 60
 """So long nobody looks again whether there is a new commit."""
 WAITS_S: Final = 86_400
 """So long somebody is noted who began before there was one."""
+ASKS_S: Final = 300
+"""So long the first picture of a program waits for its ways. After that somebody has stopped the process that looked for them."""
 SHARE: Final = 100
 """It is made anew only when it is this many times as old as it took to make. So a program with 20,000 files, for which it takes a minute
 or two, doesn't cost a machine more than a hundredth of one processor, however often somebody commits there."""
@@ -80,7 +82,10 @@ def said(folder: Path) -> str | None:
     if not 0 < len(around) <= ONE_PROJECT:
         return ""
     kept = _kept(_store([git for _, git in around]))
-    return str(kept["text"]) if kept else None
+    # The first one of a program without its ways, while these are looked for: whoever waits for them has all of it in one.
+    if not kept or kept.get("asks") and 0 <= time.time() - kept["made"] < ASKS_S:
+        return None
+    return str(kept["text"])
 
 
 def _waits(who: str) -> Path:
@@ -133,8 +138,8 @@ def _is_due(at: Path, around: Sequence[tuple[Path, Path]]) -> bool:
 
 
 def _is_old(kept: Row, commits: Sequence[str]) -> bool:
-    """Whether the text says how it was at an earlier commit, and may be made anew."""
-    return not kept or kept["of"] != commits and not 0 <= time.time() - kept["made"] < SHARE * kept["took"]  # fmt: skip
+    """Whether the text says how it was at an earlier commit or lacks the ways, and may be made anew."""
+    return not kept or (kept["of"] != commits or kept["ways"] is None) and not 0 <= time.time() - kept["made"] < SHARE * kept["took"]  # fmt: skip
 
 
 def everywhere() -> None:
@@ -157,7 +162,7 @@ _BROKEN: Final = (HarnessError, OSError, sqlite3.Error, ValueError, LookupError,
 
 
 def keep(folder: str) -> None:
-    """Make the map of the main line as it stands now, its parts, this text and then the ways through it. In a process of its own, one for
+    """Make the map of the main line as it stands now, its parts, the ways through it and then this text. In a process of its own, one for
     each program."""
     signal.alarm(LIMIT_S)
     around = own_changes.checkouts(Path(folder))
@@ -169,42 +174,59 @@ def keep(folder: str) -> None:
             began, kept = time.time(), _kept(at)
             # harness: allow-loop-io the few repositories of one project
             commits = [where.tip(repo) for repo, _ in around]
-            why = ""
+            old, new = _is_old(kept, commits), {"form": FORM, "of": commits, "mapped": commits}  # fmt: skip
 
-            def made() -> Row:
-                """The text, with the ways as far as they are known by now."""
-                often = [one for repo, _ in around for one in ways_first.often(repo, config.state)]  # fmt: skip
-                ways = where.ways(Path(folder))
-                return {"ways": len(ways), "text": _text(where_picture.kept(Path(folder), LIMIT_S), often, where.not_read(all_), ways)}  # fmt: skip
+            def write(row: Row) -> None:
+                files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
 
             try:
                 all_ = where.readable(around, LEAST, line=True)
                 with where.of_the_line(Path(folder), LIMIT_S, idle=True):
                     pass
-                row = made() if (old := _is_old(kept, commits)) else {}
+                often = [one for repo, _ in around for one in ways_first.often(repo, config.state)] if old else []  # fmt: skip
+                parts = where_picture.kept(Path(folder), LIMIT_S) if old else {}
+
+                def made(ways: Sequence[Row] | None) -> Row:
+                    return {**new, "made": time.time(), "took": took, "why_not": "", "ways": None if ways is None else len(ways), "text": _text(parts, often, where.not_read(all_), ways or ())}  # fmt: skip
+
+                took = time.time() - began
+                if not kept:
+                    write({**made(None), "asks": True})
+                # Until they are there everybody has the text of before. One with the ways of another commit would name what is gone.
+                ways = _ways(Path(folder), commits)
+                if ways is None:
+                    # harness: allow-loop-io the few repositories of one project
+                    if [where.tip(repo) for repo, _ in around] != commits:
+                        # The line has moved on meanwhile. The next look makes all of it of the commit that is there then.
+                        if not kept:
+                            # harness: allow-private-unlink The unfinished one that this process has just written.
+                            at.unlink()
+                        return
+                    took = time.time() - began
+                write(made(ways) if old else {**kept, "mapped": commits})
             except where.NoAnswer as exc:
                 # That is so as long as the commit is. Any other reason can be gone the next time.
                 if exc.code != "where_no_code":
                     raise
-                old, row, why = True, {"ways": 0, "text": ""}, exc.why
+                text = ""
                 if exc.others:
-                    row["text"] = f"There is no map of this program, because hardly any of it is in Python, TypeScript or JavaScript.{exc.others} Search it with `git grep`."  # fmt: skip
-            if old:
-                kept = {"form": FORM, "of": commits, "made": time.time(), "took": time.time() - began, **row, "why_not": why}  # fmt: skip
-            kept["mapped"] = commits
-            files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
-            if not why:
-                # The text is there for everybody before the ways are asked for, and stays if they can't be had.
-                with suppress(*_BROKEN):
-                    ways_found.keep(Path(folder), LIMIT_S)
-                    if (old or not kept["ways"]) and where.ways(Path(folder)):
-                        files.atomic_write(at, json.dumps({**kept, **made(), "of": commits}, ensure_ascii=False).encode())  # fmt: skip
+                    text = f"There is no map of this program, because hardly any of it is in Python, TypeScript or JavaScript.{exc.others} Search it with `git grep`."  # fmt: skip
+                write({**new, "made": time.time(), "took": time.time() - began, "why_not": exc.why, "ways": 0, "text": text})  # fmt: skip
     except HarnessError as exc:
         # Another one is at it.
         if exc.code != "state_lock_busy":
             raise
     finally:
         signal.alarm(0)
+
+
+def _ways(root: Path, commits: Sequence[str]) -> list[Row] | None:
+    """The ways through the program at these commits. None if they can't be had now: then the text goes out without them, and is made again."""
+    with suppress(*_BROKEN):
+        kept = ways_found.keep(root, LIMIT_S)
+        if sorted(kept["commits"].values()) == sorted(commits):
+            return ways_found.whole(kept)
+    return None
 
 
 # ---- The text -----------------------------------------------------------------------------------------------------------
@@ -227,20 +249,20 @@ def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, 
         text = "\n".join(
             [*_rows(parts, files_, letters, ways[:n], len(ways)), *end, _ASK]
         )
-        if _tokens(text) <= MOST:
+        if tokens(text) <= MOST:
             return text
     more = "The smaller parts: `harness where --parts`."
     for n in range(len(parts) - 1, 0, -1):
         text = "\n".join(
             [*_rows(parts[:n], 1, 0, ways[: many[-1]], len(ways)), more, *end, _ASK]
         )
-        if _tokens(text) <= MOST:
+        if tokens(text) <= MOST:
             return text
     # A name as long as a page, for example.
     return "\n".join([BEGINS, more, _ASK])
 
 
-def _tokens(text: str) -> int:
+def tokens(text: str) -> int:
     """How many tokens a provider makes of it at most. On ten texts, seven of real programs and three with awkward names of files, this was one to
     a fifth more than what Claude counted. By letters alone one with numbers in its names had twice as many as it should."""
     found = 0.0
