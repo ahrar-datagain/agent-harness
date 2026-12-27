@@ -31,6 +31,8 @@ __all__ = [
     "clean",
     "found",
     "hourly",
+    "in_use",
+    "inside",
 ]
 
 NAME: Final = "temporary-folders"
@@ -92,17 +94,30 @@ class _Inside(NamedTuple):
 _NOTHING: Final = frozenset[str]()
 
 
-def _inside(path: str, work: bool, until: float, unseen: float) -> _Inside:
+def inside(
+    path: str,
+    work: bool,
+    until: float,
+    unseen: float,
+    *,
+    counting: set[int] | None = None,
+    ends: Callable[[], bool] | None = None,
+) -> _Inside:
     """All that lies in it, without ever following a link, or up to the first thing that was touched after `until`. A
     repository counts where somebody may have `work` in it: tests make repositories all the time. `unseen` is how long
-    somebody can have read something without Linux writing it down."""
+    somebody can have read something without Linux writing it down. When counting instead of clearing, a shared file
+    counts under its first name, even if its other name is outside this folder."""
     me, size, last, why = os.getuid(), 0, 0.0, ""
     shut: list[str] = []
     sockets: set[str] = set()
     top = os.lstat(path)
+    if not stat.S_ISDIR(top.st_mode):
+        raise NotADirectoryError(path)
     stack = [(path, top)]
     linked: dict[int, int] = {}
     while stack:
+        if ends and ends():
+            raise TimeoutError
         if last > until:
             return _Inside(size, last, LATELY, (), _NOTHING)
         at, info = stack.pop()
@@ -118,8 +133,34 @@ def _inside(path: str, work: bool, until: float, unseen: float) -> _Inside:
                 why = "a Git repository is in it"
             if info.st_mode & 0o700 != 0o700:
                 shut.append(at)
-            with os.scandir(at) as entries:
-                stack += [(e.path, e.stat(follow_symlinks=False)) for e in entries]
+            if counting is None:
+                with os.scandir(at) as entries:
+                    stack += [(e.path, e.stat(follow_symlinks=False)) for e in entries]
+            else:
+                # Do not refresh access times or follow a folder replaced by a link since its parent was read.
+                if info.st_ino in counting:
+                    return _Inside(
+                        size - info.st_blocks * 512, last, "mounted twice", (), _NOTHING
+                    )
+                counting.add(info.st_ino)
+                fd = os.open(
+                    at, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME
+                )
+                try:
+                    if not os.path.samestat(info, os.fstat(fd)):
+                        raise FileNotFoundError(at)
+                    with os.scandir(fd) as entries:
+                        for entry in entries:
+                            if ends and ends():
+                                raise TimeoutError
+                            stack.append(
+                                (
+                                    os.path.join(at, entry.name),
+                                    entry.stat(follow_symlinks=False),
+                                )
+                            )
+                finally:
+                    os.close(fd)
             continue
         if stat.S_ISREG(info.st_mode):
             # Whoever only reads it needs it as well: a program that starts from there every day. Linux writes down the first
@@ -131,10 +172,15 @@ def _inside(path: str, work: bool, until: float, unseen: float) -> _Inside:
         elif stat.S_ISSOCK(info.st_mode):
             sockets.add(os.path.basename(at))
         if info.st_nlink > 1:
-            linked[info.st_ino] = linked.get(info.st_ino, 0) + 1
-            # What has a name elsewhere gives nothing back.
-            if linked[info.st_ino] < info.st_nlink:
-                size -= info.st_blocks * 512
+            if counting is not None:
+                if info.st_ino in counting:
+                    size -= info.st_blocks * 512
+                counting.add(info.st_ino)
+            else:
+                # What has a name elsewhere gives nothing back.
+                linked[info.st_ino] = linked.get(info.st_ino, 0) + 1
+                if linked[info.st_ino] < info.st_nlink:
+                    size -= info.st_blocks * 512
     return _Inside(size, last, why, tuple(shut), frozenset(sockets))
 
 
@@ -164,7 +210,7 @@ class _Used(NamedTuple):
         return ""
 
 
-def _used(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Used:
+def in_use(config: paths.HarnessPaths, temp: str, proc: Path, now: float) -> _Used:
     """Of the processes of others, and of a few of one's own that hide what they do, only what they were started with
     counts. The others can be asked. They come last, because Docker can take seconds."""
     has, keeps = _containers(), _kept(config, now)
@@ -430,13 +476,13 @@ def _look(
     age = _STOPPED_S if run else (3 if kind == "agent" else 1) * disk.DAY
     try:
         unseen = 0 if run else disk.DAY
-        inside = _inside(path, kind == "agent", now() - age, unseen)
+        contents = inside(path, kind == "agent", now() - age, unseen)
     except FileNotFoundError:
         # Somebody is at work in it at this moment.
         return Folder(path, kind, 0, now(), LATELY), ()
     except OSError:
         return Folder(path, kind, 0, now(), "not all of it can be read"), ()
-    size, last, why, shut, sockets = inside
+    size, last, why, shut, sockets = contents
     if now() - last < age:
         return Folder(path, kind, size, last, LATELY), ()
     used = ask()
@@ -474,7 +520,7 @@ def found(
     def ask() -> _Used:
         nonlocal asked, used
         if used is None or not 0 <= now() - asked < _FRESH_S[apply]:
-            used = _used(config, str(temp), proc, now())
+            used = in_use(config, str(temp), proc, now())
             asked = now()
         return used
 

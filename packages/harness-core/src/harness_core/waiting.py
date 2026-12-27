@@ -520,6 +520,12 @@ def _words(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     return words.beside(state, me, now, begins, room)
 
 
+def _shared_memory(state: Path, me: str, now: float, begins: bool, room: int) -> str:
+    from harness_core import disk_shm
+
+    return disk_shm.notice(state, me, now, begins, room)
+
+
 # What the owner has said comes first.
 BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     _words,
@@ -528,6 +534,7 @@ BESIDE: tuple[Callable[[Path, str, float, bool, int], str], ...] = (
     desk.between,
     _handed,
     desk.builds_on,
+    _shared_memory,
 )
 """What else a thread reads between two steps, after its messages. This is the one place for all of it. Each is given the
 state, the thread, the time, whether a turn begins, and how many letters are left. It says no more than that, and counts as

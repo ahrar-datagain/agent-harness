@@ -15,6 +15,7 @@ from harness_core import (
     disk_cleaners,
     disk_look,
     disk_night,
+    disk_shm,
     paths,
 )
 from harness_core.errors import HarnessError, render
@@ -198,7 +199,8 @@ def _show(
     rows = [row for row in last["owners"] if row["size"] >= _LEAST]
     if owner is not None:
         some = [row for row in rows if owner.casefold() in row["owner"].casefold()]
-        if not some:
+        memory = _shared(last, owner)
+        if not some and not memory:
             print("No such owner. Without --owner all of them are shown.")
         for row in some:
             print(f"\n{row['owner']}: {disk.gb(row['size'])} GB")
@@ -230,6 +232,7 @@ def _show(
         more = f" and {rest} more" if rest > 0 else ""
         if shown:
             print(f"{'':>27}  {shown}{more}")
+    _shared(last, None)
     _cleaners(config, now)
     if last["cut"]:
         print(
@@ -240,6 +243,38 @@ def _show(
         '\nagain? says whether it can be made or fetched again. The folders of one owner: harness disk --owner "NAME". '
         "What may go from the temporary folder: harness disk clean"
     )
+
+
+def _shared(last: Mapping[str, Any], owner: str | None) -> bool:
+    shared = last.get("shared")
+    if not shared:
+        return False
+    rows = shared["folders"]
+    if owner is not None:
+        rows = [
+            row
+            for row in rows
+            if owner.casefold() in row["owner"].casefold()
+            or owner.casefold() in row.get("thread", "").casefold()
+        ]
+        if not rows:
+            return False
+    print("\nShared memory in /dev/shm (separate from disk)")
+    for problem in dict.fromkeys(shared["trouble"]):
+        print(f"  {problem}")
+    for row in rows:
+        who = row["owner"]
+        if row.get("thread") and row["thread"] != who:
+            who += f" ({row['thread']})"
+        status = "idle for a day" if row.get("idle") else row["why"]
+        suffix = f", {status}" if status else ""
+        print(f"  {disk_shm.amount(row['size']):>10}  {row['path']}  {who}{suffix}")
+    if owner is None and "used" in shared:
+        other = max(0, shared["used"] - sum(row["size"] for row in rows))
+        print(
+            f"  {disk_shm.amount(shared['used'])} in use, including {disk_shm.amount(other)} outside the folders counted above."
+        )
+    return True
 
 
 def _cleaners(config: paths.HarnessPaths, now: float) -> None:

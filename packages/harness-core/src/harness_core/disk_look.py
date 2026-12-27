@@ -342,7 +342,7 @@ def look(
     files.ensure_private_dir(disk.folder(config))
     try:
         with files.exclusive_lock(disk.folder(config) / ".look", timeout_s=0):
-            return _look(config, limit_s, [*(roots or _roots(config.home))], now)
+            return _look(config, limit_s, roots, now)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
             raise
@@ -352,13 +352,13 @@ def look(
 def _look(
     config: paths.HarnessPaths,
     limit_s: float,
-    roots: list[tuple[str, str]],
+    roots: Iterable[tuple[str, str]] | None,
     now: Callable[[], float],
 ) -> dict[str, Any]:
     began = now()
     some = rules(config)
     walk = _Walk(config.home, began, lambda: now() - began > limit_s)
-    for start, called in roots:
+    for start, called in roots if roots is not None else _roots(config.home):
         walk.go(start, called)
     size, used, free = disk.space(config)
     rows = _sorted(config, walk, some)
@@ -378,6 +378,15 @@ def _look(
     said |= {"cut": walk.cut, "closed": closed, "owners": rows}
     # The outermost ones are enough, and the largest is not known.
     said["closed_folders"] = sorted(walk.closed, key=lambda p: (p.count("/"), p))[:200]
+    if roots is None:
+        from harness_core import disk_shm
+
+        until = time.monotonic() + limit_s - (now() - began)
+        shared = disk_shm.look(config, _matcher(config, some), now, until)
+        if shared:
+            said["shared"] = shared
+        disk_shm.note(config.state, shared)
+        said["took"] = round(now() - began, 1)
     files.update_state(disk.folder(config) / "look.json", lambda _: said)
     sizes = {row["owner"]: row["size"] for row in rows} | {CLOSED: closed}
     by = repr((RULES, sorted(settings(config).owners.items())))

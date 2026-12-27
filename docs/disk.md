@@ -55,6 +55,20 @@ Looked at 25 Dec 03:10: 10,134,190 files in 412 s
 - A folder that is mounted in a second place counts where it really lies.
 - `again?` says whether it can be made or fetched again. It is no permission to delete.
 
+### Folders in shared memory
+
+On Linux the same look lists the folders in `/dev/shm` by size. They take memory, so their sizes stay out of the disk
+totals and the forecast. The difference from what the system reports includes loose files and what could not be read.
+`harness disk --owner TEXT` accepts part of an owner's name or a thread ID. In `harness disk --json` this is `look.shared`.
+
+A rule in `disk.toml` can name the owner. To find the thread that made a folder, the look checks its creation time
+against completed commands and file changes in T3 and what agents said they created in the daily text. A mention in
+a brief gives nobody a claim. With missing or conflicting evidence the maker stays unknown.
+
+After a day without a change or a file read anywhere inside, the look checks for programs, sockets, containers and
+the keep file as it does for temporary folders. Only the maker gets a reminder, at its next step on this machine.
+Folders go together. Each is named once until it is used again. Nothing wakes a thread or removes a folder.
+
 ## When somebody hears of it
 
 **Too full is not zero.** It is the floor below which the machine can't do what it needs next. The floor is the largest of these:
@@ -198,7 +212,7 @@ though the group has no `io.weight` file.
 
 ## What it doesn't do
 
-- It looks for owners only on the disk that holds the home folder. If that is another one than the disk with `/`, the system
+- Apart from `/dev/shm`, it looks for owners on the disk that holds the home folder. If `/` is on another disk, the system
   isn't in the list.
 - On a Mac "Can't be read by this user" is mostly the system itself, on a sealed disk of its own, and what Time Machine still
   keeps of deleted files. Both take from the same free space.

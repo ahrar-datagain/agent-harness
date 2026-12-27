@@ -1,4 +1,4 @@
-"""Which thread wrote a commit: the one in whose run `git commit` ran. The one place for this question, for whoever asks.
+"""Which thread wrote a commit or worked at a path at a given moment, by the runs and steps of T3. The one place for this question, for whoever asks.
 
 A commit keeps the time and the subject of its first moment, also when it is laid anew. So this finds whoever wrote it, and nobody
 who only carried it on, holds its branch, handed it in or read it. On one busy day one machine knew 147 of 170, and named none
@@ -7,7 +7,9 @@ wrongly as far as could be seen. The rest came from other machines."""
 import json
 import sqlite3
 import time
-from collections.abc import Collection, Mapping, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from itertools import batched
 from pathlib import Path
 from typing import Final
 
@@ -42,6 +44,45 @@ _MADE: Final = f"""
  ORDER BY updated_at LIMIT 1"""
 _ROUND: Final = 40
 """The steps of a run have numbers in the order of their time. The most that one was off by was 6."""
+
+
+_CHANGES: Final = f"""
+ SELECT i.thread_id, i.updated_at, i.payload_json
+   FROM json_each(?1) k CROSS JOIN {_I} i INDEXED BY {_I}_run_ordinal_idx
+  WHERE i.run_id = json_extract(k.value, '$[0]')
+    AND i.updated_at BETWEEN json_extract(k.value, '$[1]') AND json_extract(k.value, '$[2]')
+    AND i.type IN ('command_execution', 'file_change') AND i.status = 'completed'
+    AND instr(i.payload_json, ?2)"""
+
+
+def changes(
+    times: Collection[float], prefix: str, until: float
+) -> Iterator[tuple[str, str, str]]:
+    """Completed steps around these times. The caller checks the actual path and action. Look up all runs once, and
+    release T3 between batches. A long run can span several of the times, but is read only once."""
+    if not times:
+        return
+    starts = sorted(utc(at - 2) for at in times)
+    ends = sorted(utc(at + 180) for at in times)
+    columns = {**_COLUMNS, _I: {**_COLUMNS[_I], "status": "TEXT"}}
+    functions = ("coalesce", "instr", "json_extract")
+    with (
+        t3_runs.table_reader(columns, _INDEXES, functions=functions) as db,
+        t3_runs.deadline(db, until),
+    ):
+        runs = db.execute(_RUNS, (starts[0],)).fetchall()
+    windows: list[tuple[str, str, str]] = []
+    for run, began, over in runs:
+        first, after = bisect_left(ends, began), bisect_right(starts, over)
+        if first < after:
+            windows.append((run, starts[first], ends[after - 1]))
+    for group in batched(windows, 100):
+        with (
+            t3_runs.table_reader(columns, _INDEXES, functions=functions) as db,
+            t3_runs.deadline(db, until),
+        ):
+            # harness: allow-loop-io one indexed read per batch of runs, no lookup per folder
+            yield from db.execute(_CHANGES, (json.dumps(group), prefix))
 
 
 def _step(db: sqlite3.Connection, run: str, low: int, high: int, at: str) -> int:
