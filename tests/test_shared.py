@@ -796,7 +796,7 @@ def test_after_a_visit_it_really_begins(world: World) -> None:
     b.git("switch", "-qc", "one")
     b.commit("one")
     world.send()
-    until = time.monotonic() + 120  # On a full machine a process without any hurry takes a while to begin.
+    until = time.monotonic() + 120  # On a full machine it begins late.
     while loose(a.repo, "refs/shared") and time.monotonic() < until:
         time.sleep(0.1)
     assert not loose(a.repo, "refs/shared") and ours(a.names())
