@@ -18,6 +18,8 @@ harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready"
 harness("5-desk", "desk", me=lead)
 harness("6-units", "desk", "units", me=lead)
 harness("6-graph", "desk", "graph", me=lead)
+harness("6-graph", "desk", "graph", "ORDERS", me=lead)
+harness("6-graph", "desk", "graph", "--waits", me=lead)
 number = re.search(r"harness desk answer (\w+)", asked)
 harness("7-answer", "desk", "answer", number[1] if number else "none", "Orders first", me=lead)  # fmt: skip
 harness("7-answer", "desk", me=helper)

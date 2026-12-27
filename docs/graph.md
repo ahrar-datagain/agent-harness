@@ -6,6 +6,8 @@ went live today below. A lead who has just begun reads it instead of ten other l
 
 ```sh
 harness desk graph                 # the project of this folder, at most 60 lines, the rest by number
+harness desk graph PIECE           # one piece by its name, ticket or thread
+harness desk graph --waits         # what stands still, by cause and time, and who can do something about it now
 harness desk graph PROJECT --all   # another one, by its name in T3, and every piece
 harness desk graph --json          # the same as data, `work` and `live`
 harness desk graph --send          # to the page that people see, now instead of within a minute
@@ -14,6 +16,41 @@ harness desk graph --send          # to the page that people see, now instead of
 Nobody keeps it. It is worked out each time from what is said and seen anyway, and no model is asked. How often a store, Git and Colophon
 are asked doesn't depend on how many pieces there are, only Colophon gets one more question for each ticket that has to wait. What is wrong
 in it is wrong in one of these places, and is put right there.
+
+A name that comes more than once gets its ticket behind it, or a number, so no two rows are called the same.
+
+## One piece by itself
+
+`harness desk graph PIECE` answers what an agent otherwise looks for in five places: who writes it, who is its captain and who leads the project,
+each with **alive** or **quiet**, what they are at, how many pieces wait for them, and the link with which one writes to them. Below that stands
+what comes next and who does that, what really holds the piece back and who can do something about it now, and what it makes possible: the pieces
+whose tickets wait for it. Who changes the same files stands apart, because that holds nobody back.
+
+A piece of another project is found too. If several fit, they are named. If it isn't open any more, it says since when it is live.
+
+## What stands still
+
+`harness desk graph --waits` is for a captain and for whoever leads the project. The cause that has cost the most hours stands first, and in it the
+piece that has waited the longest. **Behind each piece stands who can do something about it now.** That isn't always who gave the order: a question
+lies with whoever leads now, a ready commit with whoever puts it on the main line, and a piece that needs another one first with whoever is at that
+one. The same stands in the data as `held` of each piece.
+
+| Cause | It waits since | Who can do something |
+|---|---|---|
+| `reader` nobody reads it yet | the first word of this commit | its lead names another reader |
+| `verdict` it is being read | the reader began | the reader, or the lead if the reader isn't at work |
+| `needs` another piece comes first | it was ready itself. Colophon doesn't say since when a ticket waits | whoever can do something about that other piece |
+| `landing` ready, and not on the main line | the verdict | its lead |
+| `live` on the main line, and doesn't run yet | it came there | its lead |
+| `answer` it has asked whoever leads it, or says that it is stuck | the question | with whom the question lies now |
+| `person` a question or a click for the person | the question | the person, in its conversation |
+| `account` its account is empty | that was said | its lead gives it another provider |
+| `stopped` somebody has stopped it, or its readers | the stop | who stopped it if that was an agent, or else its lead |
+| `error` its last turn ended with an error | the error | its lead |
+| `silence` it rests and nobody has said why, or nobody is at a repair | its last step | its lead |
+
+Who waits only for their own helpers at work stands still for nobody, and isn't in it. That a machine has no room can't be told: a run that waits
+for it says nowhere whose it is.
 
 ## What each word means
 
