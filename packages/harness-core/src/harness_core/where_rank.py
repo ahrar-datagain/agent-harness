@@ -48,7 +48,7 @@ _HIGH: Final = 10
 _SECOND: Final = 0.5
 """So much the second place of a file adds to its best one."""
 _NEXT: Final = 0.6
-"""And so much of the place before it each further place of a file is worth, or the first five would often lie in one file."""
+"""And so much of the place before it each further place of a file is worth, or the first ones would often all lie in one file."""
 
 _NO_WORD: Final = frozenset(
     "the a an and or of to in on for with is are be was were it its that this these those as at by from not no nothing if when then"

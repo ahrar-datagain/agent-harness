@@ -47,10 +47,10 @@ first (`where_rank.together`): in one long text the title would be lost. Tried o
 the whole order did.
 
 - **An order's own words always count.** If a short one names a document, the beginning of the first one that is there is asked as
-  well. It adds a wording and takes none away.
+  well. It adds a wording and takes none away. The longest of several, or a part of each, found no more.
 - **In a later piece the title of the thread isn't asked.** It can still be that of the piece before. What the new order calls its piece takes its place.
 - **Each wording puts files in an order, not places.** A second place that fits counts half. So a file with two of them comes before
-  one with a single one, and the first five places lie in five files.
+  one with a single one. Each further place of a file is worth less than the one before it, so that the first ones don't all lie in one file.
 
 **How good that is.** 263 orders from 18 to 27 December 2026, of five projects on three machines, whose threads then changed files that were there
 before. Is one of them among the first five files?

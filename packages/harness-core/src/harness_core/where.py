@@ -94,7 +94,7 @@ _NO_PROGRAM: Final = re.compile(
     r"(?:^|/)(?:migrations?|db/migrate|alembic/versions|seeds?|test[-_]?data|snapshots?|third[-_]party|target|Pods)/"
     r"|(?:[._-](?:test|spec)|(?<=[a-z\d])(?:Tests?|Spec))\.\w+$"
 )
-"""And their files that say nothing about how much of a program can be read, beside those that `reach` leaves out in every language."""
+"""Files that say nothing about how much of a program can be read, whatever their language, beside those that `reach` leaves out."""
 HALF: Final = 0.5
 
 
@@ -364,14 +364,33 @@ def _program(repo: Path) -> Program:
     for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
-        if row and reach.is_code(path):
+        # A link or a repository inside this one is no file of it.
+        if not said.startswith(b"100") or reach.is_beside(path):
+            continue
+        code = reach.is_code(path)
+        if code and int(said.split()[-1]) > reach.LARGEST:
+            large.append(path)
+        elif _NO_PROGRAM.search(path):
+            continue
+        elif code:
             read += 1
-            size = said.split()[-1]
-            large += [path] if size.isdigit() and int(size) > reach.LARGEST else []
-        elif language := _OTHERS.get(path.rpartition(".")[2].lower()):
-            if not reach.is_beside(path) and not _NO_PROGRAM.search(path):
-                others[language] = others.get(language, 0) + 1
+        elif language := _OTHERS.get(os.path.splitext(path)[1][1:].lower()):
+            others[language] = others.get(language, 0) + 1
     return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
+
+
+def _readable(around: Iterable[tuple[Path, Path]], share: float = 0.0) -> list[Program]:  # fmt: skip
+    """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
+    be read, no map is made and nobody waits for one."""
+    all_: list[Program] = []
+    for repo, _ in around:
+        # harness: allow-loop-io the few repositories of one project
+        with asks_git(repo):
+            all_.append(_program(repo))
+    read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
+    if unread and read < max(1, share * (read + unread)):
+        raise NoAnswer("where_no_code", others=_not_read(all_))
+    return all_
 
 
 def _size(at: Path) -> int:
@@ -404,16 +423,9 @@ def asks_git(repo: Path) -> Generator[None]:
 
 @contextmanager
 def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
-    """The map of each repository that this folder lies in or holds, as whoever asks has it. If it is in other languages, and less
-    than such a share or nothing at all can be read, no map is made and nobody waits for one."""
-    around, all_ = repositories(root), list[Program]()
-    for repo, _ in around:
-        # harness: allow-loop-io the few repositories of one project
-        with asks_git(repo):
-            all_.append(_program(repo))
-    read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
-    if unread and read < max(1, share * (read + unread)):
-        raise NoAnswer("where_no_code", others=_not_read(all_))
+    """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`_readable`)."""
+    around = repositories(root)
+    all_ = _readable(around, share)
     found: list[Map] = []
     try:
         for (repo, git), of in zip(around, all_, strict=True):
@@ -486,13 +498,15 @@ def of_the_line(root: Path, wait_s: float) -> Generator[list[Map]]:
     """The map of the main line as it stands now, for each repository, and nothing of what somebody has open."""
     found: list[Map] = []
     until = time.monotonic() + wait_s
+    around = repositories(root)
+    all_ = _readable(around)
     try:
-        for repo, git in repositories(root):
+        for (repo, git), of in zip(around, all_, strict=True):
             with asks_git(repo):
                 folder, commit = _folder(paths.resolve(), git), tip(repo)
             _ready(folder)
             # harness: allow-loop-io the few repositories of one project
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until)), commit, {}, 0, Program(0, {}, [])))  # fmt: skip
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until)), commit, {}, 0, of))  # fmt: skip
         yield found
     finally:
         for one in found:
