@@ -46,6 +46,8 @@ MACHINES: Final = "machines"
 _INSTALLS: Final = re.compile(r"onboard|doctor --fix|skills install")
 """What agents may not run on our machines. An installation does the same, and that is up to whoever leads the harness."""
 _OF: Final = {"claude": "claudeAgent", "codex": "codex", "antigravity": "antigravity"}
+_QUESTIONS: Final = (late.ASKS, "rules.rules.")
+"""How the code of a line begins that asks something. All others say that something doesn't work."""
 
 
 class Line(NamedTuple):
@@ -89,7 +91,7 @@ def _tells(config: paths.HarnessPaths, file: Path, now: float) -> None:
             who_hears.matter(config.state, code, "", "")
             del told[code]
         for one in found.values():
-            kind = desk.WORD if one.code.startswith(late.ASKS) else desk.STUCK
+            kind = desk.WORD if one.code.startswith(_QUESTIONS) else desk.STUCK
             unit = "OUR MACHINES" if one.about else "THE HARNESS"
             if told.get(one.code) != one.text and who_hears.matter(config.state, one.code, unit, one.text, about=one.about, kind=kind):  # fmt: skip
                 told[one.code] = one.text
