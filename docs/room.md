@@ -8,7 +8,8 @@ The T3 line shows the share of one processor used by the server's main thread ov
 minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.
 After a restart, a long gap or a missing reading, the figure is unknown. Over 85% counts as busy for
 placement of helpers and independent readers. A missing figure leaves that choice to the other readings.
-The listener publishes fresh figures about once a minute and when the main thread crosses the threshold.
+An overload or its end triggers an update. While the overload lasts, the listener renews the warning
+about once a minute. Other measurements travel with the next ordinary update.
 Machines reporting neither measurement omit this line. Heavy commands keep their own admission rules.
 
 The same line shows the size of the write-ahead log. Above 256 MiB the listener samples SQLite read locks.

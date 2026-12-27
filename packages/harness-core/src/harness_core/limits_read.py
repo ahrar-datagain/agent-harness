@@ -249,9 +249,11 @@ def tend(config: paths.HarnessPaths) -> None:
         health = listener_cost.pressure(state)
         old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
         busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
-        changed = old_busy != busy or ("t3_main" in health) != ("t3_main" in offer)
-        changed |= (
-            health.get("t3_at", 0) - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S
+        # Only a busy reading affects placement. Keep that warning current and
+        # withdraw it promptly. Ordinary samples can travel with the next look.
+        changed = old_busy != busy or (
+            busy
+            and health["t3_at"] - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S
         )
         if not changed and offer.get("read", {}) == _readings(
             snapshot, snapshot.ready(), state

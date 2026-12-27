@@ -412,7 +412,10 @@ form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is ask
 field gets a line in `NEW` there.
 What a machine says of itself has no gap, whichever version wrote it down there.
 
-They meet as soon as there is something new, otherwise every ten minutes while somebody works. A machine that does not
+They meet as soon as there is something new, otherwise every ten minutes while somebody works. On a quiet
+machine, a changed account reading or a T3 main thread crossing the busy threshold still triggers an update.
+A busy reading is renewed about once a minute until it clears or becomes unavailable. A new timestamp on
+an idle main thread does not start a repository scan. A machine that does not
 answer is asked again after half a minute, then after one, two and four, and from then on every five minutes. `harness
 radar` names it with the reason, and its threads stay in the list with the time it was last heard.
 

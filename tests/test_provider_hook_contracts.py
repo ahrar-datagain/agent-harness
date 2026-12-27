@@ -179,7 +179,9 @@ def test_quiet_placement_host_renews_without_a_client(
         places_files, "rules", Mock(return_value=places_files.Rules(take=False))
     )
     updates: list[str] = []
-    monkeypatch.setattr(neighbours, "wants", Mock(return_value=False))
+    wants = Mock(return_value=False)
+    monkeypatch.setattr(neighbours, "wants", wants)
+    monkeypatch.setattr(neighbours, "switched_on", Mock(return_value=True))
     now = time.time()
 
     def stamp(at: float) -> str:
@@ -240,6 +242,28 @@ def test_quiet_placement_host_renews_without_a_client(
     assert places._local_limits(config)["read"]["codex"] > 0  # pyright: ignore[reportPrivateUsage]
     for one in ("antigravity", "claudeAgent"):
         assert places.used(offer, one, "example", checked) == 10
+
+    # An idle machine must not look at every repository for a new CPU timestamp.
+    current = limits_read.said(Catalog(), snapshot.ready(), state=config.state)
+    with patch("harness_core.listener_cost.pressure") as pressure:
+        for previous, measured, age, wake in (
+            (12, 85, 900, False),
+            (12, None, 900, False),
+            (85, 86, 30, True),
+            (86, 87, 30, False),
+            (86, 87, 60, True),
+            (86, 85, 30, True),
+            (86, None, 30, True),
+        ):
+            old = dict(current, t3_main=previous, t3_at=now - age)
+            with neighbours.writing(config.state) as db:
+                neighbours_list.keep(db, now, offer={"said": old})
+            pressure.return_value = (
+                {} if measured is None else dict(t3_main=measured, t3_at=now)
+            )
+            wants.reset_mock()
+            limits_read.tend(config)
+            assert wants.called is wake, (previous, measured, age)
 
 
 def test_t3_gets_an_unthrottled_limits_only_request() -> None:
