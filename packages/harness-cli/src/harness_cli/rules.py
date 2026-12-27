@@ -13,6 +13,7 @@ from datetime import date
 from typing import Any, Final, cast
 
 from harness_core import (
+    everywhere,
     history_find,
     machines,
     migration_view,
@@ -23,9 +24,10 @@ from harness_core import (
 from harness_core.ask import ask
 from harness_core.errors import HarnessError, render
 from harness_core.rules_source import (  # fmt: skip
-    BUT,
+    ALL,
     FOR,
     LEADS,
+    OF_ALL,
     ON,
     PROVIDERS,
     UNTIL,
@@ -66,15 +68,19 @@ def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
     show = does.add_parser("show", help="what one provider reads, or whoever leads")
     show.add_argument("--for", dest="reader", choices=(*PROVIDERS, LEADS), default=PROVIDERS[0])  # fmt: skip
     show.add_argument("--on", metavar="MACHINE", help="as it is on another machine")
-    why = does.add_parser("why", help="the reason of a rule, whose word it was and when, also of one that is gone")  # fmt: skip
+    why = does.add_parser("why", help="the reason of a rule, whose word it was and when, also of one that is gone, and of what a list of settings takes away here")  # fmt: skip
     why.add_argument("words", nargs="+", help="words that stand in it")
     say = does.add_parser("say", help="a person has said a new rule, or a rule anew: put it in its place")  # fmt: skip
     say.add_argument("words", help="what they said, letter by letter as they typed it")
     say.add_argument("--rule", metavar="TEXT", help="the rule itself, if you know better than the program how to say it")  # fmt: skip
-    say.add_argument("--in", dest="part", metavar="PART", help="the part where it belongs")  # fmt: skip
+    say.add_argument("--in", dest="part", metavar="PART", help="the part where it belongs. In another part than the older one it is for whom that part is")  # fmt: skip
     say.add_argument("--replaces", action="append", metavar="NAME", help="the rule that no longer holds because of it")  # fmt: skip
-    say.add_argument("--for", dest="reader", metavar="WHOM", help=f"only for one: {', '.join((*PROVIDERS, LEADS))}")  # fmt: skip
-    say.add_argument("--on", metavar="MACHINE", help="only on this machine")
+    say.add_argument("--for", dest="reader", metavar="WHOM", help=f"only for one: {', '.join((*PROVIDERS, LEADS))}. {ALL}: for everybody, also if the older one wasn't")  # fmt: skip
+    say.add_argument(
+        "--on",
+        metavar="MACHINE",
+        help=f"only on this machine. {ALL}: on every one, also if the older one wasn't",
+    )
     say.add_argument("--why", metavar="TEXT", help="the reason, if they gave one")
     say.add_argument("--until", metavar="DAY", help="the day on which it ends")
     say.add_argument("--dry-run", action="store_true", help="show it and change nothing")  # fmt: skip
@@ -96,19 +102,21 @@ def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
 
 def _does(config: paths.HarnessPaths, args: argparse.Namespace, given: list[str], typed: str) -> int:  # fmt: skip
     found = rules_bring.source(config)
-    if found is None:
-        print(_NONE)
+    own = rules_bring.own(config)
+    if args.does == "why":
+        return _why(config, found[0] if found else None, " ".join(args.words))
+    if found is None and not (own and args.does in _AT_THE_SOURCE):
+        print("\n".join(one.message for one in rules_bring.checks(config, ever=True)) or _NONE)  # fmt: skip
         return int(args.does not in (None, "status"))
-    source, me = found
     if args.does in _AT_THE_SOURCE and rules_source.load(config) is None:
         return _there(
             config, given, (_typed(args.words) or "") if args.does == "say" else ""
         )
+    assert found
+    source, me = found
     match args.does:
         case "show":
             print(rules_source.written(source, args.reader, args.on or me, rules_bring.leads_shown(config)), end="")  # fmt: skip
-        case "why":
-            return _why(config, source, " ".join(args.words))
         case "say":
             return _say(config, args, typed or _typed(args.words))
         case "back":
@@ -174,6 +182,10 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
                 raise Wrong(f"no rule is called {name!r}. harness rules why WORDS names them")  # fmt: skip
         if args.part and args.part not in source.parts:
             raise Wrong(f"no part is called {args.part!r}. There are: {', '.join(source.parts)}")  # fmt: skip
+        machine = [one.strip() for one in (args.on or "").split(",") if one.strip()]
+        known = {ALL, rules_source.me(config), *machines.load(config)}
+        if odd := {*machine} - known if machine != [ALL] else set[str]():
+            raise Wrong(f"no machine is called {min(odd)!r}. There are: {', '.join(sorted(known))}")  # fmt: skip
         got: dict[str, Any] = {}
         if not (args.rule and (args.part or names)):
             got, why = _sorted(source, args.words)
@@ -190,7 +202,7 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
             WHOSE: f"{whose}: “{args.words}”",
             UNTIL: args.until or got.get("until") or "",
             FOR: args.reader or got.get("for") or "",
-            ON: args.on or "",
+            ON: ", ".join(machine),
         }
         new, rule = rules_source.put(source, part, text, {k: v for k, v in note.items() if v}, [one.name for one in old])  # fmt: skip
         if not args.dry_run:
@@ -207,7 +219,12 @@ def _say(config: paths.HarnessPaths, args: argparse.Namespace, typed: str | None
 
 
 def _shows(rule: Rule, old: Sequence[Rule], dry: bool) -> None:
+    is_, was = rules_source.whom(rule.note), rules_source.whom(old[0].note) if old else ""  # fmt: skip
     print(f"{'It would stand' if dry else 'Now it stands'} under {rule.part}, as {rule.name}:\n\n{_whole(rule)}")  # fmt: skip
+    if is_ != was and old:
+        print(f"\nThe older one was {was or 'for everybody'}, and this one is {is_ or 'for everybody'}. Say it with --for and --on if that isn't meant.")  # fmt: skip
+    elif is_ and old:
+        print(f"\nIt is {is_}, as the older one was. For everybody: --for {ALL} --on {ALL}.")  # fmt: skip
     for one in old:
         print(f"\nIn place of {one.name}, which is in the archive{' then' if dry else ''}:\n\n{_whole(one)}")  # fmt: skip
     if not dry:
@@ -240,9 +257,8 @@ def _sorted(source: Source, words: str) -> tuple[dict[str, Any], str]:
 
 def _only(source: Source, part: str) -> str:
     """For whom a part is as a whole, by the comment under its heading."""
-    limits = {ON: "only on", BUT: "not on", FOR: "only for"}
-    said = [f"{limits[word]} {one.note[word]}" for one in source.rules if one.part == part for word in limits if word in one.note and word not in rules_source.own(one, source)]  # fmt: skip
-    return f" ({', '.join(dict.fromkeys(said))})" if said else ""
+    said = [rules_source.whom({word: one.note[word] for word in OF_ALL if word in one.note and word not in rules_source.own(one, source)}) for one in source.rules if one.part == part]  # fmt: skip
+    return f" ({', '.join(dict.fromkeys(filter(None, said)))})" if any(said) else ""
 
 
 # ---- What there is -------------------------------------------------------------------------------------------------------
@@ -255,30 +271,33 @@ def _status(config: paths.HarnessPaths, source: Source, me: str) -> None:
     leads = rules_bring.leads_shown(config)
     sizes = ((one, len(rules_source.written(source, one, me, leads).encode())) for one in (*PROVIDERS, LEADS))  # fmt: skip
     print("What each reads here: " + ", ".join(f"{one} {size:,} bytes" for one, size in sizes))  # fmt: skip
-    for one in rules_bring.checks(config):
+    for one in rules_bring.checks(config, ever=True):
         print(f"{'  ' if one.state == 'ok' or one.note else '! '}{one.message} {one.next}".rstrip())  # fmt: skip
     for text in rules_look.corrected(config):
         print(f"  {text}")
 
 
-def _why(config: paths.HarnessPaths, source: Source, words: str) -> int:
+def _why(config: paths.HarnessPaths, source: Source | None, words: str) -> int:
+    rules, lists = source.rules if source else (), everywhere.reasons(config, words.split())  # fmt: skip
     asked = [one.casefold() for one in words.split()]
 
     def meant(text: str) -> bool:
         return all(one in text.casefold() for one in asked)
 
-    found = [one for one in source.rules if meant(f"{one.name} {one.text}")]
-    found = found or [one for one in source.rules if meant(f"{one.text} {[*one.note.values()]}")]  # fmt: skip
+    found = [one for one in rules if meant(f"{one.name} {one.text}")]
+    found = found or [one for one in rules if meant(f"{one.text} {[*one.note.values()]}")]  # fmt: skip
     gone = [(name, why, block) for name, (why, block) in rules_source.archived(config).items() if meant(block)]  # fmt: skip
+    for text in lists.values():
+        print(f"{text}\n")
     for one in found[:8]:
         print(f"{one.name}, in {one.part}\n\n{_whole(one)}\n")
     for name, why, _ in gone[:8]:
         print(f"{name}: no longer a rule since {why}\n")
     if (rest := len(found[8:]) + len(gone[8:])) > 0:
         print(f"And {rest} more. Name more words.")
-    if not found and not gone:
+    if none := not found and not gone and not lists:
         print("No general rule has these words.")
-    return int(not found and not gone)
+    return int(none)
 
 
 def _back(config: paths.HarnessPaths, name: str | None) -> int:

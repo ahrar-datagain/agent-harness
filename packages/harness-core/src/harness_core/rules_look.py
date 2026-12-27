@@ -1,11 +1,13 @@
 """What is no longer true in a person's general rules. A program looks once a night, so that no rule outlives its reason.
 
 Four looks ask no model: a file, a command or a word of a command that is gone, an `until` that has passed, a rule of one project
-only, the same rule twice. The fifth is one closed question over all rules, and only after a change: which two say opposite things?
+only, the same rule twice. The fifth is one closed question over all rules, after a change and until an answer brings nothing new:
+which two say opposite things, or the same in other words?
 
-Nothing is guessed. A line is corrected only if the same content has a new name since the last look. What a program can prove takes a
-rule that isn't the person's own word into the archive. One of theirs is only named, and so is what a model claims, if the words that it
-quotes stand there letter by letter. One with `stays` in its comment isn't looked at. docs/shared-rules.md has the whole."""
+Nothing is guessed. A line is corrected only if the same content has a new name since the last look, and only what was there at an
+earlier look can be gone. What a program can prove takes a rule that isn't the person's own word into the archive. One of theirs is only
+named, and so is what a model claims, if the words that it quotes stand there letter by letter. One with `stays` in its comment isn't
+looked at. docs/shared-rules.md has the whole."""
 
 import hashlib
 import json
@@ -172,6 +174,11 @@ def helps(words: tuple[str, ...]) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
+def _group(text: str) -> bool:
+    """Whether a command has others below it. Only then every word behind it has to be one."""
+    return bool(re.search(r"\{[\w,-]+\}\.\.\.", re.sub(r"\s+", "", text)))
+
+
 def _choices(text: str) -> set[str]:
     return {one for some in re.findall(r"\{([\w,-]+)\}", re.sub(r"\s+", "", text)) for one in some.split(",")}  # fmt: skip
 
@@ -188,9 +195,10 @@ class _Names:
         self.now: Row = {}
         self.help = ask_help
 
-    def gone(self, rule: Rule) -> Iterator[tuple[str, str]]:
-        """Each word in it that means nothing any more, and its new name if that is proven."""
-        for word in dict.fromkeys(_files(rule)):
+    def gone(self, rule: Rule, here: bool) -> Iterator[tuple[str, str, bool]]:
+        """Each word in it that means nothing here, its new name if that is proven, and whether it was there at an earlier look. If
+        not, it may be only an example or not there yet. Files and programs only for a rule of this machine (`here`)."""
+        for word in dict.fromkeys(_files(rule)) if here else ():
             if (place := _place(self.config, word)) and (there := _there(place)) is not None:  # fmt: skip
                 if there:
                     self.now[word] = _mark(place) if "*" not in word else ""
@@ -199,43 +207,55 @@ class _Names:
                 if new := _moved(place, mark, self.since):
                     home = word.startswith("~/")
                     self.now[(name := f"~/{new.relative_to(self.config.home)}" if home else str(new))] = mark  # fmt: skip
-                    yield word, name
+                    yield word, name, True
                 else:
-                    self.now |= {word: mark} if mark else {}
-                    yield word, ""
-        for word in dict.fromkeys(_programs(rule)):
+                    self.now |= {word: mark} if word in self.was else {}
+                    yield word, "", word in self.was
+        for word in dict.fromkeys(_programs(rule)) if here else ():
             # A word in such marks can be anything. Only what was a program at an earlier look can be a program that is gone.
             if shutil.which(word, path=everywhere.search_path(self.config)):
                 self.now[f"program {word}"] = True
             elif self.was.get(f"program {word}"):
                 self.now[f"program {word}"] = True
-                yield word, ""
+                yield word, "", True
         for word in dict.fromkeys(re.findall(r"`(arch\.\w+)`", rule.text)):
-            if word not in sensors.ALL_RULES:
-                yield word, ""
+            if self._knows(f"check {word}", word in sensors.ALL_RULES):
+                continue
+            yield word, "", f"check {word}" in self.was
         for words, options in dict.fromkeys(_commands(rule)):
             yield from self._command(words, options)
 
-    def _command(self, words: tuple[str, ...], options: tuple[str, ...]) -> Iterator[tuple[str, str]]:  # fmt: skip
+    def _knows(self, what: str, there: bool) -> bool:
+        if there or what in self.was:
+            self.now[what] = True
+        return there
+
+    def _command(self, words: tuple[str, ...], options: tuple[str, ...]) -> Iterator[tuple[str, str, bool]]:  # fmt: skip
+        text = ""
         for size in range(1, len(words) + 1):
             part = words[:size]
-            code, text = self.help(part)
             shown = " ".join(("harness", *part))
+            seen = shown in self.was
+            known = _choices(text) | {*self.was.get(f"words of {' '.join(('harness', *part[:-1]))}", [])}  # fmt: skip
+            if size > 1 and part[-1] not in known and not _group(text):
+                # What stands there is somebody's own word, such as `path`. Asked for its help, some commands would run it.
+                words = part[:-1]
+                break
+            code, text = self.help(part)
             if code == 2:
                 mark = self.was.get(shown, "")
                 new = self._called(part, mark)
-                self.now |= {" ".join(("harness", *new)) if new else shown: mark} if mark else {}  # fmt: skip
-                yield shown, " ".join(("harness", *new)) if new else ""
+                self.now |= {" ".join(("harness", *new)) if new else shown: mark} if seen else {}  # fmt: skip
+                yield shown, " ".join(("harness", *new)) if new else "", seen
                 return
             if code:
                 return
             self.now[shown] = _named_so(part, text)
             self.now[f"words of {shown}"] = sorted(_choices(text))
-        if words:
-            text = self.help(words)[1]
-            for one in options:
-                if not re.search(rf"{re.escape(one)}\b", text):
-                    yield f"{' '.join(('harness', *words))} … {one}", ""
+        shown = " ".join(("harness", *words))
+        for one in options if words else ():
+            if not self._knows(f"{shown} … {one}", bool(re.search(rf"{re.escape(one)}\b", text))):  # fmt: skip
+                yield f"{shown} … {one}", "", f"{shown} … {one}" in self.was
 
     def _called(self, words: tuple[str, ...], mark: str) -> tuple[str, ...] | None:
         up = words[:-1]
@@ -326,7 +346,7 @@ def _twice(source: Source) -> Iterator[Finding]:
 
 # ---- Opposite things -----------------------------------------------------------------------------------------------------
 
-_QUESTION: Final = """You check a set of standing rules that an AI coding agent gets at every step. Your only job: find pairs of rules that contradict each other.
+_QUESTION: Final = """You check a set of standing rules that an AI coding agent gets at every step. Your only job: find pairs of rules that contradict each other, and pairs that say the same twice.
 
 Two rules contradict each other only if there is an ordinary situation in which both apply to the same agent, and doing what the one says means breaking what the other says.
 
@@ -336,10 +356,14 @@ These are NOT contradictions:
 - one says more than the other, or says the same in other words;
 - one names a preference, and the other a limit that leaves room for it.
 
+Two rules say the same twice if what the one asks for is asked for by the other already, so that one of them could go and at most a few of its words would have to move into the other. Rules that only touch the same subject, or that are for different moments, don't.
+
+Go through the rules one by one and hold each against all others: levels, numbers, who may do something, when something has to be asked, what is never done. The two rules of a pair can stand far apart.
+
 Each rule has a name in square brackets. (leads) behind it means that only an agent who leads others reads it, together with all other rules.
 
-Answer with JSON only: {"pairs": [{"a": NAME, "b": NAME, "a_says": WORDS, "b_says": WORDS, "case": ONE SENTENCE}]}
-a_says and b_says are the words that clash, copied from the rules letter by letter. "case" is the ordinary situation. Most sets have none or very few: with no contradiction answer {"pairs": []}."""
+Answer with JSON only: {"pairs": [{"kind": "opposite" or "same", "a": NAME, "b": NAME, "a_says": WORDS, "b_says": WORDS, "case": ONE SENTENCE}]}
+a_says and b_says are the words that clash or that say the same, copied from the rules letter by letter. "case" is the ordinary situation. Most sets have none or very few: with none answer {"pairs": []}."""
 
 
 def question(source: Source) -> str:
@@ -370,8 +394,9 @@ def _clashes(source: Source, pairs: object) -> Iterator[tuple[Row, Finding]]:
             continue
         # A model only claims it, so nothing goes by that alone. Of two the one that isn't the person's word stands first.
         goes, stays, mine, its = (a, b, *words) if b.theirs and not a.theirs else (b, a, words[1], words[0])  # fmt: skip
-        says = f"says the opposite of {_quoted(stays)}: “{_short(mine)}” and “{_short(its)}”"  # fmt: skip
-        yield said, Finding(AGAINST, goes, says, stays.name, out=False)
+        same = said.get("kind") == "same"
+        says = f"says {'the same as' if same else 'the opposite of'} {_quoted(stays)}: “{_short(mine)}” and “{_short(its)}”"  # fmt: skip
+        yield said, Finding(TWICE if same else AGAINST, goes, says, stays.name, out=False)  # fmt: skip
 
 
 def _short(words: str) -> str:
@@ -395,25 +420,24 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
     """All five looks. `now` gets what the next one has to know. Nothing is written."""
     me = rules_source.me(config)
     done = Looked(source)
-    mine = [one for one in source.rules if one.here(me)]
-    wanted = {words[:size] for one in mine for words, _ in _commands(one) for size in range(1, len(words) + 1)}  # fmt: skip
+    wanted = {words[:1] for one in source.rules for words, _ in _commands(one) if words}
     names = _Names(config, was.get("names", {}), was.get("at", 0), _once(ask_help, wanted))  # fmt: skip
-    for rule in mine:
-        gone = list[str]()
-        text = rule.text
-        for word, new in names.gone(rule):
+    for rule in source.rules:
+        gone, never, text = list[str](), list[str](), rule.text
+        for word, new, seen in names.gone(rule, rule.here(me)):
             if new:
                 # Only whole words, so that a longer path which begins the same stays.
                 text = re.sub(rf"{re.escape(word)}(?![\w/.-]*\w)", lambda _, new=new: new, text)  # fmt: skip
                 done.corrected.append((rule.name, word, new))
             else:
-                gone.append(word)
+                (gone if seen else never).append(f"`{word}`")
         if text != rule.text:
             old = ", ".join(word for name, word, _ in done.corrected if name == rule.name)  # fmt: skip
             done.source = rules_source.changed(done.source, rule.name, text, {"corrected": f"{rules_source.day()}, was {old}"})  # fmt: skip
         if gone:
-            named = ", ".join(f"`{one}`" for one in gone)
-            done.findings.append(Finding(GONE, rule, f"names {named}, and that is gone"))  # fmt: skip
+            done.findings.append(Finding(GONE, rule, f"names {', '.join(gone)}, and that is gone"))  # fmt: skip
+        if never:
+            done.findings.append(Finding(GONE, rule, f"names {', '.join(never)}, and there is no such thing here", out=False))  # fmt: skip
     now["names"] = names.now
     known = projects(config)
     for rule in source.rules:
@@ -422,29 +446,36 @@ def look(config: paths.HarnessPaths, source: Source, was: Row, now: Row, *, ask_
         if len(found := _meant(rule.text, known)) == 1:
             # In its subject it is a rule for that one. Elsewhere it can be an exception, and that only somebody who reads it can see.
             [name] = found.values()
-            about = name in rule.text.split("**")[1 if rule.text.startswith("- **") else 0]  # fmt: skip
+            about = rule.text.startswith("- **") and name in rule.text.split("**")[1]
             done.findings.append(Finding(SINGLE, rule, f"{'is about' if about else 'names'} one project only ({name})", out=about))  # fmt: skip
     done.findings += _twice(source)
-    done.findings += _opposite(source, was, now, asks, done)
+    known_ = {frozenset((one.rule.name, one.other)) for one in done.findings if one.other}  # fmt: skip
+    done.findings += [one for one in _pairs(source, was, now, asks, done) if frozenset((one.rule.name, one.other)) not in known_]  # fmt: skip
     stay = {one.name for one in source.rules if STAYS in one.note}
     done.findings = [one for one in done.findings if not stay & {one.rule.name, one.other}]  # fmt: skip
     return done
 
 
-def _opposite(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) -> list[Finding]:  # fmt: skip
+def _pairs(source: Source, was: Row, now: Row, asks: Asks | None, done: Looked) -> list[Finding]:  # fmt: skip
     text = question(source)
     now |= {key: was[key] for key in ("asked", "pairs", "unasked") if key in was}
-    if asks and _sha(text) != was.get("asked"):
+    before, asked = was.get("pairs", []), _sha(_QUESTION + text)
+    answered = False
+    if asks and asked != was.get("asked"):
         reply = asks(_QUESTION, text)
         if reply.answer is None or not isinstance(reply.answer.get("pairs"), list):
             done.unasked = reply.why or "a broken answer"
             now["unasked"] = was.get("unasked") or time.time()
         else:
             # One answer never has all of them. What an earlier one has found holds as long as both rules say it.
-            pairs = [*was.get("pairs", []), *reply.answer["pairs"]]
-            now |= {"asked": _sha(text), "pairs": pairs, "unasked": 0}
+            answered = True
+            now |= {"pairs": [*before, *reply.answer["pairs"]], "unasked": 0}
     found = {frozenset((one.rule.name, one.other)): (row, one) for row, one in _clashes(source, now.get("pairs"))}  # fmt: skip
     now["pairs"] = [row for row, _ in found.values()]
+    if answered:
+        # Whatever brought something new is asked once more the next night.
+        old = {frozenset((row["a"], row["b"])) for row in before}
+        now["asked"] = asked if found.keys() <= old else ""
     return [one for _, one in found.values()]
 
 
@@ -476,7 +507,7 @@ def nightly(config: paths.HarnessPaths, *, dry: bool = False, ask_help: Helps = 
             files.atomic_write(_file(config), json.dumps(now, indent=1).encode())
     lines = [row[1] for row in open_] + [text for _, text, at in went if at == began]
     lines += [row[0] for row in fixed if row[1] == began]
-    return lines + ([f"Which rules say opposite things wasn't answered: {done.unasked}."] if done.unasked else [])  # fmt: skip
+    return lines + ([f"Which rules say opposite things or the same wasn't answered: {done.unasked}."] if done.unasked else [])  # fmt: skip
 
 
 def _open(one: Finding) -> list[Any]:
@@ -503,7 +534,7 @@ def said(config: paths.HarnessPaths) -> list[tuple[str, str, str]]:
     out = [(code, text, step) for code, text, step, names in was.get("open", []) if {*names} <= there]  # fmt: skip
     out += [(f"rules.out.{name}", text, f"Bring it back: harness rules back {name}") for name, text, at in was.get("out", []) if now - at < TOLD_S and name not in there]  # fmt: skip
     if (since := was.get("unasked")) and now - since > TOLD_S:
-        out.append(("rules.unasked", "No model has answered for three nights which general rules say opposite things.", "harness rules night says why."))  # fmt: skip
+        out.append(("rules.unasked", "No model has answered for three nights which general rules say opposite things or the same.", "harness rules night says why."))  # fmt: skip
     return out
 
 

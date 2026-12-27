@@ -437,7 +437,8 @@ class _Kept:
 
     `began` is what somebody is putting here, or was when they were ended, and `stood` what was there before. `left` is what stood
     there after an `add` that went wrong and had changed something: as long as it is still the same, it may be only half of it.
-    `ours` is what came from here into lists of somebody's settings, by row: the file, the way to the list, and the names."""
+    `ours` is what came from here into lists of somebody's settings, by row: the file, the way to the list, and the names. `theirs`
+    are the names of a row that somebody else had put there already."""
 
     def __init__(self, config: paths.HarnessPaths) -> None:
         self.config, self.file = config, config.state / "everywhere.json"
@@ -448,10 +449,11 @@ class _Kept:
         self.left: dict[str, str] = said.get("left", {})
         self.stood: dict[str, str] = said.get("stood", {})
         self.ours: dict[str, tuple[str, list[str], list[str]]] = {id_: tuple(one) for id_, one in said.get("ours", {}).items()}  # fmt: skip
+        self.theirs: dict[str, list[str]] = said.get("theirs", {})
         self.was = self._all()
 
     def _all(self) -> str:
-        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood, "ours": self.ours})  # fmt: skip
+        return json.dumps({"put": self.put, "why": self.why, "began": self.began, "left": self.left, "stood": self.stood, "ours": self.ours, "theirs": self.theirs})  # fmt: skip
 
     def _write(self) -> None:
         if (now := self._all()) != self.was:
@@ -530,18 +532,21 @@ def _keeps(config: paths.HarnessPaths, id_: str, row: Row | None, kept: _Kept) -
             names = []
         if not row:
             del kept.ours[id_]
+            kept.theirs.pop(id_, None)
             kept.put.pop(id_, None)
             kept.note(id_, None)
             return
         file, wants = host.place(config, row["setting"]), cast(list[str], row["holds"])
-        new, old = [one for one in wants if one not in names], [one for one in names if one not in wants]  # fmt: skip
+        # What stood there before us is somebody's own as well. Once they take it out, it stays out like one of ours.
+        theirs = [one for one in kept.theirs.get(id_, []) if same and one in wants]
+        new, old = [one for one in wants if one not in (*names, *theirs)], [one for one in names if one not in wants]  # fmt: skip
+        put = list[str]()
         if old or (new and look(config, row)[0]):
             file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            new = settings.keep_in(file, folder, row["key"], new, old)
-        else:
-            new = []
-        kept.ours[id_] = (row["setting"], row["key"], [one for one in names if one in wants] + new)  # fmt: skip
-        kept.note(id_, "" if new else None)
+            put = settings.keep_in(file, folder, row["key"], new, old)
+        kept.ours[id_] = (row["setting"], row["key"], [one for one in names if one in wants] + put)  # fmt: skip
+        kept.theirs[id_] = theirs + [one for one in new if one not in put]
+        kept.note(id_, "" if put else None)
     except _PROBLEMS as exc:
         kept.note(id_, _why(exc))
 
@@ -701,6 +706,8 @@ def _one(
         least = f"at least {row['least']}" if "least" in row else ""
         wants = f", and the list says {least or _said(row['is'])}" if least or "is" in row else ""  # fmt: skip
         yield Found(code, f"{what}: here it {says if says == _UNREAD else f'is {says}'}{wants}. Nobody changes that by itself, because somebody may have meant it.", f"Put it right, or write the exception into the list: {where}")  # fmt: skip
+    elif state and _follows(row) and row["id"] in kept.ours and not _to_come(row, says, kept):  # fmt: skip
+        yield Found(code, f"{lacks} again: somebody has taken it out, so it stays out until somebody says what is meant.", step)  # fmt: skip
     elif state and row["id"] in kept.put and not _to_come(row, says, kept):
         yield Found(code, f"{lacks} again, after it was put there by itself on {day(kept.put[row['id']])}. So it stays away until somebody says what is meant.", step)  # fmt: skip
     elif state and "add" in row and row["id"] not in kept.why:
@@ -712,7 +719,28 @@ def _one(
 
 def _to_come(row: Row, says: str, kept: _Kept) -> bool:
     """Whether a list lacks a name that hasn't been there yet, because the row names it only now."""
-    return _follows(row) and not {*says.split(", ")} <= {*kept.ours.get(row["id"], ("", [], []))[2]}  # fmt: skip
+    been = {*kept.ours.get(row["id"], ("", [], []))[2], *kept.theirs.get(row["id"], [])}
+    return _follows(row) and not {*says.split(", ")} <= been
+
+
+def reasons(config: paths.HarnessPaths, words: Iterable[str] = ()) -> dict[str, str]:
+    """What a row puts into a list of somebody's settings here, why, and how a name comes out again: by the id of the row, only
+    those with all of `words`. For whoever misses something that such a list takes away."""
+    try:
+        said, me, place = rows(config), neighbours.name_here(config.state), shared.place(config)  # fmt: skip
+    except _PROBLEMS:
+        return {}  # `found` says it.
+    out = dict[str, str]()
+    for row in said[0] if said and me else []:
+        state, lacks = look(config, row) if _follows(row) and here(row, me) else (OTHER, "")  # fmt: skip
+        # What somebody has taken out here is back already.
+        names = "" if state == OTHER else ", ".join(one for one in row["holds"] if one not in lacks.split(", "))  # fmt: skip
+        about = " ".join((row["id"], row["what"], names, row.get("why", ""))).casefold()
+        if names and all(one.casefold() in about for one in words):
+            why = f", because {row['why'].rstrip('.')}" if row.get("why") else ""
+            on = "this machine" if not place or place.here else place.name
+            out[row["id"]] = f"{row['what']} has {names}{why}. To have one back here, take it out of {'.'.join(row['key'])} in {row['setting']}: it stays out. On all machines: take it out of the row {row['id']} in ~/.config/agent-harness/{NAME} on {on}."  # fmt: skip
+    return out
 
 
 def _names(config: paths.HarnessPaths, row: Row, kept: _Kept) -> Iterator[Found]:

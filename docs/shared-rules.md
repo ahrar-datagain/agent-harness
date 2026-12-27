@@ -24,11 +24,13 @@ counts as no answer, and then the words go in as they are, under the part "New",
   ours, and it can't replace one of theirs. For words that were typed only a part of the time, `…` stands for what is left out.
 - `--rule TEXT`, `--in PART`, `--replaces NAME`, `--for WHOM`, `--on MACHINE`, `--why TEXT` and `--until DAY` say what you know better.
   With a text and a place no model is asked. `--dry-run` changes nothing.
+- **A rule that replaces another one** takes its place and is for whom that one was. `--for` and `--on` change that, and `all` behind them makes it
+  one for everybody. With `--in` and another part it goes there, and is for whom that part is. If that is somebody else than before, it is said.
 
 | Command | |
 | --- | --- |
 | `harness rules` | How many there are, whether every machine has them, and what is no longer true |
-| `harness rules why WORDS` | The reason of a rule, whose word it was and when, also of one that is gone |
+| `harness rules why WORDS` | The reason of a rule, whose word it was and when, also of one that is gone. Also why [a tool of a provider is missing here](everywhere.md#names-in-a-list-of-settings), and how it comes back |
 | `harness rules show --for codex --on NAME` | What a provider reads, on this machine or on another one. `--for leads` for whoever leads |
 | `harness rules back NAME` | Bring a rule back from the archive. Without a name: what lies there |
 | `harness rules bring` | Write and bring now. It also happens by itself |
@@ -82,7 +84,8 @@ A person's own skills in `~/.agents/skills` are copied for Antigravity, because 
 
 **The whole file is ours.** Whoever changes it by hand is told where the source is. At the next writing it is as in the source again, and
 what stood in it lies in `~/.local/state/agent-harness/rules/kept/`. `harness doctor` names it for three days. That is also so the first
-time, so nothing of an older file is lost. A file that is a link is left alone and named.
+time, so nothing of an older file is lost, and `harness rules` goes on naming where each of those lies. The same holds for a person's own skill
+that had the name of one of the shelf. A file that is a link is left alone and named.
 
 ### Whoever leads others
 
@@ -107,28 +110,31 @@ changed by hand.
 - **A machine that doesn't answer** is asked again after a minute, then every ten minutes, until it has the rules. A laptop can sleep for
   days, so that is no fault, and only `harness doctor` names it. One that answers and can't take them is one line on the desk of whoever leads the
   harness, after an hour.
-- **`own_rules = true`** in its row of host.toml: a person has written the rules there themselves, and nobody writes over them.
+- **`own_rules = true`** in its row of host.toml: a person has written the rules there themselves, and nobody writes over them. The machine then
+  forgets our copy. Where our text still stood untouched, theirs from before comes back.
   **`no_agents = true`**: no agent works there, so of [what holds on every machine](everywhere.md) nothing has to.
 - **What goes along:** that list, and every file that a row of it calls [`same = true`](everywhere.md#a-row). A program among them goes only
-  if its language can read it and nobody has changed it for ten minutes. If one can't be read, none of them goes.
+  if its language can read it and nobody has changed it for ten minutes, and each machine looks again with its own. One that can't be read
+  holds up only itself: the one from before stays, and it is said.
 
 ## Every night
 
-A program looks through all rules. It asks no model for the first four, and guesses nothing.
+A program looks through all rules. It asks no model for the first four, and guesses nothing. **Only what was there at an earlier look can be
+gone.** A word that nobody has seen there may be an example or not there yet, so it is only named.
 
 | What it finds | How |
 | --- | --- |
-| A file, a command, a word or an option of a command that is gone | It looks for the file, and asks `harness COMMAND --help`. Another program counts as gone only if it was there at an earlier look |
+| A file, a command, a word or an option of a command that is gone | It looks for the file, and asks `harness COMMAND --help`. A word where a command takes any word is no command |
 | An `until` that has passed | Only one that begins with a day |
 | A rule about a single project | By the names of the projects of this machine |
-| The same rule twice | Nearly the same sentence in two rules that somebody reads both of |
-| Two that say opposite things | One closed question over all rules, only after a change. An answer counts only if the words that it quotes stand there letter by letter. What was found once stays until the words change |
+| The same rule twice | Nearly the same sentence in two rules that somebody reads both of. In other words: by the question of the next line |
+| Two that say opposite things | One closed question over all rules, after a change and each night until an answer brings nothing new. An answer counts only if the words that it quotes stand there letter by letter. What was found once stays until the words change |
 
 - **If only the name has changed, it corrects the line.** That has to be proven: the same content under another name since the last look, or a
   command of the same group with the same help.
 - **A rule that isn't the person's own word goes into the archive** by itself, with one line to the lead, if a program can prove it.
   `harness rules back NAME` brings it back, and then it stays.
-- **One of theirs is only named.** So are two that say opposite things, because only a model claims that. If it is right as it is,
+- **One of theirs is only named.** So is whatever only a model claims. If it is right as it is,
   `stays: why` in the comment ends the question.
 
 Whether an agent keeps a rule, no file can say. `seen by` is there so that somebody can look.

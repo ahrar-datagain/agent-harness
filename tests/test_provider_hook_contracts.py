@@ -718,3 +718,9 @@ def test_a_row_for_all_machines_comes_follows_and_goes_again(
     everywhere.put_right(config)
     assert "A" in json.loads(file.read_text())["permissions"]["deny"]
     assert turn(["A"]) == (["A"], "") and turn([]) == ([], "")
+    # One that was somebody's own before the row named it stays out as well once they take it out.
+    file.write_text(text.replace('"x"}', '"x", "deny": ["Mine"]}'))
+    assert turn(["Mine"]) == (["Mine"], "")
+    file.write_text(text.replace('"x"}', '"x", "deny": []}'))
+    there, why = turn(["Mine"])
+    assert there == [] and "somebody has taken it out" in why

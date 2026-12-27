@@ -71,6 +71,7 @@ Each row has exactly one of these:
 [[row]]
 id = "claude.unused-tools"
 what = "The list of Claude's tools that nobody here uses"
+why = "they cost 11,000 tokens at every step, and nobody called one in 310,094 steps"
 setting = "~/.claude/settings.json"
 key = ["permissions", "deny"]
 holds = ["Workflow", "ScheduleWakeup", "ReportFindings"]
@@ -81,7 +82,9 @@ With `holds` and `add = true` the harness puts these names into that list on eve
 doesn't name them any more, is gone, or makes an exception of the machine. **So the way back for all machines is this one row.**
 
 - Each machine notes which names came from here. What somebody else has put into the same list stays, also if the row names it too.
-- A name that somebody has taken out by hand stays out, and that is said.
+- A name that somebody has taken out by hand stays out, whoever had put it there, and that is said.
+- **Whoever misses something** finds in `harness doctor`, or with `harness rules why Workflow`, why it isn't there and how it comes back: on this
+  machine by taking it out of the list by hand, on all by the row.
 - If the list is missing, cut off, or has a row that can't be read here, nothing is taken out: that row may be the one that wants them.
 - The rest of the file stays letter for letter. A file that is a link, lies in a repository or is no JSON is left alone, and it is said why.
 

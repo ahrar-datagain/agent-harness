@@ -30,6 +30,8 @@ WHY, WHOSE, FOR, ON, BUT, UNTIL, STAYS = "why", "whose", "for", "on", "but", "un
 WORDS: Final = (WHY, WHOSE, "seen by", UNTIL, FOR, ON, BUT, STAYS, "corrected")
 OF_ALL: Final = (FOR, ON, BUT)
 """What may stand under a heading too. Then it holds for each rule there that says nothing else itself."""
+ALL: Final = "all"
+"""Said as `for` or `on` of a rule that comes in: it is for everybody, whatever the one was that it replaces."""
 NEW: Final = "New"
 """The part for a rule that nobody could sort in."""
 _NOTE: Final = re.compile(r"<!--(.*?)-->", re.S)
@@ -255,47 +257,66 @@ def lines_of(text: str, note: Mapping[str, str]) -> list[str]:
     return [*(text if text.startswith("- ") else f"- {text}").split("\n"), f"  <!-- {said} -->"]  # fmt: skip
 
 
-def with_rule(source: Source, part: str, text: str, note: Mapping[str, str]) -> Source:
-    """The same with one rule more, at the end of its part. A part that isn't there yet comes last."""
-    lines = source.raw.rstrip().split("\n")
-    new = lines_of(text, note)
+def with_rule(source: Source, part: str, text: str, note: Mapping[str, str], out: Set[str] = frozenset()) -> Source:  # fmt: skip
+    """The same with one rule more, at the end of its part, and without those in `out`. A part that isn't there yet comes last."""
+    lines, new = source.raw.rstrip().split("\n"), lines_of(text, note)
+    at = last = len(lines) - 1
     if inside := [one for one in source.rules if one.part == part]:
         at = inside[-1].lines[1]
-        lines[at:at] = new
     elif part in source.parts:
-        at = lines.index(f"## {part}") + 1
-        while lines[at].startswith("<!--") or not lines[at].strip():
-            at += 1
-        lines[at:at] = [*new, ""]
+        at = 1 + next(number for number, line in enumerate(lines) if line.startswith("## ") and line[3:].strip() == part)  # fmt: skip
+        # The last line of the source begins like a comment too, and nothing may come behind it.
+        while at < last and (lines[at].startswith("<!--") or not lines[at].strip()):
+            at = _through(lines, at, last) if lines[at].startswith("<!--") else at + 1
+        new = [*([""] if lines[at - 1].strip() else []), *new, ""]
     else:
-        lines[-1:] = [f"## {part}", "", *new, "", END]
+        new = [f"## {part}", "", *new, ""]
+    return _edited(lines, [(at, at, new), *_out(source, out)])
+
+
+def _out(source: Source, names: Set[str]) -> list[tuple[int, int, list[str]]]:
+    return [(*one.lines, []) for one in source.rules if one.name in names]
+
+
+def _edited(lines: list[str], edits: Iterable[tuple[int, int, list[str]]]) -> Source:
+    """All at once and read only at the end: a new rule may be called like one that goes, and that one may be the only one."""
+    for start, end, new in sorted(edits, key=lambda one: one[:2], reverse=True):
+        lines[start:end] = new
     return read("\n".join(lines) + "\n")
 
 
 def put(source: Source, part: str, text: str, note: Mapping[str, str], replaces: Iterable[str] = ()) -> tuple[Source, Rule]:  # fmt: skip
-    """A rule that comes in, for others or for none. It takes the place of the first one, and for whom that one was it is as well."""
+    """A rule that comes in, for others or for none. In the part of the first one it takes its place, and for whom that one was it is as
+    well, unless `note` says otherwise. In another part only that part and `note` say for whom it is."""
     old = [one for name in replaces if (one := source.get(name))]
-    if not old:
-        new = with_rule(source, part, text, note)
+    names = {one.name for one in old}
+    given = {word: said for word, said in note.items() if said != ALL or word not in (FOR, ON)}  # fmt: skip
+    if old and old[0].part == part:
+        anew = {
+            one for some in ({FOR}, {ON, BUT}) if some & note.keys() for one in some
+        }
+        kept = {word: said for word, said in own(old[0], source).items() if word in OF_ALL and word not in anew}  # fmt: skip
+        edits = [(*old[0].lines, lines_of(text, kept | given)), *_out(source, names - {old[0].name})]  # fmt: skip
+        new = _edited(source.raw.rstrip().split("\n"), edits)
     else:
-        whom = {word: said for word, said in own(old[0], source).items() if word in OF_ALL}  # fmt: skip
-        lines = source.raw.rstrip().split("\n")
-        lines[slice(*old[0].lines)] = lines_of(text, whom | {**note})
-        first = read("\n".join(lines) + "\n")
-        new = without(first, {one.name for one in old[1:]})
+        new = with_rule(source, part, text, given, names)
     rule = new.get(named(text.strip()))
     assert rule
+    still = {word: rule.note[word] for word in OF_ALL if note.get(FOR if word == FOR else ON) == ALL and word in rule.note}  # fmt: skip
+    if still:
+        raise Wrong(f"all that stands under {part} is {whom(still)}, so nothing there is for everybody. Name another part: --in PART")  # fmt: skip
     return new, rule
 
 
+def whom(note: Mapping[str, str]) -> str:
+    """For whom a rule is, in words. Empty if it is for everybody."""
+    limits = {FOR: "only for", ON: "only on", BUT: "not on"}
+    return ", ".join(f"{limit} {note[word]}" for word, limit in limits.items() if note.get(word))  # fmt: skip
+
+
 def without(source: Source, names: Set[str]) -> Source:
-    if not names & {one.name for one in source.rules}:
-        return source
-    lines = source.raw.rstrip().split("\n")
-    for one in sorted(source.rules, key=lambda one: one.lines, reverse=True):
-        if one.name in names:
-            del lines[slice(*one.lines)]
-    return read("\n".join(lines) + "\n")
+    out = _out(source, names)
+    return _edited(source.raw.rstrip().split("\n"), out) if out else source
 
 
 def changed(source: Source, name: str, text: str, note: Mapping[str, str]) -> Source:
@@ -325,7 +346,10 @@ def keep(config: paths.HarnessPaths, new: Source, gone: Mapping[str, str] | None
     """Write the source anew. Whatever was in it and isn't any more goes into the archive first, with the reason in `gone`. So
     the archive is right also if this is cut off between the two."""
     if old := load(config):
-        _archive(config, old, _left(old, new), new, gone or {})
+        left, gone = _left(old, new), gone or {}
+        # With the same words for other readers it is another rule, and only the older one says whose word that was.
+        left += [one for name in gone if (one := old.get(name)) and one not in left and one != new.get(name)]  # fmt: skip
+        _archive(config, old, left, new, gone)
     config.ensure_config_dir(config.config)
     files.atomic_write(place(config), new.raw.encode())
 

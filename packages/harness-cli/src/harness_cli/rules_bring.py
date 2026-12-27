@@ -6,10 +6,12 @@ same everywhere goes along: the list of `everywhere`, and each file that a row o
 it is asked again by itself, and `harness doctor` names it.
 
 A file that somebody has changed by hand is written over, because its rules hold on one machine only. What was in it is kept first
-and named. docs/shared-rules.md has the whole."""
+and named, also what stood there before the first time. docs/shared-rules.md has the whole."""
 
 import hashlib
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,6 +93,11 @@ def comes_from(config: paths.HarnessPaths) -> str:
     return rules_source.said(config, "here").get("from", "")
 
 
+def own(config: paths.HarnessPaths) -> bool:
+    """Whether the machine with the source has said that the rules here are the person's own."""
+    return bool(rules_source.said(config, "here").get("own"))
+
+
 def targets(config: paths.HarnessPaths, one: Source, name: str) -> dict[Path, str]:
     """Each file that an agent of this machine reads, and what stands in it. Only for providers that are set up here."""
     shown = leads_shown(config)
@@ -127,40 +134,56 @@ def _taken(config: paths.HarnessPaths, one: Source) -> None:
         files.atomic_write(copy, one.raw.encode())
 
 
-def _puts(config: paths.HarnessPaths, want: Mapping[Path, str], of_rules: Mapping[Path, str]) -> list[str]:  # fmt: skip
+def _puts(config: paths.HarnessPaths, want: Mapping[Path, str], of_rules: Mapping[Path, str], wrong: Mapping[str, str] | None = None) -> list[str]:  # fmt: skip
+    """`wrong`: what came and can't be written here, and why. Without it only the rules are written, and of the rest it stays as it was."""
     rules = sorted(map(str, of_rules))
     here, changed = rules_source.said(config, "here"), list[str]()
-    wrote: Row = {**here.get("wrote", {})}
-    kept, wrong = here.get("kept", {}), dict[str, str]()
-    # What stood there before the first writing, for whoever wants it back. Empty if there was nothing.
-    first: Row = {**here.get("first", {})}
+    was: Row = here.get("wrong", {})
+    of_these = {at: why for at, why in was.items() if Path(at) not in want} if wrong is None else {**wrong}  # fmt: skip
+    seen = _Seen(config, here)
     for file, text in want.items():
         at = str(file)
         if file.is_symlink():
-            wrong[at] = "it is a link, and whoever made it may keep the file somewhere else"  # fmt: skip
+            of_these[at] = "it is a link, and whoever made it may keep the file somewhere else"  # fmt: skip
             continue
         old, new = host.read(file) or b"", text.encode()
         if old != new:
-            copy = ""
-            if old.strip() and wrote.get(at) != _sha(old):
-                # The first time everything there is somebody's own. Afterwards only what was changed by hand.
-                copy = str(_keeps(config, file))
-                kept[at] = [copy, time.time(), at in wrote]
-            if at not in wrote:
-                first[at] = copy
+            seen.replaces(file, _sha(old) if old.strip() else "")
             mode = file.stat().st_mode & 0o777 if file.exists() else 0o755 if text.startswith("#!") else 0o644  # fmt: skip
             file.parent.mkdir(parents=True, exist_ok=True)
             files.atomic_write(file, new, mode=mode)
             changed.append(at)
-        wrote[at] = _sha(new)
-    if (
-        changed
-        or here.get("wrong", {}) != wrong
-        or here.get("wrote") != wrote
-        or here.get("rules") != rules
-    ):
-        _note(config, "here", {**rules_source.said(config, "here"), "wrote": wrote, "rules": rules, "kept": kept, "first": first, "wrong": wrong})  # fmt: skip
+        seen.wrote[at] = _sha(new)
+    if changed or was != of_these or here.get("rules") != rules or seen.differs(here):
+        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these})  # fmt: skip
     return changed
+
+
+class _Seen:
+    """What we wrote here, and whatever of somebody's own had to make room for it. By its place, and it is kept before that."""
+
+    def __init__(self, config: paths.HarnessPaths, here: Row) -> None:
+        self.config = config
+        self.wrote: Row = {**here.get("wrote", {})}
+        self.kept: Row = {**here.get("kept", {})}
+        # What stood there before the first writing, for whoever wants it back. Empty if there was nothing.
+        self.first: Row = {**here.get("first", {})}
+
+    def replaces(self, place: Path, is_: str) -> None:
+        """Right before it is written over. `is_` is what is there now, as in `wrote`, and empty if that is nothing."""
+        at, copy = str(place), ""
+        if is_ and self.wrote.get(at) != is_:
+            # The first time everything there is somebody's own. Afterwards only what was changed by hand.
+            copy = str(_keeps(self.config, place))
+            self.kept[at] = [copy, time.time(), at in self.wrote]
+        if at not in self.wrote:
+            self.first[at] = copy
+
+    def all(self) -> Row:
+        return {"wrote": self.wrote, "kept": self.kept, "first": self.first}
+
+    def differs(self, here: Row) -> bool:
+        return any(here.get(name, {}) != said for name, said in self.all().items())
 
 
 def _unread(want: Mapping[Path, str]) -> dict[str, str]:
@@ -175,12 +198,16 @@ def _unread(want: Mapping[Path, str]) -> dict[str, str]:
     return out
 
 
-def _keeps(config: paths.HarnessPaths, file: Path) -> Path:
+def _keeps(config: paths.HarnessPaths, place: Path) -> Path:
     """The content is a part of the name, so that two of one second don't write over each other."""
-    folder, data = config.ensure_state_dir(_folder(config) / "kept"), file.read_bytes()
-    of = hashlib.sha256(str(file).encode() + data).hexdigest()[:8]
-    copy = folder / f"{time.strftime('%m%d-%H%M%S')}-{of}-{file.name}"
-    files.atomic_write(copy, data)
+    folder = config.ensure_state_dir(_folder(config) / "kept")
+    data = _mark(_tree(place)).encode() if place.is_dir() else place.read_bytes()
+    of = hashlib.sha256(str(place).encode() + data).hexdigest()[:8]
+    copy = folder / f"{time.strftime('%m%d-%H%M%S')}-{of}-{place.name}"
+    if place.is_dir():
+        shutil.copytree(place, copy, symlinks=True, dirs_exist_ok=True)
+    else:
+        files.atomic_write(copy, data)
     return copy
 
 
@@ -188,7 +215,8 @@ def _skills(config: paths.HarnessPaths) -> list[str]:
     """Antigravity reads no skill through a link, so a person's own skills lie there as copies. Those of the harness have their
     own way (`harness skills`)."""
     shelf, ours = config.home / ".agents/skills", config.data
-    out = list[str]()
+    out, here = list[str](), rules_source.said(config, "here")
+    seen = _Seen(config, here)
     for agent in locations(config.home):
         if "Antigravity" not in agent.provider or not agent.instructions.parent.is_dir():  # fmt: skip
             continue
@@ -196,14 +224,23 @@ def _skills(config: paths.HarnessPaths) -> list[str]:
             real, copy = skill.resolve(), agent.skills_dir / skill.name
             if real.is_relative_to(ours) or not (real / "SKILL.md").is_file():
                 continue
-            if copy.is_symlink() or _tree(copy) != _tree(real):
+            is_, wants = {} if copy.is_symlink() else _tree(copy), _tree(real)
+            if copy.is_symlink() or is_ != wants:
+                seen.replaces(copy, _mark(is_) if is_ else "")
                 _copies(real, copy)
                 out.append(str(copy))
+            seen.wrote[str(copy)] = _mark(wants)
+    if seen.differs(here):
+        _note(config, "here", {**rules_source.said(config, "here"), **seen.all()})
     return out
 
 
 def _tree(folder: Path) -> dict[str, bytes]:
     return {str(one.relative_to(folder)): one.read_bytes() for one in folder.rglob("*") if one.is_file() and not one.is_symlink()}  # fmt: skip
+
+
+def _mark(tree: Mapping[str, bytes]) -> str:
+    return _sha(json.dumps({name: _sha(data) for name, data in tree.items()}, sort_keys=True).encode())  # fmt: skip
 
 
 def _copies(real: Path, copy: Path) -> None:
@@ -260,12 +297,12 @@ class Along(NamedTuple):
 
 
 def _along(config: paths.HarnessPaths) -> Along:
-    """Programs belong together: if one of them can't be read by its language, none goes, and it is said why.
+    """A program that can't be read, or that somebody may still be at, holds up only itself: the others have the one from before.
 
     The times come first. What is changed while this reads is newer than its time then, and goes the next time."""
     of_ours = [rules_source.place(config), config.config / everywhere.NAME, config.host_toml]  # fmt: skip
     stamps = {str(one): one.stat().st_mtime for one in of_ours if one.exists()}
-    out, wrong, young = dict[str, tuple[str, everywhere.Row]](), list[str](), False
+    out, wrong = dict[str, tuple[str, everywhere.Row]](), list[str]()
     try:
         rows = (everywhere.rows(config) or ([],))[0]
     except _PROBLEMS as exc:
@@ -282,32 +319,39 @@ def _along(config: paths.HarnessPaths) -> Along:
         except (OSError, ValueError) as exc:
             wrong.append(f"{name} can't be read ({type(exc).__name__})")
             continue
-        out[name], stamps[str(file)] = (text, row), at
-        if text.startswith("#!"):
-            if time.time() - at < YOUNG_S:
-                # So the listener comes again until it is old enough.
-                young, stamps[str(file)] = True, 0
-            if why := _broken(file, text):
-                wrong.append(f"{file.name}: {why}")
-    if wrong or young:
-        out = {name: one for name, one in out.items() if not one[0].startswith("#!")}
+        stamps[str(file)] = at
+        if text.startswith("#!") and time.time() - at < YOUNG_S:
+            # So the listener comes again until it is old enough.
+            stamps[str(file)] = 0
+        elif why := _broken(config, file.name, text):
+            wrong.append(f"{file.name}: {why}")
+        else:
+            out[name] = text, row
     return Along(out, "; ".join(wrong), stamps)
 
 
-def _broken(file: Path, text: str) -> str:
-    """Why the program that would run it can't read it. The Python of the system runs these on every machine, not ours."""
-    first = text.split("\n", 1)[0]
-    if "python" in first:
-        argv = ["/usr/bin/python3", "-S", "-c", "import sys; compile(sys.stdin.read(), sys.argv[1], 'exec')", file.name]  # fmt: skip
-    elif "sh" in first:
-        argv = ["bash", "-n"]
+def _broken(config: paths.HarnessPaths, name: str, text: str) -> str:
+    """Why the program that would run it on this machine can't read it. Without a version that is the Python of the system, because
+    the hooks are registered with it, whatever other one comes first in somebody's path."""
+    if not text.startswith("#!"):
+        return ""
+    words = [one for one in text.split("\n", 1)[0][2:].split() if one[:1] != "-"]
+    of = next((one for one in map(os.path.basename, words) if one != "env"), "")
+    reads = "/usr/bin/python3" if of in ("python", "python3") else shutil.which(of, path=everywhere.search_path(config))  # fmt: skip
+    if re.fullmatch(r"python[\d.]*", of):
+        rest = ("-S", "-c", "import sys; compile(sys.stdin.read(), sys.argv[1], 'exec')", name)  # fmt: skip
+    elif of in ("sh", "bash", "dash", "zsh"):
+        rest = ("-n",)
     else:
         return ""
+    if not reads:
+        return f"{of} isn't there"
     try:
-        done = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=20)  # fmt: skip
+        done = subprocess.run([reads, *rest], input=text, capture_output=True, text=True, timeout=20)  # fmt: skip
     except OSError, subprocess.TimeoutExpired:
-        return "nothing here could look at it"
-    return "" if not done.returncode else (done.stderr.strip().splitlines() or ["it can't be read"])[-1]  # fmt: skip
+        return f"{reads} couldn't look at it"
+    said = done.stderr.strip().splitlines() or ["it can't be read"]
+    return f"{reads} can't read it: {said[-1]}" if done.returncode else ""
 
 
 def _load(config: paths.HarnessPaths, one: Source, name: str, goal: Goal, along: Mapping[str, tuple[str, everywhere.Row]]) -> Row:  # fmt: skip
@@ -344,12 +388,13 @@ def bring(config: paths.HarnessPaths, only: list[str] | None = None, *, due: boo
             was: Row = rows.get(name, {})
             why = why or str(answer.get("why") or "")
             # An hour counts from when it answered again, not from when it fell asleep.
+            # `rest`: the rules are there, and only something that goes along with them isn't.
             since = (
                 (was.get("since") or now)
                 if (was.get("why") == AWAY) == (why == AWAY)
                 else now
             )
-            rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since}  # fmt: skip
+            rows[name] = {"has": loads[name]["has"], "at": now, "why": "", "tries": 0, "since": 0} if not why else {"has": was.get("has", ""), "at": now, "why": why, "tries": was.get("tries", 0) + 1, "since": since, "rest": bool(answer.get("rest"))}  # fmt: skip
     _note(config, "brought", {"to": rows, "stamps": stamps, "trouble": trouble, "at": now})  # fmt: skip
     return {name: rows[name]["why"] for name in loads}
 
@@ -396,22 +441,48 @@ def _hears(config: paths.HarnessPaths, said: Row) -> Row:
 def _takes(config: paths.HarnessPaths, said: Row) -> Row:
     if rules_source.load(config):
         return {"why": "it has a source of its own, so nothing was changed there"}
-    of_rules = dict[Path, str]()
-    raw = said.get("rules")
+    of_rules, raw = dict[Path, str](), said.get("rules")
     if raw:
         # Read before anything is written: one that this harness can't read changes nothing here.
         one = rules_source.read(raw)
         config.ensure_state_dir(_folder(config))
         files.atomic_write(_folder(config) / rules_source.NAME, raw.encode())
         of_rules = targets(config, one, said["you"])
-    _note(config, "here", {**rules_source.said(config, "here"), "name": said["you"], "from": said["from"], "at": time.time()})  # fmt: skip
-    want = {**of_rules}
+    else:
+        _leaves(config)
+    _note(config, "here", {**rules_source.said(config, "here"), "name": said["you"], "from": said["from"], "own": not raw, "at": time.time()})  # fmt: skip
+    want, wrong = {**of_rules}, dict[str, str]()
     for name, text in said["files"].items():
         mine = config.config / everywhere.NAME if name.startswith("list:") else host.place(config, name)  # fmt: skip
-        want[mine] = text.replace(f"{said['home']}/", f"{config.home}/")
-    done = _puts(config, want, of_rules)
-    wrong = rules_source.said(config, "here").get("wrong", {})
-    return {"wrote": done + _skills(config), "why": "; ".join(f"{Path(one).name}: {why}" for one, why in wrong.items())}  # fmt: skip
+        text = text.replace(f"{said['home']}/", f"{config.home}/")
+        # Another machine may have an older language than the one it comes from. It keeps the program that it can read.
+        if why := _broken(config, mine.name, text):
+            wrong[str(mine)] = why
+        else:
+            want[mine] = text
+    done = _puts(config, want, of_rules, wrong)
+    not_so: Row = rules_source.said(config, "here").get("wrong", {})
+    return {"wrote": done + _skills(config), "why": "; ".join(f"{Path(one).name}: {why}" for one, why in not_so.items()), "rest": not not_so.keys() & {*map(str, of_rules)}}  # fmt: skip
+
+
+def _leaves(config: paths.HarnessPaths) -> None:
+    """From now on the rules here are the person's own. Without our copy nobody writes them any more. Where our text still stands as
+    we wrote it, theirs from before comes back, and what they have written since stays."""
+    here = rules_source.said(config, "here")
+    leads = rules_source.leads_file(config)
+    for at in here.get("rules", []):
+        file, wrote = Path(at), here.get("wrote", {}).pop(at, "")
+        before = host.read(Path(copy)) if (copy := here["first"].get(at)) else None
+        if file.is_symlink() or _sha(host.read(file) or b"") != wrote:
+            continue
+        if file == leads:
+            file.unlink()
+        elif before:
+            files.atomic_write(file, before, mode=file.stat().st_mode & 0o777)
+            del here["first"][at]
+    if here:
+        _note(config, "here", {**here, "rules": []})
+    (_folder(config) / rules_source.NAME).unlink(missing_ok=True)
 
 
 # ---- By itself -----------------------------------------------------------------------------------------------------------
@@ -432,14 +503,26 @@ def due() -> None:
         return  # The doctor reads the same source and says what is wrong with it.
 
 
+def _since(copy: str) -> float:
+    """When it was put there. A folder keeps the time of its last change, also as a copy."""
+    with suppress(OSError):
+        return Path(copy).stat().st_ctime
+    return 0
+
+
+def _shown(config: paths.HarnessPaths, at: str) -> str:
+    return at.replace(f"{config.home}/", "~/", 1)
+
+
 def put_right(config: paths.HarnessPaths) -> None:
     """Once an hour, on every machine: a file that was changed by hand, an account that is new, a skill that is older."""
     with suppress(*_PROBLEMS):
         write(config)
 
 
-def checks(config: paths.HarnessPaths) -> list[Check]:
-    """How the rules stand here, and where the source is also on all other machines. Nothing where nobody uses them."""
+def checks(config: paths.HarnessPaths, *, ever: bool = False) -> list[Check]:
+    """How the rules stand here, and where the source is also on all other machines. Nothing where nobody uses them. `ever`: also
+    what made room for them longer ago than three days."""
 
     def one(code: str, message: str, step: str, *, note: bool = False) -> Check:
         return Check("rules", f"rules.{code}", "you", message, step, note)
@@ -450,16 +533,23 @@ def checks(config: paths.HarnessPaths) -> list[Check]:
     except _PROBLEMS as exc:
         where = rules_source.place(config)
         return [one("source", f"The source of the general rules can't be used, so nothing is written from it: {exc}.", f"Correct {where}.")]  # fmt: skip
+    first = [one("first", f"Since {day(when)} {_shown(config, at)} is written for all machines. What stood there before lies in {_shown(config, copy)}.", "", note=True) for at, copy in here.get("first", {}).items() if copy and (when := _since(copy)) and (ever or now - when < TOLD_S)]  # fmt: skip
     if not found:
-        return []
-    unread = _unread(targets(config, *found))
+        return [Check("rules", "rules.own", "ok", f"The general rules here are this machine's own, so nobody writes them ({machines.OWN_RULES} in host.toml on {here.get('from')})."), *first] if here.get("own") else []  # fmt: skip
+    unread, rules = _unread(targets(config, *found)), here.get("rules", [])
     out = [one("unread", f"{Path(at).name} {why}.", f"Look at {at}.") for at, why in unread.items()]  # fmt: skip
-    out += [one("link", f"{Path(at).name} isn't written from the rules: {why}.", f"Look at {at}.") for at, why in here.get("wrong", {}).items()]  # fmt: skip
+    for at, why in here.get("wrong", {}).items():
+        is_ = "isn't written from the rules" if at in rules else f"didn't come from {here.get('from')}, and what was there stays"  # fmt: skip
+        out.append(one("link", f"{Path(at).name} {is_}: {why}.", f"Look at {at}."))
     for at, (copy, when, known) in here.get("kept", {}).items():
         if known and now - when < TOLD_S:
-            out.append(one(f"hand.{_sha(at.encode())[:6]}", f"{Path(at).name} was changed by hand, and on {day(when)} it was written anew from the one source. What stood in it lies in {copy}.", 'Say what is missing: harness rules say "…"'))  # fmt: skip
+            step = 'Say what is missing: harness rules say "…"' if at in rules else "Whatever is missing goes into the one from which it comes."  # fmt: skip
+            out.append(one(f"hand.{_sha(at.encode())[:6]}", f"{Path(at).name} was changed by hand, and on {day(when)} it was written anew from the one source. What stood in it lies in {copy}.", step))  # fmt: skip
+    out += first
     if not rules_source.load(config):
-        return out or [Check("rules", "rules.here", "ok", f"The general rules here are those that came on {day(here.get('at', 0))}, and nobody has changed them.")]  # fmt: skip
+        if all(item.note for item in out):
+            out.insert(0, Check("rules", "rules.here", "ok", f"The general rules here are those that came on {day(here.get('at', 0))}, and nobody has changed them since."))  # fmt: skip
+        return out
     to = rules_source.said(config, "brought")
     try:
         known = goals(config)
@@ -472,9 +562,10 @@ def checks(config: paths.HarnessPaths) -> list[Check]:
         # One that can't be reached gets it as soon as it answers, and a laptop can sleep for days. Nobody has to do anything about that.
         soon = bool(row) and (row["why"] == AWAY or now - row["since"] < TRIES_S)
         why = f"{row['why']}, since {day(row['since'])}" if row else "nobody has sent them yet"  # fmt: skip
-        out.append(one(f"machine.{name}", f"{name} doesn't have the general rules of now ({why}).", f"It is tried again by itself. At once: harness rules bring {name}", note=soon))  # fmt: skip
+        lacks = "has the general rules, and not all that goes along with them" if row.get("rest") else "doesn't have the general rules of now"  # fmt: skip
+        out.append(one(f"machine.{name}", f"{name} {lacks} ({why}).", f"It is tried again by itself. At once: harness rules bring {name}", note=soon))  # fmt: skip
     if to.get("trouble"):
-        out.append(one("along", f"What goes along with the rules doesn't go: {to['trouble']}.", "Put it right on this machine."))  # fmt: skip
+        out.append(one("along", f"Not all that goes along with the rules goes: {to['trouble']}. Of that the machines keep what they have.", "Put it right on this machine."))  # fmt: skip
     out += [one(code, text, step) for code, text, step in rules_look.said(config)]
     own = [name for name, goal in known.items() if goal.own]
     if own:

@@ -415,6 +415,7 @@ def _everywhere_checks(config: paths.HarnessPaths) -> list[Check]:
 
     found, rest = everywhere.found(config)
     checks = [Check("everywhere", one.code, "you", one.message, one.step, not one.now) for one in found]  # fmt: skip
+    checks += [Check("everywhere", f"everywhere.why.{id_}", "ok", why) for id_, why in everywhere.reasons(config).items()]  # fmt: skip
     return [*checks, *([Check("everywhere", "everywhere.rest", "ok", rest)] if rest else [])]  # fmt: skip
 
 

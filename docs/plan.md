@@ -626,6 +626,12 @@ The newest first. One or two lines each: what happened, and what follows for the
   weighs them back at the end.
 - **27 Dec, 10:25.** An outside reader's repair for the hours would have made them wrong: they took the time of a commit for the time it went out, and a release of 313 had waited for 20 hours. The finding was right, the
   repair wasn't. Follows: a finding and its repair are checked apart from each other.
+- **27 Dec, 10:50.** A person's own rules were replaced on every machine, and each of them said "nobody has changed them": the copy was kept, and the line for it was left out because it was the first time.
+  Follows: what makes room for something of a person's is said in the place where they look, above all the first time.
+- **27 Dec, 10:50.** A program took a rule for outdated because of a file that had never been there, and to find out it asked each word for its help, which starts some of them. Follows: only what was seen
+  there once can be gone, and a word is asked only where a command has others below it.
+- **27 Dec, 10:50.** One question over 96 rules found one pair the first time, three the next, and others the third time. Follows: such a question is asked again until an answer brings nothing new.
+
 - **27 Dec, 09:30.** A helper repaired what a reader had found, and then told nobody: the conversation that knew its lead's thread was over, and the packet didn't name it. Follows: a trial of a new beginning runs until
   the helper has handed in again, not only until it has begun.
 - **27 Dec, 09:20.** A version was held, and its lead was asked to accept "None": one step had 60 seconds and took longer, because this machine was busy. The same check takes 6 seconds on

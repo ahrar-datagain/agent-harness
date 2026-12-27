@@ -647,6 +647,8 @@ def test_no_rule_of_the_person_is_lost_when_files_are_written(tmp_path: Path, mo
     assert file.read_text() == text
     kept = [one.read_text() for one in (config.state / "rules/kept").iterdir()]
     assert "My own words.\n" in kept and text + "- A rule by hand.\n" in kept
+    named = " ".join(one.message for one in rules_bring.checks(config, ever=True))
+    assert "What stood there before lies in ~/.local" in named
     # A source that was cut off is used for nothing.
     whole = source.read_text()
     source.write_text(whole.replace("**Say it.** Aloud.", "**Say it.** Softly.")[:-20])
@@ -673,6 +675,12 @@ def test_a_machine_that_lacks_the_rules_is_asked_again_and_named(tmp_path: Path,
     assert rules_bring.bring(config) == {"b": "", "c": "no connection"}
     text = (there.home / ".claude/CLAUDE.md").read_text()
     assert "Aloud" in text and "Only" not in text
+    # Once its rules are the person's own, what they write stays, also after the next hour.
+    own: dict[str, Any] = {"you": "b", "from": "a", "home": "/x", "files": {}, "rules": None}  # fmt: skip
+    rules_bring._takes(there, own)  # pyright: ignore[reportPrivateUsage]
+    (there.home / ".claude/CLAUDE.md").write_text("Mine alone.\n")
+    rules_bring.put_right(there)
+    assert (there.home / ".claude/CLAUDE.md").read_text() == "Mine alone.\n"
     # The one that has them isn't asked again, and the other one is, a minute later and until it has them.
     assert rules_bring.bring(config, due=True) == {}
     now = time.time()
@@ -707,6 +715,7 @@ def test_only_what_is_proven_changes_a_rule_and_theirs_never_go_alone(tmp_path: 
     source.write_text(rules_of(
         "**Start** with `~/old.py`.", "!**Then** take `~/lost.py`.", "**And** `~/lost.py` too.",
         "!**Until** it is over. // until: 1 Dec 2026", "**Speak** up.", "!**Speak never** aloud.",
+        "!**Write** it into `~/not-there-yet.md` and call `harness run command`.",
     ))  # fmt: skip
     said = {"pairs": [
         {"a": "speak", "b": "speak-never", "a_says": "Speak up", "b_says": "Speak never aloud"},
@@ -726,7 +735,7 @@ def test_only_what_is_proven_changes_a_rule_and_theirs_never_go_alone(tmp_path: 
     night()
     left = source.read_text()
     assert "`~/new.py`" in left and "~/old.py" not in left.replace("was ~/old.py", "")
-    assert "**Then**" not in left and "**And**" in left
+    assert "**Then**" not in left and "**And**" in left and "**Write**" in left
     assert {code for code, _, _ in rules_look.said(config) if "out" not in code} == {"rules.gone", "rules.against"}  # fmt: skip
     gone = {*rules_source.archived(config)}
     assert gone >= {"then", "until"} and "speak-never" not in gone
