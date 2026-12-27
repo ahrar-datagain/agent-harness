@@ -265,15 +265,16 @@ def order_of(message: str) -> str:
     if (told := _LONG.search(first)) and its.startswith(_BELOW, int(told[1])):
         return its[: int(told[1])]
     # Somebody has changed it in T3's queue, or a version before has sent it.
-    return _PACKET.split(its, maxsplit=1)[0]
+    return _PACKETS[0].split(its, maxsplit=1)[0]
 
 
 def orders_of(message: str) -> set[str]:
-    """As `order_of`, and also what a version before takes for it: whoever sends it again from a machine that isn't updated yet has kept
-    that. An order with the body of a packet in it ends there at the first heading."""
+    """As `order_of`, and also what each version before takes for it: whoever sends it again from a machine that isn't updated yet has
+    kept that. An order with the body of a packet in it ends there at the first heading that this version knows."""
     if not message.startswith(_ANEW):
         return {message}
-    return {order_of(message), _PACKET.split(message.partition("\n\n")[2], maxsplit=1)[0]}  # fmt: skip
+    its = message.partition("\n\n")[2]
+    return {order_of(message), *(one.split(its, maxsplit=1)[0] for one in _PACKETS)}
 
 
 def new_piece(message: str) -> tuple[str, str]:
@@ -970,11 +971,15 @@ _LONG: Final = re.compile(r" <!-- the message below has (\d+) letters -->$")
 nothing in it can say where it ends, and only this does."""
 _BELOW: Final = "\n\n---\n\n"
 """Between the message and its packet."""
-_PACKET: Final = re.compile(
-    rf"{_BELOW}## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
-    r"|The first order in this thread|The checkout|How it was checked last)"
+_HEADS: Final = "What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before|The first order in this thread|The checkout|How it was checked last"
+_PACKETS: Final = (
+    re.compile(
+        rf"{_BELOW}(?:## (?:{_HEADS}|Your order for this piece)|Not shown here\. )"
+    ),
+    re.compile(rf"{_BELOW}## (?:{_HEADS})"),
 )
-"""How a packet begins for a version before, on another machine that isn't updated yet. So one of these headings always comes first."""
+"""How a packet begins for each version that was live before its length stood in our first line, the newest first. Such a version can still
+run on another machine, and what it has built still lies in T3. So one of `_HEADS` always comes first."""
 
 
 def _whose(one: Address) -> str:

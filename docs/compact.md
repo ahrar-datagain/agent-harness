@@ -69,7 +69,7 @@ is said, and no other order stands in its place.
 **A note at the end of our own first line says how long the message is.** A message can have every line of a packet in it, also a whole
 packet that it quotes or goes on with. By that length it is found again word for word, for example when it didn't arrive and is sent once more. A machine with the version
 before looks for the first heading below the message instead, so one that it knows always comes first. If such a machine sends it once more, it has
-kept only what stands above a heading in the message itself. So whoever looks whether a message has arrived compares both ways of reading it.
+kept only what stands above a heading in the message itself. So whoever looks whether a message has arrived reads it as each version that was live does, and compares all of them.
 
 **It never happens** in a thread in which a person has ever written or answered something, or that has moved here from another machine: T3
 writes all that was said before the move as a person's words, also what agents had written. What an agent sends over a link is no such case.

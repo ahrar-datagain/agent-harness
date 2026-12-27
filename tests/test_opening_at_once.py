@@ -414,7 +414,12 @@ def test_no_order_and_no_word_of_a_person_is_lost_in_what_stands_around_them(hel
     finds = "The reader finds:\nHIGH a.py:1 · wrong."
     found = goes_out(helper, finds)["message"].partition("\n\n")[2]
     # Another machine that isn't updated yet looks for the first heading, and it sends once more what it takes for something else.
-    assert packet._PACKET.split(found, maxsplit=1)[0] == finds and order in found  # pyright: ignore[reportPrivateUsage]
+    assert order in found
+    for before in packet._PACKETS:  # pyright: ignore[reportPrivateUsage]
+        assert before.split(found, maxsplit=1)[0] == finds
+    # What such a machine has built has no length, and the order of the piece can come first in it.
+    built = f"{packet.first_line('mcp:helper')}\n\n{finds}\n\n---\n\n## Your order for this piece (X)\n{order}\n\n## The checkout\nclean"
+    assert packet.order_of(built) == finds
     many = f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) INSERT INTO {P}messages
                SELECT 'later' || i, 'mcp:helper', 'user', ?1, ?2, ?1 FROM n"""
     helper.sql(many, packet._iso(time.time() - 700), json.dumps(LEAD | {"text": "Thanks."}))  # pyright: ignore[reportPrivateUsage]  # fmt: skip
