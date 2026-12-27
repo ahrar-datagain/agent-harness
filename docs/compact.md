@@ -36,46 +36,25 @@ everything that was said before. Nobody orders it, and no rule mentions it. It h
 
 | Moment | How it is known | How the message gets there |
 | --- | --- | --- |
-| Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit", "New piece: …"), and the helper has handed in | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
+| Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit", "New piece: …"), and the helper has [handed in](desk.md#as-an-agent) | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
 | A reader's findings come back after the hand-in, whatever its length | The same, or the answer of [its own reader](readings.md) says `FIX` | From the lead as above. From its own reader at the reader's last hook, because T3 waits for that before it reports the end |
-
-**Handed in** is what a helper has said on the [desk](desk.md#as-an-agent) with `--ready`. A child that has never said anything there has
-handed in with the end of its task, also one that was delegated from another machine. One with a thread of its own has done it as well if its
-last word to its lead, in the first lines of a message, says that it is done or names a commit. A question to them is none.
 
 **With the order it gets a packet of at most 3,000 words** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A
 program puts it together, never a model: the person's own words with their times, the files and lines with what the helper has changed
 there, what the lead and the helper have written to each other, the checkout with everything that isn't committed, and the last checks
-word for word. Its first line names the thread for `t3_thread_read` and the lead's thread, and says "Check it, don't believe it". Its last one says how a helper
+word for word. Its first line names the thread for `t3_thread_read` and says "Check it, don't believe it". Its last one says how a helper
 [passes on](memory.md#recording-a-note) what others will stumble over as well: what it writes into Claude's own memory in a worktree lies in a folder of
 that worktree on some machines, and nobody finds it there.
 
-**It never happens** in a thread in which a person has ever written or answered something, or that has moved here from another machine: T3
-writes all that was said before the move as a person's words, also what agents had written. What an agent sends over a link is no such case.
-T3 marks it as an agent's by itself, from the key of that link. Nor while the helper works, waits, asks something, has a command in the background or a helper of
+**It never happens** in a thread in which a person has ever written or answered something, or that came from another machine, because
+T3 no longer says whose words those are. Nor while the helper works, waits, asks something, has a command in the background or a helper of
 its own at work. Then the message goes as it was. It is only ever added to: nothing is held back and nothing is sent twice. If T3
 doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, T3's own report can still come after
 them as a short turn, and the message says so.
 
-**The two may sit on two machines.** Right before the message goes out, the lead's machine asks the helper's one over SSH, in the way of
-[`harness handed`](handed-out.md). That one decides, makes the whole message and writes the row, because only there somebody sees how the
-helper is at that moment, what it has changed and what it has checked. From the lead's machine comes only what the helper has written to them. A reader's last hook asks the
-writer's machine in the same way, and that one sends.
-
-| Day | What happens |
-| --- | --- |
-| The other machine sleeps: nothing has come from it for three minutes | It isn't asked, and nobody waits |
-| It is away, slow or hangs | After 8 seconds the message goes as it was. For the next ten minutes it isn't asked again |
-| Its harness is older | It says so in a second, and the message goes as it was |
-| It has the packet ready after the time is over | It gives nothing and notes it. The message has gone as it was, once |
-| T3 there doesn't take the message | It is [kept](kept-messages.md) as the lead wrote it, without the packet, and comes once |
-
-A question takes about a second over the connection that stays open for two minutes, and three to four with a new one. It is only asked about a
-message that one of the two moments could be in, and only by whoever leads the helper, as far as that is known.
-
-**It is on for every second piece,** chosen by the piece's name (`halves.with_it`). `harness compact packets` says for all machines together what both
-halves cost, which provider could not begin anew, how long the other machine was asked, and for which reason a message went as it was. Each time is a row in `packets/packets.sqlite3` in the state folder, without a word of what
-anybody has said, on the machine of the helper. `packet_pieces` there adds them up for each piece: tokens, steps and how often it came back.
+**It is on for every second piece,** chosen by the piece's name (`halves.with_it`). `harness compact packets` says what both halves cost
+and which provider could not begin anew. Each time is a row in `packets/packets.sqlite3` in the state folder, without a word of what
+anybody has said. `packet_pieces` there adds them up for each piece: tokens, steps and how often it came back.
 
 | | Begins anew | A lead there sends the packet along |
 | --- | --- | --- |
@@ -83,8 +62,7 @@ anybody has said, on the machine of the helper. `packet_pieces` there adds them 
 | Antigravity | yes | yes. T3's tools have one name there, so its hook sees every call of them |
 | Codex | yes | once a person has approved the entry `PreToolUse`. Its last hook has 5 seconds in all, so on a busy machine a reader's findings can come as always |
 
-What it doesn't reach: a thread that has moved to another machine, and a reader of Codex whose writer sits on another machine than it does, if no connection is
-open there: 3.4 seconds are too short for a new one.
+What it doesn't reach: a helper on another machine than its lead, or a reader on another machine than its writer.
 
 ## Claude Code checkpoints and advice
 

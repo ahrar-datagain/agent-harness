@@ -37,7 +37,6 @@ from harness_core import (
     neighbours_place,
     older,
     own_changes,
-    packet,
     paths,
     pulls,
     pulls_ask,
@@ -58,7 +57,6 @@ from harness_core.neighbours_list import (
     GOES_ON,
     HANDED,
     NUMBERS,
-    PACKETS,
     READ,
     READ_BEFORE,
     REPOSITORY,
@@ -1198,7 +1196,7 @@ def _say_all(
     new |= {
         name: {}
         for name in before.keys()
-        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS, PACKETS}
+        - {*names.values(), THREADS, READ, READ_BEFORE, HANDED, NUMBERS, TEXTS}
     }
     with suppress(HarnessError, OSError, ValueError):
         counted, last = days.own(work.config.state), before.get(NUMBERS, (0, {}))[1]
@@ -1213,10 +1211,6 @@ def _say_all(
             new[TEXTS] = said_
             # A text that is missed has to be back everywhere at once. What was only counted goes along some time.
             decided = said_["decided"] != last.get("decided")
-    with suppress(HarnessError, OSError, sqlite3.Error):
-        pieces = packet.own(work.config.state, now)
-        if {**pieces, "made": 0} != {**before.get(PACKETS, (0, {}))[1], "made": 0}:
-            new[PACKETS] = pieces
     # What could not be read stays as it was known last.
     new[HANDED] = before.get(HANDED, (0, {}))[1] | out
     ids = {git: repo["id"] for git, repo in short.items()}
@@ -1265,7 +1259,7 @@ def _say_all(
     # That a step is ticked goes along with the next exchange as well.
     named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
     mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
-    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS, PACKETS})
+    news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS})
     news = news or mark != migration_view.kept(db, "mark").get("mark")
     keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
     return news

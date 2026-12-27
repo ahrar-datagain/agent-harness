@@ -775,10 +775,10 @@ def _apart(args: Row, got: Row) -> str:
     return _TASK if got.get("taskId") else ""
 
 
-HAND_IN: Final = re.compile(
+_HAND_IN: Final = re.compile(
     r"\b(?:hand(?:ed)?[ -]in|ready|done|finished|completed)\b", re.I
 )
-COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b", re.I)
+_COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b", re.I)
 _URGENT: Final = re.compile(
     r"[?？]|\b(?:stuck|blocked|failed|failure|error|wrong|stop|hold|don['’]t|do not|must not|cannot|"
     r"can['’]t|need (?:you|your|help)|please|question|decision|not (?:ready|done(?!:)|finished)|harness desk)\b",
@@ -788,7 +788,7 @@ _URGENT: Final = re.compile(
 
 def _report(state: Path, me: str, to: threads.Address, text: str, now: float) -> str:
     """Once per sender per day, after delivery. Keep only the day, never the message."""
-    if _URGENT.search(text) or not (COMMIT.search(text) or HAND_IN.search(text)):
+    if _URGENT.search(text) or not (_COMMIT.search(text) or _HAND_IN.search(text)):
         return ""
     from harness_core import screen, who_hears
 
@@ -811,7 +811,7 @@ def _report(state: Path, me: str, to: threads.Address, text: str, now: float) ->
             else ""
         )
         call = call or 'harness desk say "What changed in one line"'
-        if HAND_IN.search(text):
+        if _HAND_IN.search(text):
             call += (
                 ' --ready --asked "..." --seen "..." --not-done "..." --different "..."'
             )
