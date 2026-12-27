@@ -1,8 +1,8 @@
 # From "ready" to the reader and back
 
 **A commit counts as read only if a reader of another provider has finished and has named exactly this commit in its
-verdict.** Nobody has to ask, to look or to pass anything on: whoever says "ready" gets one finished call, and the verdict
-comes back to them. **If that reader can't read, another one begins by itself.**
+verdict.** Nobody has to ask, to look or to pass anything on: whoever says "ready" goes on with what is next. The reader begins by
+itself, and the verdict comes back to the writer. **If that reader can't read, another one begins by itself.**
 
 ## As a lead
 
@@ -12,7 +12,7 @@ Name a reader once. If you have named nobody, nothing is read by itself, and you
 harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
 harness desk plan --reader any                       # whoever has room and has written none of it
 harness desk plan --reader TARGET --unit ORDERS      # only this unit
-harness desk plan --with LISTS --unit ORDERS         # one reader for both: whoever says "ready" for LISTS gets the call
+harness desk plan --with LISTS --unit ORDERS         # one reader for both: it begins for whoever says "ready" for LISTS
 harness desk plan --nobody --unit ORDERS             # nobody has to read it
 harness desk plan                                    # what holds now
 harness desk stop [UNIT ...]                         # no reader begins any more, without a name for all units
@@ -32,10 +32,16 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 ## As a writer
 
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
-2. Send the call that comes back, as it is. The reader is your child, so T3 wakes you when it has finished. If it doesn't
-   begin, you have nothing to do: [another one does](#if-the-reader-cant-read), and you are woken for its verdict too.
+2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
+   whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
+   steps, and wakes you if you rest.
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
-4. **FIX:** repair, commit, and say "ready" once more. The same reader then gets only the difference.
+4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
+   "ready" once more. The same reader then reads only what is new.
+5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
+   one gets a FIX, the newer one waits for the repair. Is it in there already? Then say "ready" once more.
+6. **Something bars its way,** a stop, three times FIX, or that nobody has to read it: hand it in all the same. It is kept, and its
+   reader begins by itself once your lead has said `go-on`, or has named a reader. You needn't say "ready" again.
 
 **Keep the owner's own sentence at the top of your `PIECE.md`.** The reader holds your piece against it.
 
@@ -45,18 +51,19 @@ along, because nobody can tell for sure that somebody has read it.
 ## If the reader can't read
 
 One program looks at every hand-in that has no reader at work, every ten seconds if something is due. It asks which provider has room,
-on whichever machine, and begins one there. Its writer needn't be awake.
+on whichever machine, and begins one there: the first one, the same one after a repair, and another one if it can't. Its writer needn't
+be awake. In T3 the reader stands beside its writer and not below it, and is closed once the verdict has arrived.
 
 | What happened | When another one begins |
 | --- | --- |
 | Its account is empty | at once |
 | It ended with an error, or its machine refused it | at once. The same provider there is then asked again ever less often |
-| The call was never sent, or its turn doesn't begin | after a minute and a half |
-| It ended without a verdict | after 2 minutes, because its writer is mostly asking it again by then |
+| Its turn doesn't begin | after a minute |
+| It ended without a verdict | at once the same one is asked for it, because it has read all of it. After the second time the lead decides |
 | Its machine is gone: no answer, and not heard of for 10 minutes | then |
-| The reader that was named is of the provider that has written it | another one gets the call right away |
-| Nobody has room | at the time that the hand-in names, and it is tried again every 5 minutes at the latest. A lead who rests is woken for it after an hour |
-| Somebody has stopped it, or has stopped its unit | never by itself |
+| The reader that was named is of the provider that has written it | another one begins right away |
+| Nobody has room | at the time that the hand-in names, and it is tried again every 5 minutes at the latest. The desk also says who isn't asked and why, for example because a helper of the writer worked with that provider. A lead who rests is woken for it after an hour |
+| Somebody has stopped it, or has stopped its unit | never by itself. After `go-on` it is another one, and also if its lead has given up one that hung |
 | **It is at work, and its text comes late** | **never.** Its own machine is asked whether its turn has begun |
 
 - **One verdict counts.** The first reader keeps the piece until the turn of the new one has really begun. Then the piece goes over in a
@@ -64,7 +71,10 @@ on whichever machine, and begins one there. Its writer needn't be awake.
   doesn't let it go on later either. If nobody has begun in its place, the word of one that waited for its account still counts, for a week.
 - **The new one has never written any of it,** has everything that the first one had, and the findings of the round before. If somebody
   may have written it and nobody can say for sure, for example after a move, only a reader that the lead has named reads it.
-- **Its verdict is written down by itself,** and its writer gets the call that shows the whole answer.
+- **Its verdict is written down by itself,** and its writer reads where the whole answer stands. A writer who rests is woken for it, also a
+  helper that has finished, and a thread that T3 itself has put to rest. Whoever was settled by hand reads it on the desk.
+- **What a reader has just said counts,** also if its lead says `go-on` in the same moment. Only one that has said nothing is given up,
+  and its verdict still counts until the next one has begun.
 - **Its writer and their lead read one line:** who reads now, and why it isn't the first one.
 - **After two readers in a row without a verdict the lead decides,** as before. An empty account doesn't count as one.
 
@@ -87,6 +97,9 @@ It names every hand-in of which no reader is known. If somebody was asked by han
 - **A repair: two things.** Is each earlier point still so? And does everything that uses the repaired part still work? The
   points come as plain questions, without how grave somebody called them. One that may no longer stop the piece goes under its
   heading. The reader hunts for nothing new, and what it sees besides counts only if it may stop the piece.
+- **More than the repair in it:** the commits that no reader of this piece has had are named one by one. What in them is no repair is
+  read in full, like a finished piece. One that was only rebased or amended isn't new: Git keeps its author, its first second and its title.
+  A piece came back for its third round, and 9 of its 12 commits had never had a reader, whose order said "no new hunt".
 - **After a "no" the next commit is no repair.** Nobody has looked for faults in the wrong thing, so it is read whole, like a
   finished piece. In a part that was missing and is newly made the reader looks for faults as well.
 
@@ -278,22 +291,22 @@ A repair of a line of which nobody knows the repository is looked up in every re
 | The lead names a reader after somebody has said "ready" | It begins by itself within 5 minutes, whether its writer works or rests. After a day it can take an hour |
 | The lead has named nobody | They are asked once whether it needs a reader. Whether it does can't be seen from here: of 40 such hand-ins 6 needed one, and the others were read by hand, only layout, or parts of something bigger |
 | The lead's machine has not said who reads | The writer reads that it isn't known, and since when. "Your lead had named no reader" is only said if that machine has said so |
-| "Ready" is said twice | One reader. As long as it wasn't started the same call comes again |
+| "Ready" is said twice | One reader |
 | Two threads hand in the same commit, or one does for two units | One reader, for whoever got it first, and its verdict counts for both. The other one waits, reads in one line whose reading it was, and gets a reader of their own if that one ends without a verdict. What a lead says of one unit never ends the reader of the other |
-| A call was printed and never sent | After a minute and a half another reader begins by itself |
-| A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
-| The reader ends in an error or gives no verdict | It counts as not read, the writer hears why, and another one begins. After two in a row the lead decides |
-| The reader is stopped by a person or an agent | It counts as not read, and nobody begins in its place |
+| A writer still has a call to send, from the version before | Once they send it, it counts. If they don't, a reader begins after a minute and a half |
+| A new commit while the reader is at the last one | It waits, and is read by itself after a GO. After a FIX it waits for the repair, because the fault is still in it |
+| The reader ends in an error or gives no verdict | It counts as not read, and the writer hears why. After an error another one begins, and without a verdict the same one is asked for it. After two in a row the lead decides |
+| The reader is stopped by a person or an agent | It counts as not read, and nobody begins in its place until its writer says "ready" once more or its lead `go-on` |
 | Its lead says `stop` or `--nobody`, or puts the piece out, while a reader reads or is about to begin | It ends within a minute, and nobody begins. The writer hears it |
 | The reader's account is empty | Another one begins that has surely written none of it. A provider whose own filter has stopped a reader of this piece is left out, unless the lead has named it. If T3 lets the first one go on before anybody has begun, its verdict counts. If nobody has begun for an hour, it lies on the lead's desk as stuck |
 | Two begin at the same moment, or the answer to a start is lost | The same order goes out again and begins no second one. A reader that begins after somebody else was asked is told that it is over |
 | The machine of the writer is off | Nobody begins until it is back. Its hand-ins lie there |
 | Who has written a piece | Every provider that has ever worked in the writer's thread, its helpers that don't only read, and each name under a commit. A helper counts with every provider that it has really worked with, and one that is called a fix or a repair writes. A model of Claude that has run at Antigravity counts as both. A commit without a name is Codex's if this very thread was on Codex when it was made. Otherwise it counts as one of Codex and of Gemini, which both sign none. If something of that can't be read, or the writer came from another machine, nobody else reads it |
 | The lead names another reader after a FIX | The new one answers the first question, and then the two of a repair. It gets the points of the first reader, and the command that shows the whole piece |
-| Three times FIX | The lead gets "stuck", with what is open and the proposal to split |
+| Three times FIX | The lead gets "stuck", with what is open and the proposal to split. What is handed in then waits, and is read by itself after `go-on` |
 | The reader went on with another model | Every model that has worked on it since has to be of another provider. T3 doesn't say which run gave the answer |
 | A rebase | It is another commit, so it needs a reading. The reader compares both versions |
-| The writer rests, has moved, or another one goes on | Each look at the machine finds the verdict. After a move a new reader gets the old findings |
+| The writer rests, has moved, or another one goes on | Each look at the machine finds the verdict. After a move the same reader goes on with it |
 | A reader hangs, though its turn has begun | `harness desk go-on UNIT` gives it up. Another one begins by itself, and then the first one is ended |
 | Nobody can say whether it was stopped | No reader begins: the other machines can't be read, or the lead's was silent for 30 minutes |
 

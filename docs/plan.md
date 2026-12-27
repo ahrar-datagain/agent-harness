@@ -668,6 +668,11 @@ The newest first. One or two lines each: what happened, and what follows for the
   thread there is, and say for each whether it may.
 - **27 Dec, 14:57.** What each machine says of its pieces had got two more numbers. The trial gave these rows straight to the page of either version, and all was well. On their way to another machine they go through a
   door that takes six numbers and no eight, and with them everything a machine says would have stayed at home. Follows: what travels is tried on its whole way, with the version that is live at the other end.
+- **27 Dec, 15:10.** A reader's findings could wipe the conversation of a writer who was at the next piece already. The repair compared the commit, and the next reader found two more ways in. Then all ways were written
+  down before the second repair: 22 cases, and the version that was read was wrong in 12, eight of which no reader had named. Follows: before one place is repaired for the second time, write down every case and what has to
+  come out, and ask what has happened since instead of comparing names.
+- **27 Dec, 15:10.** The pretended T3 set all waiting times to zero before each look, so no proof of "it begins by itself after `go-on`" said how long that takes. In one case it could be an hour. Follows: whatever promises
+  a time gets one proof with the real waiting times.
 - **27 Dec, 14:45.** A piece of four commits had its yes, and the release still held it for refused. On the main line each commit has another number, and only the last one of a piece was compared with what
   the reader had read. Follows: when a piece is put on the line under other numbers, ask for each of its commits whether its yes was found. Of 230 commits 16 had one that nobody saw.
 - **27 Dec, 14:25.** Two parts were on for every second thread only, so that somebody could count later whether they help. The threads in which the person writes had nearly all fallen into the other half: in nine hours 1 end of
@@ -688,6 +693,11 @@ The newest first. One or two lines each: what happened, and what follows for the
   there to help. Follows: what is meant to help is measured like what hurts, before it runs for hours.
 - **27 Dec, 13:58.** The main program of a machine had its right of way for the disk written in its settings, and nothing ever applied it: the disk has no scheduler that reads the number. Follows: a setting
   counts when its effect was measured once.
+- **27 Dec, 14:15.** The player of random days found two faults that neither 74 proofs nor the reader had seen: a verdict was lost because a lead said `go-on` in the same moment, and a reader that was given up went
+  on reading for nothing. On the version before it breaks a rule on 15 of 40 days, on the repaired one on none of 48. It was there within a quarter of an hour, because the tests have a pretended T3 already. Follows:
+  whoever has one begins with the player, and not with single proofs.
+- **27 Dec, 14:05.** 59 proofs of a piece were green, and its reader found that a resting helper never heard its verdict, or could get the findings of another piece. In every proof a stand-in had taken the place of
+  the waking and of the packet. Follows: what a stand-in replaces is written down as not shown, and one proof goes the whole way with the real function.
 - **27 Dec, 13:45.** Three pieces in which several write to one record (a ticket, a Stop, a version) came back from their readers two and three times, each time with new grave faults, although every repair was right.
   The lead had read two of them whole and had nothing against them. Follows: such a piece gets a program that plays random days against its rules, before anybody reads it, and it first has to find the known faults
   on the commit before. [TigerBeetle](https://tigerbeetle.com/blog/2026-08-20-protocol-aware-dst) works like that, and [Datadog](https://www.datadoghq.com/blog/ai/agentic-property-based-testing-with-ephyra.md) found
@@ -753,6 +763,24 @@ The newest first. One or two lines each: what happened, and what follows for the
   one. Follows: whoever quotes somebody names the message, and quotes the whole sentence. A second, small question that only looks for what speaks against it removed more wrong lines than any wording.
 - **27 Dec, 10:50.** A new limit for full machines would have turned away 54 of the 232 real starts of the last day. After it was tried on them it was 12, and each is told why. Follows: before a limit becomes a wall,
   a whole real day is played through it.
+- **27 Dec, 10:47.** Two branches had raised a shared number to the same next value, and Git put that together without a clash. Follows: what several branches add to is a list with one line for each of them,
+  never a number. Then two new lines clash, or both stay.
+- **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
+  a state of its own, beside working and being finished.
+- **27 Dec, 09:40.** A default that pointed into the home folder was worked out when the file was loaded, so a trial with a home of its own still wrote into the real one. Follows: where something lies is asked at the
+  moment of use, and a trial is watched once for what it writes outside of its own folder.
+- **27 Dec, 11:15.** "All tools of T3 have this name there" stood beside a hook for Gemini, and one tool has another. So the rules for leads would have come a turn late, and no test could see
+  it. Follows: with which names a provider calls a tool is read in the program that offers it, not in our own comment.
+- **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
+  first trial, and only what they say goes into the hand-in.
+- **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
+  measured afterwards takes only what was there at the time, or says what it couldn't take out.
+- **27 Dec, 11:40.** Whoever handed in got a call of 6,000 letters to copy and send, and then a child whose end woke them. 5 of 373 were never sent, and in 5 of 22 the writer's turn was open until the reader had ended. Follows: what a program can do
+  itself it doesn't hand to an agent as text to pass on.
+- **27 Dec, 10:42.** The new question who has room left out four of our six machines, because they had said "no agents of others". Their own writers would have got no reader at all, and every test was green: each had a machine that takes
+  everybody. Follows: before a new way takes the place of an old one, ask it once with the real settings of every machine.
+- **27 Dec, 10:36.** Whoever has named no reader was to get one by itself. Of 40 real hand-ins like that only 6 needed one. Follows: before a rule begins something by itself, hold it against 40 real cases. If they can't be told apart, ask
+  once.
 - **27 Dec, 10:50.** One setting of Git was told to every agent at its start, 299 times on one day, and it took a day until somebody changed it. Most of what a start said about the harness lay on the right desk
   already. Follows: before a line goes into a start, ask who can act on it. If it isn't whoever begins, it goes to that desk once and not into the start.
 - **27 Dec, 10:50.** A person's own rules were replaced on every machine, and each of them said "nobody has changed them": the copy was kept, and the line for it was left out because it was the first time.

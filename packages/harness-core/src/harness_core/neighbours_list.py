@@ -38,6 +38,7 @@ NEW: Final = (
     "whose turn it is to write the tickets, and which versions went back",
     "turn starts including no start, titles and starts in automatic rest, pending moves and explicitly held queues",
     "how each piece has begun: the conversation before it, and the words of its packet",
+    "to whom each reading was given, and when it ended",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -485,7 +486,7 @@ def _readings(said: Any) -> Row:
     """Which commits readers have, whom the leads have named, and what is stopped. See `readings`."""
 
     def one(row: Row) -> Row:
-        from harness_core.readings import FOUND, STATES
+        from harness_core.readings import FOUND, STATES, target_from
 
         if row["state"] not in STATES:
             raise ValueError("no such state")
@@ -499,6 +500,11 @@ def _readings(said: Any) -> Row:
             **{key: _number(row[key]) for key in ("round", "attempt")},
             "found": _list(row["found"], _texts(220))[:FOUND],
             **{key: _time(row[key]) for key in ("at", "began", "until")},
+            # A machine with an older harness doesn't say these.
+            **{
+                "ended": _time(row.get("ended", 0)),
+                "target": target_from(row.get("target", {})),
+            },
         }
 
     def plan(row: Row) -> Row:

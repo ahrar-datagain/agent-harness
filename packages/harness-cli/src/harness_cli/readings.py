@@ -1,5 +1,5 @@
-"""The part of `harness desk` that brings a finished piece to its reader: the plan of the lead, the stop, and the one call that
-"ready" is answered with. And `harness readings`: how long the hand-ins of all machines waited for somebody to look, and why."""
+"""The part of `harness desk` that brings a finished piece to its reader: the plan of the lead, the stop, and what
+"ready" leaves there for the reader. And `harness readings`: how long the hand-ins of all machines waited for somebody to look, and why."""
 
 import argparse
 import json
@@ -17,7 +17,6 @@ from typing import Any, Final
 from harness_core import (
     consult,
     desk,
-    files,
     fresh_readers,
     handed,
     kept_messages,
@@ -25,7 +24,6 @@ from harness_core import (
     own_changes,
     parity,
     paths,
-    places,
     promised,
     readings,
     t3_runs,
@@ -123,11 +121,11 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         readings.planned(state, mine, units, target, joined, now)
         desk.spread(state, now)
         if target:
-            out.append(f"{_who(target)} reads {named}. Whoever says `--ready` gets the call for it.")  # fmt: skip
+            out.append(f"{_who(target)} reads {named}. One begins by itself for whoever says `--ready`.")  # fmt: skip
             if not target.get("options") and target != readings.ANY:
                 out.append("It has no effort option, so T3 takes its default, which is low.")  # fmt: skip
         elif joined:
-            out.append(f"{named}: read together with {joined}. Whoever says `--ready` for {joined} gets the one call.")  # fmt: skip
+            out.append(f"{named}: read together with {joined}. The one reader begins by itself for whoever says `--ready` for {joined}.")  # fmt: skip
         else:
             out.append(f"Nobody has to read {named}.")
     its = readings.known(state, desk.world(state, mine[0]), now)
@@ -249,7 +247,7 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[
     # What it did on another machine nobody can read here.
     if not own or names is None or mine in {world.now(old) for old in world.moved}:
         return set(), set()
-    names |= own
+    names = own | {*names}
     said = parity.read(repo, "log", "--format=%x00%H %at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
     unsigned: dict[str, float] = {}
     for one in said.decode(errors="replace").split("\0")[1:]:
@@ -349,27 +347,6 @@ def _few(names: Sequence[str]) -> tuple[str, ...]:
     return (*clean, *([f"and {len(names) - NAMES} more"] if len(names) > NAMES else []))
 
 
-def _saved(state: Path, id_: str) -> Path:
-    return readings.calls(state) / f"{id_}.json"
-
-
-def _shown(call: Row) -> str:
-    arguments = json.dumps(call["arguments"], ensure_ascii=False, indent=1)
-    return f"`{call['tool']}` with\n{arguments}"
-
-
-def _again(state: Path, one: Reading) -> Said:
-    """The same call once more, for a reader that T3 does not know yet."""
-    try:
-        call = json.loads(_saved(state, one.id).read_text())
-    except OSError, ValueError:
-        readings.leave(state, one.id)
-        return {"why": "lost"}, ["The call for its reader was lost. Say it once more for a new one."]  # fmt: skip
-    return {"id": one.id, "call": call}, [
-        f"Its reader was not started yet. Send this call now: {_shown(call)}"
-    ]
-
-
 def _alone(thread: str, repo: Path) -> bool:
     """Whether T3 has this folder as the own one of this thread, and of no other that is open."""
     try:
@@ -382,7 +359,7 @@ def _alone(thread: str, repo: Path) -> bool:
 def ready(
     state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float
 ) -> Said:
-    """What comes next for a commit that is ready: the one call for its reader, or why there is none."""
+    """What comes next for a commit that is ready: that its reader begins, or why none does. Whoever hands in waits for nothing."""
     readings.look(state, mine, now)
     its = readings.known(state, desk.world(state, mine[0]), now)
     mine_ = [one for one in its.world.lines if one.sender == mine and one.unit == unit]
@@ -413,73 +390,44 @@ def ready(
     step = readings.next_step(its, mine, lead, unit, piece)
     # Somebody else has handed in the same commit, and their reader is at it. If that one is stopped, this hand-in still needs one.
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)  # fmt: skip
-    if step.why and not step.unnamed and not theirs:
-        about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
-        return about or {"why": step.why}, [step.why]
-    if silent := fresh_readers.silent(state, lead, mine[0], now):
-        return {"why": "silent"}, [silent]
     if step.reading and not theirs:
-        return _again(state, step.reading)
-    piece, may = _around(repo, piece, readings.last_verdict(its, mine, lead, unit, piece))  # fmt: skip
+        return {"id": step.reading.id, "state": step.reading.state}, [step.why]
+    # What bars its way now can end by a word of its lead: a stop, three times FIX, or that nobody has to read it. So it is kept as well,
+    # and begins by itself then. Nobody has to say "ready" again.
+    barred = bool(step.why and not step.unnamed and not theirs)
+    read = readings.read_before(its, mine, lead, unit, piece)
+    try:
+        piece, may = _around(repo, piece, next((one for one in reversed(read) if one.state != readings.OPEN), None))  # fmt: skip
+    except desk.No:
+        if barred:
+            return {"why": step.why}, [step.why]
+        raise
+    unread = own_changes.unread(repo, base, piece.tip, [(one.base, one.tip) for one in read])  # fmt: skip
+    piece = piece._replace(unread={tip: new and [oid for oid in new if oid in open_] for tip, new in unread.items()})  # fmt: skip
     hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(repo, piece, mine, its.world), may, now)  # fmt: skip
     if theirs and step.reading:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
+    if barred:
+        return {"why": step.why}, [step.why]
+    if silent := fresh_readers.silent(state, lead, mine[0], now):
+        return {"why": "silent"}, [silent]
     if fresh_readers.nobody_may(hand):
         why = "its review policy has no reader of another provider than the writer for these files. `[[review.allowed_models]]` in its .harness.toml says whom it has"  # fmt: skip
         return {"why": "reading_not_allowed"}, [f"No reader begins: {why}."]
     plan = its.plan(lead, unit)
     if plan and (why := fresh_readers.unsure(hand, plan.target)):
         return {"why": "unsure"}, [f"No reader begins: {why}."]
-    if hand.next:
-        return {"why": "begins"}, ["A reader for it is just being started by itself. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
     if step.unnamed:
         return {"why": "unnamed"}, [f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."]  # fmt: skip
-    config = paths.resolve()
-    asked = plan.target if plan and plan.target != readings.ANY else {}
-    own = readings.another(*by, asked) if asked else ""
-    place = fresh_readers.asks(config, its, hand, now)
-    step = readings.chosen(its, mine, lead, unit, piece, by, place)
-    if step.why:
-        if not step.waits:
-            return {"why": step.why}, [step.why]
-        fresh_readers.waits_for(state, hand, fresh_readers.NO_ROOM, now, step.why)
-        # The line itself is with the other machines already. Without the reason the one of the lead would wake them for it.
-        desk.spread(state, now)
-        return {"why": "no_room", "until": step.until, "call": None}, [f"It waits: {step.why}. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
-
-    def lets_go() -> None:
-        if step.place:
-            places.release(config, step.place.reservation)
-
-    there = step.target.get("environmentId", mine[0]) != mine[0]
-    called = neighbours.name_here(state) if there else ""
-    if own:
-        fresh_readers.waits_for(state, hand, fresh_readers.OWN, now)
-    if there and not called:
-        lets_go()
-        return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
-    id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, now)
-    if not free:
-        lets_go()
-        return {"id": id_, "why": "taken"}, ["Somebody else has just asked for a reader of this commit. One is enough."]  # fmt: skip
-    try:
-        files.ensure_private_dir(readings.calls(state), base=state)
-        text = readings.task(id_, unit, piece, step, called)
-        call = readings.call(id_, unit, step, text, mine[0])
-        files.atomic_write(_saved(state, id_), json.dumps(call).encode(), durable=False)
-    except BaseException:
-        lets_go()
-        readings.leave(state, id_)
-        raise
     desk.spread(state, now)
-    out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
-    out.append("The verdict comes to you, and nobody has to pass it on. If it doesn't begin, another reader does by itself.")  # fmt: skip
-    if asked and not step.before and any(step.target.get(key) != asked.get(key) for key in ("providerInstanceId", "model")):  # fmt: skip
-        why = own or f"{_who(asked)} has no room right now"
-        out.insert(0, f"{why}. So {_who(step.target)} reads it, whose provider has written none of it.")  # fmt: skip
+    why, _ = readings.still_at(its, mine, lead, unit, piece, now)
+    when = f"{why[0].upper()}{why[1:]}" if why else "Its reader begins by itself within a minute, or once one has room"  # fmt: skip
+    out = [f"{when}. Its verdict comes to you, and there is nothing to send. Go on with what is next, or end your turn."]  # fmt: skip
+    if plan and plan.target != readings.ANY and (own := readings.another(*by, plan.target)):  # fmt: skip
+        out.insert(0, f"{own}. So somebody else reads it, whose provider has written none of it.")  # fmt: skip
     if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
-    return {"id": id_, "round": step.round, "call": call}, out
+    return {"why": "begins", "reader": True}, out
 
 
 def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: float) -> Said:  # fmt: skip
@@ -490,7 +438,7 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
         found, out = {"why": exc.code}, [exc.said]
     except readings.broken() as exc:
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
-        found, out = {"why": name}, [f"The call for its reader can't be made right now ({name}). Your line lies on the desk all the same."]  # fmt: skip
+        found, out = {"why": name}, [f"No reader can be asked for right now ({name}). Your line lies on the desk all the same. Say it once more in a minute."]  # fmt: skip
     return {"reading": found}, out
 
 

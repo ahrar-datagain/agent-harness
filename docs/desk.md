@@ -42,7 +42,7 @@ harness desk                                                      # what your le
 - **With `--word` say what you do until then,** and do it. Wait only if it can't be undone.
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
-  desk. If a reader has the next move, you still get the call for the reader.
+  desk. [Its reader begins by itself](readings.md#as-a-writer), and you go on with what is next.
 - `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
 - 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks

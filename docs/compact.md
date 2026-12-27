@@ -40,13 +40,16 @@ everything that was said before. Nobody orders it, and no rule mentions it. It h
 | Moment | How it is known | How the message gets there |
 | --- | --- | --- |
 | Its lead gives it a new piece, and its conversation has 100,000 tokens or more | The first lines of the message say so ("your next unit", "New piece: …"), and the helper has handed in | The lead's own `t3_thread_send` is changed before it goes out: `freshContext`, and the packet below the order. The order itself stays word for word |
-| A reader's findings come back after the hand-in, whatever its length | The same, or the answer of [its own reader](readings.md) says `FIX` | From the lead as above. From its own reader at the reader's last hook, because T3 waits for that before it reports the end |
+| A reader's findings come back after the hand-in, whatever its length | The same, or the answer of [its own reader](readings.md) says `FIX`. Then handing in this very commit has to be the last thing that the helper did | From the lead as above. From its own reader at the reader's last hook, because T3 waits for that before it reports the end |
 
 **Handed in** is what a helper has said on the [desk](desk.md#as-an-agent) with `--ready`. A child that has never said anything there has
 handed in with the end of its task, also one that was delegated from another machine. One with a thread of its own has done it as well if its
 last word to its lead says so at once ("Done", "ready", or our four lines), doesn't say that anything goes on, and was the last thing it did.
 A commit alone is none, nor is a question. All of it is over as soon as a new piece or findings have come since, whoever sent them. In
-doubt the conversation goes on: of 134 last words before a new piece in one week 40 were plainly a hand-in.
+doubt the conversation goes on. **Of its own reader's findings nobody begins anew who has done anything since:** a turn or a message since then, a fourth command, a change to a file,
+another line on the desk, or an order that came while the helper was still at the piece before. T3 gives a message that waits the time at which it was sent, so the order for what the helper
+does now can be older than its hand-in. On two machines 80 of 122 hand-ins had another turn before their verdict. Whoever doesn't begin anew reads the
+findings in the conversation that they are in. Of 134 last words before a new piece in one week 40 were plainly a hand-in.
 
 **With the order it gets a packet** ([`packet.py`](../packages/harness-core/src/harness_core/packet.py)). A program puts it together, never a
 model. Its first line names the thread for `t3_thread_read` and the thread of the lead. From the second piece on it asks for the first order of the thread to

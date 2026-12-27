@@ -711,6 +711,24 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
     return base, {*open_}, min(first, default=0) if alone else 0
 
 
+def unread(repo: Path, base: str, tip: str, read: Collection[tuple[str, str]]) -> dict[str, list[str] | None]:  # fmt: skip
+    """By the tip of each of these earlier ranges: which commits between `base` and `tip` it didn't have, the oldest first. One that was
+    only made anew by a rebase or an amend it had. None if this repository doesn't have the earlier one."""
+    if not read:
+        return {}
+    there = {*here(repo, {oid for one in read for oid in one})}
+    mine = commits(repo, [tip], [base])
+    found: dict[str, list[str] | None] = {}
+    for start, end in read:
+        if not {start, end} <= there:
+            found[end] = None
+            continue
+        # harness: allow-loop-io the rounds of one piece, mostly three at most
+        had = {one.key for one in commits(repo, [end], [start]).values()}
+        found[end] = [oid for oid, one in reversed(mine.items()) if one.key not in had]
+    return found
+
+
 def identity(repo: Path) -> str:
     """What a repository is called on every machine: its first commit. Empty as long as nobody has made one."""
     from harness_core import parity

@@ -2,7 +2,7 @@
 
 import re
 
-from invented import harness, shop, t3
+from invented import SHOP, git, harness, shop, t3
 
 shop()
 t3(("lead", "LEAD · the shop", ""), ("helper", "ORDERS · the list loads at once", "lead"))  # fmt: skip
@@ -19,3 +19,19 @@ harness("7-answer", "desk", me=helper)
 harness("8-take", "desk", "take", "ORDERS", me=lead)
 harness("8-take", "desk", me=lead)
 harness("8-take", "desk", "open", me=lead)
+# With a reader named, a hand-in brings one by itself, and its writer has nothing left to do.
+harness(
+    "9-reader",
+    "desk",
+    "plan",
+    "--reader",
+    '{"providerInstanceId": "codex", "model": "gpt-6.3-astra"}',
+    "--unit",
+    "PRICES",
+    me=lead,
+)
+(SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
+git("commit", "-qam", "Show the right prices")
+harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", me=helper)  # fmt: skip
+harness("9-reader", "desk", me=lead)
+harness("9-reader", "readings", "--days", "1", me=lead)

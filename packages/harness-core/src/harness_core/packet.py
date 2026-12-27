@@ -387,6 +387,22 @@ def _handed(state: Path, db: sqlite3.Connection, who: Helper, since: str, world:
     return {"text": wrote} if (wrote := _wrote_it(state, db, who, world())) else None
 
 
+def _handed_last(db: sqlite3.Connection, who: Helper, piece: Piece, at: str) -> bool:
+    """Whether its hand-in was the last thing that it has done, so that a new conversation with the findings costs it nothing that it has
+    learned since. A message that waited keeps the time at which it was sent. So work that began after the hand-in can have an older
+    order, and only its turn says when it began. An order that came into a running turn may be for afterwards: then nobody can say which
+    of the two was handed in."""
+    began, until = _seconds(piece.since) - 1, _seconds(piece.since) + _SAME_S
+    last = db.execute(_LAST_TURN, (who.thread, _iso(began), _iso(until))).fetchone()
+    if not last or not last[1] or last[1] > at or not (last[2] or piece.order == ""):
+        return False
+    if db.execute(_CAME, (who.thread, at)).fetchone():
+        return False
+    edits, commands = db.execute(_DID, (json.dumps([last[0]]), at)).fetchone()
+    # The hand-in itself is one of them.
+    return not edits and commands <= _TIDIES + 1
+
+
 def _work_again(db: sqlite3.Connection, who: Helper, since: str, lead: Address | None = None, world: desk.World | None = None) -> bool:  # fmt: skip
     """Whether something has come since that it has to do: a piece or findings, from whomever, also from T3 or from us, who name no
     sender. After a hand-in by message every word of its `lead` counts."""
@@ -601,6 +617,11 @@ _ENDED: Final = f"""
 """
 _RAN_LAST: Final = f"""
     SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx WHERE r.thread_id = ? ORDER BY r.ordinal DESC LIMIT 4
+"""
+_LAST_TURN: Final = f"""
+    SELECT r.run_id, {_json("r", "startedAt")}, EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+                                                    WHERE x.thread_id = r.thread_id AND x.requested_at BETWEEN ?2 AND ?3)
+      FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx WHERE r.thread_id = ?1 AND {threads.began("r")} ORDER BY r.ordinal DESC LIMIT 1
 """
 _WORKED_LAST: Final = f"""
     SELECT r.run_id FROM (SELECT run_id, ordinal FROM {_RUNS} INDEXED BY {_RUNS}_thread_ordinal_idx WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 16) r
@@ -1296,21 +1317,24 @@ def _open_reading(state: Path, db: sqlite3.Connection, mark: str, writer: str, r
     """The writer on this machine and its piece, if this answer has findings for it and it can begin anew with them."""
     with migration_view.opened(readings.store(state)) as its:
         # One that isn't open any more has been brought already.
-        ask = "SELECT thread, tip FROM readings WHERE id = ? AND state = ?"
+        ask = "SELECT thread, unit, tip FROM readings WHERE id = ? AND state = ?"
         given = its.execute(ask, (mark, readings.OPEN)).fetchone() if its else None
     if not given or given[0] != writer:
         return None
-    if readings.verdict(answer, mark, given[1]).state != readings.FIX:
+    if readings.verdict(answer, mark, given[2]).state != readings.FIX:
         return None
     if not (who := _rests(db, writer, reader)):
         return None
-
-    def world() -> desk.World:
-        return desk.glimpse(state, threads.machine())
-
-    piece = _at_hand(state, db, who)
-    line = _handed(state, db, who, piece.since, world)
-    return None if line is None else _Read(who, piece, line, answer)
+    # Only what was read, and only if they have done nothing since. Otherwise these findings aren't about what they have at hand, and they
+    # hear of them in the conversation that they are in.
+    line, piece = _line(state, writer), _at_hand(state, db, who)
+    if not line or not line["ready"] or (line["unit"], line["tip"]) != given[1:]:
+        return None
+    if not _handed_last(db, who, piece, _iso(line["at"])):
+        return None
+    # Their lead may have taken it.
+    mark_ = desk.glimpse(state, threads.machine()).mark(desk.key(writer, line["unit"]))
+    return None if mark_.over >= line["at"] else _Read(who, piece, line, answer)
 
 
 def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now: float, decides: float, holds: Callable[[], bool]) -> bool:  # fmt: skip
@@ -1374,7 +1398,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
     threading.Thread(target=send, daemon=True).start()
     try:
         came = (
-            f"The reader has read your piece {piece.name} and says FIX. Look at each place first, because it may be repaired already. "
+            f"The reader has read your piece {line.get('unit') or piece.name} and says FIX. Look at each place first, because it may be repaired already. "
             f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}. If "
             f"the same answer comes again later, it is this one.\n\n{its.answer}"
         )

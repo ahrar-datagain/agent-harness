@@ -58,7 +58,7 @@ As a lead:
   harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours, and its project
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
-  harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. Whoever says "ready" gets the call
+  harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. One begins by itself for whoever says "ready"
   harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
 
@@ -80,8 +80,8 @@ thread and the time, they return the answer for `--json` and its lines."""
 type Next = Callable[[Path, Address, str, Mapping[str, str], float], Said]
 READY: tuple[Next, ...] = (readings.looked, readings.answer, reach.beside)
 """What follows from a line that is ready, said by other files. Each gets the state, the thread, the unit, the line and the
-time, and returns something for `--json` and its lines. With a `call` in it somebody else has the piece first, so the lead
-is not woken for it yet."""
+time, and returns something for `--json` and its lines. With `reader` in it one has the piece first, so the lead is not
+woken for it yet."""
 
 
 def _branch() -> tuple[str, str]:
@@ -295,7 +295,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     for tell in READY if opts.ready else ():
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
-        if any("call" in one for one in more.values()) and not asks:
+        if any("reader" in one for one in more.values()) and not asks:
             out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
         after += lines
     out += after

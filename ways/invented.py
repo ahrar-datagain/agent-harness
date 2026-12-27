@@ -12,6 +12,7 @@ from pathlib import Path
 HOME, OUT = Path(os.environ["HOME"]), Path(os.environ["OUT"])
 ROOT = Path(__file__).resolve().parent.parent
 SHOP = HOME / "Documents/shop"
+NOW = "2026-12-25T01:00:00.000Z"
 ENV = os.environ | {
     # The real ticket program has a sign-in on some machines.
     "HARNESS_COLOPHON_BIN": "/bin/false",
@@ -80,10 +81,11 @@ def t3(*threads: tuple[str, str, str]) -> Path:
     db = sqlite3.connect(store)
     db.executescript((ROOT / "ways/t3_tables.sql").read_text())
     put(db, "projection_projects", project_id="p", title="Shop", workspace_root=str(SHOP))  # fmt: skip
+    turn = {"startedAt": NOW, "modelSelection": {"instanceId": "claudeAgent", "model": "claude-opus-5-6"}}  # fmt: skip
     for name, title, by in threads:
         payload = {"id": f"mcp:{name}", "projectId": "p", "title": title, "worktreePath": str(SHOP), "providerInstanceId": "claudeAgent"}  # fmt: skip
         put(db, "orchestration_v2_projection_threads", thread_id=f"mcp:{name}", project_id="p", title=title, payload_json=json.dumps(payload))  # fmt: skip
-        put(db, "orchestration_v2_projection_runs", run_id=f"run-{name}", thread_id=f"mcp:{name}", ordinal=1, status="running")  # fmt: skip
+        put(db, "orchestration_v2_projection_runs", run_id=f"run-{name}", thread_id=f"mcp:{name}", ordinal=1, status="running", payload_json=json.dumps(turn))  # fmt: skip
         who = {"createdBy": "agent", "senderThreadId": f"mcp:{by}"} if by else {"createdBy": "user"}  # fmt: skip
         put(db, "orchestration_v2_projection_messages", message_id=f"first-{name}", thread_id=f"mcp:{name}", role="user", payload_json=json.dumps({"text": "Go", **who}))  # fmt: skip
     db.commit()
@@ -93,10 +95,9 @@ def t3(*threads: tuple[str, str, str]) -> Path:
 
 def put(db: sqlite3.Connection, table: str, **row: object) -> None:
     """A row with what is known, and something for each column that wants a value."""
-    now = "2026-12-25T01:00:00.000Z"
     for _, name, kind, needed, usual, _ in db.execute(f"PRAGMA table_info({table})"):
         if name not in row and (name.endswith("_at") and needed or needed and usual is None):  # fmt: skip
-            row[name] = now if name.endswith("_at") else 0 if "INT" in kind else ""
+            row[name] = NOW if name.endswith("_at") else 0 if "INT" in kind else ""
     known = {column[1] for column in db.execute(f"PRAGMA table_info({table})")}
     row = {name: value for name, value in row.items() if name in known}
     marks = ", ".join("?" * len(row))

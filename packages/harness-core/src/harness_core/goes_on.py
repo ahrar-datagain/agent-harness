@@ -762,21 +762,6 @@ def filtered(names: Collection[str]) -> set[str]:
         return {str(by) for (by,) in db.execute(_FILTERED, (json.dumps([*names]),))}
 
 
-def reads_instead(target: Mapping[str, Any], wrote: Collection[str], barred: Collection[str], here: str) -> dict[str, Any]:  # fmt: skip
-    """Who reads a commit if the account of this reader is empty: the same one if it has room again, or else one on this machine
-    whose provider is neither its own nor has written any of it, nor is one of the `barred`. Nothing if there is none."""
-    options = tuple(f"{name}={value}" for name, value in target.get("options", {}).items())  # fmt: skip
-    its, has = Way(target["providerInstanceId"], target["model"], options), room()
-    if target.get("environmentId", here) == here and has.has(its):
-        return {**target}
-    ways = has.beside(its.instance, _effort(its)) if wrote else []
-    way = next((way for way in ways if way.instance not in {*wrote, *barred} and has.has(way)), None)  # fmt: skip
-    if not way:
-        return {}
-    chosen = dict(one.split("=", 1) for one in way.options)
-    return {"providerInstanceId": way.instance, "model": way.model, "options": chosen}
-
-
 # ---- What to do ---------------------------------------------------------------------------------------------------------
 
 

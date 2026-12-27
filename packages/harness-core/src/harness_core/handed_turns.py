@@ -18,7 +18,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import desk, handed, neighbours, t3_runs, threads, who_hears
+from harness_core import desk, handed, neighbours, readings, t3_runs, threads, who_hears
 from harness_core.errors import HarnessError
 from harness_core.handed import Turn, World
 from harness_core.neighbours import Row, since
@@ -133,7 +133,8 @@ def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: f
 def everywhere(state: Path, found: Collection[threads.Thread], heard: Mapping[str, float], now: float) -> list[Row]:  # fmt: skip
     """Every open thread of this machine that another one has begun: when that one wrote to it last, and how its turn ended.
     T3 tells of its own children itself."""
-    open_ = {one.id: one for one in found if not one.finished and one.last > now - handed.KEPT_S}  # fmt: skip
+    # Of a reader that the harness has begun its writer hears the verdict, and nothing twice.
+    open_ = {one.id: one for one in found if not one.finished and one.last > now - handed.KEPT_S and not one.id.startswith(readings.OURS)}  # fmt: skip
     if not open_ or not (here := threads.machine()):
         return []
     with handed.reading(state) as db:
