@@ -82,6 +82,7 @@ seen  = "harness release seen"
 back  = "harness release back --to $LIVE $PLACE"
 look  = "harness release look"
 quick = "python3 -B tests/check_release_step.py limits"
+check = "harness release ready $COMMIT"
 yes   = "nobody"
 read  = "landed"
 line  = "main"
@@ -91,7 +92,8 @@ aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONT
 
 **A new name in this table lands one version after the code that knows it.** The version that is live reads the table first, refuses a name that it doesn't know, and then nothing goes out any more.
 
-`harness release put` checks the commit, opens a pull request for it, moves the published `main` forward to it, and sends one package to all machines of `host.toml` at the same time.
+`harness release ready` checks the commit and makes its package, beside the main ways and while the last version is still watched. `harness release put` then opens a pull request for it,
+moves the published `main` forward to it, and sends the package to all machines of `host.toml` at the same time. Without a package it checks first.
 
 - **The pull request** has the titles and texts of the commits, and a branch of its own that goes again once `main` is there. If it can't be opened, the version goes out all the same,
   and the lead hears why. If `main` itself can't move forward, nothing is sent.
