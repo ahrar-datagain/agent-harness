@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from tests.faults_world import MENDED, SUM, Garden, fault
@@ -507,7 +508,7 @@ def ticket(shown: Board, monkeypatch: pytest.MonkeyPatch) -> Ticket:
     found = Ticket()
     monkeypatch.setattr(colophon_tickets, "call", found.call)
     monkeypatch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
-    monkeypatch.setattr(ticket_writer, "writes", partial(_says, True))
+    monkeypatch.setattr(ticket_writer, "turn", partial(_says, True))
     return found
 
 
@@ -837,35 +838,48 @@ def test_only_one_machine_writes_also_when_one_sleeps_or_is_cut_off(
     one.here()
     state, now = paths.resolve().state, time.time()
 
-    def writer(me: str, ago: dict[str, int], writes: str = "", old: str = "", lists: str = "ab") -> str:  # fmt: skip
-        """Whom this one takes for the writer, if it heard the others so many minutes ago."""
+    def writer(me: str, ago: dict[str, int], turns: dict[str, int] = {}, old: str = "", lists: str = "ab", unread: str = "") -> str | None:  # fmt: skip
+        """Whom this one takes for the writer, if it heard the others so many minutes ago. None if it can't say it."""
         its: dict[str, Any] = {}
         for name in (me, *ago):
-            turn = {} if name in old else {"turn": name in writes}
+            turn = {} if name in old else {"turn": turns.get(name, 0)}
             its[name] = {"board": {"list": True, "had": {}, **turn} if name in lists else {}}  # fmt: skip
         monkeypatch.setattr(older, "everywhere", partial(_says, its.pop(me)))
-        return older.writer(state, desk.World(me, now, older=its, listed={name: now - 60 * m for name, m in ago.items()}))  # fmt: skip
+        return older.turn(state, desk.World(me, now, older=its, listed={name: now - 60 * m for name, m in ago.items()}, unread={*unread}))[0]  # fmt: skip
 
     assert [writer(me, {name: 0 for name in "abc" if name != me}) for me in "abc"] == ["a"] * 3  # fmt: skip
-    # The first one sleeps. Another takes over after a while, and goes on when the first is there again.
-    assert writer("b", dict(a=14, c=0), "a") == "a" == writer("c", dict(a=14, b=0), "a")
-    assert writer("b", dict(a=16, c=0), "a") == "b"
-    assert writer("c", dict(a=16, b=0), "ab") == "b"
-    assert writer("a", dict(b=0, c=0), "b") == "b" == writer("b", dict(a=0, c=0), "b")
+    # The first one sleeps. Another takes over after a while, and goes on when the first is there again and still takes itself for the one.
+    first, second = {"a": 1}, {"a": 1, "b": 2}
+    assert writer("b", dict(a=14, c=0), first) == "a" == writer("c", dict(a=14, b=0), first)  # fmt: skip
+    assert writer("b", dict(a=16, c=0), first) == "b"
+    assert writer("c", dict(a=16, b=0), second) == "b"
+    assert writer("a", dict(b=0, c=0), second) == "b" == writer("b", dict(a=0, c=0), second)  # fmt: skip
     # Cut off from all others it stops before another one begins, and one that hears nobody never begins.
-    assert writer("a", dict(b=9, c=9), "a") == "a"
-    assert not writer("a", dict(b=11, c=11), "a")
-    assert not writer("b", dict(a=16, c=16), "")
-    assert writer("b", dict(a=11, c=0), "a") == "a"
+    assert writer("a", dict(b=9, c=9), first) == "a"
+    assert writer("a", dict(b=11, c=11), first) == ""
+    assert writer("b", dict(a=16, c=16)) == ""
+    assert writer("b", dict(a=11, c=0), first) == "a"
     # Where only one can, it goes on alone. The version before asks nobody, so nobody writes beside it.
-    assert writer("a", dict(b=99, c=99), "a", lists="a") == "a"
-    assert writer("b", dict(a=0, c=0), "b", old="a") == "a"
-    # One that was set up just now hears of the others first.
-    set_up = older._new  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(older, "_new", partial(_says, True))
-    assert not writer("b", {}) and writer("b", dict(c=0)) == "b"
-    monkeypatch.setattr(older, "_new", set_up)
+    assert writer("a", dict(b=99, c=99), first, lists="a") == "a"
+    assert writer("b", dict(a=0, c=0), second, old="a") == "a"
+    # What it can't read or hasn't heard yet is no "nobody": it was set up just now, or the list of another one is damaged.
+    assert writer("b", dict(a=0, c=0), dict(b=1), unread="a") is None
+    assert writer("b", dict(a=16, c=0), dict(b=1), unread="a") == "b"
+    monkeypatch.setattr("harness_core.machines.load", partial(_says, {"a": {}}))
+    assert writer("b", {}) is None and writer("b", dict(c=0)) == "b"
+    monkeypatch.setattr("harness_core.machines.load", partial(_says, {}))
     assert writer("b", {}) == "b", "a machine without others"
+    monkeypatch.undo()
+    one.here()
+    monkeypatch.setattr(older, "has_list", partial(_says, True))
+    # One that wakes up goes on with what it knew only if nobody has had a turn since. Else it begins anew, or leaves it to the other one.
+    for ago, turn, asked, writes in ((16, 1, now, True), (16, 2, 0, True), (0, 2, now, False)):  # fmt: skip
+        ticket_writer.keeps(state, {ticket_writer.FAULTS: {"turn": 1, "asked": now}}, now)  # fmt: skip
+        there: dict[str, Any] = {"b": {"board": {"list": True, "had": {}, "turn": turn * (turn > 1)}}}  # fmt: skip
+        world = desk.World("a", now, older=there, listed=dict(b=now - 60 * ago, c=now))
+        assert ticket_writer.turn(state, world, now) is writes
+        row = ticket_writer.kept(state)[ticket_writer.FAULTS]
+        assert row == {"turn": (turn if turn == 1 else 3) * writes, "asked": asked}
 
 
 def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
@@ -882,7 +896,7 @@ def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
         [(_, done)] = garden.looks(minutes)
         [ticket] = garden.found.all.values()
         ready = any("isn't live yet" in (item["note"] or "") for item in ticket["items"].values())  # fmt: skip
-        return done, ready, bool(running.since(running.of(garden.state, root), fix)[0])
+        return done, ready, bool((running.since(running.of(garden.state, root), fix) or (0,))[0])  # fmt: skip
 
     # It is on the main line, and nobody has seen anything run yet.
     assert stands(70) == (False, True, False)
@@ -917,6 +931,26 @@ def test_a_repair_is_live_only_once_it_runs_and_not_any_more_when_it_went_back(
     garden.looks(400)
     garden.tells("b", older.Word(older.GONE, at, other, base="f" * 40, repo=[*older.repositories(garden.state)][0], by="B"))  # fmt: skip
     assert sorted(done for _, done in garden.looks(410)) == [False, False]
+
+
+def test_only_whoever_can_see_it_says_what_runs(garden: Garden) -> None:
+    piece, both, base = garden.together()
+    lives, now = partial(garden.lives, piece), garden.now
+    known = {"live": [now, both[:9]]}
+    assert lives("", known) and lives(desk.LIVE, {}) and lives("", {})
+    assert [done for _, done in garden.looks(70)] == [True]
+    out = garden.commit(f"Not yet\n\nThis reverts commit {both}.", SUM)
+    assert not any((lives("", known), lives(desk.LIVE, known), lives(desk.LIVE, {})))
+    assert [done for _, done in garden.looks(140)] == [False]
+    # Where the project says how to see what runs, a machine that brings nothing out leaves it to the others.
+    (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
+    assert lives(desk.LIVE, {}) and not lives(desk.LANDED, known) and not lives("", {})
+    for versions, before, says in (("", desk.LIVE, []), ("", "", []), ([both], "", [desk.LIVE]), ([both, out], desk.LIVE, [desk.BACK])):  # fmt: skip
+        garden.lives(both, before, {})
+        garden.ran(*((base, one, live.LIVE, now + n) for n, one in enumerate(versions)))
+        with patch.object(desk, "_set") as noted:
+            desk.went_live(garden.state, garden.about, {}, now)
+        assert [row[3] for row in noted.call_args[0][1]] == says
 
 
 def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(

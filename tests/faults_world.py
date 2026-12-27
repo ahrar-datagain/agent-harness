@@ -19,6 +19,8 @@ from harness_core import (
     older_read,
     older_take,
     paths,
+    running,
+    ticket_facts,
     ticket_writer,
 )
 
@@ -70,7 +72,7 @@ class Garden:
         first = on.git("rev-list", "--max-parents=0", "HEAD")
         patch.setattr(colophon_tickets, "call", self.found.call)
         patch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
-        patch.setattr(ticket_writer, "writes", partial(says, True))
+        patch.setattr(ticket_writer, "turn", partial(says, True))
         patch.setattr("harness_core.older_board._Board.kind", partial(says, ("bug", False, "")))  # fmt: skip
         patch.setattr(older, "repositories", partial(says, {first: on.root}))
         patch.setattr(older, "project", partial(says, "GARDEN"))
@@ -103,6 +105,32 @@ class Garden:
         older.keeps(self.state, at, mends=older_take.repairs(self.state, self.world, at))  # fmt: skip
         ticket_writer.bring(paths.resolve(), at, pages=[])
         return self.found.lines()
+
+    def together(self) -> tuple[str, str, str]:
+        """A repair, the commit that has brought it anew together with another piece, and what was there before."""
+        base = self.commit("Begin", SUM)
+        [id_] = self.says(
+            fault("a number is in the total that nobody has checked", base)
+        )
+        self.looks(1)
+        more = "".join(f"    check_number_{n} = rows[{n}]\n" for n in range(12))
+        piece = self.commit(
+            f"Check each number\n\nMends: {id_}", more + SUM, main=False
+        )
+        self.on.git("branch", "side")
+        self.on.git("reset", "-q", "--hard", base)
+        return piece, self.commit("Bring two pieces", more + MENDED), base
+
+    def lives(self, tip: str, said: str, known: dict[str, Any]) -> bool:
+        """Whether a ticket whose agent has handed this in says "Live". `said` is its mark on the desk, and `known` what was known last."""
+        [repo] = older.repositories(self.state)
+        line = desk.Line(("here", "w"), "SUM", ("here", "l"), True, "", "", "", tip, "", self.now, self.now)  # fmt: skip
+        own = desk._itself(line)  # pyright: ignore[reportPrivateUsage]
+        self.about = {str(self.on.root): {"id": repo, "lines": ["1"]}}
+        self.world.lines[:] = [line]
+        self.world.marks |= {line.key: desk.Mark(self.now, self.now * bool(said), said, 1), own: desk.Mark(self.now, 0, repo, 1)}  # fmt: skip
+        memory = {"handed": ticket_facts.noted(line), "repos": [repo], **known}
+        return bool(ticket_facts._live(running.All(self.state), self.world, line, memory)[0])  # pyright: ignore[reportPrivateUsage]  # fmt: skip
 
     def ran(self, *versions: tuple[str, str, str, float]) -> None:
         """What was seen running of it, so far: the one before, the version, what became of it and when."""

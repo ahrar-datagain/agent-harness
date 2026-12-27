@@ -235,18 +235,20 @@ A file for `add` can hold the findings alone, or one group: `# NAME` at the top,
 
 You may rename a line, write below its note, tick it, open it or take it off. That stays, whatever a reader says later: only a line that the
 program itself has ticked opens again by itself. A line that you open again isn't ticked for the same commit once more. If a new name leaves out
-how grave it is, the note keeps that.
+how grave it is, the note keeps that. If they write it before the new name, that counts.
 
 ### When a repair is live
 
-`running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket and `harness older` all ask it.
+`running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket, the mark on the desk and `harness older` all ask it.
+**It has three answers: yes, no, and "it can't be seen from here".** The third one writes nothing and overrules nobody. Then what another machine has seen
+counts, and after that what was known last. A yes or a no from whoever can look goes before both.
 
 | The project | A commit is live |
 | --- | --- |
-| says [how to see what runs](live.md) | once a version that has it was seen running and stayed. On the main line it only waits, and on a machine that brings nothing out nothing is live |
+| says [how to see what runs](live.md) | once a version that has it was seen running and stayed. On the main line it only waits. A machine that brings nothing out can't see what runs, and leaves it to those that do |
 | says nothing of it | as soon as it stands on the live line of the repository |
-| either way | never while its repository or the commit isn't here. Then the line stays as it is |
-| either way | not any more once a later commit there says `This reverts commit …`, with the whole number or its first characters. Of a merge everything goes that came in with it |
+| either way | nobody can say it while its repository or the commit isn't here. Then the line stays as it is |
+| either way | not any more once a later commit there says `This reverts commit …`, with the whole number or its first characters. Of a merge everything goes that came in with it, and of a commit that has put several pieces together anew each piece whose lines it had |
 
 A repair of a line of which nobody knows the repository is looked up in every repository of its project.
 
@@ -259,9 +261,11 @@ A repair of a line of which nobody knows the repository is looked up in every re
   reads them all the same. A day after its repair is live, or after somebody has said that it is none, a fault is gone from there.
 - **A private name or a key** never goes out: that sentence is left out and the line says so.
   The name of a repository that is private goes out as "a repository" with six characters of its number, and that of a reader as "a reader with a private name".
+  That is asked each time. A name that is put on the list of private names later also goes from the open lines that have it.
 - **Who writes:** one machine that has the list of private names. It goes on for as long as the others hear it. If it sleeps, another one takes over after a
-  quarter of an hour, and it doesn't take the work back when it wakes. If several could write, the one that hears less than half of all machines stops after ten minutes,
-  so two halves that are cut off from each other never write both.
+  quarter of an hour. Each turn has a number, and the highest one counts. So a machine that wakes up doesn't take the work back, and if its turn comes again it first reads
+  all tickets anew. If several could write, the one that hears less than half of all machines stops after ten minutes, so two halves that are cut off from each other never write both.
+  A machine that can't know whose turn it is writes nothing and changes nothing: one that was set up just now beside others, or that can't read what another one has said.
 - **Machines with different versions of the harness:** the version before 27 December 2026 asks nobody and writes if it comes first by name. As long as it is heard, all others leave it to
   that one. A word that only a newer version knows waits until the one that writes has it. Colophon refuses whoever has read an older state of a ticket, so nothing is written over.
 

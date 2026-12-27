@@ -176,7 +176,8 @@ def said(one: Fault) -> tuple[str, str]:
 
 
 def read(item: Row) -> Fault | None:
-    """The fault that a line of a ticket is about, or nothing if it is about something else."""
+    """The fault that a line of a ticket is about, or nothing if it is about something else. It has no weight if a person has renamed it and
+    nothing there says any more how grave it is."""
     title, note = f"{item.get('title') or ''}", f"{item.get('note') or ''}"
     done, number = item.get("state") == "done", str(item["id"])
     if first := _READING.match(note.partition("\n")[0]) or _READING.match(title):
@@ -192,7 +193,7 @@ def read(item: Row) -> Fault | None:
         "item": number,
         "named": "" if head else title,
     }
-    weight = head[1] if head else "MEDIUM"
+    weight = head[1] if head else ""
     more: list[str] = []
     for n, row in enumerate(rows):
         label = next((x for x in _LABELS.items() if row.startswith(x[1])), None)
@@ -208,7 +209,8 @@ def read(item: Row) -> Fault | None:
         elif stands:
             found["how"], found["of"] = stands
         elif row.removeprefix(_GRAVE) in WEIGHTS and row.startswith(_GRAVE):
-            weight = row.removeprefix(_GRAVE)
+            # What a person has put before the name says it later than this line.
+            weight = weight or row.removeprefix(_GRAVE)
         elif n == 0 and head and head[2].endswith("…"):
             found["what"] = row
         elif row and not _BY.match(row) and not _PAST.match(row):
@@ -358,7 +360,7 @@ def plain(said: Row, id_: Callable[[Any], str], texts: Callable[[int], Callable[
         },
         "board": {
             "list": board.get("list") is True,
-            **({"turn": board["turn"] is True} if "turn" in board else {}),
+            **({"turn": int(time_(board["turn"]))} if "turn" in board else {}),
             **({"had": each("had", time_, board)} if "had" in board else {}),
             "open": each("open", open__, board),
             "who": each("who", address, board),
@@ -395,17 +397,17 @@ def everywhere(state: Path) -> Row:
     if has_list():
         noted = writes(state)
         trouble = [f"The known faults don't reach their tickets: {why}"] if (why := noted.get("trouble")) else []  # fmt: skip
-        board = {"list": True, "turn": noted.get("turn") is True, **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
+        board = {"list": True, "turn": int(noted.get("turn") or 0), **{name: noted.get(name, {}) for name in ("had", "open", "who")}}  # fmt: skip
     return {"out": own["out"], "mends": own["mends"].get("of", {}), "back": own["mends"].get("back", []), "away": own["mends"].get("away", []), "board": board, "trouble": trouble}  # fmt: skip
 
 
 def parts(state: Path, world: desk.World) -> dict[str, Row]:
-    """What each machine says of faults, the one first that writes, or that has taken in something last."""
+    """What each machine says of faults, the one first that writes or did so last, or that has taken in something last."""
     all_ = {**world.older, world.here: everywhere(state)}
 
-    def last(name: str) -> tuple[bool, float, str]:
+    def last(name: str) -> tuple[int, float, str]:
         board: Row = all_[name].get("board") or {}
-        return not board.get("turn"), -max(board.get("had", {}).values(), default=0), name  # fmt: skip
+        return -board.get("turn", 0), -max(board.get("had", {}).values(), default=0), name  # fmt: skip
 
     lists = sorted((name for name in all_ if all_[name].get("board", {}).get("list")), key=last)  # fmt: skip
     return {name: all_[name] for name in [*lists, *sorted(all_.keys() - lists)]}
@@ -417,39 +419,50 @@ STOPS_S: Final = 600
 """After so long without a word another machine takes over. Whoever hears too few of the others has stopped before that."""
 
 
-def writer(state: Path, world: desk.World) -> str:
-    """The one machine that writes tickets, or nothing if there is none right now. Only one can that knows which names may not go out.
+def turn(state: Path, world: desk.World) -> tuple[str | None, int]:
+    """Whose turn it is to write the tickets, and the number of the newest turn of all. "" if it is nobody's right now, and None if that can't
+    be known here. Then this machine doesn't write, and what it has stays. Only one can that knows which names may not go out.
 
-    Whoever has begun goes on for as long as it is heard. After that the first of the others takes over. Two halves that don't hear each
-    other would both do it, so where several can, only one goes on that hears more than half of all machines. What each has heard last
-    goes from one to the next, so a single broken line separates nobody."""
+    Whoever takes over has a turn with the next number, and the highest number counts. So one that has slept can't go on with what it knew
+    before, whether it hears of the other one first or begins first. Whoever has begun goes on for as long as it is heard, and after that
+    the first of the others takes over. Two halves that don't hear each other would both do it, so where several can, only one goes on that
+    hears more than half of all machines. What each has heard last goes from one to the next, so a single broken line separates nobody."""
     all_ = parts(state, world)
     lists = sorted(name for name in all_ if all_[name].get("board", {}).get("list"))
+    turns: dict[str, int] = {name: all_[name]["board"].get("turn", 0) for name in lists}
+    highest = max(turns.values(), default=0)
     heard = {**world.listed, world.here: world.at}
-    awake = [name for name in lists if world.at - heard.get(name, 0) < TAKES_S]
+    near = {name for name, at in heard.items() if world.at - at < TAKES_S}
+    if near & world.unread or (len(heard) == 1 and _beside(state, world)):
+        return None, highest
+    awake = [name for name in lists if name in near]
     if not awake:
-        return ""
+        return "", highest
     if lists[0] in awake and "turn" not in all_[lists[0]]["board"]:
         # A version from before 27 December 2026 asks nobody, and the first of all writes.
-        return lists[0]
-    name = next((name for name in awake if all_[name]["board"].get("turn")), awake[0])
+        return lists[0], highest
+    name = next((name for name in awake if turns[name] == highest), awake[0])
     if name == world.here and len(lists) > 1:
-        near = sum(world.at - at < STOPS_S for at in heard.values())
+        many = sum(world.at - at < STOPS_S for at in heard.values())
         # Of two machines the first one goes on alone.
-        if 2 * near < len(heard) + (name != lists[0]):
-            return ""
-    return "" if name == world.here and len(heard) == 1 and _new(state) else name
+        if 2 * many < len(heard) + (name != lists[0]):
+            return "", highest
+    return name, highest
 
 
-def _new(state: Path) -> bool:
-    """Whether this machine was set up beside others just now, so that it can't know yet who writes. One that only does runs says
-    nothing for good, so this ends after an hour."""
+def _beside(state: Path, world: desk.World) -> bool:
+    """Whether there are others of which this machine knows nothing: it was set up just now, or their list can't be read. One that only does
+    runs says nothing for good, so an hour after the first look it goes on without them."""
     from harness_core import machines
 
+    first = None
     with suppress(HarnessError, sqlite3.Error), neighbours.opened(state) as db:
-        first = db.execute("SELECT min(first) FROM machines").fetchone()[0] if db else None  # fmt: skip
-        return time.time() - (first or 0) < _SET_UP_S and bool(machines.load(paths.resolve()))  # fmt: skip
-    return False
+        first = db.execute("SELECT min(first) FROM machines").fetchone()[0] if db and not world.trouble else None  # fmt: skip
+    try:
+        return (first is None or time.time() - first < _SET_UP_S) and bool(machines.load(paths.resolve()))  # fmt: skip
+    except HarnessError:
+        # With wrong settings nobody knows the others, and that is said where they are read.
+        return True
 
 
 class Open(NamedTuple):
@@ -506,7 +519,7 @@ def over(state: Path, world: desk.World, mends: Row, now: float) -> set[str]:
     was none, for where no project has tickets, and after a week with a word about a fault that nobody knows."""
     own = told({"out": kept(state, "out")["out"]})
     all_ = parts(state, world)
-    had = all_[by]["board"].get("had", {}).keys() if (by := writer(state, world)) else set[str]()  # fmt: skip
+    had = all_[by]["board"].get("had", {}).keys() if (by := turn(state, world)[0]) else set[str]()  # fmt: skip
     gone = {word.id for part in all_.values() for word in told(part).values() if word.kind == NO}  # fmt: skip
     gone |= {id_ for id_, (_, live) in mends.get("of", {}).items() if live}
 

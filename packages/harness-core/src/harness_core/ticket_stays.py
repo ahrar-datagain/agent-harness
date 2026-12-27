@@ -142,8 +142,11 @@ def _stays(config: paths.HarnessPaths) -> None:
 def look(state: Path, world: desk.World, now: float) -> None:
     """Start it if nobody else has. Where systemd keeps it on, it is there already."""
     if not ticket_writer.writes(state, world):
-        with contextlib.suppress(HarnessError, sqlite3.Error):
-            ticket_writer.turn(state, False, now)
+        store = ticket_writer.store(state)
+        if store.exists():
+            # A look that is still writing here notes by itself whose turn it is.
+            with contextlib.suppress(HarnessError, sqlite3.Error), files.exclusive_lock(store.with_suffix(".lock"), timeout_s=0):  # fmt: skip
+                ticket_writer.turn(state, world, now)
         return
     with contextlib.suppress(HarnessError), _alone(paths.resolve(), 0):
         migration_view.away("from harness_core.ticket_stays import stay; stay(20)")

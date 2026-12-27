@@ -747,8 +747,7 @@ def test_what_is_worse_goes_back_where_it_is_worse_and_its_lead_hears_it(
     new = its.commit("Faster", worse="east: 3 names are missing\nwest: STEP approve it\n")  # fmt: skip
     one = its.go()
     assert its.runs() == [old, new] and one.state == live.LIVE, one
-    versions = running.of(its.on.config.state, its.on.root).versions
-    assert [commit for commit, _ in versions] == [old, new], "what a ticket calls live"
+    assert [commit for commit, _ in running.of(its.on.config.state, its.on.root).versions] == [old, new], "what a ticket calls live"  # fmt: skip
     said = lead.run()
     assert "Went back on east, the others keep it: east: 3 names" in said
     assert "west: approve it" in said, "a step that is open is no fault"

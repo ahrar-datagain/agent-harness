@@ -112,15 +112,23 @@ def left_alone(state: Path, project: str, alone: bool, now: float) -> None:
 
 
 def writes(state: Path, world: desk.World) -> bool:
-    """Whether this machine is the one: the first of those that know which names may not go out."""
-    return bool(world.here) and older.writer(state, world) == world.here
+    """Whether it is the turn of this machine."""
+    return bool(world.here) and older.turn(state, world)[0] == world.here
 
 
-def turn(state: Path, writes_: bool, now: float) -> None:
-    """Note for all machines whether this one writes. One that begins reads all tickets anew: another may have written since it did."""
+def turn(state: Path, world: desk.World, now: float) -> bool:
+    """The same, noted for all machines. One that begins has the next number and reads all tickets anew: another may have written since it
+    did. If nobody can say here whose turn it is, nothing is written, and what is noted stays."""
+    whose, highest = older.turn(state, world)
+    if whose is None or not world.here:
+        return False
     row: Row = kept(state).get(FAULTS, {})
-    if (row.get("turn") is True) != writes_:
-        keeps(state, {FAULTS: {**row, "turn": writes_} | ({"asked": 0} if writes_ else {})}, now)  # fmt: skip
+    has, mine = int(row.get("turn") or 0), whose == world.here
+    if mine and (not has or has < highest):
+        keeps(state, {FAULTS: {**row, "turn": highest + 1, "asked": 0}}, now)
+    elif has and not mine:
+        keeps(state, {FAULTS: {**row, "turn": 0}}, now)
+    return mine
 
 
 def prepares(config: paths.HarnessPaths) -> None:
@@ -153,8 +161,7 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
     try:
         with files.exclusive_lock(store(config.state).with_suffix(".lock"), timeout_s=60 if pages else 0):  # fmt: skip
             world = desk.world(config.state, threads.machine())
-            turn(config.state, mine := writes(config.state, world), now)
-            if not mine:
+            if not turn(config.state, world, now):
                 return {}
             run = Run(config, now)
             run.hears(pages)
@@ -314,14 +321,14 @@ class Run:
 
     def remembers(self, mine: Row, its: Facts) -> None:
         handed = ticket_facts.noted(its.handed)
-        if handed and handed["tip"] != mine.get("handed", {}).get("tip"):
-            mine.pop("live", None)
         if handed:
             mine["handed"] = handed
         if repos := ticket_facts.places(self.world, its):
             mine["repos"] = repos
         if its.live:
             mine["live"] = [its.live, its.version]
+        else:
+            mine.pop("live", None)
 
     def fails(self, mine: Row, why: str) -> None:
         tries = mine["tries"] = mine.get("tries", 0) + 1

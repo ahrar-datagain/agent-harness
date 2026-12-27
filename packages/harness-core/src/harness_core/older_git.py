@@ -154,24 +154,27 @@ def named(path: str, there: Collection[str]) -> str:
     return found[0] if len(found) == 1 else ""
 
 
-def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tuple[dict[str, str], set[str]]:  # fmt: skip
-    """The newest commit that names each fault as repaired, and which commits were taken back there. Those count for nothing."""
+def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tuple[dict[str, str], set[str], set[str]]:  # fmt: skip
+    """The newest commit that names each fault as repaired, which commits were taken back there, and by which. Those that were count for
+    nothing."""
     heads = sorted(set(tips) - {""})
     if not heads:
-        return {}, set()
+        return {}, set(), set()
     revisions = [*heads, *(["^" + skip] if skip else [])]
     raw = parity.read(repo, "log", "--no-show-signature", "--stdin", "--grep=^Mends:", "--grep=^This reverts commits\\? ", f"--since=@{int(since)}", "--format=%H%n%B%x00", data=lines(revisions))  # fmt: skip
     result: dict[str, str] = {}
-    back: set[str] = set()
+    back, by = set[str](), set[str]()
     for block in raw.decode(errors="replace").split("\0"):
         oid, _, body = block.strip().partition("\n")
         # The newest stands first, so what was taken back is known by the time its repair comes.
         if oid not in back:
-            back |= _brought(repo, reverts(body))
+            if names := reverts(body):
+                back |= _brought(repo, names)
+                by.add(oid)
             for row in _MENDS.findall(body):
                 for key in row.split():
                     result.setdefault(key, oid)
-    return result, back
+    return result, back, by
 
 
 def reverts(text: str) -> set[str]:
@@ -186,9 +189,9 @@ def _brought(repo: Path, names: Collection[str]) -> set[str]:
     return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))  # fmt: skip
 
 
-def taken_back(repo: Path, version: str, now: float) -> set[str]:
-    """What was taken back in this version and hasn't come again since."""
-    return _mends(repo, [version], now - _DAYS_S)[1]
+def taken_back(repo: Path, version: str, now: float) -> tuple[set[str], set[str]]:
+    """What was taken back in this version and hasn't come again since, and the commits that did it."""
+    return _mends(repo, [version], now - _DAYS_S)[1:]
 
 
 def alike(repo: Path, commit: str, others: Collection[str]) -> bool:
@@ -198,6 +201,22 @@ def alike(repo: Path, commit: str, others: Collection[str]) -> bool:
         return bool(full)
     ids = parity._patch_ids(repo, [full, *sorted(others)]).decode().split()  # pyright: ignore[reportPrivateUsage]
     return full in ids and ids.count(ids[ids.index(full) - 1]) > 1
+
+
+def undone(repo: Path, base: str, commit: str, by: Collection[str]) -> bool:
+    """Whether one of these took out nearly all the lines that came between `base` and `commit`. So a piece that was put together anew is
+    found too, although nobody has written down under which number it came."""
+    how = ("diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color")
+
+    def lines_(a: str, b: str) -> dict[bytes, set[bytes]]:
+        rows = parity.read(repo, *how, a, b, missing=True).splitlines()
+        return {sign: {row[1:].strip() for row in rows if row[:1] == sign and row[:4] not in (b"+++ ", b"--- ") and len(row[1:].strip()) > _SHORT} for sign in (b"+", b"-")}  # fmt: skip
+
+    came = lines_(base, commit)[b"+"]
+    if len(came) < _ENOUGH:
+        return False
+    # harness: allow-loop-io once for each commit that took something back, two in the largest repository in 60 days
+    return any(len(came & (went[b"-"] - went[b"+"])) >= _MOST * len(came) for went in (lines_(f"{one}^1", one) for one in by))  # fmt: skip
 
 
 def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
@@ -241,7 +260,7 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
     return {word: here[c] for word, c in full.items() if c in here}
 
 
-def _carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
+def carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
     """Which of these stand on the live line although no commit there is the same: nearly all the lines they have added are in the files
     that they have changed. A lead often puts several repairs together anew."""
     if not commits:
@@ -284,9 +303,9 @@ def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faul
     says that there is a repair, and only the version that runs says that the fault is gone (`runs`, as `running` knows it, and `gone` are
     those that went back). `checked` is what was asked before of the same one."""
     since = now - _DAYS_S
-    live, back = _mends(repo, [runs], since)
+    live, back, _ = _mends(repo, [runs], since)
     heads = [end for ref, end in version.refs.items() if ref.startswith("refs/heads/") or shared.named(ref)]  # fmt: skip
-    working, _ = _mends(repo, [*heads, version.tip], since, runs)
+    working, *_ = _mends(repo, [*heads, version.tip], since, runs)
     named_ = {key: working.get(key) or commit for key, commit in faults.items()}
     known = {one for one in named_.values() if COMMIT.fullmatch(one)}
     done = {word: oid for word, oid in checked.items() if word in known}
@@ -297,8 +316,10 @@ def repairs(repo: Path, version: Version, runs: str, gone: Collection[str], faul
         more = len(full) > ONCE
         now_ = [*full][:ONCE]
         there = publication(repo, runs, {*now_})
-        carried = _carried(repo, runs, {full[one] for one in now_ if one not in there})
-        done |= {word: there.get(word) or (full[word] if full[word] in carried else "") for word in now_}  # fmt: skip
+        same_lines = carried(
+            repo, runs, {full[one] for one in now_ if one not in there}
+        )
+        done |= {word: there.get(word) or (full[word] if full[word] in same_lines else "") for word in now_}  # fmt: skip
     of: dict[str, tuple[str, bool]] = {}
     for key, oid in named_.items():
         # One that was named for it goes first: an earlier one that is live too may not have held.

@@ -679,6 +679,15 @@ The newest first. One or two lines each: what happened, and what follows for the
   the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
 - **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
   everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 12:15.** A reader found six faults in one piece. Five had one cause: what was kept counted as an answer, and "I can't see it from here" counted as a no. So a machine that brings nothing out
+  took "live" back from the one that does, and one that had slept went on writing with what it knew before. Follows: a question that not everybody can answer has three answers. The third one writes nothing, and
+  what was kept only fills that gap.
+- **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
+  because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
+- **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an
+  agent slow or stuck, they ask its own log. And a machine whose main program is full takes no new helper, however many processors are free.
+- **27 Dec, 11:45.** One limit for a whole packet had let the long orders push out what was decided and the order itself, in two of three repairs, and nothing said so. Follows: parts that share one room take it from each
+  other, and the most important one can be the one that goes. Each gets its own, and whatever is cut is named with the way to it.
 - **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
   read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on one machine belong to their project. Follows:

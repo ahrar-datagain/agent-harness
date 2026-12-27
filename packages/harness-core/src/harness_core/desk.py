@@ -88,8 +88,9 @@ UNREAD_S: Final = 600
 KEPT_S: Final = 14 * 86_400
 LIVE: Final = "went live by itself"
 LANDED: Final = "is on the main line"
-"""That a hand-in runs, and that it doesn't run yet where the project says how to see what does (`running`). Both take it off the desk."""
-"""What the mark of a hand-in says that nobody had to take off the desk."""
+BACK: Final = "was taken back"
+"""What the mark of a hand-in says that nobody had to take off the desk: that it runs, that it doesn't run yet where the project says how to
+see what does (`running`), and that it had come and is gone again."""
 TAKEN_S: Final = 86_400
 """A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
@@ -307,6 +308,8 @@ class World:
     states: dict[Address, str] = field(default_factory=dict[Address, str])
     # Of each machine why its list doesn't count right now. Empty if it does.
     machines: dict[str, str] = field(default_factory=dict[str, str])
+    # Whose list is here and can't be read.
+    unread: set[str] = field(default_factory=set[str])
     # When each list was up to date, and when a thread has left for another machine.
     listed: dict[str, float] = field(default_factory=dict[str, float])
     left: dict[Address, float] = field(default_factory=dict[Address, float])
@@ -749,6 +752,7 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
         except _broken() as exc:
             found.trouble = _TROUBLE.format(type(exc).__name__)
             found.machines[machine] = f"what it said can't be read ({type(exc).__name__})"  # fmt: skip
+            found.unread.add(machine)
     _parts = current
     heard = db.execute("SELECT id, heard FROM machines").fetchall() if db else ()
     for machine, at in heard:
@@ -1213,7 +1217,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
     for x in found.lines:
         its, mark = found.mark(_itself(x)), found.mark(x.key)
-        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in (LIVE, LANDED)):  # fmt: skip
+        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in (LIVE, LANDED, BACK)):  # fmt: skip
             waits[its.said][x.short] = x
     now_: Row = {}
     for git, about in repos.items():
@@ -1228,13 +1232,24 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         tips = {*full.values()} - {""}
         if not runs or not tips or not (live := older_git.version(repo).tip):
             continue
-        out = {oid for oid in _on(repo, tips, live, now) if not running.taken_back(repo, oid, live)}  # fmt: skip
-        there = _on(repo, out, runs.tip, now) if runs.sees and runs.tip else set[str]() if runs.sees else out  # fmt: skip
-        says = [(x, LIVE if oid in there else LANDED) for x, oid in full.items() if oid in out]  # fmt: skip
-        # If a verdict brings it back after that, it stays.
-        _set(state, [(x.key, now, x.at, said, now) for x, said in says if found.mark(x.key).said != said or found.mark(x.key).over < x.at])  # fmt: skip
+        # Where the project says how to see what runs, only a machine that brings something out can see it.
+        sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
+        on = _on(repo, tips, live, now)
+        there = on if version == live else _on(repo, on, version, now)
+        there = {oid for oid in there if not running.taken_back(repo, oid, version)}
+        back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
+        rows: list[_Row] = []
+        for x, oid in full.items():
+            mark = found.mark(x.key)
+            before = mark.said if mark.over >= x.at else ""
+            said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""  # fmt: skip
+            if not sees and before == LIVE:
+                continue
+            if said and said != before and (before or said != BACK):
+                # Whoever can't see it says it with the time of the hand-in. So whoever can has looked later, whichever is heard first.
+                rows.append((x.key, now if sees else x.at, x.at, said, now))
         # What can still go live, or back, is asked about again.
-        _set(state, [(_itself(x), now, now, "", now) for x, _ in says if not runs.sees])
+        _set(state, rows)
     return now_
 
 

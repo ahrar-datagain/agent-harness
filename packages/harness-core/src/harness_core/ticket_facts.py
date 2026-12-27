@@ -257,23 +257,20 @@ def _line(said: Row | None) -> desk.Line | None:
 
 
 def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
-    """Since when a hand-in runs and as which version. `running` says so wherever its repository is here. Where it isn't, or where another
-    machine brings out what the project makes, that one has said it on the desk."""
+    """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, whoever has seen it
+    has said it on the desk, and what was known last only counts if nobody has said anything."""
     last: Row = memory.get("handed") or {}
     before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
+    mark = world.mark(handed.key)
+    said = mark.said if mark.over >= handed.at else ""
+    if said == desk.LIVE and not before[0]:
+        before = mark.first, ""
     repos = world.repos.get(threads.follow(world.moves, handed.sender), ()) or memory.get("repos", ())  # fmt: skip
-    sees = False
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
-            if one := runs.of(repo):
-                at, version = running.since(one, handed.tip, before)
-                if at:
-                    return at, version[:9]
-                sees = sees or bool(one.versions)
-    mark = world.mark(handed.key)
-    if sees or mark.over < handed.at or mark.said not in (desk.LIVE, desk.LANDED):
-        return (0.0, "") if sees else before
-    return (before[0] or mark.first, before[1]) if mark.said == desk.LIVE else (0.0, "")
+            if (one := runs.of(repo)) and (seen := running.since(one, handed.tip, before)):  # fmt: skip
+                return seen[0], seen[1][:9]
+    return (0.0, "") if said in (desk.LANDED, desk.BACK) else before
 
 
 def places(world: desk.World, facts: Facts) -> Collection[str]:

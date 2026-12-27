@@ -1,8 +1,10 @@
 """What runs of a repository: the one place that says whether a commit is live, and since when.
 
 Where a project says how to see what runs (`seen` in [live]), only a version counts that was seen running and stayed. What only stands on
-the main line doesn't run yet there, and nobody has to guess it. Elsewhere it is live as soon as it stands on the live line. A commit that
-isn't here is never live."""
+the main line doesn't run yet there, and nobody has to guess it. Elsewhere it is live as soon as it stands on the live line.
+
+The answer is yes, no, or that it can't be seen from here. Only whoever can see it says yes or no. The third answer changes nothing that
+somebody else has said, and what was said before only fills that gap."""
 
 import time
 from bisect import bisect_left
@@ -12,11 +14,12 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core import live, older, older_git, parity, paths, who_has
+from harness_core.leak.repository import lines
 
 _MOST: Final = 0.9
 """Of the lines that a piece has added so many have to stand in a version that has taken it in. Counted on 41 pieces: right after it came
 it was 95 % and more, days later 66 % at the least, and 26 % at the most of those that never came."""
-_ENOUGH, _SHORT, _FILES = 10, 11, 150
+_ENOUGH, _SHORT, _MANY = 10, 11, 150
 
 
 class Runs(NamedTuple):
@@ -71,62 +74,94 @@ class All:
         return self.known.get(repo)
 
 
-def since(
-    runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")
-) -> tuple[float, str]:
-    """Since when this commit runs and as which version, (0, "") if it doesn't. `before` is what was said of it the last time: that stays
-    as long as it runs, because old versions and the log of Git are forgotten."""
+def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:  # fmt: skip
+    """Since when this commit runs and as which version, (0, "") if it doesn't, and None if nobody can say it here: this machine brings
+    nothing out, or doesn't find the work in what it has. That is no "no", because a line can be older here than elsewhere, and the lines of
+    a piece change with later work.
+
+    `before` is what was said of it the last time, here or on another machine. It says when, because old versions and the log of Git are
+    forgotten. Whether it still runs is looked up, and what was taken back or has gone back doesn't, whoever has said it before."""
     if not runs.tip:
-        return 0.0, ""
-    if before[0] and taken_back(runs.repo, commit, runs.tip, before[1]):
-        return 0.0, ""
-    if runs.sees:
-        names = [name for name, at in runs.versions if at]
-        if before[1] and (any(name.startswith(before[1]) for name in names) or before[0] < runs.versions[1][1]):  # fmt: skip
+        return None
+    versions = runs.versions or ((runs.tip, 0.0),)
+    if before[0]:
+        if taken_back(runs.repo, commit, runs.tip, before[1]):
+            return 0.0, ""
+        if not runs.sees or (before[1] and any(at and name.startswith(before[1]) for name, at in versions)):  # fmt: skip
             # Whatever came after it has it too, and nobody has to ask Git.
             return before
-        if found := _seen(runs.repo, runs.versions, commit):
-            return found
-    elif before[0]:
-        return before
-    return _since(runs.repo, runs.ref, runs.versions[0][0] if runs.sees else runs.line, commit)  # fmt: skip
+    # Where the lines have changed since, the version that had it then is found.
+    for one in (commit, before[1] if before[0] else ""):
+        first = _first(runs.repo, versions, one) if one else None
+        if first:
+            return versions[first][1], versions[first][0]
+        if first == 0:
+            return before if before[0] else _since(runs.repo, runs.ref, versions[0][0], commit)  # fmt: skip
+    if before[0] and (before[1] or _here(runs.repo, commit, runs.line)):
+        return 0.0, ""
+    return None
 
 
 def taken_back(repo: Path, commit: str, version: str, after: str = "") -> bool:
-    """Whether this version has the work and has taken it back, by the number of the commit or by that of the same change there. With
-    `after` only what was taken back since that version is asked for."""
-    late = _back(repo, version) - (_back(repo, after) if after else frozenset())
-    return bool(late) and _gone(repo, commit, version, late)
+    """Whether this version has the work and has taken it back: by the number of the commit, by that of the same change there, or because
+    all its lines were taken out again. With `after` only what was taken back since that version is asked for."""
+    back, by = _back(repo, version)
+    if after:
+        old = _back(repo, after)
+        back, by = back - old[0], by - old[1]
+    return bool(by) and _gone(repo, commit, version, back, by)
+
+
+def took_out(runs: Runs, path: str) -> bool:
+    """Whether what runs has taken something back in this file. Mostly nothing was, and then nobody has to compare anything."""
+    by = _back(runs.repo, runs.tip)[1]
+    return bool(by) and (not path or path in _files(runs.repo, by))
+
+
+@lru_cache(maxsize=64)
+def _files(repo: Path, by: frozenset[str]) -> frozenset[str]:
+    names = parity.read(repo, "log", "--no-walk", "--stdin", "-m", "--first-parent", "--no-renames", "--name-only", "-z", "--format=", data=lines(sorted(by)))  # fmt: skip
+    return frozenset(name.strip() for name in names.decode(errors="surrogateescape").split("\0"))  # fmt: skip
 
 
 @lru_cache(maxsize=256)
-def _back(repo: Path, version: str) -> frozenset[str]:
+def _back(repo: Path, version: str) -> tuple[frozenset[str], frozenset[str]]:
     [full] = who_has.commits_of(repo, [version])
-    return frozenset(older_git.taken_back(repo, full, time.time()) if full else ())
+    back, by = older_git.taken_back(repo, full, time.time()) if full else ((), ())
+    return frozenset(back), frozenset(by)
 
 
 @lru_cache(maxsize=1024)
-def _gone(repo: Path, commit: str, version: str, late: frozenset[str]) -> bool:
-    # To look through the whole line takes a second, and is only needed to see whether the same change has come once more since.
-    return older_git.alike(repo, commit, late) and older_git.publication(repo, version, {commit}).get(commit, "") in late  # fmt: skip
+def _gone(repo: Path, commit: str, version: str, back: frozenset[str], by: frozenset[str]) -> bool:  # fmt: skip
+    [full] = who_has.commits_of(repo, [commit])
+    if older_git.alike(repo, commit, back):
+        # To look through the whole line takes a second, and is only needed to see whether the same change has come once more since.
+        return older_git.publication(repo, version, {commit}).get(commit, "") in back
+    if not full or _in(repo, full, version) or older_git.carried(repo, version, {full}):  # fmt: skip
+        return False
+    base = parity.read(repo, "merge-base", version, full, missing=True).decode().strip()
+    return bool(base) and older_git.undone(repo, base, full, by)
 
 
 @lru_cache(maxsize=1024)
-def _seen(repo: Path, versions: Sequence[tuple[str, float]], tip: str) -> tuple[float, str] | None:  # fmt: skip
-    """The first version seen running that has this work. None if it was live before the first that anybody has seen."""
-    [full] = who_has.commits_of(repo, [tip])
+def _first(repo: Path, versions: Sequence[tuple[str, float]], commit: str) -> int | None:  # fmt: skip
+    """Which of these versions is the first that has this work. None if the last one doesn't, or if it isn't here."""
+    [full] = who_has.commits_of(repo, [commit])
     if not full or not _in(repo, full, versions[-1][0]):
-        return 0.0, ""
-    first = bisect_left(versions, True, key=lambda one: _in(repo, full, one[0]))
-    return (versions[first][1], versions[first][0]) if first else None
+        return None
+    return bisect_left(versions, True, key=lambda one: _in(repo, full, one[0]))
 
 
 @lru_cache(maxsize=1024)
-def _since(repo: Path, ref: str, version: str, tip: str) -> tuple[float, str]:
-    """When this work came onto the live line and with which version, by the log that Git keeps of it here. 0 if `version` doesn't have it."""
-    [full] = who_has.commits_of(repo, [tip])
-    if not full or not _in(repo, full, version):
-        return 0.0, ""
+def _here(repo: Path, commit: str, line: str) -> bool:
+    [full] = who_has.commits_of(repo, [commit]) if line else [""]
+    return bool(full) and _in(repo, full, line)
+
+
+@lru_cache(maxsize=1024)
+def _since(repo: Path, ref: str, version: str, commit: str) -> tuple[float, str]:
+    """When this work came onto the live line and with which version, by the log that Git keeps of it here."""
+    [full] = who_has.commits_of(repo, [commit])
     log = parity.read(repo, "log", "-g", "-n", "60", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
     rows = [line.split("\0") for line in log.decode().splitlines() if "\0" in line]
     there = [(oid, float(when.rpartition("@{")[2].rstrip("}"))) for oid, when in rows]
@@ -140,13 +175,13 @@ def _since(repo: Path, ref: str, version: str, tip: str) -> tuple[float, str]:
 def _in(repo: Path, tip: str, line: str) -> bool:
     """Whether work is in a version: as the same commit, or, if a lead has put it together anew, with nearly all the lines it has added."""
     if not parity.outside(repo, {tip}, [line]):
-        return tip not in _back(repo, line)
+        return tip not in _back(repo, line)[0]
     base = parity.read(repo, "merge-base", line, tip, missing=True).decode().strip()
     if not base:
         return False
     changed = parity.read(repo, "diff", "--name-only", "--no-renames", "-z", base, tip)
     names = [name for name in changed.split(b"\0") if name]
-    if len(names) > _FILES:
+    if len(names) > _MANY:
         return False
     there = parity.read(repo, "cat-file", "--batch", data=b"".join(line.encode() + b":" + name + b"\n" for name in names if b"\n" not in name))  # fmt: skip
     # Which file a line stands in now says nothing: a part can have been moved while it was put together.

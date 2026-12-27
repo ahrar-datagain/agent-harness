@@ -16,6 +16,7 @@ from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import batched, count
 from typing import Any, Final
 
@@ -97,10 +98,12 @@ class Ticket:
 
     @classmethod
     def of(cls, key: str, row: Row, items: Sequence[Row], open_: Mapping[str, Sequence[Any]]) -> Ticket:  # fmt: skip
-        """`open_` is what was known of the open ones the last time. Of one that a person has renamed only that says how grave it is."""
-        its = {one.id: one for item in items if item["kind"] == "todo" and (one := older.read(item))}  # fmt: skip
-        now = {id_: one._replace(weight=open_[id_][0]) if one.named and id_ in open_ and WEIGHTS.index(open_[id_][0]) < WEIGHTS.index(one.weight) else one for id_, one in its.items()}  # fmt: skip
-        return cls(key, row, {one["id"]: one for one in items}, its, now)
+        """`open_` is what was known of the open ones the last time. It says how grave one is that a person has renamed, as long as its line
+        doesn't say it."""
+        its = [one for item in items if item["kind"] == "todo" and (one := older.read(item))]  # fmt: skip
+        was = {one.id: one._replace(weight=one.weight or "MEDIUM") for one in its}
+        now = was | {one.id: one._replace(weight=open_[one.id][0]) for one in its if not one.weight and one.id in open_}  # fmt: skip
+        return cls(key, row, {one["id"]: one for one in items}, {**now} if row["category"] == "done" else was, now)  # fmt: skip
 
     @property
     def project(self) -> str:
@@ -132,6 +135,7 @@ class _Board:
         self.hour = False
         self.last = digest(self.row)
         self.setups: dict[str, Row] = {}
+        self.labels: dict[str, str] = {}
         self.names: Sequence[Mapping[str, str]] = ()
         self.runs = running.All(self.state)
 
@@ -232,6 +236,14 @@ class _Board:
 
     def begins(self) -> None:
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}  # fmt: skip
+        names: dict[str, list[str]] = self.row["names"]
+        for one in self.there.values():
+            for id_, old in one.now.items():
+                if old.repo in names and (label := self.label(names[old.repo][0], old.repo)) != old.repo:  # fmt: skip
+                    one.now[id_] = old._replace(repo=label)
+                    if one.shut:
+                        # Nothing can be written there any more. It is only found again by the new name.
+                        one.was[id_] = one.was[id_]._replace(repo=label)
 
     # ---- What has been said ----------------------------------------------------------------------------------------------
 
@@ -302,22 +314,26 @@ class _Board:
 
     def by(self, word: Word) -> str:
         """Who says it. A reader whose name may not go out is still one."""
-        mine = {"repos": [word.repo]}
-        name, *rest = (
-            word.by.rsplit(", ", 2) if self.run.private(mine, word.by) else (word.by,)
-        )
-        return ", ".join(["a reader with a private name" if rest else name, *(part for part in rest if not self.run.private(mine, part))])  # fmt: skip
+        hides = partial(self.run.private, {"repos": [word.repo]})
+        if not hides(word.by):
+            return word.by
+        name, *rest = word.by.rsplit(", ", 2)
+        nobody = "a reader with a private name"
+        said = ", ".join([nobody if hides(name) else name, *(part for part in rest if not hides(part))])  # fmt: skip
+        return nobody if hides(said) else said
 
     def label(self, repo: str, name: str, project: str = "") -> str:
         """What a repository is called on the tickets: like its folder, unless that is a private name or another one is called so already.
-        It is told by that, so once given it stays."""
+        It is told by that, so once given it stays, until its name may not go out any more: that is asked each time."""
         names: dict[str, list[str]] = self.row["names"]
         name = " ".join(re.split(r"[\s,:]+", name))
         if not repo or not name:
             return ""
-        if not (label := next((label for label, (id_, _) in names.items() if id_ == repo), "")):  # fmt: skip
-            private = self.run.private({"repos": [repo]}, name)
-            label = f"a repository {repo[:6]}" if private else name if name not in names else f"{name} {repo[:6]}"  # fmt: skip
+        if repo not in self.labels:
+            hides, private = f"a repository {repo[:6]}", partial(self.run.private, {"repos": [repo]})  # fmt: skip
+            given = [label for label, (id_, _) in names.items() if id_ == repo] or [name if name not in names else f"{name} {repo[:6]}"]  # fmt: skip
+            self.labels[repo] = hides if hides in given or private(given[0]) else given[0]  # fmt: skip
+        label = self.labels[repo]
         names[label] = [repo, project or (names[label][1] if label in names else "")]
         return label
 
@@ -507,7 +523,7 @@ class _Board:
                 its = [of[name] for name in (id_, *one.ids.split(", ")) if name in of and of[name][0] not in one.past]  # fmt: skip
                 commit, live = max(its, key=lambda one: one[1], default=("", 0))
                 new = one
-                if one.done and one.how == LIVE and one.of in back and many[id_] == 1:
+                if one.done and one.how == LIVE and many[id_] == 1 and (one.of in back or self.undone(one)):  # fmt: skip
                     new = _opens(one, f"its repair {one.of} was taken back")
                 elif (
                     one.done and one.how == LIVE and one.of in away and not ticket.shut
@@ -526,6 +542,14 @@ class _Board:
                     ticket.now[id_] = new
                 elif new != one and not new.done:
                     self.like(ticket.project, one).now[id_] = new._replace(item="")
+
+    def undone(self, one: Fault) -> bool:
+        """Whether the repair came in under another number and was taken back. The machines only tell what was taken back by its own."""
+        runs = self.runs.of(self.row["names"].get(one.repo, ("",))[0])
+        try:
+            return bool(runs and runs.tip and running.took_out(runs, one.path) and running.taken_back(runs.repo, one.of, runs.tip))  # fmt: skip
+        except (*BROKEN, OSError):
+            return False
 
     # ---- Write it --------------------------------------------------------------------------------------------------------
 
@@ -686,13 +710,13 @@ class _Board:
                 )
         for (key, came, _), rows in reports.items():
             all_ = self.who.get(key) or self.who.get(came) or ()
-            many, last = Counter[Address](), dict[Address, float]()
+            many, last, now_ = Counter[Address](), dict[Address, float](), self.run.world.now  # fmt: skip
             for _, word in rows:
                 for who, at in changes.get((word.repo, word.path), {}).items():
-                    many[now_ := self.run.world.now(who)] += 1
-                    last[now_] = max(last.get(now_, 0), *at.values(), 0)
-            mine = [who for who in all_ if 2 * many[who] >= len(rows)]
-            mine.sort(key=lambda who: (many[who], last[who]))
+                    many[now_(who)] += 1
+                    last[now_(who)] = max(last.get(now_(who), 0), *at.values(), 0)
+            mine = [who for who in all_ if 2 * many[now_(who)] >= len(rows)]
+            mine.sort(key=lambda who: (many[now_(who)], last[now_(who)]))
             for who in mine[-1:] or all_:
                 if [*who] != [*rows[0][1].who]:
                     by[key, who, len(all_) > 1 and not mine] += [one for one, _ in rows]
