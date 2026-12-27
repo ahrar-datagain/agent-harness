@@ -1,4 +1,4 @@
-"""The ways of a program, found in its code (`where_ways`) and kept: with names, once for each commit and machine.
+"""The ways of a program, found in its code (`where_ways`) and kept: with names, once for each commit across machines.
 
 A small model names them in one call, and is asked again only for what has changed. It gets the labels that stand in the code and the
 names of the data, never code. Without it, those labels are the names. Everybody else reads what is kept, in milliseconds."""
@@ -18,6 +18,7 @@ from harness_core import (
     where,
     where_map,
     where_picture,
+    where_shared,
     where_steps,
     where_ways,
 )
@@ -53,7 +54,7 @@ Answer with JSON only: {"ways": [{"group": 0, "name": "...", "says": "...", "doo
 
 
 def _store(root: Path) -> Path:
-    return where_picture.kept_at(root, ".ways.json")
+    return where_picture.kept_at(root, ".common.ways.json")
 
 
 # ---- Making -------------------------------------------------------------------------------------------------------------
@@ -222,7 +223,7 @@ def _beside(all_: Sequence[Step], ways: Sequence[Way]) -> list[tuple[str, int]]:
     return sorted(about.items(), key=lambda row: (not row[0], -row[1], row[0]))
 
 
-def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Mapping[str, int], made: float) -> Row:  # fmt: skip
+def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Mapping[str, int], made: float, *, busy: bool = False) -> Row:  # fmt: skip
     several = len(maps) > 1
     all_, links = where_steps.steps([where_steps.Repo(one.db, one.repo, one.commit, prefix if several else "") for prefix, one in maps])  # fmt: skip
     found = where_ways.ways(all_, links)
@@ -238,7 +239,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
             told[n] = Told(near["name"], near["says"], near["keys"], names, near["pool"]) if near["keys"] else None  # fmt: skip
     new = [(n, way) for n, way in enumerate(found) if n not in told]
     named: Row = {}
-    if new:
+    if new and not busy:
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))  # fmt: skip
         told |= more
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
@@ -298,21 +299,52 @@ def _is_of(kept: Row, commits: Mapping[str, str]) -> bool:
     return kept.get("form") == FORM and kept.get("commits") == commits
 
 
-def keep(root: Path, wait_s: float = WAIT_S) -> Row:
+def keep(root: Path, wait_s: float = WAIT_S, *, pinned: tuple[where_shared.Program, Row] | None = None) -> Row:  # fmt: skip
     """The ways as they are for the main line now. Whoever comes first makes them, once, and all others read those."""
-    now, project = where_picture.now(root)
+    if pinned is None:
+        here = where_shared.program(root)
+        parts = where_picture.picture(root, here, wait_s)
+    else:
+        here, parts = pinned
+    prefixes = parts["prefixes"]
+    of = {file: part["id"] for part in parts["parts"] for file in part["files"]}
+
+    def make(before: Row, busy: bool) -> Row:
+        with where.of_the_line(root, wait_s, pinned=here.ordered(prefixes)) as maps:
+            return _make(
+                parts["project"],
+                before,
+                list(zip(prefixes.values(), maps, strict=True)),
+                of,
+                time.time(),
+                busy=busy,
+            )
+
+    old = where_picture.kept_at(root, ".ways.json")
+    kept = where_shared.keep(
+        here._replace(prefixes=prefixes),
+        "ways",
+        old,
+        make,
+        wait_s,
+        parts=parts,
+        read_old=_kept,
+    )
+    if not _is_of(kept, parts["commits"]):
+        raise where.NoAnswer("where_not_made", why="the ways belong to another picture")
+    # The ways may have been made offline with a different numbering of the parts.
+    for step in kept["steps"]:
+        step["part"] = of.get(step["at"].rpartition(":")[0])
+    kept["project"] = parts["project"]
+    # Questions about a file use the names in this checkout, even if another machine named the repositories differently.
+    several = len(where.repositories(root)) > 1
+    kept["local"] = {
+        f"{repo.name}/" if several else "": prefixes[first]
+        for first, (repo, _, _) in here.repos.items()
+    }
     at = _store(root)
-    kept = _kept(at)
-    if _is_of(kept, now):
-        return kept
-    of = where_picture.part_of(root, wait_s)
-    with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=wait_s):
-        kept = _kept(at)
-        if not _is_of(kept, now):
-            with where.of_the_line(root, wait_s) as maps:
-                prefixes = [f"{one.repo.name}/" if len(maps) > 1 else "" for one in maps]  # fmt: skip
-                kept = _make(project, kept, list(zip(prefixes, maps, strict=True)), of, time.time())  # fmt: skip
-            files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
+    if _kept(at) != kept:
+        files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
     return kept
 
 
@@ -385,7 +417,15 @@ def ways_at(root: Path, places: Sequence[str]) -> dict[str, list[Row]]:
     of = {way["id"]: way for way in kept["ways"]}
     found: dict[str, list[Row]] = {}
     for place in dict.fromkeys(places):
-        for name, n in kept["lies"].get(place, ()):
+        alias = next(
+            (
+                there + place[len(here) :]
+                for here, there in kept.get("local", {}).items()
+                if place.startswith(here)
+            ),
+            place,
+        )
+        for name, n in kept["lies"].get(alias, ()):
             its = [steps[one] for one in of[name]["steps"]]
             around = {"before": its[n - 2] if n > 1 else "", "after": its[n] if n < len(its) else ""}  # fmt: skip
             found.setdefault(place, []).append({"way": of[name]["name"], "step": n, "of": len(its), "name": its[n - 1], **around})  # fmt: skip

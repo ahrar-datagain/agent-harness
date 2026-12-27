@@ -6,7 +6,6 @@ knows the picture by heart finds everything where it was. A small model gives a 
 the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until the next commit."""
 
 import hashlib
-import json
 import os
 import time
 from collections import Counter, defaultdict
@@ -25,6 +24,7 @@ from harness_core import (
     where,
     where_map,
     where_parts,
+    where_shared,
 )
 from harness_core.errors import HarnessError
 
@@ -212,7 +212,7 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
     return parts, old
 
 
-def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float) -> Row:  # fmt: skip
+def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, *, busy: bool = False) -> Row:  # fmt: skip
     size, says, links = _graph(maps)
     if not size:
         raise where.NoAnswer("where_no_code", others="")
@@ -253,7 +253,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
         if parts[-1]["lines"] > wide:
             before = was.get("within", []) if was else []
             parts[-1]["within"] = _within(near, size, some, before)
-    named = _ask(project, parts, says)
+    named = {} if busy else _ask(project, parts, says)
     for part in parts:
         if not part["name"]:
             part["name"] = _folder_name(part["main_files"], [one["name"] for one in parts])  # fmt: skip
@@ -268,36 +268,38 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
     }  # fmt: skip
 
 
-def _kept(at: Path) -> Row:
-    said = files.read_state(at)
-    return said if isinstance(said, dict) and said.get("form") == FORM else {}
+def picture(
+    root: Path, here: where_shared.Program, wait_s: float, idle: bool = False
+) -> Row:
+    """The named parts at precisely the commits that will also be used for the ways."""
+    around = [(repo, git) for repo, git, _ in here.repos.values()]
+    old = store(paths.resolve(), [git for _, git in around])
+
+    def make(before: Row, busy: bool) -> Row:
+        prefixes = before.get("prefixes", here.prefixes)
+        with where.of_the_line(
+            root, wait_s, idle, pinned=here.ordered(prefixes)
+        ) as maps:
+            return _make(
+                before.get("project", _project(around)),
+                before,
+                list(zip(prefixes.values(), maps, strict=True)),
+                time.time(),
+                busy=busy,
+            )
+
+    return where_shared.keep(here, "parts", old, make, wait_s)
 
 
-def _picture(root: Path, wait_s: float, idle: bool = False) -> tuple[Row, dict[str, tuple[Path, str]]]:  # fmt: skip
-    """The parts as they are for the main line now, and each repository with its commit."""
-    around = where.repositories(root)
-    config = paths.resolve()
-    at = store(config, [git for _, git in around])
-    files.ensure_private_dir(at.parent, base=config.state)
-
-    def prefix(repo: Path) -> str:
-        return f"{repo.name}/" if len(around) > 1 else ""
-
-    now: dict[str, str] = {}
-    for repo, _ in around:
-        with where.asks_git(repo):
-            # harness: allow-loop-io the few repositories of one project
-            now[prefix(repo)] = where.tip(repo)
-    kept = _kept(at)
-    if (kept.get("commits"), kept.get("rule")) != (now, RULE):
-        with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=wait_s):
-            kept = _kept(at)
-            if (kept.get("commits"), kept.get("rule")) != (now, RULE):
-                with where.of_the_line(root, wait_s, idle) as maps:
-                    of = [(prefix(one.repo), one) for one in maps]
-                    kept = _make(_project(around), kept, of, time.time())
-                files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
-    return kept, {prefix(repo): (repo, kept["commits"][prefix(repo)]) for repo, _ in around}  # fmt: skip
+def _picture(
+    root: Path, wait_s: float, idle: bool = False
+) -> tuple[Row, dict[str, tuple[Path, str]]]:
+    here = where_shared.program(root)
+    kept = picture(root, here, wait_s, idle)
+    return kept, {
+        prefix: (here.repos[first][0], kept["commits"][prefix])
+        for first, prefix in kept["prefixes"].items()
+    }
 
 
 def kept(root: Path, wait_s: float) -> Row:
@@ -311,28 +313,12 @@ def _project(around: Sequence[tuple[Path, Path]]) -> str:
     return homes[0].name if len(homes) == 1 else homes[0].parent.name
 
 
-def now(root: Path) -> tuple[dict[str, str], str]:
-    """The commit of the main line of each repository, by what stands before its files here, and the name of the program."""
-    around = where.repositories(root)
-    commits: dict[str, str] = {}
-    for repo, _ in around:
-        with where.asks_git(repo):
-            # harness: allow-loop-io the few repositories of one project
-            commits[f"{repo.name}/" if len(around) > 1 else ""] = where.tip(repo)
-    return commits, _project(around)
-
-
 def kept_at(root: Path, ending: str) -> Path:
     """Where something else is kept that belongs to this picture."""
     config = paths.resolve()
     at = store(config, [git for _, git in where.repositories(root)])
     files.ensure_private_dir(at.parent, base=config.state)
     return at.with_suffix(ending)
-
-
-def part_of(root: Path, wait_s: float) -> dict[str, int]:
-    """In which part each file lies."""
-    return {file: part["id"] for part in _picture(root, wait_s)[0]["parts"] for file in part["files"]}  # fmt: skip
 
 
 def _week(
@@ -418,7 +404,7 @@ def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
         if row["state"] not in AT_WORK and now - row["last"] > STILL_S:
             continue
         # A repository goes by its name in that list, and here by its folder.
-        all_ = [(prefix if row["changes"].keys() - {""} and len(repos) > 1 else "", path) for name, some in row["changes"].items() for prefix in repos if len(repos) == 1 or prefix == f"{name}/" for path in some]  # fmt: skip
+        all_ = [(prefix if row["changes"].keys() - {""} and len(repos) > 1 else "", path) for name, some in row["changes"].items() for prefix, (repo, _) in repos.items() if len(repos) == 1 or repo.name == name for path in some]  # fmt: skip
         at = Counter(of[prefix + path] for prefix, path in all_ if prefix + path in of)
         found.append(
             {

@@ -222,8 +222,23 @@ clearly belongs elsewhere now. A part keeps its number, and gets a new name only
 Over 600 commits of this program at most four files changed their part in 30 commits. Everything is grouped anew only if
 that would be clearly better.
 
-Names and numbers lie in the harness's state folder, for each machine by itself. So for a page that everybody sees, one
-machine has to deliver them.
+### The same picture on every machine
+
+The first commits of the repositories with readable code identify the program. Their main lines identify its version.
+Moving a checkout or putting a repository of notes beside it leaves the picture alone. When repository folders have
+different names, the picture keeps the names it began with. A question about a local file still finds its steps.
+
+Before asking a model, the maker asks [the place that keeps the commits](commits.md) for the parts or the ways.
+The first complete copy accepted there wins for those commits. So a machine that comes back after a day away
+cannot renumber everybody's parts. A later commit can start from an earlier shared picture after Git confirms
+the ancestry in every repository. The place keeps the last two versions each machine used, including a slower reader's.
+
+- When two ask at once, one reserves the work. The other can still answer from the code. The reservation expires
+  if the maker stops. With no connection a machine works on its own and offers its copy on the next visit.
+- The usual background pass retries even at the same commit. Hooks still read one small local file.
+  The commands and the page use the same names, numbers and steps. Activity and the week's changes are read locally.
+- Both machines must have the repositories. The sender's and receiver's `not_here` settings apply to each one.
+  Only compatible versions exchange pictures. A machine running the older harness keeps using its own files.
 
 ## The ways through a program
 
@@ -255,7 +270,7 @@ Without a model the ways are there all the same, with names from the code, and i
 **One for all, and nobody edits it.** They are made by themselves after the picture of the program, for each new main line, and the first who asks before that makes
 them. Everybody else reads those. Twenty who asked at once in a new program got the
 same answer from one call, after 15 s. A way keeps its name and number until more than a third of the doors it was
-chosen from are others, or a chosen one is gone. So a normal commit asks no model and takes 1.5 to 5 s. They lie in the state folder, for each machine by itself.
+chosen from are others, or a chosen one is gone. So a normal commit asks no model and takes 1.5 to 5 s of local work.
 
 | | Doors | Ways | First time, with the map | Tokens in and out |
 | --- | --- | --- | --- | --- |
@@ -283,8 +298,8 @@ elsewhere. Of the six of this program it has a change before it's committed, the
 an agent hears from the harness, and two agents side by side.
 
 - **The order can still be wrong where something has to happen outside,** such as an entry at a name server or a consent on another page.
-- **It differs a little if it's made anew.** Which groups are a story is the model's judgment, and some runs had the search as well. So the kept ones
-  stay, and another machine can have others.
+- **It differs a little if it's made anew.** Which groups are a story is the model's judgment, and some runs had the search as well.
+  That's why all machines share the chosen ways.
 - **What the name of a record's state says didn't help.** In 14 pairs of steps where it said anything about the order, it was wrong in 9.
 - **Not read:** SQL that is put together from pieces, and a server that a screen asks by an address from its settings.
 

@@ -174,6 +174,20 @@ def tip(repo: Path) -> str:
     return found
 
 
+def lines(around: Sequence[tuple[Path, Path]]) -> dict[Path, str]:
+    """Pin each main line. An empty repository beside a program has no part in its picture."""
+    ends: dict[Path, str] = {}
+    for repo, _ in around:
+        with asks_git(repo):
+            try:
+                # harness: allow-loop-io one question to each repository
+                ends[repo] = tip(repo)
+            except NoAnswer as exc:
+                if exc.code != "where_no_commit" or len(around) == 1:
+                    raise
+    return ends
+
+
 def make(repo: str, folder: str, commit: str) -> None:
     """Make one map, in a process of its own. Whoever comes second goes at once."""
     signal.alarm(LIMIT_S)
@@ -346,12 +360,12 @@ def _text(at: Path) -> str | None:
         return None
 
 
-def _program(repo: Path, line: bool) -> Program:
+def _program(repo: Path, line: bool, commit: str) -> Program:
     """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published. `line`: of the
     main line, whatever is checked out here, for what everybody gets."""
     read, large = 0, list[str]()
     others: dict[str, int] = {}
-    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
+    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit or not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
         # A link or a repository inside this one is no file of it.
@@ -369,14 +383,14 @@ def _program(repo: Path, line: bool) -> Program:
     return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
 
 
-def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False) -> list[Program]:  # fmt: skip
+def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False, tips: dict[Path, str] | None = None) -> list[Program]:  # fmt: skip
     """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
     be read, no map is made and nobody waits for one."""
     all_: list[Program] = []
     for repo, _ in around:
         # harness: allow-loop-io the few repositories of one project
         with asks_git(repo):
-            all_.append(_program(repo, line))
+            all_.append(_program(repo, line, tips[repo] if tips else ""))
     read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
     if unread and read < max(1, share * (read + unread)):
         raise NoAnswer("where_no_code", others=not_read(all_))
@@ -484,16 +498,20 @@ def _one(repo: Path, git: Path, of: Program, wait_s: float) -> Map:
 
 
 @contextmanager
-def of_the_line(root: Path, wait_s: float, idle: bool = False) -> Generator[list[Map]]:  # fmt: skip
+def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequence[tuple[Path, Path, str]] = (), share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
     """The map of the main line as it stands now, for each repository, and nothing of what somebody has open."""
     found: list[Map] = []
     until = time.monotonic() + wait_s
-    around = repositories(root)
-    all_ = readable(around, line=True)
+    around = [(repo, git) for repo, git, _ in pinned] if pinned else repositories(root)
+    tips = {repo: tip_ for repo, _, tip_ in pinned}
+    all_ = readable(around, share, line=True, tips=tips)
     try:
         for (repo, git), of in zip(around, all_, strict=True):
             with asks_git(repo):
-                folder, commit = _folder(paths.resolve(), git), tip(repo)
+                folder, commit = (
+                    _folder(paths.resolve(), git),
+                    tips.get(repo) or tip(repo),
+                )
             _ready(folder)
             # harness: allow-loop-io the few repositories of one project
             found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))  # fmt: skip

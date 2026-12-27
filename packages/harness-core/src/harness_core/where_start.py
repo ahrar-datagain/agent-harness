@@ -27,6 +27,7 @@ from harness_core import (
     ways_found,
     where,
     where_picture,
+    where_shared,
 )
 from harness_core.errors import HarnessError
 from harness_core.needs import ONE_PROJECT
@@ -68,7 +69,7 @@ _ASK: Final = (
 
 
 def _store(git: Sequence[Path]) -> Path:
-    return where_picture.store(paths.resolve(), git).with_suffix(".start.json")
+    return where_picture.store(paths.resolve(), git).with_suffix(".common.start.json")
 
 
 def _kept(at: Path) -> Row:
@@ -132,13 +133,14 @@ def look(folder: Path) -> None:
 def _is_due(at: Path, around: Sequence[tuple[Path, Path]]) -> bool:
     """Whether there is a new commit. Its map is always made, and from it the text, as soon as that is old enough (`_is_old`)."""
     kept = _kept(at)
-    # harness: allow-loop-io the few repositories of one project
-    commits = [where.tip(repo) for repo, _ in around]
+    commits = list(where.lines(around).values())
     return not kept or kept["mapped"] != commits or _is_old(kept, commits)
 
 
 def _is_old(kept: Row, commits: Sequence[str]) -> bool:
     """Whether the text says how it was at an earlier commit or lacks the ways, and may be made anew."""
+    if kept.get("retry") and not 0 <= time.time() - kept["made"] < where_shared.TRY_S:
+        return True
     return not kept or (kept["of"] != commits or kept["ways"] is None) and not 0 <= time.time() - kept["made"] < SHARE * kept["took"]  # fmt: skip
 
 
@@ -172,38 +174,37 @@ def keep(folder: str) -> None:
     try:
         with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=0):
             began, kept = time.time(), _kept(at)
-            # harness: allow-loop-io the few repositories of one project
-            commits = [where.tip(repo) for repo, _ in around]
+            ends = where.lines(around)
+            commits = list(ends.values())
+            pinned = [(repo, git, ends[repo]) for repo, git in around if repo in ends]
             old, new = _is_old(kept, commits), {"form": FORM, "of": commits, "mapped": commits}  # fmt: skip
 
             def write(row: Row) -> None:
                 files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
 
             try:
-                all_ = where.readable(around, LEAST, line=True)
-                with where.of_the_line(Path(folder), LIMIT_S, idle=True):
-                    pass
+                if not pinned:
+                    raise where.NoAnswer("where_no_code", others="")
+                root = Path(folder)
+                with where.of_the_line(
+                    root, LIMIT_S, idle=True, pinned=pinned, share=LEAST
+                ) as maps:
+                    all_ = [one.of for one in maps]
+                here = where_shared.pinned(around, ends, all_)
+                parts = where_picture.picture(root, here, LIMIT_S, idle=True)
                 often = [one for repo, _ in around for one in ways_first.often(repo, config.state)] if old else []  # fmt: skip
-                parts = where_picture.kept(Path(folder), LIMIT_S) if old else {}
 
                 def made(ways: Sequence[Row] | None) -> Row:
-                    return {**new, "made": time.time(), "took": took, "why_not": "", "ways": None if ways is None else len(ways), "text": _text(parts, often, where.not_read(all_), ways or ())}  # fmt: skip
+                    return {**new, "made": time.time(), "took": time.time() - began, "why_not": "", "ways": None if ways is None else len(ways), "text": _text(parts, often, where.not_read(all_), ways or ())}  # fmt: skip
 
-                took = time.time() - began
                 if not kept:
                     write({**made(None), "asks": True})
-                # Until they are there everybody has the text of before. One with the ways of another commit would name what is gone.
-                ways = _ways(Path(folder), commits)
-                if ways is None:
-                    # harness: allow-loop-io the few repositories of one project
-                    if [where.tip(repo) for repo, _ in around] != commits:
-                        # The line has moved on meanwhile. The next look makes all of it of the commit that is there then.
-                        if not kept:
-                            # harness: allow-private-unlink The unfinished one that this process has just written.
-                            at.unlink()
-                        return
-                    took = time.time() - began
-                write(made(ways) if old else {**kept, "mapped": commits})
+                # Until the ways of this picture are there, everybody has the text of before.
+                ways, retry = _ways(root, here, parts)
+                if old:
+                    write({**made(ways), "retry": retry or bool(parts.get("tried"))})
+                else:
+                    write({**kept, "mapped": commits})
             except where.NoAnswer as exc:
                 # That is so as long as the commit is. Any other reason can be gone the next time.
                 if exc.code != "where_no_code":
@@ -220,13 +221,15 @@ def keep(folder: str) -> None:
         signal.alarm(0)
 
 
-def _ways(root: Path, commits: Sequence[str]) -> list[Row] | None:
-    """The ways through the program at these commits. None if they can't be had now: then the text goes out without them, and is made again."""
+def _ways(
+    root: Path, here: where_shared.Program, parts: Row
+) -> tuple[list[Row] | None, bool]:
+    """Only the pinned code repositories count. The workspace can also contain a repository of notes."""
     with suppress(*_BROKEN):
-        kept = ways_found.keep(root, LIMIT_S)
-        if sorted(kept["commits"].values()) == sorted(commits):
-            return ways_found.whole(kept)
-    return None
+        kept = ways_found.keep(root, LIMIT_S, pinned=(here, parts))
+        if kept["commits"] == parts["commits"]:
+            return ways_found.whole(kept), bool(kept.get("tried"))
+    return None, False
 
 
 # ---- The text -----------------------------------------------------------------------------------------------------------

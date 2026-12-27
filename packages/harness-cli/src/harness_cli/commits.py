@@ -211,6 +211,10 @@ def run(argv: Sequence[str]) -> int:
         return shared_take.take(config, shared_tidy.begins)
     if [*argv] == ["give"]:
         return shared_give.give(config)
+    if [*argv] == ["picture"]:
+        from harness_core import where_shared
+
+        return where_shared.give(config)
     if [*argv] == ["notes"]:
         from harness_core import shared_notes
 
