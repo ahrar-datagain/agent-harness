@@ -14,7 +14,7 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from tests.test_neighbours import Machine, stamp
@@ -75,7 +75,7 @@ class Queue:
             f"INSERT INTO {RUNS} VALUES(?, ?, ?, 'queued', ?, NULL, ?)",
             *(id_, f"mcp:{to}", self.n, at, json.dumps(said)),
         )
-        about = {"text": text, "createdBy": "agent", "senderThreadId": "mcp:beta"}
+        about = {"text": text, "createdBy": "agent", "senderThreadId": "mcp:beta", "createdAt": at, "updatedAt": at}  # fmt: skip
         self.on.sql(
             "INSERT INTO orchestration_v2_projection_messages VALUES(?, ?, 'user', ?, ?)",
             *(f"m{self.n}", f"mcp:{to}", at, json.dumps({**about, **more})),
@@ -312,7 +312,7 @@ def test_no_order_and_no_result_is_lost_when_a_message_is_dropped(
         return queue.put(run={"delegatedTaskId": id_}, **more)
 
     def changes(run: str, text: str = "Something else") -> None:
-        now = stamp(time.time() + 1)
+        now = datetime.now(UTC).isoformat()
         one.sql(f"UPDATE {T3}messages SET payload_json = json_set(payload_json, '$.text', ?, '$.updatedAt', ?) WHERE message_id = 'm' || ?", text, now, run.rpartition(":")[2])  # fmt: skip
 
     def drop(run: str) -> tuple[bool, list[str]]:
@@ -339,24 +339,33 @@ def test_no_order_and_no_result_is_lost_when_a_message_is_dropped(
     before["cancel"] = lambda: task("t6")
     assert drop(task("t6")) == (True, ["cancel"])
     # What its sender changes meanwhile nobody has done: it stays, and is read once more.
+    given.clear()
     run = task("t7")
     assert "Look at this" in step(one)
     changes(run, "Look at that")
-    assert drop(run) == (False, [])
     assert "changed since you read it:\nLook at that" in step(one)
-    before["line"] = lambda: changes(run)
-    assert drop(run) == (False, [])
+    before["line"] = lambda: changes(run, "Look there")
+    assert "Look there" in waiting.drop(run)[1] and not given
+    before.clear()
+    # Somebody else's hook has shown it, or T3 itself, and nobody here knows when: only one that was never changed can go.
+    for id_, theirs in (("t8", True), ("t9", False)):
+        run = task(id_)
+        changes(run, "Look here")
+        with monkeypatch.context() as others:
+            others.setattr(waiting, "_others", Mock(return_value=(True, {run} if theirs else set())))  # fmt: skip
+            assert "Look here" not in step(one)
+        assert "Look here" in waiting.drop(run)[1] and not given
+        assert "Look here" not in step(one)
+    run = task("t10")
     before["cancel"] = lambda: changes(run, "The very last word")
-    one.sql(f"UPDATE {T3}messages SET payload_json = json_remove(payload_json, '$.updatedAt')")  # fmt: skip
-    given.clear()
     done, said = waiting.drop(run)
     assert (done, given) == (False, ["cancel"]) and "The very last word" in said
     before.clear()
     # Somebody else's, and in a shell of which nobody knows whose it is.
-    assert drop(task("t8", createdBy="user")) == (False, [])
+    assert drop(task("t11", createdBy="user")) == (False, [])
     assert drop(queue.put(to="beta")) == (False, [])
     monkeypatch.delenv("T3CODE_THREAD_ID")
-    assert drop(task("t9")) == (False, [])
+    assert drop(task("t12")) == (False, [])
 
 
 def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) -> None:

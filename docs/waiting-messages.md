@@ -107,8 +107,9 @@ to six leads, and of 716 such helpers nobody had stopped one.
   T3 never takes this word back and wouldn't tell how the task ends either. If anything fails in between, the lead hears "cancelled" with the line
   below, and never nothing. There is time for it: of 160 such messages T3 told the lead of the quickest after 90 ms, and after 1.4 s on the busy
   machine. Our word is there after 25.
-- **It drops only what was read.** If the sender has changed the message since it was shown, it stays and is shown once more. If that happens in the very
-  moment in which it goes, whoever dropped it gets the new text. A thread drops only its own messages, and none that its user has typed. A shell
+- **It drops only what was read.** If the sender has changed the message since it was shown, it stays, and the answer has it as it stands now. The same
+  for one that was ever changed if nobody here knows when it was read: another hook or T3 itself has shown it. If the change comes in the very moment in
+  which the message goes, whoever dropped it gets the new text. A thread drops only its own messages, and none that its user has typed. A shell
   that doesn't say which thread it belongs to drops none.
 - **If T3 says it all the same,** the lead reads beside it, at its next step (`waiting._works_on`):
 

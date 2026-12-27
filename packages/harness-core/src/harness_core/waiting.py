@@ -102,6 +102,9 @@ KEEPS: Final = f"""coalesce({_json("m", "followsThreadSelection")}, 0) = 0
 PLAIN: Final = f"""{_json("m", "createdBy")} = 'agent' AND {_json("m", "attachments[0]")} IS NULL
            AND coalesce({_json("r", "freshContext")}, 0) = 0 AND coalesce({_json("r", "outputSchema")}, {_json("r", "delegatedTaskId")}) IS NULL"""
 """One of an agent that has no more than its words, so whoever has read them can take it out of the queue."""
+# When its sender has changed it. As long as nobody has, both times are the same. T3's own word of something that ended grows by itself.
+_EDITED: Final = f"""CASE WHEN {_json("m", "updatedAt")} <> {_json("m", "createdAt")}
+             AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL THEN {_json("m", "updatedAt")} END"""
 # The text itself is read only for those that are shown now.
 _QUEUE: Final = f"""
     SELECT r.run_id, r.requested_at, m.message_id, json_array({_json("r", "queueHeld")}, {_json("r", "explicitQueue")},
@@ -112,7 +115,7 @@ _QUEUE: Final = f"""
            {_json("r", "freshContext")}, {_json("r", "outputSchema")} IS NOT NULL, {_json("r", "delegatedTaskId")} IS NOT NULL,
            CASE WHEN {_json("m", "attachments")} IS NULL THEN 0 WHEN json_type(m.payload_json, '$.attachments') = 'array'
              THEN json_array_length(m.payload_json, '$.attachments') ELSE 1 END, substr({_json("m", "text")}, 1, 200),
-           CASE WHEN coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL THEN {_json("m", "updatedAt")} END)
+           {_EDITED})
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
      WHERE r.thread_id = ? AND r.status = 'queued' ORDER BY r.requested_at, r.ordinal
@@ -175,7 +178,7 @@ _DROP: Final = f"""
            (SELECT count(*) FROM {_RUNS} o INDEXED BY {_RUNS}_delegated_task_idx
              WHERE o.thread_id = r.thread_id AND json_valid(o.payload_json)
                AND json_extract(o.payload_json, '$.delegatedTaskId') = {_json("r", "delegatedTaskId")}),
-           {_json("m", "updatedAt")}, {_json("m", "text")}
+           {_EDITED}, {_json("m", "text")}
       FROM {_RUNS} r LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
       LEFT JOIN {_TASKS} s ON s.subagent_id = {_json("r", "delegatedTaskId")} AND s.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
      WHERE r.run_id = ?
@@ -208,7 +211,7 @@ _NEVER: Final = f"""
 class One(NamedTuple):
     """A message that waits. `alone` says why nobody but T3 can deliver it, and `with_` how many attachments it has. `first`
     is how it begins, `left` is with which provider and model it would run, if the thread no longer works with that, and
-    `changed` is when its sender last wrote it."""
+    `changed` is when its sender has changed it, or 0."""
 
     run: str
     at: float
@@ -484,8 +487,16 @@ def _ways(one: One, active: str) -> str:
 
 
 def _unread(one: One, shown: Mapping[str, list[float]]) -> bool:
-    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown."""
+    """Also what its sender has changed since. By the time and not by the text: that is read only once it is shown. If somebody else has
+    shown it, nobody here knows when, so one that was ever changed counts as unread."""
     return one.run not in shown or one.changed > shown[one.run][0]
+
+
+def _names(state: Path) -> Mapping[str, str]:
+    with suppress(*neighbours.broken()), neighbours.opened(state) as db:
+        if db:
+            return dict(db.execute("SELECT id, name FROM machines").fetchall())
+    return {}
 
 
 def _show(
@@ -495,7 +506,7 @@ def _show(
     shown: dict[str, list[float]],
     room: int,
     now: float,
-    names: Callable[[], Mapping[str, str]],
+    state: Path,
 ) -> tuple[list[str], bool]:
     """Each one in full once, as many as there is room for, and whether more are to come at once."""
     new = [one for one in queue if _unread(one, shown)]
@@ -506,7 +517,7 @@ def _show(
         )
         senders = sorted({one.sender for one in first if one.sender})
         titles = dict(db.execute(_TITLES, (json.dumps(senders),)).fetchall())
-        known: Mapping[str, str] = names() if any(one.there for one in first) else {}
+        known: Mapping[str, str] = _names(state) if any(one.there for one in first) else {}  # fmt: skip
         for one in first:
             text = said_once.foreign(str(texts.get(one.message) or "")) or "(without a text)"  # fmt: skip
             later = ", sent for a later turn on purpose" if one.later else ""
@@ -604,6 +615,17 @@ def _works_on(state: Path, me: str, kept: Row, before: float, now: float, room: 
     return out
 
 
+def _anew(state: Path, me: str, run: str) -> str:
+    """This message as it stands now, with what to do with it. From here on that is what was read."""
+    now, shown = time.time(), dict[str, list[float]]()
+    with _kept(state, me) as kept, _reader() as db:
+        queue, active = _queue(db, me)
+        out, _ = _show(db, [one for one in queue if one.run == run], active, shown, ROOM[""], now, state)  # fmt: skip
+        if kept is not None:
+            kept["shown"] = {**kept.get("shown", {}), **shown}
+    return "\n".join(out)
+
+
 def drop(run: str) -> tuple[bool, str]:
     """Take a message that was read and done out of the queue of its own thread, without T3 calling the helper cancelled to whoever
     leads it. Whether it is out now, and what to say to whoever did it."""
@@ -612,8 +634,9 @@ def drop(run: str) -> tuple[bool, str]:
     if not (me := os.environ.get("T3CODE_THREAD_ID", "")):
         return False, "Only the thread for which a message waits can drop it, and nothing here says which thread this is."  # fmt: skip
     columns = {**_OF_TASKS, _MESSAGES: _COLUMNS[_MESSAGES]}
-    # What was done is what was shown. If nobody has shown it here, it counts as read now.
-    seen = _kept_of(paths.resolve().state, me, "shown").get(run, [time.time()])[0]
+    # What was done is what was shown. If nobody here knows when that was, only one that was never changed can go.
+    state = paths.resolve().state
+    seen = _kept_of(state, me, "shown").get(run, [0.0])[0]
 
     def stands() -> tuple[str, str, str, str, str, int, bool, str] | None:
         with t3_runs.table_reader(columns, {}, functions=_FUNCTIONS) as db:
@@ -640,6 +663,8 @@ def drop(run: str) -> tuple[bool, str]:
                 move_t3.drop(thread, run, parent, task, may)
             # Whatever came back, or didn't: this is how it is.
             row = stands() or row
+        if row[1] == "queued" and row[6]:
+            return False, f"Its sender has changed it, so it stays. This is how it stands now:\n\n{_anew(state, me, run)}"  # fmt: skip
     except sqlite3.Error, HarnessError:
         return False, no
     _, status, *_, changed, text = row
@@ -649,8 +674,6 @@ def drop(run: str) -> tuple[bool, str]:
         return True, "It is out of the queue."
     if status != "queued":
         return False, "It has a turn of its own already. Do there what it asks for."
-    if changed:
-        return False, "Its sender has changed it since you read it, so it stays. You get it once more at one of your next steps."  # fmt: skip
     return False, no
 
 
@@ -734,18 +757,9 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
                 run: at for run, at in kept.get("shown", {}).items() if run in waits
             }
             alive, theirs = _others(me, before) if queue else (False, set[str]())
-            shown |= {run: [now, now] for run in theirs & waits - shown.keys()}
+            shown |= {run: [0.0, now] for run in theirs & waits - shown.keys()}
             if queue and not alive:
-
-                def names() -> Mapping[str, str]:
-                    with suppress(*neighbours.broken()), neighbours.opened(state) as it:
-                        if it:
-                            return dict(
-                                it.execute("SELECT id, name FROM machines").fetchall()
-                            )
-                    return {}
-
-                out, more = _show(db, queue, active, shown, room - sum(len(text) + 2 for text in said), now, names)  # fmt: skip
+                out, more = _show(db, queue, active, shown, room - sum(len(text) + 2 for text in said), now, state)  # fmt: skip
                 if more:
                     # The next step brings them.
                     _next(state, me, now, always)
