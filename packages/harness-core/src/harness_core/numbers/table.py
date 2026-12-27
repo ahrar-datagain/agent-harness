@@ -129,7 +129,10 @@ KINDS: Final[dict[str, Kind]] = {
 }
 _NO_NUMBER: Final = "Nothing to count in this week."
 _NO_HOURS: Final[list[int]] = [0] * (len(days.HOURS) + 1)
-_EMPTY: Final[Row] = {**dict.fromkeys(("answers", "objections", "unsorted", "tokens", "changes", "judged", "repaired"), 0), "hours": _NO_HOURS}  # fmt: skip
+_EMPTY: Final[Row] = {**dict.fromkeys(("answers", "objections", "unsorted", "tokens", "changes", "counted", "judged", "repaired"), 0), "hours": _NO_HOURS}  # fmt: skip
+"""`counted` are those of the changes that a machine has told which still counts. Of the others nobody says hours or repairs."""
+_NAMED: Final = "name:"
+"""So a project without Git is found on two machines. It stands in no list of repositories."""
 
 
 @dataclass
@@ -238,7 +241,7 @@ def together(said: Said) -> list[Project]:
     rows = [(id_, own, one) for id_, machine in said.items() for own, one in machine.said["projects"].items() if one["repos"] or _answered(one)]  # fmt: skip
     for id_, own, one in sorted(rows, key=lambda row: (-len(row[2]["repos"]), row[:2])):
         # Without Git nothing goes out of it, but a person answers there too. Then only its name says on two machines that it is the same.
-        repos = {*one["repos"]} or {f"name:{one['name']}"}
+        repos = {*one["repos"]} or {f"{_NAMED}{one['name']}"}
         its = next((row for row in found if _same(row[0].repos, repos)), None)
         if not its:
             its = Project(one["name"], repos, newest), list[_Part]()
@@ -246,6 +249,7 @@ def together(said: Said) -> list[Project]:
         its[0].repos |= repos
         its[1].append((id_, own, one))
     for project, parts in found:
+        project.repos = {one for one in project.repos if not one.startswith(_NAMED)}
         _worked(project, parts, said, untold)
         for repo in sorted(project.repos):
             _out(project, repo, said, untold, newest)
@@ -294,21 +298,28 @@ def _out(project: Project, repo: str, said: Said, untold: Mapping[str, set[str]]
             for day, row in some.items():
                 _add(project, day, {"changes": row[1]})
         return
-    for key in ("tokens", "hours", "repaired"):
-        project.blank.setdefault(key, set()).update(late)
+    lag = KINDS["repaired"].lag
+    known, _ = _went_out(said, repo, newest, lag)
+    for key, its in (("tokens", late), ("hours", late), ("repaired", {later(day, -lag) for day in late})):  # fmt: skip
+        project.blank.setdefault(key, set()).update(its)
     for id_, some in parts:
         if late:
             project.missing.setdefault(said[id_].name, late)
-        for day, (_, changes, judged, repaired, hours) in some.items():
-            more = {"changes": changes, "judged": judged, "repaired": repaired, "hours": hours}  # fmt: skip
+        for day, (_, changes, _, _, hours) in some.items():
+            more = {"changes": changes, "counted": changes, "hours": hours}
             _add(project, day, more)
-        project.examples += [one for one in _examples(said, id_, repo) if one[1] in some]  # fmt: skip
+    for _, some in known:
+        for day, (_, _, judged, repaired, _) in some.items():
+            _add(project, day, {"judged": judged, "repaired": repaired})
+    for key, rows in (("hours", parts), ("repaired", known)):
+        project.examples += [(id_, day, {key: its[key]}) for id_, some in rows for _, day, its in _examples(said, id_, repo) if day in some and key in its]  # fmt: skip
 
 
-def _went_out(said: Said, repo: str, newest: str) -> tuple[list[tuple[str, Row]], str]:
+def _went_out(said: Said, repo: str, newest: str, lag: int = 0) -> tuple[list[tuple[str, Row]], str]:  # fmt: skip
     """The days of a repository, each from one machine, and up to which day anybody knows them. If a project has moved, the days before the
     new place knew it come from the old one, and if a machine has stopped, those after it from another one. What was counted by another
-    rule can't be held against ours."""
+    rule can't be held against ours. What is known only so many days later (`lag`) no machine knows of its own last days, but another one can
+    know it by now."""
     has = {id_: days.part(one.said, "repos", repo, "days") for id_, one in said.items() if one.said.get("rule", 1) == days.RULE}  # fmt: skip
     since, found, told = later(newest, 1 - WEEK), list[tuple[str, Row]](), list[tuple[str, str]]()  # fmt: skip
 
@@ -317,9 +328,10 @@ def _went_out(said: Said, repo: str, newest: str) -> tuple[list[tuple[str, Row]]
         return sum(row[0] for day, row in rows if day >= since), sum(row[0] for _, row in rows), id_  # fmt: skip
 
     for id_ in sorted((id_ for id_ in has if has[id_]), key=looks, reverse=True):
-        if some := {day: row for day, row in has[id_].items() if not any(first <= day <= last for first, last in told)}:  # fmt: skip
+        end = later(said[id_].said["until"], -lag)
+        if some := {day: row for day, row in has[id_].items() if day <= end and not any(first <= day <= last for first, last in told)}:  # fmt: skip
             found.append((id_, some))
-        told.append((min(has[id_]), said[id_].said["until"]))
+        told.append((min(has[id_]), end))
     return found, max((last for _, last in told), default="")
 
 
@@ -387,6 +399,8 @@ def _nothing(project: Project, key: str, first: str, end: str) -> str:
         return "The answers of this week aren't sorted yet."
     if key == "tokens" and any(row["changes"] for row in week):
         return "Changes went out, but no tokens are known for them: only T3 counts tokens, and only in the project in which a thread is."  # fmt: skip
+    if key in ("hours", "repaired") and any(row["changes"] for row in week) and not any(row["counted"] for row in week):  # fmt: skip
+        return "Changes went out, but the machine that counted them no longer does."
     if key == "hours" and any(row["changes"] for row in week):
         return "Changes went out, but nobody here looked at the server often enough to know when."  # fmt: skip
     if key == "repaired" and any(row["changes"] for row in week):
@@ -403,7 +417,12 @@ def amount(value: float | None) -> str:
 
 
 def shown(project: Project) -> bool:
-    return any(one.cases + one.cases_before >= FEW for one in (number(project, key) for key in project.keys if key != "repaired"))  # fmt: skip
+    """Whether enough has happened in it. Answers that nobody has sorted yet have happened too."""
+    since = later(project.until, -2 * WEEK)
+    waiting = sum(row["unsorted"] for day, row in project.days.items() if day > since)
+    many = {key: one.cases + one.cases_before for key in project.keys if (one := number(project, key))}  # fmt: skip
+    many["objections"] += waiting
+    return any(one >= FEW for key, one in many.items() if key != "repaired")
 
 
 def gone(said: Said) -> dict[str, str]:
@@ -448,7 +467,7 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
                 "stopped": project.stopped,
                 # Seen too late to say when they went out, in this week.
                 "no_hours": sum(
-                    row["changes"] - sum(row["hours"])
+                    row["counted"] - sum(row["hours"])
                     for day, row in project.days.items()
                     if later(project.until, -WEEK) < day <= project.until
                 ),

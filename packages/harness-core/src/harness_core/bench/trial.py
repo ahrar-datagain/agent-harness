@@ -80,8 +80,8 @@ class Side(NamedTuple):
     wrong: int
     tokens: float
     seconds: float
-    speaks: float
-    """In so many of 100 moments, each counted as often as such ones happen."""
+    speaks: float | None
+    """In so many of 100 moments, each counted as often as such ones happen. Nothing if nobody can say how often that is."""
     worth: float | None
     """And of 100 points that it raises then, the person came back to so many."""
 
@@ -91,9 +91,9 @@ class Row(NamedTuple):
     objections: int
     old: Side
     new: Side
-    better: float
+    better: float | None
     """What a moment gains with the new one, each counted as often as such ones happen: a point to which the person came back counts one, any
-    other one minus one."""
+    other one minus one. Nothing if of one kind of moment none was tried: then nobody knows it, and it can count for no side."""
     between: tuple[float, float] | None
     verdict: str
     differ: int
@@ -311,8 +311,10 @@ def _side(
         sum(answer.seconds for _, answer, _ in mine) / max(1, len(mine)),
         100
         * sum(many for _, answer, many in mine if answer.points)
-        / max(1e-9, sum(many for *_, many in mine)),  # fmt: skip
-        100 * back / raised if raised else None,
+        / max(1e-9, sum(many for *_, many in mine))
+        if of
+        else None,  # fmt: skip
+        100 * back / raised if of and raised else None,
     )
 
 
@@ -340,23 +342,23 @@ def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, 
     def mean(some: Sequence[tuple[float, float]]) -> float:
         return sum(gain for gain, _ in some) / max(1e-9, sum(many for _, many in some))
 
-    between = sure.drawn(threads, mean)
+    # Of a kind of moment that nobody has tried nothing is known, so nothing is known of the part either.
+    between = sure.drawn(threads, mean) if of else None
     old, new = (_side(moments, sides[name], of) for name in ("old", "new"))
     chance, verdict = sure.signs([gain for gain, _ in threads]), OPEN
-    # Of a kind of moment that nobody has tried nothing is known, so nothing is known of the part either.
-    if of and between and abs(chance) <= sure.CHANCE:
+    if between and abs(chance) <= sure.CHANCE:
         if between[1] < 0 and chance < 0:
             verdict = WORSE
         elif between[0] > 0 and chance > 0 and new.wrong <= old.wrong:
             verdict = BETTER
     objections = sum(_group(one)[1] for one in moments)
-    return Row(project, objections, old, new, mean(threads), between, verdict, sum(gain != 0 for gain, _ in threads))  # fmt: skip
+    return Row(project, objections, old, new, mean(threads) if of else None, between, verdict, sum(gain != 0 for gain, _ in threads))  # fmt: skip
 
 
 def rule(tried: Tried) -> tuple[bool | None, str]:
     """Better for certain over all projects together, in at least two of them, and worse for certain in none. In a single project there
     are hardly ever enough moments to be certain that it is better."""
-    up = sum(row.better > 0 for row in tried.rows)
+    up = sum((row.better or 0) > 0 for row in tried.rows)
     worse = sum(row.verdict == WORSE for row in tried.rows)
     size, many = tried.all.new.moments, len(tried.rows)
     if worse or tried.all.verdict == WORSE:

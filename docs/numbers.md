@@ -83,7 +83,8 @@ It says so, with the reason, and is never 0:
   tokens, so it has none.
 - **A project without Git** has objections and nothing else.
 - **Answers whose folder is gone** count for a project only if just one has that name. Otherwise the night says how many count for nobody.
-- **A machine without Claude** collects its answers, and they stay unsorted. The table says how many.
+- **Answers from a folder that is there, but without a repository,** count for no project of T3, also if one has the same name. The night says how many.
+- **A machine without Claude** collects its answers, and they stay unsorted. The table says how many, also of a project in which nothing is sorted yet.
 - **A Mac** doesn't count at night, because there is no systemd. The table names every machine that was there in the last week and has never counted.
 
 ## When something gets worse
@@ -110,6 +111,7 @@ A smaller change shows in the weeks, not in two days.
 - The exchange between the machines takes that file along like everything else (`neighbours_list`, part `numbers`). There is no second store.
 - Two folders are the same project if they share more than half of their repositories, known by their first commit. Answers and
   tokens add up. What went out comes from the one machine that has looked most often in the last week, and what it doesn't know from the next one.
+  What had to be repaired is known two days later, so a machine that hasn't counted since can't say it of its last two days. Those come from another one.
 
 ## The data for a page
 

@@ -157,7 +157,8 @@ class _Whose:
         self.names = defaultdict[str, set[str]](set)
         for id_, (_, folder) in projects.items():
             self.names[Path(folder).name].add(id_)
-        self.found = dict[str, str]()
+        self.found = dict[str, str | None]()
+        """By folder: whose it is, nothing if it is there and nobody's, and None if it is gone."""
 
     @cached_property
     def repos(self) -> list[tuple[str, set[str]]]:
@@ -169,18 +170,18 @@ class _Whose:
         """The ID of the project, or nothing if nobody can say it."""
         if one.folder and one.folder not in self.found:
             self.found[one.folder] = self._by(one.folder)
+        if (whose := self.found.get(one.folder)) is not None:
+            return whose
         its = self.names.get(one.name, set[str]())
-        return self.found.get(one.folder, "") or (
-            next(iter(its)) if len(its) == 1 else ""
-        )
+        return next(iter(its)) if len(its) == 1 else ""
 
-    def _by(self, folder: str) -> str:
+    def _by(self, folder: str) -> str | None:
         at = Path(folder)
         around = [(len(root), id_) for id_, (_, root) in self.projects.items() if at.is_relative_to(root)]  # fmt: skip
         if around:
             return max(around)[1]
         if not (here := _safe(folder)):
-            return ""
+            return "" if at.is_dir() else None
         its = next((id_ for id_, repos in self.repos if repos & here.keys()), "")
         return its or OUTSIDE + min(here)
 
@@ -266,11 +267,12 @@ class _Night:
                 rows = [*self.shown(whose, day, "tokens"), [thread, ""]]
                 self.show(whose, day, {"tokens": rows[:SHOWN]})
         answers = _answers(self.state, begins(self.oldest), t3.threads)
-        said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), 0  # fmt: skip
+        said, outside, lost = defaultdict[str, dict[str, list[int]]](dict), dict[str, tuple[str, str]](), Counter[bool]()  # fmt: skip
         whose_is = _Whose(t3.projects)
         for one in answers:
             whose, day = t3.threads.get(one.thread) or whose_is.of(one), day_of(one.at)
-            lost += not whose
+            if not whose:
+                lost[whose_is.found.get(one.folder) is None] += 1
             if whose.startswith(OUTSIDE):
                 name = _safe(one.folder)[whose.removeprefix(OUTSIDE)].name
                 outside.setdefault(whose, (name, one.folder))
@@ -281,8 +283,9 @@ class _Night:
                 if one.kind == "A":
                     rows = [*self.shown(whose, day, "objections"), [one.thread, f"{one.at:.0f}"]]  # fmt: skip
                     self.show(whose, day, {"objections": rows[-SHOWN:]})
-        if lost:
-            self.trouble.append(f"{lost} answers count for no project: the folder is gone in which the agent worked, and none or several projects have its name")  # fmt: skip
+        for gone, many in sorted(lost.items()):
+            why = "the folder is gone in which the agent worked, and none or several projects have its name" if gone else "the agent worked in a folder that T3 doesn't know, and no repository can be read in it"  # fmt: skip
+            self.trouble.append(f"{many} answers count for no project: {why}")
         found, places = dict[str, Row](), dict[str, Path]()
         known = t3.projects | outside
         for id_ in sorted({*last, *tokens, *said} & known.keys()):

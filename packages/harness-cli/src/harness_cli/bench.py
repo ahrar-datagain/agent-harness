@@ -59,6 +59,13 @@ def _side(one: Any) -> str:
     return f"{said}, {one.tokens:,.0f} tokens and {one.seconds:.1f} s each"
 
 
+def _gain(row: Any) -> str:
+    if row.better is None:
+        missing = "without" if row.objections else "with"
+        return f"No moment {missing} an objection was tried here, so nobody knows what it does as they really come."  # fmt: skip
+    return f"For 100 moments as they really come {row.better * 100:+,.0f}, {_between(row.between, end='')}."
+
+
 def _tried(found: Any) -> tuple[dict[str, Any], str]:
     from harness_core.bench import trial
 
@@ -72,7 +79,7 @@ def _tried(found: Any) -> tuple[dict[str, Any], str]:
             f"\n{screen.name(row.project)}: {row.new.moments} moments, {row.objections} with an objection",  # fmt: skip
             f"  old: {_side(row.old)}",
             f"  new: {_side(row.new)}",
-            f"  new against old: {row.verdict}. For 100 moments as they really come {row.better * 100:+,.0f}, {_between(row.between, end='')}. They differ in {row.differ} threads.",  # fmt: skip
+            f"  new against old: {row.verdict}. {_gain(row)} They differ in {row.differ} threads.",  # fmt: skip
         ]
     if len(found.kinds) > 1:
         said.append("\nNew, by kind of point")

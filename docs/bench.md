@@ -70,6 +70,7 @@ so does a hint or the choice of a moment for a text. **It never sees what the pe
   them, never two from the same two hours of a thread. Those with an objection to something else than the course are among the others.
 - **They count as often as they really happen.** At real ends of a turn 16 of 100 moments have an objection, and in a sample up to 50. So each stands for as many as
   there were of its kind in its project. A reader that hits 60 of 100 objections and interrupts 25 of 100 others for nothing does harm, and was called "better" before that.
+  If of one of the two kinds none was tried in a project, nobody knows what the part does there: it shows no gain, and counts for neither side.
 - **Two samples:** each two hours of a thread belong to one of them for good. Whoever works on a part uses the first one as often
   as they like. What any trial has seen of the second (`--second`) is used up, whatever the part was called and in whichever file it stood. Only if both trials say what
   they are for (`--about reader`) may another matter use it again. A change counts when both say the same.

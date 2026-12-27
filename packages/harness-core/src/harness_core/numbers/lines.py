@@ -157,7 +157,8 @@ def changes(repo: Path, since: float) -> Found:
     for out, some in groupby(range(len(by)), key=lambda n: by[n].at):
         first, *_ = its = [*some]
         # None of them was there yet when somebody looked the last time, nor before the first of them was put on the line.
-        early = max(walk.put[first], looks[bisect_left(looks, out - _SAME_S) - 1])
+        n = bisect_left(looks, out - _SAME_S)
+        early = max([walk.put[first], *looks[max(0, n - 1) : n]])
         near = max(NEAR_S, NEAR * median(waited[n] for n in its))
         sure[out] = by[first].pushed or out - early <= near
     for n in walk.counted:
