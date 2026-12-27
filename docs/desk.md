@@ -98,6 +98,9 @@ A line is short there: what is ready, how it was read, and what is missing or di
 `harness desk`. What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
 dealt with. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
+**The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
+them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
+
 **`harness work done`, `harness run --on` and `harness handed run --on` name an open don't and go on.**
 Nothing is blocked. If it can't be read whether there is one, they say that. It doesn't have to be your own desk: they name
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts

@@ -96,6 +96,8 @@ OVER_S: Final = KEPT_S
 """So long the others hear of what is over: as long as `harness stats` counts back."""
 PAST_S: Final = 90 * 86_400
 """So long a question can be open. Its answer is kept longer, or it would be open again."""
+_ASKED_S, _APART_S = 86_400, 60
+"""So long a question counts that has only come as a message, and by so much the clocks of two machines may differ."""
 SOON_S: Final = 45 * 60
 """A message that the same sender follows up so soon was out of date for whoever read it."""
 MOST: Final = 500
@@ -221,6 +223,14 @@ _STATE: Final = f"""
 _CAME: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? ORDER BY m.updated_at DESC LIMIT 200
+"""
+# The first message of an agent to this thread that names a question by its number.
+_ASKED: Final = f"""
+    SELECT m.updated_at, {_json("m", "text", "linkedSender.environmentId", "linkedSender.threadId", "senderThreadId", "linkedSender.title")}
+      FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = ?1 AND m.role = 'user' AND m.updated_at >= ?2 AND {_json("m", "createdBy")} = 'agent'
+       AND instr({_json("m", "text")}, ?3) > 0
+     ORDER BY m.updated_at LIMIT 1
 """
 
 
@@ -846,7 +856,8 @@ def _led_by(world: World) -> None:
 def _t3() -> Generator[Any]:
     try:
         with t3_runs.table_reader(
-            *(_COLUMNS, _INDEXES), functions=("coalesce", "json_extract", "json_valid")
+            *(_COLUMNS, _INDEXES),
+            functions=("coalesce", "instr", "json_extract", "json_valid"),
         ) as db:
             yield db
     except sqlite3.Error, HarnessError:
@@ -1152,9 +1163,29 @@ def note(state: Path, names: Collection[str], now: float, wait: float = 5) -> No
 
 def open_ask(world_: World, lead: Address, id_: str) -> Ask:
     found = next((ask for ask in world_.of(lead)[1] if ask.id == id_), None)
+    if not found and not world_.mark(id_).over and id_ not in {ask.id for ask in world_.asks}:  # fmt: skip
+        found = _in_message(world_, lead, id_)
     if not found:
-        raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}. `harness desk` shows what is.")  # fmt: skip
+        raise No("desk_not_open", f"Nothing on your desk that is open is called {id_}, and no message to you today names it. `harness desk` shows what is.")  # fmt: skip
     return found
+
+
+def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
+    """A question that has come as a message and isn't on the desk yet. T3 brings a message to another machine at once, and the list of
+    what lies there follows when that machine lets itself be asked, which takes minutes while it is busy."""
+    if lead[0] != world_.here or not lead[1] or not re.fullmatch(r"[0-9a-f]{6}", id_):
+        return None
+    begin = datetime.fromtimestamp(time.time() - _ASKED_S, UTC).isoformat()[:19]
+    with _t3() as db:
+        row = db.execute(_ASKED, (lead[1], begin, f"desk answer {id_}")).fetchone()
+    if not row:
+        return None
+    text, machine, far, near, title = json.loads(row[1])
+    sender = machine or world_.here, far or near or ""
+    unit = unit_of(title or world_.titles.get(sender, ("",))[0]) or "Whoever asked"
+    said = threads.one_line(text.partition(f"(harness desk answer {id_})")[0], 300)
+    # The clock of the other machine says when it was asked, and may be ahead of this one.
+    return Ask(id_, sender, unit, lead, WORD, said, "", time.time() + _APART_S, 0, _seconds(row[0]))  # fmt: skip
 
 
 def ours(ask: Ask) -> bool:

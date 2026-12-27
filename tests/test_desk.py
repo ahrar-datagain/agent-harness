@@ -262,6 +262,16 @@ def test_it_reaches_a_lead_on_another_machine_and_the_answer_comes_back(
     lead.on.look()
     lead.on.meets(two)
     assert far.reads() == 'Your lead has answered "Round?": Up'
+    # The message is there before the machines have met. Its words are the agent's own, and somebody quotes them later.
+    [quick] = set(ids(far.run("say", "--dont", "Don't count", "--unit", "SHELF")))
+    asks = {"createdBy": "agent", "linkedSender": {"environmentId": two.id, "threadId": "mcp:gamma", "title": "SHELF: x"}, "text": f"SHELF: don't. (harness desk answer {quick})"}  # fmt: skip
+    lead.on.sql("INSERT INTO orchestration_v2_projection_messages VALUES('q', 'mcp:alpha', 'user', ?, ?)", stamp(time.time()), json.dumps(asks))  # fmt: skip
+    gets(lead.on, "alpha", "beta", f"harness desk answer {quick} didn't work")
+    assert "SHELF" in lead.run("answer", quick, "Go") and "didn't" not in lead.run()
+    lead.run("answer", quick, "Go twice", ok=False)
+    lead.on.look()
+    lead.on.meets(two)
+    assert quick not in lead.run() and far.reads() == 'Your lead has answered "Don\'t count": Go'  # fmt: skip
 
 
 @pytest.mark.parametrize("closed", [""])
