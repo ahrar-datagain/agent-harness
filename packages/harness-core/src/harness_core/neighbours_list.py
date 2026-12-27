@@ -31,11 +31,13 @@ _PIECES: Final = "what the pieces with a packet have cost"
 NEW: Final = (
     "how each machine counts its days, and since when it notes what the sorting takes",
     _PIECES,
+    "the usage windows for each offered model, the review targets and the number of reader places",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
 DOOR: Final = 17 + len(NEW)
 """Which form `plain` knows.
+
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
 door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
@@ -257,6 +259,9 @@ def _offer(said: Any) -> Row:
         used, until = one
         return [_time(used), _time(until)]
 
+    def measured(one: Any) -> list[list[float]]:
+        return _list(one, limit)
+
     with suppress(*ODD):
         return {
             **{key: _time(said[key]) for key in ("busy", "memory", "disk")},
@@ -269,8 +274,27 @@ def _offer(said: Any) -> Row:
                 said.get("used", {}), _id, partial(_table, key=_id, one=limit)
             ),
             "read": _table(said.get("read", {}), _id, _time),
+            "capacity": _table(
+                said.get("capacity", {}), _id, partial(_table, key=_id, one=measured)
+            ),
+            "reader_slots": _number(said.get("reader_slots", 0)),
+            "fresh": _fresh_targets(said.get("fresh", {})),
         }
     return {}
+
+
+def _fresh_targets(said: Row) -> Row:
+    """A fresh start may use only options in a well-formed advertised selection."""
+    if not said:
+        return {}
+    from harness_core import readings
+
+    def target(row: Row) -> Row:
+        if not row or row.keys() - {"providerInstanceId", "model", "options"}:
+            raise ValueError("invalid placement target")
+        return readings.target_from(row)
+
+    return {"review": _list(said.get("review", []), target)}
 
 
 def _url(said: object) -> str:
@@ -1046,6 +1070,29 @@ def active(db: Any) -> World:
     return _world({}, parts(db))
 
 
+def _by_our_clock(offer: Row, shift: float) -> Row:
+    """T3 checked on the peer's clock. Reset times come from the provider. Cached rows stay untouched."""
+    if shift and (read := offer.get("read")):
+        return {
+            **offer,
+            "read": {k: at + shift if at else 0.0 for k, at in read.items()},
+        }
+    return offer
+
+
+def placement(db: Any) -> World:
+    """Only offers and active threads. Starting work needs no repository history or overlap search."""
+    rows = db.execute("SELECT id, name, first, heard FROM machines")
+    known = World({m: (name, first, heard) for m, name, first, heard in rows})
+    for part in parts(db, THREADS):
+        if part.machine in known.machines:
+            known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
+            known.people.update(
+                ((part.machine, who), row) for who, row in part.said["threads"].items()
+            )
+    return known
+
+
 def world(db: Any, here: str) -> tuple[World, Found]:
     """What all machines say together, and what the threads of this one share with whom.
 
@@ -1115,7 +1162,7 @@ def _world(
         all_.unread[machine] = [*filter(None, [said["trouble"]]), *said["unread"]]
         for why, id_ in zip_longest(said["unread"], said["whose"], fillvalue=""):
             all_.whose.setdefault((machine, why), set()).add(id_)
-        all_.offers[machine] = said["offer"]
+        all_.offers[machine] = _by_our_clock(said["offer"], shift)
         all_.full[machine] = said.get("full", "")
         name = machines[machine][0] if machine in machines else "another machine"
         all_.add_pulls(name, shift, said)

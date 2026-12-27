@@ -64,6 +64,14 @@ _CAME: Final = "came.json"
 _KEY: Final = re.compile(r"\d{1,12}-[0-9a-f]{8}")
 
 
+class Busy(No):
+    """The receiver has newer reservations than this caller can see."""
+
+    def __init__(self, load: float) -> None:
+        super().__init__("its processors are busy")
+        self.load = load
+
+
 class Different(No):
     """T3 would start the helper on a different commit."""
 
@@ -101,7 +109,10 @@ def go(
             folders=[],
             settings=parcel.settings,
         )
-    with _line(way, "take", end) as line, ThreadPoolExecutor() as some:
+    with (
+        _line(way, "admit" if "reservation" in asked else "take", end) as line,
+        ThreadPoolExecutor() as some,
+    ):
         # Whoever doesn't even answer is given up much sooner than one that is at work.
         silent = threading.Timer(ANSWER_S, finish_group, (line,))
         silent.start()
@@ -208,6 +219,8 @@ def _heard(name: str, line: subprocess.Popen[bytes]) -> Row:
     except No as exc:
         raise No(f"{name}: {shared.broke(line, exc)}") from None
     if no := shared.refused(name, said):
+        if said.get("kind") == "busy" and isinstance(said.get("load"), int | float):
+            raise Busy(float(said["load"]))
         if said.get("kind") == "different":
             raise Different(str(no))
         raise no
@@ -238,10 +251,13 @@ def serve(argv: Sequence[str]) -> int:
     """`harness places-there take`, which another machine starts here."""
     config = paths.resolve()
     try:
-        does = {"take": _take, "bring": _brought}.get(" ".join(argv))
+        does = {"take": _take, "admit": _admit, "bring": _brought}.get(" ".join(argv))
         if not does:
             raise No("its harness asks for something that is not known there")
         shared.say(1, does(config, shared.hear(0)))
+    except Busy as busy:
+        shared.say(1, shared.refusal(busy) | {"load": busy.load})
+        return 1
     except No as no:
         shared.say(1, shared.refusal(no))
         return 1
@@ -252,7 +268,9 @@ def serve(argv: Sequence[str]) -> int:
     return 0
 
 
-def repositories(config: paths.HarnessPaths, folder: Path) -> dict[str, Path]:
+def repositories(
+    config: paths.HarnessPaths, folder: Path, stores: dict[str, Path] | None = None
+) -> dict[str, Path]:
     """The repositories of a project by what they are called on every machine."""
     with neighbours.opened(config.state) as db:
         known: dict[str, str] = (
@@ -266,6 +284,8 @@ def repositories(config: paths.HarnessPaths, folder: Path) -> dict[str, Path]:
         with suppress(HarnessError, OSError):
             if id_ := known.get(str(store)) or own_changes.identity(repo):
                 found.setdefault(id_, repo)
+                if stores is not None:
+                    stores.setdefault(id_, store)
     return found
 
 
@@ -447,6 +467,33 @@ def _brought(config: paths.HarnessPaths, asked: Row) -> Row:
     shared.say(1, {"ready": True})
     shared_git.fetch(repos[id_], 0, 1, {name: start[id_]}, LIMIT_S)
     return {"came": id_}
+
+
+def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
+    """A distinct operation keeps an older peer from accepting work it has not counted."""
+    from harness_core import places
+
+    key = str(asked["reservation"])
+    try:
+        places.admit(
+            config,
+            asked["target"],
+            time.time(),
+            reservation=key,
+            expected=asked["destination"],
+            allow_busy=asked.get("allow_busy") is True,
+        )
+    except Busy:
+        raise
+    except (Stays, *neighbours.broken()) as exc:
+        raise No(
+            str(exc) if isinstance(exc, Stays) else "could not reserve processor room"
+        ) from None
+    try:
+        return _take(config, asked)
+    except BaseException:
+        places.release(config, key)
+        raise
 
 
 def _take(config: paths.HarnessPaths, asked: Row) -> Row:

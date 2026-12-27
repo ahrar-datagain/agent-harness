@@ -108,6 +108,35 @@ def _limit(db: Any) -> int:
     return db.execute("PRAGMA busy_timeout").fetchone()[0]
 
 
+def test_the_keeper_gives_each_provider_one_turn_across_machines(
+    config: paths.HarnessPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from harness_core import handed, limits_read
+
+    clock = [int(time.time() // 60) * 60 + 59.9]
+    monkeypatch.setattr(limits_read, "time", SimpleNamespace(time=lambda: clock[0]))
+    ask = {"do": "limits", "providers": list(limits_read.PROVIDERS)}
+    ready = threading.Barrier(10)
+
+    def claim(_: int) -> list[str]:
+        ready.wait(5)
+        return handed.there(config, "", ask)["providers"]
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        answers = list(pool.map(claim, range(10)))
+    assert sorted(one for answer in answers for one in answer) == sorted(
+        limits_read.PROVIDERS
+    )
+    assert not handed.there(config, "", ask)["providers"]
+    clock[0] += 0.2
+    assert not handed.there(config, "", ask)["providers"]
+    clock[0] += 60
+    assert handed.there(config, "", ask)["providers"] == list(limits_read.PROVIDERS)
+
+
 def test_many_open_many_new_stores_at_once(config: paths.HarnessPaths) -> None:
     done = subprocess.run(
         [sys.executable, "-c", RACE, "60"], capture_output=True, text=True, timeout=60

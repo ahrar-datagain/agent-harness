@@ -1266,10 +1266,27 @@ def _say_all(
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
     # That a step is ticked goes along with the next exchange as well.
     named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
-    mark = digest({**said, "threads": calm, "offer": {}, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
+    readings = more.get("offer", {}).get("read", {})
+    mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
     news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS, PACKETS})
-    news = news or mark != migration_view.kept(db, "mark").get("mark")
-    keep_all(db, now, {"ids": ids, "mark": mark, **({"news": now} if news else {})})
+    previous = migration_view.kept(db, "mark", "last_agent")
+    news = news or mark != previous.get("mark")
+    last = previous.get("last_agent", 0.0)
+    last_agent = max(
+        (row["last"] for row in rows.values() if row["last"] <= now), default=0.0
+    )
+    if last_agent < last <= now:
+        last_agent = last
+    keep_all(
+        db,
+        now,
+        {
+            "ids": ids,
+            "mark": mark,
+            "last_agent": last_agent,
+            **({"news": now} if news else {}),
+        },
+    )
     return news
 
 

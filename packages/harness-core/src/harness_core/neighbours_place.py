@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from harness_core import (
     actor,
+    machines,
     migration_view,
     neighbours,
     neighbours_list,
@@ -147,14 +148,19 @@ def _base(git: Path) -> tuple[str, bool, str]:
     return (f"origin/{name}", False, tip) if cached else (name, bool(tip), "")
 
 
-def _taken(config: HarnessPaths) -> dict[str, bool]:
+def _taken(config: HarnessPaths) -> Row:
     """Whether agents of other machines may be put here, and whether only if no other one has room. Every machine says it for
     itself. Where that can't be understood, nobody is put there."""
-    from harness_core import places_files
+    from harness_core import host, places_files
 
     with suppress(HarnessError, places_files.Stays):
         said = places_files.rules(config)
-        return {"takes": said.take, "last": said.last}
+        return {
+            "takes": said.take,
+            "last": said.last
+            or host.settings(config).get("listener", {}).get("light") is True,
+            "reader_slots": said.reader_slots,
+        }
     return {"takes": False, "last": False}
 
 
@@ -167,7 +173,7 @@ def offer(
 ) -> tuple[Row, dict[str, str], list[str]]:
     """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
     which nobody can say it. One that has just failed is not asked again for that."""
-    from harness_core import limits_read
+    from harness_core import limits_read, roster_advice
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
@@ -209,8 +215,9 @@ def offer(
         "providers": ready,
         "links": links,
         "cores": os.cpu_count() or 1,
+        "fresh": roster_advice.placement_targets(catalog),
         **_taken(config),
-        **limits_read.said(catalog, ready),
+        **limits_read.said(catalog, ready, state=config.state),
     }
     return has, known, [git for git in all_ if git not in known]
 
@@ -345,31 +352,101 @@ def why_not(all_: World, id_: str, here: str, ids: Collection[str], now: float) 
         return "this machine does not say yet with which it is linked"
     if id_ != here and id_ not in all_.offers[here]["links"]:
         return "not linked with the T3 here"
+    return resources(all_, id_, now)
+
+
+def resources(all_: World, id_: str, now: float) -> str:
+    """Machine resources needed for any new work, also checked on arrival."""
+    said = all_.offers.get(id_, {})
+    if not said or not 0 <= now - all_.machines[id_][2] <= FRESH_S:
+        return "no recent offer of room"
+    if not said.get("cores"):
+        return "the processor count is unknown"
     if 0 <= said["memory"] < MEMORY_GB:
         return f"only {said['memory']} GB of memory free"
     return f"only {said['disk']} GB of disk free" if said["disk"] < DISK_GB else ""
 
 
-def _machines(all_: World, here: str, ids: Collection[str], now: float) -> list[Row]:
-    """All machines, the one with the most room first, and those last that cannot take it."""
+def _machines(
+    all_: World,
+    here: str,
+    ids: Collection[str],
+    now: float,
+    *,
+    model: Row | None = None,
+    excluded: Mapping[str, str] | None = None,
+    pending: Collection[Row] = (),
+) -> list[Row]:
+    """Preview the same processor, account and machine policy used at reservation time."""
+    from harness_core import places
+
+    counts = places.running(all_)
+    counts.update(item["to"] for item in pending)
     rows: list[Row] = []
+    ranks: dict[str, tuple[bool, float, float]] = {}
     for id_, (name, *_) in all_.machines.items():
         said = all_.offers.get(id_, {})
-        about = {"id": id_, "name": name, "not": why_not(all_, id_, here, ids, now)}
-        keys = ("busy", "memory", "providers")
-        rows.append(about | {key: said[key] for key in keys if key in said})
-    # Ten more in a hundred are no difference between two machines. Then the free memory decides.
-    return sorted(
-        rows,
-        key=lambda r: (bool(r["not"]), r.get("busy", 0) // 10, -r.get("memory", 0)),
-    )
+        why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now)
+        if not why and id_ != here and not said.get("takes"):
+            why = "it takes no agents of others"
+        pressure = places.load(said, counts[id_])
+        options = (
+            [(model.get("instanceId", ""), model.get("model", ""))]
+            if model
+            else [
+                (provider, slug)
+                for provider, models in said.get("capacity", {}).items()
+                for slug in models
+            ]
+        )
+        able = {
+            (provider, slug): amount
+            for provider, slug in options
+            if (amount := places.used(said, provider, slug, now)) is not None
+            and amount < places.FULL
+        }
+        if not why and not able:
+            why = (
+                places.account(said, *options[0], now)
+                if model
+                else "no model has a current limit with room"
+            )
+        ranks[id_] = (
+            places.rank(said, counts[id_], min(able.values()))
+            if not why
+            else (True, float("inf"), 0.0)
+        )
+        rows.append(
+            {
+                "id": id_,
+                "name": name,
+                "not": why,
+                "busy_processors": not why and pressure > places.BUSY,
+                "providers": sorted({key[0] for key in able}),
+                **{k: said[k] for k in ("busy", "memory") if k in said},
+            }
+        )
+    free = any(not row["not"] and not row["busy_processors"] for row in rows)
+    for row in rows:
+        if free and row["busy_processors"]:
+            row["not"] = "its processors are busy"
+    return sorted(rows, key=lambda row: (bool(row["not"]), ranks[row["id"]], row["id"]))
 
 
 # ---- The answer ---------------------------------------------------------------------------------------------------------
 
 
 def place(
-    all_: World, here: str, ids: set[str], asked: Row, now: float, silent: Sequence[str]
+    all_: World,
+    here: str,
+    ids: set[str],
+    asked: Row,
+    now: float,
+    silent: Sequence[str],
+    *,
+    model: Row | None = None,
+    excluded: Mapping[str, str] | None = None,
+    pending: Collection[Row] = (),
 ) -> Row:
     """`held` by somebody, `free`, or `unknown` with the reasons in `lacks`. Then who, where, and the call for it."""
     people = {
@@ -417,7 +494,9 @@ def place(
         "held": [_who(all_, who, held[who]) for who in sorted(held, key=near)[:MOST]],
         "more": max(0, len(held) - MOST),
         "near": [],
-        "machines": _machines(all_, here, ids, now),
+        "machines": _machines(
+            all_, here, ids, now, model=model, excluded=excluded, pending=pending
+        ),
         "start": {},
     }
     if call == "unknown":
@@ -426,13 +505,18 @@ def place(
     able = [row["id"] for row in answer["machines"] if not row["not"]]
     beside = [one["environment"] for one in answer["held"][:1]]
     if able:
-        if asked["by"] and actor.agents() == frozenset(("claude",)):
+        if asked["by"] and actor.agents().intersection(
+            {"claude", "codex", "antigravity"}
+        ):
             # The hook needs the caller's project id and base. It maps them at the moment of launch.
             if local := project_of(all_.offers.get(here, {}), ids):
                 answer["start"] = _start(AUTO, local, answer["held"], asked, now)
                 return answer
         # Two that change the same are best on one machine.
-        at = next((id_ for id_ in beside if id_ in able), able[0])
+        at = next(
+            (id_ for id_ in beside if id_ in able and not all_.offers[id_].get("last")),
+            able[0],
+        )
         project = project_of(all_.offers[at], ids)
         assert project, "a machine without it cannot take it"
         answer["start"] = _start(at, project, answer["held"], asked, now)
@@ -511,39 +595,68 @@ def _way(one: Row) -> str:
 
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     """The thread that asks is no neighbour of what it begins."""
-    from harness_core import radar
+    from harness_core import places, radar, threads
 
     now = time.time()
     ws = radar.canonical_workspace(radar.resolve_workspace(folder, config=config))
     with neighbours.opened(config.state) as db:
-        kept = migration_view.kept(db, "here", "ids") if db else {}
+        kept = migration_view.kept(db, "here", "offer") if db else {}
         if not db or "here" not in kept:
             raise HarnessError("place_no_list")
         here: str = kept["here"]["id"]
         all_, _ = neighbours_list.world(db, here)
+        pending = places.reservations(db, now)
+        ways = {
+            m: name
+            for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")
+        }
         silent = [
             f"{name} is not reached ({why})"
             for name, why in db.execute(
                 "SELECT name, problem FROM lines WHERE problem <> '' ORDER BY name"
             )
         ]
-    known: dict[str, str] = kept.get("ids", {})
+    known: dict[str, str] = kept.get("offer", {}).get("ids", {})
     repos: list[tuple[str, Path]] = []
+    stores: list[Path] = []
     for repo, git in own_changes.around(ws):
         # One that cannot be read is in `lacks`, because the look cannot read it either.
         with suppress(HarnessError):
             if id_ := known.get(str(git)) or own_changes.identity(repo):
                 repos.append((id_, repo.resolve()))
+                stores.append(git)
     ids = {id_ for id_, _ in repos}
     if not ids:
         raise HarnessError("place_no_project")
     # One line each, that a terminal only shows.
     plain = {key: _plain(asked[key]) for key in ("what", "ticket")}
-    more = {
+    more: Row = {
         **{"by": os.environ.get("T3CODE_THREAD_ID", "")},
         "files": _named(ws.resolve(), repos, [*map(_plain, asked["files"])]),
     }
-    return place(all_, here, ids, plain | more, now, silent)
+    excluded: dict[str, str] = {}
+    places.current(config, all_, here)
+    peers = machines.load(config)
+    for machine in all_.machines.keys() - {here}:
+        peer = peers.get(ways.get(machine, ""))
+        if not peer:
+            excluded[machine] = "it is not reached from here"
+            continue
+        shut = machines.exclusions(config, peer)
+        if any(not machines.permits(shut, store) for store in stores):
+            excluded[machine] = "by the settings here it gets nothing of this project"
+    model = threads.about(more["by"])[1] if more["by"] else None
+    return place(
+        all_,
+        here,
+        ids,
+        plain | more,
+        now,
+        silent,
+        model=model,
+        excluded=excluded,
+        pending=pending.values(),
+    )
 
 
 def _plain(text: str) -> str:
@@ -606,10 +719,14 @@ def render(answer: Row, now: float) -> str:
         for row in machines.values()
         if not row["not"]
     ]
+    busy = any(
+        row.get("busy_processors") and not row["not"] for row in machines.values()
+    )
+    label = "Processors are busy. Least loaded first" if busy else "Room for it"
     out.append(
-        f"Room for it: {', then '.join(able)}."
+        f"{label}: {', then '.join(able)}."
         if able
-        else "No machine says that it has room."
+        else "No machine says that it has room. Retry after the limits refresh or choose another model."
     )
     if cannot := [f"{r['name']}: {r['not']}" for r in machines.values() if r["not"]]:
         out.append(f"Not {'; '.join(cannot)}.")

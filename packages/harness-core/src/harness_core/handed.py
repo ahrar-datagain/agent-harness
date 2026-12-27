@@ -35,6 +35,7 @@ from typing import Any, Final, NamedTuple, cast
 from harness_core import (
     desk,
     files,
+    limits_read,
     migration_view,
     neighbours,
     paths,
@@ -979,6 +980,7 @@ def _starts(what: str) -> Callable[[Path, Row], Row]:
 
 
 DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
+    "limits": limits_read.grant,
     "tell": lambda state, ask: tell(state, ask["ids"]),
     "begin": lambda state, ask: begin(state, ask, time.time()),
     "stop": lambda state, ask: stop(state, checked(ask["id"])),

@@ -9,6 +9,7 @@ import shlex
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final
@@ -75,10 +76,14 @@ def entry(event: str, at: listener.Address) -> settings.Registration:
     return settings.Registration(event, (listener.MARK,), spec)
 
 
-def small(provider: str, event: str, state: Path) -> settings.Registration:
+def small(
+    provider: str, event: str, state: Path, *, extra: bool = False
+) -> settings.Registration:
     """What has to be a program there: a few lines of shell that ask the listener. Nothing in it depends on a version, so a person
     approves it once."""
     limit, mark = listener.ASKS[provider][event], f"{listener.MARK}-{event}"
+    if extra:
+        mark = f"{listener.MARK}-extra-{event}"
     argv = ["/bin/bash", str(listener.client(state)), provider, event]
     handler: dict[str, Any] = {
         "type": "command",
@@ -88,8 +93,10 @@ def small(provider: str, event: str, state: Path) -> settings.Registration:
     acp = provider == "antigravity"
     spec: dict[str, Any] = handler if acp and not limit.tools else {"hooks": [handler]}
     if limit.tools:
-        spec["matcher"] = limit.tools
-    return settings.Registration(event, (mark,), spec, mark if acp else "hooks")
+        spec["matcher"] = listener.OTHER_CALLS if extra else limit.tools
+    return settings.Registration(
+        event, (mark,), spec, mark if acp else "hooks", append_only=extra
+    )
 
 
 def _old(provider: str, feature: str, event: str) -> settings.Registration:
@@ -99,11 +106,37 @@ def _old(provider: str, feature: str, event: str) -> settings.Registration:
     return settings.Registration(native, (mark,), {"hooks": []}, mark if provider == "antigravity" else "hooks")  # fmt: skip
 
 
-def _wanted(config: paths.HarnessPaths, provider: str) -> dict[str, settings.Registration]:  # fmt: skip
+def _wanted(config: paths.HarnessPaths, home: hooks.Destination) -> dict[str, settings.Registration]:  # fmt: skip
+    provider = home.provider
     at = listener.address(config.state)
     asks = {ev: small(provider, ev, config.state) for ev in listener.ASKS[provider]}
     if provider == "claude" and at:
         asks |= {ev: entry(ev, at) for ev in listener.LIMITS}
+    if provider == "codex":
+        # Codex ties approval to the exact matcher and position as well as the command.
+        # Keep an existing send-only entry intact, even if its approval is still pending.
+        event, more = "PreToolUse", "PreToolUse-extra"
+        whole = asks[event]
+        send = replace(whole, entry=whole.entry | {"matcher": listener.SEND_ONLY})
+        extra = small(provider, event, config.state, extra=True)
+        added = _change(config, home.path, "listener", more, extra)
+        try:
+            prior = _change(config, home.path, "listener", event, send)
+        except settings.Edited:
+            # A copied combined entry may have no local receipt. Only an exact match is safe.
+            if (
+                added.existing
+                or _change(config, home.path, "listener", event, whole).status
+                != "current"
+            ):
+                raise
+        else:
+            if prior.status == "current" or (
+                added.existing and prior.status == "missing"
+            ):
+                asks[event], asks[more] = send, extra
+            elif added.existing:
+                raise settings.Edited
     return asks
 
 
@@ -141,7 +174,7 @@ def enter(
     """Register the listener and retire its predecessors. None means Codex hasn't answered yet."""
     if not listener.address(config.state):
         return "the listener has no address yet"
-    wanted = _wanted(config, home.provider)
+    wanted = _wanted(config, home)
     for event, asks in wanted.items():
         change = _change(config, home.path, "listener", event, asks)
         if change.disabled or change.status == "moved":
@@ -214,7 +247,7 @@ def check(
                 return say("you", f"{home.name} listener: {wrong}.", "Review these settings.")  # fmt: skip
         if not listener_service.up():
             return say("fix", "The listener does not answer, so agents go on without what it tells them.", fix)  # fmt: skip
-        wanted = _wanted(config, home.provider)
+        wanted = _wanted(config, home)
         new = [ev for ev, asks in wanted.items() if _change(config, home.path, "listener", ev, asks).status != "current"]  # fmt: skip
         old = [f"{one} {ev}" for one, ev in GONE[home.provider] if _change(config, home.path, one, ev, _old(home.provider, one, ev), remove=True).existing]  # fmt: skip
         waits = _not_approved(config, home.path, wanted, approval()) if home.provider in review_hooks.ASKS_A_PERSON and not new else []  # fmt: skip

@@ -196,14 +196,15 @@ It asks no other machine, starts nothing and keeps nothing. Whoever asked decide
 
 Name the files. A title alone says little: tried on 66 real threads, the nearest by its words was a true neighbour in 24.
 
-**The machine.** Each one says once in a minute what it has: its projects, the providers that T3 is signed in to, how busy
-it is, free memory and disk, and which machines it is linked with. Of those that can take the thread the one with the most
-room comes first, and before it the one where the first holder is, because two that change the same are best on one
-machine. Every other one is named with the reason. Whether an account is used up is not looked at.
+**The machine.** Each machine reports its projects, links, provider models and limits, processor load, free memory
+and disk once a minute. The command lists the machines with room for the current thread’s model, or for any available
+model when run outside a thread. It counts recent reservations without making one. A machine that declines work, omits
+the project, has an unknown limit or lacks room appears with the reason. A machine marked `last` comes after the
+other eligible machines. A file holder can only bring an eligible machine forward.
 
 **The call** for `t3_thread_launch` includes the addresses of the holders in its message. Quoted names are data.
-Choose the model when you start it. For Claude in T3 the call uses `auto` and the local project, so the hook can
-check room again at launch. Other callers get the concrete machine and its project.
+In Claude, Codex and Antigravity with the harness hook, the call uses `auto` and the local project. The hook checks
+the selected model at launch. A caller outside those providers gets a concrete destination and its project.
 
 **`notifyOnCompletion` wakes you once, when the first turn of the thread ends, and never again.** For all that comes later
 the thread has to say something, and if it can't, [the desk notices](desk.md#seen-from-outside).
@@ -212,9 +213,9 @@ What is left unpublished on the branch of a settled thread is not in it.
 
 ### A new thread goes to the machine with the most room
 
-In Claude with the harness hook, ask for `auto` to let the harness choose the machine and its project at launch.
+With the harness hook in Claude, Codex or Antigravity, ask for `auto` to let the harness choose the machine and its project at launch.
 Omit `projectId` for the current project, or use an ID from any known machine. The harness matches the project by its
-repositories and uses the chosen machine's ID, including on local fallback. A launch can keep its `delegatedFrom`.
+repositories and uses the chosen machine's ID, including when this machine is chosen. A launch can keep its `delegatedFrom`.
 The match must be unique and cover more than half of the repositories in the two projects combined. Two out of
 three is enough. One out of two is not. If two projects tie for first, name the machine and project explicitly.
 
@@ -223,13 +224,45 @@ three is enough. One out of two is not. If two projects tie for first, name the 
 | `t3_thread_launch` | `{"title":"Read the change","message":"Review the change","environmentId":"auto"}` | `"workspaceStrategy":{"type":"worktree"}` |
 | `delegate_task` | `{"task":"Review the change","target":{"environmentId":"auto"}}` | `"isolation":"worktree"` |
 
-With `auto`, a machine with `light = true` in `[listener]` sends the work away whenever another machine can take it.
-If it stays here, the hook removes `auto` and explains why. Recent placements count for 60 seconds, including work
-in the main folder. Reuse the same `clientRequestId` to retry a call. The harness remembers the last 300 decisions
-for up to a week.
+The sender counts a start before transferring files. The receiver checks its own latest limits and reserves a
+place across all senders before taking the transfer. Neither machine holds a database lock during the trip. A refusal
+frees the place and the sender tries the next eligible machine. A reservation expires after 60 seconds, by which time
+the active thread normally appears in the list. Each start needs 0.35 of a processor in addition to the measured
+load. When all processors are busy, `auto` still chooses a machine and tells the caller. It uses the same
+preferences as usual for the chosen reader, machines kept for last and nearly full accounts, then takes
+the lowest load. The same applies to a ticket without a local checkout. A worktree starting here by default
+still counts toward this machine's load. Memory, disk, account limits and project permissions still apply. A machine with
+`light = true` in `[listener]` prefers another machine for automatic starts and can still run work locally.
+A project without Git can start under its confirmed local T3 ID. Its folder name cannot identify it elsewhere.
 
-**Without the Claude hook** (including Codex and Antigravity), or if it answers too late, T3 refuses the unlinked
-environment `auto` and starts nothing. Use the concrete call from `harness work place` with the files named above.
+If the local machine wins, the hook removes `auto` and explains why. When the requested machine has no current
+reading for the model or the project has no repository identity, the start stays where it was requested. A named
+destination stays named. For `auto` the original local T3 call goes through with one sentence explaining the gap.
+A confirmed full account can still prevent automatic placement when no eligible machine has room. In that case
+the reply leaves `auto` in place for T3 to refuse and explains when to retry. A missing or timed-out hook cannot
+rewrite `auto`. A ticket without a local project stays waiting
+until it has a confirmed place. Reuse the same `clientRequestId` for a retry. The harness remembers up to 300
+decisions for a week. A failed automatic selection can be tried again.
+
+The roster resolves each limit’s provider, model and family on its own machine. A model must be offered, signed in
+and covered by a measurement from the past half hour before it can receive work from another machine.
+A missing, future, rounded-only or expired measurement never identifies a free destination.
+A reset calls for a fresh measurement even if the last reading was recent. A peer with an older harness cannot
+confirm an automatic placement. While versions differ, a new caller can use current local limits before
+the next offer arrives. A peer becomes eligible once it publishes scoped limits and can accept a reservation.
+
+The listener checks the local T3 cache at startup and every 30 seconds, outside agent calls. It does this on
+machines that accept work or readings and on machines with a local agent active in the past day. At 15 minutes
+it asks T3 for a fresh reading of limits only. A reset is due at the first check in the new window. The machine
+keeping shared commits leaves 60 seconds between grants per provider. Each machine reads its own account in turn.
+During the request, the previous reading counts until its window ends or it is 30 minutes old.
+If the keeper is unreachable, the request waits for the next check. A failed provider refresh leaves that
+account unmeasured until T3 supplies a new reading. The next exchange publishes changes even on an idle machine.
+The receiving machine adjusts the reading time by the clock difference. Provider reset times stay absolute.
+
+Gemini can call `delegate_task` directly or through `tool_call`. The direct answer replaces the arguments
+at the top level. A local answer names this machine so even a merge replaces `auto`. The wrapped answer
+replaces `arguments`. Placement messages arrive once at the next `PreInvocation`.
 
 **Without an environment ID**, only work with a checkout of its own can move. Naming a machine always wins.
 If a named peer has clearly more to do than another, the caller hears about `auto` at most once an hour.
@@ -256,7 +289,7 @@ must be present with the same starting commit for a worktree helper.
 | --- | --- |
 | The machine with the least work per processor, measured by how long programs wait and how many agents run | The call names this machine |
 | A linked machine with the project, 4 GB of free memory, 10 GB of free disk and the provider signed in with less than 97 % of its limit used. From 90 % on another machine is preferred | A shared checkout without `auto` or a named destination |
-| A machine with clearly less to do than this one, unless the local account is full or the light-host rule applies | Scratch work, a specific existing checkout or an explicit list of repositories |
+| A machine with room after counting the proposed start and earlier reservations | Scratch work, a specific existing checkout or an explicit list of repositories |
 
 **What travels over SSH**
 
@@ -269,8 +302,7 @@ must be present with the same starting commit for a worktree helper.
 
 The harness checks the files once before contacting any peer. For a worktree launch, repositories refresh in parallel
 with four seconds in total. If a peer is silent for four seconds, `auto` can try another with the same brief and
-starting commits. All attempts share the listener's 14 seconds. If time runs out, the harness keeps the call local
-and explains why. Claude itself waits 15 seconds for the hook.
+starting commits. All attempts share the listener's 14 seconds. The provider waits 15 seconds for the hook.
 
 **A machine that is to get no agents of others** says so in its own `host.toml`, and one with an older harness gets none either:
 
@@ -281,6 +313,14 @@ take = false
 
 `last = true` there makes a machine the last choice: it gets a thread only once no other one has room, for example because it may
 go to sleep. `not_here` in `[machines.NAME]` holds here too: a project named there doesn't go to that machine.
+
+**Independent readings.** Set `reader_slots` in `[places]` to a number from 1 to 3 to limit simultaneous readings
+across projects. A positive value permits those readings even with `take = false`. At the default of zero, `take`
+applies to other machines without a separate reading allowance. A reader for a local writer can still confirm
+a reservation made on that same machine. A remote request cannot use that exception. The chosen model must satisfy the project’s policy and come from
+a provider and model family independent of the writers. The last fifth of each account stays available for leads.
+The chooser skips recently failed machine and provider pairs, including accounts with no known reset, and the
+receiver checks again just before starting. Existing threads stay on their machines.
 
 **What never leaves this machine** stands in its `host.toml` as well, each with the patterns of what may go all the same:
 

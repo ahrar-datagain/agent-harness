@@ -91,13 +91,53 @@ def _joined(texts: Iterable[str]) -> str:
 
 def _places(ask: Ask) -> str | Row:
     """Only before a launch or delegation: where it starts. No answer leaves the call alone."""
-    from harness_core import paths, places
+    from harness_core import paths, places, waiting
 
-    thread = os.environ.get("T3CODE_THREAD_ID")
-    if not thread:
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    payload = ask.payload
+    acp = ask.provider == "antigravity"
+    direct = False
+    wrapped = str(payload.get("tool_name", "")).endswith("__" + waiting.CALLS)
+    if acp or wrapped:
+        name, args = waiting.asked(payload)
+        if acp and name == f"mcp_t3-code_{places.DELEGATE}":
+            name, direct = places.DELEGATE, True
+        if name not in (places.LAUNCH, places.DELEGATE):
+            return ""
+        payload = {**payload, "tool_name": name, "tool_input": args}
+    answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)
+    if not answer:
         return ""
-    config = paths.resolve()
-    return places.decide(config, ask.payload, thread, time.time(), ask.deadline) or ""
+    inside = answer["hookSpecificOutput"]
+    if "updatedInput" in inside:
+        if acp:
+            updated = inside.pop("updatedInput")
+            if direct:
+                # Even an engine merging overwrite into the input must replace
+                # target.environmentId = auto. T3 treats its own id as local.
+                from harness_core import threads
+
+                target = updated.get("target", {})
+                if "environmentId" not in target and (here := threads.machine()):
+                    updated = updated | {"target": target | {"environmentId": here}}
+            answer.update(
+                decision="allow",
+                overwrite=updated if direct else {"arguments": updated},
+            )
+        else:
+            if wrapped:
+                outer: object = ask.payload.get("tool_input")
+                if isinstance(outer, str):
+                    outer = json.loads(outer)
+                if not isinstance(outer, dict):
+                    return ""
+                inside["updatedInput"] = {
+                    **cast(Row, outer),
+                    "arguments": inside["updatedInput"],
+                }
+            if ask.provider == "codex":
+                inside["permissionDecision"] = "allow"
+    return answer
 
 
 def _begins_anew(ask: Ask) -> str | Row:
@@ -555,7 +595,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
-        "PreToolUse": (("packet", _begins_anew),),
+        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
@@ -571,7 +611,11 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "SessionStart": _BEGIN,
         "Stop": _LAST,
         # It says nothing after a tool of T3, so what a call there is about comes with the next step.
-        "PreToolUse": (("packet", _begins_anew), ("leads", _leads)),
+        "PreToolUse": (
+            ("places", _places),
+            ("packet", _begins_anew),
+            ("leads", _leads),
+        ),
     },
     "": {
         "Hour": (

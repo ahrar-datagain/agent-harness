@@ -81,12 +81,17 @@ class Limit(NamedTuple):
     holds: float = 0
 
 
+SEND_ONLY: Final = f"^mcp__t3-code__{packet.SEND}$"
+"""An existing approved Codex command keeps this exact matcher and its position."""
+OTHER_CALLS: Final = f"{places.MATCHER}|^mcp__t3[-_]code__(tool_call|t3_thread_send_attachments|create_threads)$|^mcp__t3_code__{packet.SEND}$"
+BEFORE: Final = f"{SEND_ONLY}|{OTHER_CALLS}"
+
 LIMITS: Final[Mapping[str, Limit]] = {
     "PreToolUse": Limit(
         soon=14,
         waits=15,
         hard=20,
-        tools=f"{places.MATCHER}|^mcp__t3-code__{packet.SEND}$",
+        tools=BEFORE,
         says=True,
     ),
     STEP: Limit(says=True, late=True),
@@ -117,7 +122,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
             soon=14,
             waits=15,
             hard=20,
-            tools=f"^mcp__t3-code__{packet.SEND}$",
+            tools=BEFORE,
             says=True,
         ),
         # Codex gives it one second at most.
@@ -575,6 +580,10 @@ class Front:
 
     async def look(self) -> None:
         """Every two seconds: whether there is a new release, and what is to be written down or thrown away."""
+        from harness_core import limits_read
+
+        limits: asyncio.Task[None] | None = None
+        next_limits = 0.0
         saved = tried = time.monotonic()
         while True:
             faulthandler.dump_traceback_later(STUCK_S, exit=True)
@@ -589,6 +598,11 @@ class Front:
                 with suppress(OSError, HarnessError, RuntimeError):
                     await asyncio.to_thread(self.watcher.tick)
             full = now - saved > SAVES_S
+            if now >= next_limits and (limits is None or limits.done()):
+                next_limits = now + SAVES_S / 2
+                limits = asyncio.create_task(
+                    asyncio.to_thread(limits_read.tend, self.config)
+                )
             with suppress(OSError, HarnessError):
                 # The general rules reach every machine by themselves, right after somebody has changed them.
                 self.rules = await asyncio.to_thread(rules_source.follow, self.config, self.rules, full)  # fmt: skip

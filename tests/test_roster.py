@@ -265,6 +265,184 @@ def test_no_current_member_does_not_invent_one(home: Path, capsys: Capture) -> N
     assert result["candidates"] == ["active"] and "north/retired" not in result["hint"]
 
 
+@pytest.mark.parametrize("sources", [1, 3])
+def test_ten_simultaneous_starts_do_not_share_one_free_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sources: int
+) -> None:
+    """The three receivers have exactly one, three and six places. No network or real T3 start."""
+    import threading
+    import time
+    from collections.abc import Callable
+    from concurrent.futures import ThreadPoolExecutor
+
+    from harness_core import (
+        machines,
+        neighbours,
+        neighbours_list,
+        paths,
+        places,
+        places_trip,
+        threads,
+    )
+
+    def fixed(value: object) -> Callable[..., object]:
+        def result(*_: object) -> object:
+            return value
+
+        return result
+
+    now = time.time()
+    names = ("one", "two", "three", "red", "blue", "green")
+    configs = {m: paths.resolve({"HOME": str(tmp_path / m)}) for m in names}
+    hosts = {m: (m, now - 60, now) for m in names}
+    world = neighbours_list.World(hosts)
+    limits: dict[str, Any] = {
+        "providers": ["codex"],
+        "read": {"codex": now},
+        "capacity": {"codex": {"model": [[20, now + 600]]}},
+    }
+    for m, cores, busy in zip(
+        names, (2, 2, 2, 2, 2, 3), (100, 100, 100, 80, 47, 25), strict=True
+    ):
+        world.offers[m] = {
+            "cores": cores,
+            "busy": busy,
+            "memory": 30,
+            "disk": 40,
+            "links": names,
+            "takes": True,
+            "projects": [{"id": "project", "repos": ["repo"]}],
+            **limits,
+        }
+        with neighbours.writing(configs[m].state) as db:
+            neighbours_list.keep(db, now, here={"id": m})
+            db.executemany(
+                "INSERT INTO lines VALUES(?, 0, 0, '', '', ?)",
+                [(other, other) for other in names if other != m],
+            )
+
+    def offers(_db: object) -> neighbours_list.World:
+        return neighbours_list.World(hosts, offers=world.offers.copy())
+
+    def transfer(
+        _config: object, name: str, _way: object, asked: dict[str, Any], *_: object
+    ) -> dict[str, str]:
+        places.admit(
+            configs[name],
+            asked["target"],
+            time.time(),
+            reservation=asked["reservation"],
+            expected=asked["destination"],
+            allow_busy=asked["allow_busy"],
+        )
+        time.sleep(0.02)
+        return {"home": str(tmp_path)}
+
+    monkeypatch.setattr(neighbours_list, "placement", offers)
+    monkeypatch.setattr(places, "_local_limits", fixed(limits))
+    monkeypatch.setattr(
+        threads,
+        "about",
+        fixed(("project", {"instanceId": "codex", "model": "model"})),
+    )
+    monkeypatch.setattr(
+        threads, "for_work", fixed(([("project", str(tmp_path))], list[str]()))
+    )
+    monkeypatch.setattr(places_trip, "repositories", fixed({"repo": tmp_path}))
+    monkeypatch.setattr(places_trip, "go", transfer)
+    monkeypatch.setattr(machines, "load", fixed({m: {"ssh": m} for m in names}))
+    monkeypatch.setattr(machines, "reach", fixed(None))
+    barrier = threading.Barrier(10)
+
+    def start(index: int, *, again: bool = False) -> str:
+        call = {
+            "environmentId": "auto",
+            "message": "Open the list",
+            "clientRequestId": str(index),
+        }
+        if not again:
+            barrier.wait(5)
+        payload = {"tool_name": "mcp__t3-code__t3_thread_launch", "tool_input": call}
+        result = places.decide(
+            configs[names[index % sources]], payload, "parent", time.time()
+        )
+        assert result and call["environmentId"] == "auto"
+        inside = result["hookSpecificOutput"]
+        if "updatedInput" not in inside:
+            assert (
+                "retry" in inside["additionalContext"].lower()
+                or "choose another" in inside["additionalContext"]
+            )
+            return ""
+        if index == 10:
+            assert "busy processors" in inside["additionalContext"]
+        return str(inside["updatedInput"]["environmentId"])
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        result = list(pool.map(start, range(10)))
+    assert sorted(result) == sorted(["red"] + ["blue"] * 3 + ["green"] * 6)
+    assert start(0, again=True) == result[0]
+    assert start(10, again=True) == "green"
+    for m in names[3:]:
+        with neighbours.opened(configs[m].state) as db:
+            assert len(places.reservations(db, time.time())) == result.count(m) + (
+                m == "green"
+            )
+            assert not places.reservations(db, time.time() + 61)
+
+
+def test_the_peer_clock_changes_only_local_reading_times() -> None:
+    from harness_core import neighbours_list
+
+    offer: Row = {
+        "read": {"north": 103, "south": 0},
+        "used": {"north": {"week": [34, 400]}},
+    }
+    for shift in (-3, 2, -3):
+        adjusted = neighbours_list._by_our_clock(offer, shift)  # pyright: ignore[reportPrivateUsage]
+        assert adjusted["read"] == {"north": 103 + shift, "south": 0}
+        assert offer["read"]["north"] == 103 and adjusted["used"]["north"]["week"] == [
+            34,
+            400,
+        ]
+    assert not neighbours_list._by_our_clock({}, 2)  # pyright: ignore[reportPrivateUsage]
+
+
+def test_placement_and_resume_share_the_live_windows(home: Path) -> None:
+    from harness_core import catalog, limits_read, places, roster_advice
+
+    def offer(checked: str, windows: list[Row]) -> tuple[catalog.Catalog, Row]:
+        snapshot(
+            home,
+            model("sky-1"),
+            model("sky-2"),
+            auth={"status": "ok"},
+            usageLimits={"checkedAt": checked, "windows": windows},
+        )
+        cat = catalog.Catalog()
+        return cat, {"providers": cat.ready(), **limits_read.said(cat, cat.ready())}
+
+    fresh: Row = {"kind": "session", "usedPercent": 20, "resetsAt": stamp(-1)}
+    scoped: Row = {"kind": "weekly", "modelIds": ["sky-2"], "usedPercent": 100}
+    cat, said = offer(stamp(), [fresh, scoped])
+    now = cat.now.timestamp()
+    assert places.used(said, "north", "sky-1", now) == 20
+    assert places.used(said, "north", "sky-2", now) == 100
+    assert places.used(said, "north", "absent", now) is None
+    assert roster_advice.has_room(cat, "north", "sky-1", 80, 0)
+    assert not roster_advice.has_room(cat, "north", "sky-2", 80, 0)
+    assert not roster_advice.has_room(cat, "north", "absent", 80, 0)
+    assert not roster_advice.has_room(cat, "north", "sky-1", 80, now)
+    for checked, windows in (
+        (stamp(), []),
+        (stamp(2), [fresh]),
+        (stamp(), [dict(fresh, resetsAt=stamp(1))]),
+    ):
+        cat, said = offer(checked, windows)
+        assert places.used(said, "north", "sky-1", cat.now.timestamp()) is None
+        assert not roster_advice.has_room(cat, "north", "sky-1", 80, 0)
+
+
 def test_usage_is_separate_and_instance_scoped(home: Path, capsys: Capture) -> None:
     configure(
         home,

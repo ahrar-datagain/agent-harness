@@ -652,7 +652,16 @@ class Marked:
             return self.question
 
         monkeypatch.setattr(ticket_starts, "_question", asked)
-        monkeypatch.setattr("harness_core.places.decide", partial(_says, None))
+
+        def local(
+            _config: object, payload: dict[str, Any], *_: object
+        ) -> dict[str, Any]:
+            call = {
+                k: v for k, v in payload["tool_input"].items() if k != "environmentId"
+            }
+            return {"hookSpecificOutput": {"updatedInput": call}}
+
+        monkeypatch.setattr("harness_core.places.decide", local)
         monkeypatch.setattr("harness_core.migration_view.away", partial(_says, None))
         ticket_writer.with_starts(paths.resolve(), lambda one: str(one.sets("GARDEN", {})))  # fmt: skip
 

@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -281,6 +282,50 @@ def test_no_repair_rewrites_what_a_person_has_approved(
     with patch.object(codex, "listing", return_value={"hooks": []}):
         harness_cli.main(["scale", "add", "--agent", "codex"])
     assert _repair(capsys)[0]["hooks.scale.codex.runtime"]["state"] == "ok"
+
+
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_codex_listener_keeps_send_approval_and_matches_each_call_once(
+    home: Path, says: Codex, upgrade: bool
+) -> None:
+    from dataclasses import replace
+
+    from harness_cli import hooks
+
+    config = paths.resolve()
+    path = home / ".codex/hooks.json"
+    path.parent.mkdir(exist_ok=True)
+    here = hooks.Destination("codex", path, "Codex")
+    state = config.ensure_state_dir(config.state / "listener")
+    (state / "address.json").write_text(
+        json.dumps(listener.Address(20001, "0" * 48)._asdict())
+    )
+    event = "PreToolUse"
+    group = asks.small("codex", event, config.state)
+    old = replace(group, entry=group.entry | {"matcher": listener.SEND_ONLY})
+    if upgrade:
+        config.ensure_state_dir(state / event)
+        settings.plan(path, state / event, registration=old).save()
+    assert asks.enter(config, here) == ""
+    previous = path.read_bytes()
+    assert asks.enter(config, here) == "" and path.read_bytes() == previous
+    groups = json.loads(previous)["hooks"][event]
+    assert len(groups) == 1 + upgrade
+    if upgrade:
+        assert groups[0] == old.entry
+    for tool in (
+        "t3_thread_launch",
+        "delegate_task",
+        "t3_thread_send",
+        "t3_thread_send_attachments",
+        "create_threads",
+        "tool_call",
+        "tool_call_extra",
+    ):
+        for prefix in ("mcp__t3-code__", "mcp__t3_code__"):
+            assert sum(
+                bool(re.fullmatch(g["matcher"], prefix + tool)) for g in groups
+            ) == (tool != "tool_call_extra")
 
 
 def _put(config: paths.HarnessPaths) -> list[str]:

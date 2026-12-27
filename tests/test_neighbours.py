@@ -731,6 +731,7 @@ def room_elsewhere(
     }
     about |= {"installed": True, "status": "ready", "auth": {"status": "ok"}}
     about |= {"checkedAt": now, "models": [one_model]}
+    about["usageLimits"] = {"checkedAt": now, "windows": [{"kind": "session", "usedPercent": 10}]}  # fmt: skip
     for machine, other in (one, two), (two, one):
         t3 = machine.home / ".t3"
         (t3 / "caches").mkdir()
@@ -863,7 +864,9 @@ def test_a_helper_keeps_its_parent_and_needs_the_same_start(
     assert not decide(isolation="shared")
     assert not decide(target={"environmentId": one.id})
     assert not decide(target={"projectId": "another"})
-    assert not decide(target={"providerInstanceId": "absent", "model": "other"})
+    unchanged = decide(target={"providerInstanceId": "absent", "model": "other"})
+    assert "updatedInput" not in unchanged
+    assert "no current" in unchanged["additionalContext"]
     rule = two.config.host_toml
     rule.parent.mkdir(parents=True, exist_ok=True)
     rule.write_text("[places]\ntake = false\n")

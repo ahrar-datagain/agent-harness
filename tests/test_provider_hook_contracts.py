@@ -21,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, NamedTuple
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -146,6 +146,257 @@ def test_quiet_scale_prompt_imports(tmp_path: Path) -> None:
     assert not loaded.intersection(
         {"subprocess", "sqlite3", "harness_core.radar", "harness_core.inbox"}
     )
+
+
+def test_quiet_placement_host_renews_without_a_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from harness_core import (
+        limits_read,
+        move_t3,
+        neighbours_list,
+        neighbours_meet,
+        places,
+        places_files,
+        threads,
+    )
+    from harness_core.catalog import Catalog
+
+    config = _cfg(tmp_path)
+    home = config.home / ".t3"
+    (home / "userdata").mkdir(parents=True)
+    (home / "caches").mkdir()
+    providers = {one: {"driver": one} for one in limits_read.PROVIDERS}
+    (home / "userdata/settings.json").write_text(
+        json.dumps({"providerInstances": providers})
+    )
+    monkeypatch.setenv("T3CODE_HOME", str(home))
+    monkeypatch.setattr(threads, "machine", lambda: "here")
+    monkeypatch.setattr(neighbours_meet, "second", Mock(return_value=False))
+    monkeypatch.setattr(
+        places_files, "rules", Mock(return_value=places_files.Rules(take=False))
+    )
+    updates: list[str] = []
+    monkeypatch.setattr(neighbours, "wants", Mock(return_value=False))
+    now = time.time()
+
+    def stamp(at: float) -> str:
+        return datetime.fromtimestamp(at, UTC).isoformat()
+
+    def put(one: str, age: float, reset: float) -> None:
+        window = {"kind": "session", "usedPercent": 10, "resetsAt": stamp(reset)}
+        data = dict(
+            instanceId=one,
+            driver=one,
+            enabled=True,
+            installed=True,
+            status="ready",
+            auth={"status": "ok"},
+            models=[
+                {"slug": "example", "capabilities": {"optionDescriptors": list[str]()}}
+            ],
+            checkedAt=stamp(now),
+            usageLimits={"checkedAt": stamp(now - age), "windows": [window]},
+        )
+        (home / "caches" / f"{one}.json").write_text(json.dumps(data))
+
+    def read(due: list[str]) -> None:
+        updates.extend(due)
+        # A local admission while the RPC is in flight must still see the
+        # valid reading, even when the refresh ultimately fails.
+        pending = places._local_limits(config)  # pyright: ignore[reportPrivateUsage]
+        assert places.used(pending, "codex", "example", time.time()) == 10
+        # The third provider leaves its old reading in place on failure.
+        for one in set(due) - {"codex"}:
+            put(one, 0, now + 1800)
+
+    monkeypatch.setattr(move_t3, "read_limits", read)
+    monkeypatch.setattr(limits_read, "_WAITS_S", 0)
+    put("claudeAgent", 30, now - 10)
+    put("antigravity", 1210, now + 120)
+    put("codex", 1210, now + 120)
+    limits_read.tend(config)
+    assert not updates
+    with neighbours.writing(config.state) as db:
+        neighbours_list.keep(db, now, last_agent=now)
+    (config.state / "limits_asked.json").write_text(
+        json.dumps({"claudeAgent": now - 20})
+    )
+    limits_read.tend(config)
+    limits_read.tend(config)
+    assert sorted(updates) == sorted(providers)
+    snapshot = Catalog()
+    offer = {
+        "providers": snapshot.ready(),
+        **limits_read.said(snapshot, snapshot.ready(), state=config.state),
+    }
+    checked = snapshot.now.timestamp()
+    assert places.used(offer, "codex", "example", checked) is None
+    assert places._local_limits(config)["read"]["codex"] == 0  # pyright: ignore[reportPrivateUsage]
+    assert places._local_limits(_cfg(tmp_path / "other"))["read"]["codex"] > 0  # pyright: ignore[reportPrivateUsage]
+    put("codex", 0, now + 120)
+    assert places._local_limits(config)["read"]["codex"] > 0  # pyright: ignore[reportPrivateUsage]
+    for one in ("antigravity", "claudeAgent"):
+        assert places.used(offer, one, "example", checked) == 10
+
+
+def test_t3_gets_an_unthrottled_limits_only_request() -> None:
+    from harness_core import move_t3
+
+    with patch.object(move_t3, "_signed_in") as signed:
+        move_t3.read_limits(["antigravity"])
+    call = signed.return_value.__enter__.return_value.ask
+    call.assert_called_once()
+    assert call.call_args.args[:2] == (
+        "server.refreshProviders",
+        {"instanceId": "antigravity", "limitsOnly": True, "fresh": True},
+    )
+
+
+@pytest.mark.parametrize("helper", [False, True])
+def test_unknown_keeps_destination_and_only_measured_full_refuses(
+    tmp_path: Path, helper: bool
+) -> None:
+    from harness_core import neighbours_list, places, places_trip, threads
+
+    cfg, now = _cfg(tmp_path), time.time()
+    wanted = {"instanceId": "codex", "model": "example"}
+    target = {
+        "providerInstanceId": "codex",
+        "model": "example",
+        "options": {"effort": "high"},
+    }
+    valid: dict[str, Any] = {
+        "providers": ["codex"],
+        "read": {"codex": now},
+        "capacity": {"codex": {"example": [[23, now + 3600]]}},
+        "projects": [{"id": "project", "repos": ["repo"]}],
+        "cores": 4,
+        "busy": 1,
+        "memory": 8,
+        "disk": 55,
+        "takes": True,
+    }
+    local = valid | {"links": ["peer"], "busy": 100}
+    hosts = {m: (m, now, now) for m in ("here", "peer")}
+    world = neighbours_list.World(
+        hosts,
+        offers={"here": local, "peer": valid},
+        people={("here", "caller"): {"folder": str(tmp_path), "state": "running"}},
+    )
+    with neighbours.writing(cfg.state) as db:
+        neighbours_list.keep(db, now, here={"id": "here"})
+    original = (
+        {"task": "Read", "target": target}
+        if helper
+        else {"message": "Read", "modelSelection": wanted}
+    )
+
+    def ask(given: dict[str, Any], route: str = "auto") -> dict[str, Any]:
+        world.offers["here"] = local
+        tool = places.DELEGATE if helper else places.LAUNCH
+        more = {"environmentId": route}
+        call: dict[str, Any] = given | ({"target": target | more} if helper else more)
+        result = places.decide(
+            cfg, {"tool_name": tool, "tool_input": call}, "caller", now
+        )
+        assert result
+        assert (
+            call["target"]["environmentId"] if helper else call["environmentId"]
+        ) == route
+        return result["hookSpecificOutput"]
+
+    with (
+        patch.object(neighbours_list, "placement", return_value=world),
+        patch.object(threads, "about", return_value=("project", wanted)),
+        patch.object(
+            threads, "for_work", return_value=([("project", str(tmp_path))], [])
+        ),
+        patch.object(places, "_local_limits", return_value=local),
+        patch.object(places_trip, "go") as go,
+        patch.object(places_trip, "repositories", return_value={"repo": tmp_path}),
+    ):
+        examples: list[dict[str, Any]] = [
+            {"read": {}},
+            {"read": {"codex": now - 1801}},
+            {"read": {"codex": now + 2}},
+            {"capacity": {}, "used": {"codex": {"week": [99, now + 60]}}},
+            {"capacity": {"codex": {"example": [[100, now - 1]]}}},
+            {"projects": [{"id": "project", "repos": []}]},
+        ]
+        for i, unknown in enumerate(examples):
+            local.update(valid | unknown)
+            user_call = original | {"clientRequestId": f"try-{i}"}
+            result = ask(user_call)
+            assert (
+                result["updatedInput"] == user_call
+                and "because" in result["additionalContext"]
+            )
+            assert ask(user_call) == result
+        with neighbours.opened(cfg.state) as db:
+            assert len(places.reservations(db, now)) == len(examples)
+        assert "updatedInput" not in ask(original, "elsewhere")
+        local.update(valid | {"capacity": {"codex": {"example": [[99, now + 60]]}}})
+        world.offers.pop("peer")
+        result = ask(original)
+        assert "updatedInput" not in result and "reset" in result["additionalContext"]
+        go.assert_not_called()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_gemini_places_direct_and_wrapped_calls(tmp_path: Path, direct: bool) -> None:
+    from harness_core import listener_work, places, threads
+
+    target = {"environmentId": "auto", "model": "example"}
+    given = {"task": "read it", "target": target}
+    call = (
+        {"name": "mcp_t3-code_delegate_task", "args": given}
+        if direct
+        else {
+            "name": "mcp_t3-code_tool_call",
+            "args": {"name": "delegate_task", "arguments": given},
+        }
+    )
+    ask = listener_work.Ask(
+        "antigravity",
+        "PreToolUse",
+        {"toolCall": call},
+        tmp_path,
+        0,
+        time.monotonic() + 10,
+        [],
+    )
+    for where in ("local", "other", ""):
+        changed = {"task": "read it", "target": {"model": "example"}}
+        if where == "other":
+            changed["target"] = target | {"environmentId": where}
+        inside = {"additionalContext": "Busy" if where else "No room"}
+        expected = {"updatedInput": changed} if where else {}
+        with (
+            patch.object(threads, "machine", return_value="local"),
+            patch.object(
+                places, "decide", return_value={"hookSpecificOutput": inside | expected}
+            ) as decide,
+        ):
+            result = dict(listener_work.PARTS[ask.provider][ask.event])["places"](ask)
+        incoming = decide.call_args.args[1]
+        assert (
+            incoming["tool_name"] == "delegate_task" and incoming["tool_input"] == given
+        )
+        assert isinstance(result, dict) and result["hookSpecificOutput"] == inside
+        if where:
+            assert result["decision"] == "allow"
+            overwrite = result["overwrite"]
+            if direct:
+                assert overwrite["target"]["environmentId"] == where
+                assert "arguments" not in overwrite
+            else:
+                assert overwrite == {"arguments": changed}
+        else:
+            assert "overwrite" not in result and "decision" not in result
+        assert target["environmentId"] == "auto"
 
 
 @pytest.mark.parametrize("event", ["SessionStart", "PostToolUse", "UserPromptSubmit"])

@@ -183,10 +183,19 @@ def may_have(config: paths.HarnessPaths, name: str, repo: Path) -> bool:
     row = load(config).get(name)
     if row is None:
         return False
-    # A project can be a folder with several repositories in it.
-    store = content.common(repo)
-    kept = (host.place(config, item).resolve() for item in row.get(NOT_HERE, ()))
-    return not any(store.is_relative_to(folder) for folder in kept)
+    return permits(exclusions(config, row), content.common(repo))
+
+
+def permits(shut: tuple[Path, ...], store: Path | None) -> bool:
+    """Resolve the exclusions once per machine and Git directories once per checkout."""
+    return not shut or (
+        store is not None and not any(store.is_relative_to(folder) for folder in shut)
+    )
+
+
+def exclusions(config: paths.HarnessPaths, row: Mapping[str, Any]) -> tuple[Path, ...]:
+    """The resolved roots that a peer may not receive, including multi-repository projects."""
+    return tuple(host.place(config, item).resolve() for item in row.get(NOT_HERE, ()))
 
 
 def _own(config: paths.HarnessPaths) -> Path | None:

@@ -1,13 +1,15 @@
 """Where a thread or helper starts. Only an explicit auto can move work without a worktree."""
 
 import os
+import re
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -36,13 +38,15 @@ type Row = dict[str, Any]
 
 LAUNCH: Final = "t3_thread_launch"
 DELEGATE: Final = "delegate_task"
-MATCHER: Final = f"^mcp__t3-code__({LAUNCH}|{DELEGATE})$"
+MATCHER: Final = f"^mcp__t3[-_]code([-_]direct)?__({LAUNCH}|{DELEGATE})$"
 PER_AGENT: Final = 0.35
 """The processors that a running agent uses for its own commands: 22 agents used seven on 25 December 2026."""
 NEAR: Final = 0.1
 """If another machine has only so little less to do than this one, the way there isn't worth it."""
 BUSY: Final = 1.0
-"""From here on every processor has something to do, and the machine has no more room."""
+"""Prefer another eligible machine when the projected processor demand exceeds this level."""
+READER_LIMIT: Final = 80
+"""Leave the last fifth of every window for leads."""
 FULL: Final = 97
 TIGHT: Final = 90
 """From so many percent of a limit an account counts as used up, or as nearly so."""
@@ -63,6 +67,10 @@ _BOUND: Final = (
     "reviewPullRequest",
 )
 """With one of these the thread hangs on this machine, or nobody has looked yet whether it does."""
+
+
+class _Unknown(Stays):
+    """There is no evidence for changing the caller's destination."""
 
 
 class _Order(NamedTuple):
@@ -89,7 +97,9 @@ def decide(
     # The listener allows 14 seconds, including the final one-second placement write.
     end = min(deadline, time.monotonic() + 14) - 1
     given: object = payload.get("tool_input")
-    tool = str(payload.get("tool_name", "")).removeprefix("mcp__t3-code__")
+    tool = str(payload.get("tool_name", ""))
+    if re.fullmatch(MATCHER, tool):
+        tool = tool.rsplit("__", 1)[-1]
     if tool not in (LAUNCH, DELEGATE) or not isinstance(given, dict):
         return None
     call = cast(Row, given)
@@ -107,6 +117,8 @@ def decide(
     if not auto and call.get("delegatedFrom"):
         return None
     request: Row = {"thread": thread, "tool": tool, "asked": asked, "auto": auto}
+    if not thread:
+        return _unchanged(call, request, "the calling T3 thread is unknown")
     if not isinstance(plan, dict) or any(call.get(key) for key in _BOUND):
         reason = "the call needs this machine"
     elif helper and (
@@ -126,20 +138,21 @@ def decide(
     if reason and not auto:
         return None
     row: Row
+    here = ""
     try:
         with neighbours.opened(config.state) as db:
             if not db:
-                raise Stays("there is no list of machines yet")
+                raise _Unknown("the list of machines is missing")
             kept = migration_view.kept(db, "here", "placed")
             placed: list[Row] = kept.get("placed", [])
             if not named and (one := _previous(placed, request)):
                 return _answer(call, one, auto)
-            here: str = kept.get("here", {}).get("id", "")
+            here = kept.get("here", {}).get("id", "")
             if not here:
-                raise Stays("the caller's machine is not known yet")
-            if route == here:
-                return None
-            all_, _ = neighbours_list.world(db, here)
+                raise _Unknown("the caller's machine is unknown")
+            all_ = neighbours_list.placement(db)
+            if not all_.offers.get(route if named else here):
+                raise _Unknown("the requested machine has no current offer")
             if auto and (project := destination.get("projectId")):
                 # T3 also needs the local id if every candidate declines or this is a retry.
                 local = _local_project(all_, here, project)
@@ -153,7 +166,7 @@ def decide(
                 raise Stays(reason)
             parent = all_.people.get((here, thread)) if helper else None
             if helper and not parent:
-                raise Stays("the parent's checkout is not known yet")
+                raise _Unknown("the parent's checkout is unknown")
             if parent and (cwd := payload.get("cwd")):
                 if (
                     not Path(cwd)
@@ -167,7 +180,13 @@ def decide(
         if time.monotonic() >= end:
             raise Stays("no time left to check another machine")
         order = _Order(call, strategy, route, worktree, parent, here, now, end)
-        row = _place(config, order, thread, all_, ways, placed, missing, request)
+        if not named:
+            request["reservation"] = places_trip.key(now)
+        row = _place(config, order, thread, all_, ways, missing, request)
+    except _Unknown as no:
+        if named or not here:
+            return _unchanged(call, request, str(no))
+        row = {"to": here, "unknown": str(no)}
     except (Stays, shared.No) as no:
         row = {"to": "", "why": str(no)}
     except (
@@ -178,12 +197,8 @@ def decide(
         TypeError,
         *neighbours.broken(),
     ) as exc:
-        row = {
-            "to": "",
-            "why": exc.code
-            if isinstance(exc, HarnessError)
-            else f"could not check placement ({type(exc).__name__})",
-        }
+        error = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        return _unchanged(call, request, f"placement could not be checked ({error})")
     if named:
         if waits := row.get("waits"):
             return _context(waits)
@@ -200,8 +215,10 @@ def decide(
     try:
         row = _note(config, row, now, deadline)
     except neighbours.broken():
-        if auto and asked:
-            row.update(change={}, why="the decision could not be saved for a retry")
+        if auto and asked and not row.get("unknown"):
+            row.update(
+                to="", change={}, why="the decision could not be saved for a retry"
+            )
     return _answer(call, row, auto)
 
 
@@ -215,31 +232,66 @@ def _context(line: str, **more: object) -> Row:
     }
 
 
+def _refusal(why: str, until: float) -> str:
+    if until:
+        return f"No eligible machine has confirmed capacity for this model, so choose another model or retry after the next known reset at {day(until)}."
+    if "still being placed" in why:
+        return "This request is still being placed, so retry with its original clientRequestId when that call finishes."
+    if "not yet reported model limits" in why:
+        return "Automatic placement is waiting for a machine to report its model limits, so retry when its update finishes or select a model available here."
+    if (
+        "no current limit" in why
+        or "no room left on its account" in why
+        or "not signed in" in why
+    ):
+        return "No eligible machine reports enough capacity for this model, so check its usage in T3 or choose another available model."
+    if "project" in why or "repositor" in why:
+        return "Automatic placement cannot match the project, so supply its local projectId or name both the destination and its projectId."
+    return f"Automatic placement failed ({screen.line(why, 300)}), so check available machines with `harness work place` and retry."
+
+
+def _unchanged(call: Row, row: Row, why: str) -> Row:
+    """Keep named calls intact. T3's default is local, so remove only the synthetic route."""
+    line = f"Keeping the requested start because {why}."
+    if not row["auto"]:
+        return _context(line)
+    return _context(line, updatedInput=_local_call(call, row))
+
+
+def _local_call(call: Row, row: Row) -> Row:
+    local = call.copy()
+    if row["tool"] == DELEGATE:
+        target = dict(local.pop("target"))
+        del target["environmentId"]
+        if "local" in row:
+            target["projectId"] = row["local"]
+        if target:
+            local["target"] = target
+    else:
+        local.pop("environmentId", None)
+        if "local" in row:
+            local["projectId"] = row["local"]
+    return local
+
+
 def _answer(call: Row, row: Row, auto: bool) -> Row | None:
+    if why := row.get("unknown"):
+        return _unchanged(call, row, why)
     warning = row.get("warning", "")
     if row["change"]:
         line = f"{warning} {row['line']}".strip()
         return _context(line, updatedInput=call | row["change"])
+    if auto and not row.get("to"):
+        return _context(_refusal(row["why"], row.get("until", 0.0)))
     if auto or row.get("copy"):
         # Remove only the routing word. A local retry keeps every option the caller supplied.
-        local = call.copy()
-        if row["tool"] == DELEGATE:
-            target = dict(local.pop("target"))
-            del target["environmentId"]
-            if "local" in row:
-                target["projectId"] = row["local"]
-            if target:
-                local["target"] = target
-        else:
-            local.pop("environmentId", None)
-            if base := row.get("copy"):
-                local["workspaceStrategy"] = {
-                    **local["workspaceStrategy"],
-                    "baseRef": base,
-                    "startFromOrigin": False,
-                }
-            if "local" in row:
-                local["projectId"] = row["local"]
+        local = _local_call(call, row)
+        if row["tool"] != DELEGATE and (base := row.get("copy")):
+            local["workspaceStrategy"] = {
+                **local["workspaceStrategy"],
+                "baseRef": base,
+                "startFromOrigin": False,
+            }
         line = f"This stays here because {row['why'] or 'the previous decision has expired'}."
         if row.get("different"):
             line += " Use t3_thread_launch with a worktree to take the starting commit along."
@@ -249,6 +301,8 @@ def _answer(call: Row, row: Row, auto: bool) -> Row | None:
             "This helper stays here because T3 would start it elsewhere from another commit. "
             "For independent work, use t3_thread_launch with a worktree. Its commit travels along."
         )
+    if warning:
+        return _context(warning.strip())
     return None
 
 
@@ -256,10 +310,15 @@ def _previous(placed: Collection[Row], request: Row) -> Row | None:
     """A retry on another machine would start a second task. Older entries are all launches."""
     if request["asked"]:
         for one in placed:
-            if one.get("tool", LAUNCH) == request["tool"] and (
-                one["thread"],
-                one["asked"],
-            ) == (request["thread"], request["asked"]):
+            if (
+                one.get("asked")
+                and one.get("tool", LAUNCH) == request["tool"]
+                and (
+                    one["thread"],
+                    one["asked"],
+                )
+                == (request["thread"], request["asked"])
+            ):
                 return one
     return None
 
@@ -281,10 +340,26 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
         # A concurrent retry may have decided while we were away. Only one decision counts.
         if previous := _previous(was, row):
             return previous
-        # A late answer was discarded. A retry must stay here too.
+        # A late answer never changed the original call.
         late = time.monotonic() >= deadline
         if late:
             row.update(to="", change={}, line="", why="the call already went ahead")
+        if row.get("unknown") and not late:
+            # This local start will still count during the next burst. Replays
+            # already returned above, before any reservation could be added.
+            key = row.setdefault("reservation", places_trip.key(now))
+            held = reservations(db, now)
+            held[key] = {k: row[k] for k in ("at", "to", "thread", "tool", "asked")} | {
+                "reader": False
+            }
+            neighbours_list.keep(db, now, reservations=held)
+        if not row.get("to") and (key := row.get("reservation")):
+            held = reservations(db, now)
+            if held.pop(key, None):
+                neighbours_list.keep(db, now, reservations=held)
+        if row.get("auto") and not row.get("to"):
+            # No decision. This id can be used again when capacity returns.
+            return row
         # An auto retry must not switch to local while its request id is still known.
         young: list[Row] = []
         for one in was:
@@ -305,45 +380,492 @@ def _note(config: paths.HarnessPaths, row: Row, now: float, deadline: float) -> 
 # --- which machine ----------------------------------------------------------------------------------------------------
 
 
-def _limits(said: Row, instance: str, model: str, now: float) -> Iterator[tuple[float, float]]:  # fmt: skip
-    """How much of its account is used there, and until when, for each limit that holds for this model."""
-    for id_, (used, until) in said["used"].get(instance, {}).items():
-        # Some limits hold for one family of models alone, and say so at the beginning or the end.
-        first, last = id_.split("-")[0], id_.rpartition("_")[2]
-        other = (
-            first == "3p"
-            and model.startswith("gemini")
-            or first == "gemini"
-            and not model.startswith("gemini")
+def used(said: Row, instance: str, model: str, now: float) -> float | None:
+    """The source already resolved model and vendor scopes with the roster's rules."""
+    from harness_core import limits_read, roster_advice
+
+    if instance not in said.get("providers", ()):
+        return None
+    return roster_advice.available(
+        said.get("capacity", {}).get(instance, {}).get(model, []),
+        said.get("read", {}).get(instance, 0),
+        now,
+        limits_read.OLD_S,
+    )
+
+
+def _until(said: Row, instance: str, model: str, limit: int) -> float:
+    resets = [
+        end for percent, end in said["capacity"][instance][model] if percent >= limit
+    ]
+    return max(resets) if resets and all(resets) else 0.0
+
+
+def account(said: Row, instance: str, model: str, now: float, limit: int = FULL) -> str:
+    if instance not in said.get("providers", ()):
+        return f"{instance} is not signed in"
+    amount = used(said, instance, model, now)
+    if amount is None:
+        if not said.get("capacity"):
+            return "it has not yet reported model limits after the update"
+        return f"no current limit for {instance} {model}"
+    if amount >= limit:
+        until = _until(said, instance, model, limit)
+        when = f" until {day(until)}" if until else ""
+        return f"no room left on its account of {instance}{when}"
+    return ""
+
+
+def running(all_: World, *, readers: bool = False) -> Counter[str]:
+    """Count once per snapshot, outside the reservation lock."""
+    if readers:
+        from harness_core import goes_on
+
+        return Counter(
+            m
+            for (m, _), row in all_.people.items()
+            if row["state"] in (*_RUNS, "waiting", "queued")
+            and goes_on.reads(row["title"])
         )
-        other |= id_.startswith("seven_day_") and last not in model
-        if not other and (not until or until > now):
-            yield used, until
+    return Counter(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
 
 
-def _used(said: Row, instance: str, model: str, now: float) -> float:
-    """By the limit that is nearest."""
-    return max((used for used, _ in _limits(said, instance, model, now)), default=0.0)
+def load(offer: Row, count: int) -> float:
+    """Projected share of processors after one more start, including this one."""
+    cores = offer.get("cores", 0)
+    return (
+        offer["busy"] / 100 + PER_AGENT * (count + 1) / cores if cores else float("inf")
+    )
 
 
-def full(said: Row, model: Row, now: float) -> bool:
-    """Whether the account with which this model works is used up there. T3 begins nothing then, and says nothing about it."""
-    instance, name = str(model.get("instanceId", "")), str(model.get("model", ""))
-    return bool(said.get("used")) and _used(said, instance, name, now) >= FULL
+def rank(
+    said: Row, count: int, amount: float, *, nearby: bool = False, measured: float = 0.0
+) -> tuple[bool, float, float]:
+    cost = max(measured, load(said, count)) + 0.5 * (amount >= TIGHT)
+    return bool(said.get("last")), cost - (NEAR if nearby else 0), -said["memory"]
 
 
-def loads(
-    all_: World, placed: Collection[Row], now: float
-) -> tuple[dict[str, float], Counter[str]]:
-    """What each machine has to do, as a share of its processors, and how many agents run there. Whoever was put there just
-    now counts, or ten that are opened in a minute would all go to the same one."""
-    runs = Counter(who[0] for who, row in all_.people.items() if row["state"] in _RUNS)
-    runs.update(one["to"] for one in placed if one["to"] and now - one["at"] < FRESH_S)
+def reservations(db: Any, now: float) -> dict[str, Row]:
+    """Short promises here, including requests from every other sender. Never relayed as thread data."""
+    kept = migration_view.kept(db, "reservations").get("reservations", {})
     return {
-        id_: said["busy"] / 100 + PER_AGENT * runs[id_] / said["cores"]
-        for id_, said in all_.offers.items()
-        if said and said["cores"]
-    }, runs
+        key: row for key, row in kept.items() if -FRESH_S < now - row["at"] < FRESH_S
+    }
+
+
+def release(config: paths.HarnessPaths, reservation: str) -> None:
+    """Only a definite refusal frees a place early. A lost reply may have launched the thread."""
+    if not reservation:
+        return
+    now = time.time()
+    with neighbours.writing(config.state, 1) as db:
+        held = reservations(db, now)
+        if held.pop(reservation, None):
+            neighbours_list.keep(db, now, reservations=held)
+
+
+class _Choice(NamedTuple):
+    machine: str
+    project: str
+    target: Row
+    preferred: bool = False
+    priority: int = 0
+    pressure: float = 0.0
+
+
+def _reserve(
+    config: paths.HarnessPaths,
+    all_: World,
+    here: str,
+    choices: Collection[_Choice],
+    now: float,
+    key: str,
+    *,
+    request: Row | None = None,
+    reading: bool = False,
+    confirming: bool = False,
+    allow_busy: bool = False,
+) -> _Choice:
+    """Serialize only recounting and claiming. No Git, T3, network or policy callbacks under the lock."""
+    runs = running(all_)
+    readers = running(all_, readers=True) if reading else Counter[str]()
+    with neighbours.writing(config.state, 1) as db:
+        held = reservations(db, now)
+        prior = held.pop(key, None)
+        local_reader = bool(prior and prior.get("local_reader"))
+        if (
+            confirming
+            and reading
+            and not (
+                all_.offers[here]["takes"]
+                or all_.offers[here]["reader_slots"]
+                or local_reader
+            )
+        ):
+            raise Stays("it takes no agents of others")
+        if request and request.get("asked"):
+            if _previous(migration_view.kept(db, "placed").get("placed", ()), request):
+                raise Stays("this request already has a decision")
+            if _previous(held.values(), request):
+                raise Stays("this request is still being placed")
+        runs.update(row["to"] for row in held.values())
+        if reading:
+            readers.update(row["to"] for row in held.values() if row["reader"])
+        offers: list[
+            tuple[tuple[bool, bool, tuple[bool, float, float], int, str], _Choice]
+        ] = []
+        for one in choices:
+            where = one.machine
+            said = all_.offers[where]
+            slots = said.get("reader_slots", 0)
+            if reading and slots and readers[where] >= slots:
+                continue
+            target = one.target
+            amount = used(said, target["providerInstanceId"], target["model"], now)
+            if amount is None or amount >= (READER_LIMIT if reading else FULL):
+                continue
+            near = bool(request and not request["auto"] and where == here)
+            pressure = max(one.pressure, load(said, runs[where]))
+            over = pressure > BUSY
+            if over:
+                if confirming and not reading and not allow_busy:
+                    raise places_trip.Busy(pressure)
+                if not allow_busy:
+                    continue
+            order = rank(said, runs[where], amount, nearby=near, measured=pressure)
+            offers.append(
+                (
+                    (over, not one.preferred, order, one.priority, where),
+                    one._replace(pressure=pressure),
+                )
+            )
+        if not offers:
+            raise Stays("no processor or reader place is free for this model")
+        best = min(offers, key=lambda row: row[0])[1]
+        if (
+            prior
+            and not request
+            and (prior["to"] != best.machine or prior["reader"] != reading)
+        ):
+            raise Stays("another launch already holds this place")
+        held[key] = {
+            "at": now,
+            "to": best.machine,
+            "reader": reading,
+            "local_reader": local_reader
+            if confirming
+            else reading and best.machine == here,
+            **{k: request[k] for k in ("thread", "tool", "asked") if request},
+        }
+        neighbours_list.keep(db, now, reservations=held)
+        return best
+
+
+def _local_limits(config: paths.HarnessPaths) -> Row:
+    from harness_core import limits_read
+
+    snapshot = Catalog()
+    ready = snapshot.ready()
+    return {"providers": ready, **limits_read.said(snapshot, ready, state=config.state)}
+
+
+def current(config: paths.HarnessPaths, all_: World, here: str) -> None:
+    """During a rolling upgrade the last local report may predate model-scoped offers."""
+    if own := all_.offers.get(here):
+        updates = _local_limits(config) if not own.get("capacity") else {}
+        if host.settings(config).get("listener", {}).get("light") is True:
+            updates["last"] = True
+        all_.offers[here] = own | updates
+
+
+def admit(
+    config: paths.HarnessPaths,
+    target: Row,
+    now: float,
+    *,
+    reservation: str,
+    reading: bool = False,
+    expected: str = "",
+    allow_busy: bool = False,
+) -> None:
+    """The receiving machine has the final say, including its own concurrent starts."""
+    if not reservation or len(reservation) > 80:
+        raise Stays("it needs a placement reservation")
+    with neighbours.opened(config.state) as db:
+        if not db:
+            raise Stays("no list of machines here")
+        here = migration_view.kept(db, "here").get("here", {}).get("id", "")
+        all_ = neighbours_list.placement(db)
+    if not here or (expected and expected != here) or not all_.offers.get(here):
+        raise Stays("the receiving machine cannot verify its offer")
+    rules = places_files.rules(config)
+    if not rules.take and not reading:
+        raise Stays("it takes no agents of others")
+    said = all_.offers[here] = (
+        all_.offers[here]
+        | _local_limits(config)
+        | {"reader_slots": rules.reader_slots, "takes": rules.take}
+    )
+    if why := neighbours_place.resources(all_, here, now):
+        raise Stays(why)
+    if why := account(
+        said,
+        target["providerInstanceId"],
+        target["model"],
+        now,
+        READER_LIMIT if reading else FULL,
+    ):
+        raise Stays(why)
+    _reserve(
+        config,
+        all_,
+        here,
+        [_Choice(here, "", target)],
+        now,
+        reservation,
+        reading=reading,
+        confirming=True,
+        allow_busy=allow_busy,
+    )
+
+
+def still(
+    config: paths.HarnessPaths, target: Row, now: float, *, reservation: str
+) -> str:
+    """Reserve just before a reader starts. A local start confirms its existing reservation."""
+    try:
+        admit(
+            config, target, now, reservation=reservation, reading=True, allow_busy=True
+        )
+    except Stays as no:
+        return str(no)
+    except (KeyError, TypeError, *neighbours.broken()):
+        return "could not verify the receiving machine's capacity"
+    return ""
+
+
+def remote_project(
+    config: paths.HarnessPaths,
+    all_: World,
+    here: str,
+    projects: Mapping[str, Row],
+    model: Row,
+    now: float,
+) -> str:
+    """A ticket with no checkout here starts at the receiver's own base. Reserve there before handing it out."""
+    with neighbours.opened(config.state) as db:
+        if not db:
+            raise Stays("no list of machines here")
+        ways = {
+            m: name
+            for m, name in db.execute("SELECT id, name FROM lines WHERE problem = ''")
+        }
+        ids = migration_view.kept(db, "offer").get("offer", {}).get("ids", {})
+    stores = {id_: Path(path) for path, id_ in ids.items()}
+    peers = machines.load(config)
+    target = {"providerInstanceId": model["instanceId"], "model": model["model"]}
+    choices: dict[str, _Choice] = {}
+    for machine, project in projects.items():
+        offered = all_.offers.get(machine, {})
+        if not offered.get("takes") or neighbours_place.why_not(
+            all_, machine, here, project["repos"], now
+        ):
+            continue
+        if not (peer := peers.get(ways.get(machine, ""))):
+            continue
+        shut = machines.exclusions(config, peer)
+        if any(not machines.permits(shut, stores.get(k)) for k in project["repos"]):
+            continue
+        choices[machine] = _Choice(machine, project["id"], target)
+    key = places_trip.key(now)
+    end = time.monotonic() + places_trip.TRIP_S
+    why = "no reachable machine can take this project"
+    while choices and (left := end - time.monotonic()) > 0:
+        best = _reserve(
+            config, all_, here, list(choices.values()), now, key, allow_busy=True
+        )
+        name = ways[best.machine]
+        asked: Row = {
+            "project": best.project,
+            "key": key,
+            "reservation": key,
+            "destination": best.machine,
+            "allow_busy": True,
+            "target": target,
+            "v": places_trip.ROOT,
+            "branch": "",
+            "start": {},
+            "repos": projects[best.machine]["repos"],
+        }
+        try:
+            places_trip.go(
+                config,
+                name,
+                machines.reach(peers[name]),
+                asked,
+                {},
+                places_files.Parcel([], [], [], {}),
+                left,
+            )
+            return best.machine
+        except (shared.No, Stays, OSError) as exc:
+            why = str(exc)
+            release(config, key)
+            del choices[best.machine]
+    raise Stays(why)
+
+
+@dataclass(frozen=True)
+class Place:
+    machine: str = ""
+    project: str = ""
+    target: Row = field(default_factory=dict[str, Any])
+    until: float = 0.0
+    why: str = ""
+    reservation: str = ""
+
+
+def reader(
+    config: paths.HarnessPaths,
+    repo: str,
+    *,
+    prefer: Row,
+    wrote: Collection[str],
+    may: Callable[[Row], bool],
+    avoid: Collection[tuple[str, str]],
+    now: float,
+    project: str = "",
+) -> Place:
+    """A fresh, independent review. This is for actual dispatch, never a preview."""
+    from harness_core import consult, limits_read, receipts, roster_advice
+
+    blocked = set(map(consult.normalize_provider, wrote))
+    if not repo or not blocked or "unknown" in blocked:
+        return Place(why="the repository or the writing providers are unknown")
+    try:
+        with neighbours.opened(config.state) as db:
+            if not db:
+                return Place(why="no list of machines yet")
+            kept = migration_view.kept(db, "here", "offer")
+            here = kept["here"]["id"]
+            all_ = neighbours_list.placement(db)
+            ways = {
+                m: name
+                for m, name in db.execute(
+                    "SELECT id, name FROM lines WHERE problem = ''"
+                )
+            }
+        stores = {id_: Path(path) for path, id_ in kept["offer"]["ids"].items()}
+        home = all_.offers.get(here, {})
+        local = [
+            p
+            for p in home.get("projects", ())
+            if repo in p["repos"] and (not project or p["id"] == project)
+        ]
+        if len(local) != 1:
+            return Place(why="the repository does not identify one project here")
+        wanted = set(local[0]["repos"])
+        if not home.get("fresh"):
+            # The local writer can hand in before the first post-upgrade offer.
+            snapshot = Catalog()
+            ready = snapshot.ready()
+            all_.offers[here] = {
+                **home,
+                "providers": ready,
+                "fresh": roster_advice.placement_targets(snapshot),
+                "reader_slots": places_files.rules(config).reader_slots,
+                **limits_read.said(snapshot, ready, state=config.state),
+            }
+        peers = machines.load(config)
+        chosen: list[_Choice] = []
+        resets: list[float] = []
+        trouble: set[str] = set()
+        for machine, said in all_.offers.items():
+            if not said or not (
+                machine == here or said.get("takes") or said.get("reader_slots")
+            ):
+                continue
+            if machine != here:
+                peer = peers.get(ways.get(machine, ""))
+                if not peer:
+                    continue
+                shut = machines.exclusions(config, peer)
+                if any(not machines.permits(shut, stores.get(k)) for k in wanted):
+                    continue
+            why = (
+                neighbours_place.resources(all_, here, now)
+                if machine == here
+                else neighbours_place.why_not(all_, machine, here, wanted, now)
+            )
+            if why:
+                trouble.add(why)
+                continue
+            matched = (
+                local[0]
+                if machine == here
+                else neighbours_place.project_of(said, wanted)
+            )
+            if not matched or set(matched["repos"]) != wanted:
+                continue
+            offered = list[Row](said.get("fresh", {}).get("review", ()))
+            preferred = (
+                bool(prefer)
+                and prefer.get("environmentId", machine) == machine
+                and prefer.get("projectId", matched["id"]) == matched["id"]
+                and prefer.get("model")
+                in said.get("capacity", {}).get(prefer.get("providerInstanceId"), {})
+            )
+            if preferred:
+                offered.insert(
+                    0,
+                    {
+                        k: prefer[k]
+                        for k in ("providerInstanceId", "model", "options")
+                        if k in prefer
+                    },
+                )
+            for index, target in enumerate(offered):
+                instance, model = target["providerInstanceId"], target["model"]
+                if (machine, instance) in avoid or not may(target):
+                    continue
+                families = receipts.resolve_model_families(instance, model=model)
+                if not families or blocked.intersection(
+                    map(consult.normalize_provider, (instance, *families))
+                ):
+                    continue
+                if why := account(said, instance, model, now, READER_LIMIT):
+                    trouble.add(why)
+                    if (
+                        amount := used(said, instance, model, now)
+                    ) is not None and amount >= READER_LIMIT:
+                        if until := _until(said, instance, model, READER_LIMIT):
+                            resets.append(until)
+                    continue
+                chosen.append(
+                    _Choice(
+                        machine, matched["id"], target, preferred and index == 0, index
+                    )
+                )
+        if not chosen:
+            reason = (
+                "; ".join(sorted(trouble))
+                or "check the review policy and machine offers"
+            )
+            return Place(
+                until=min(resets, default=0.0),
+                why=screen.line("No independent reader available. " + reason, HINT),
+            )
+        key = places_trip.key(now)
+        choice = _reserve(
+            config, all_, here, chosen, now, key, reading=True, allow_busy=True
+        )
+        return Place(choice.machine, choice.project, choice.target, reservation=key)
+    except Stays as no:
+        return Place(why=str(no))
+    except (TypeError, KeyError, *neighbours.broken()):
+        return Place(
+            why="could not verify the project, review policy or current account limits"
+        )
 
 
 def _helper_model(target: Row, parent: Row) -> Row:
@@ -358,11 +880,11 @@ def _helper_model(target: Row, parent: Row) -> Row:
                 own if own in matches else matches[0] if len(matches) == 1 else None
             )
         if instance not in matches:
-            raise Stays("it is unclear which provider should run the helper")
+            raise _Unknown("it is unclear which provider should run the helper")
     instance = instance or own
     name = target.get("model") or (parent.get("model") if instance == own else None)
     if not instance or not name:
-        raise Stays("the helper has no known provider and model")
+        raise _Unknown("the helper has no known provider and model")
     return {"instanceId": instance, "model": name}
 
 
@@ -381,8 +903,8 @@ def _local_project(all_: World, here: str, requested: str) -> str:
         local, why = neighbours_place.match(mine, matches.pop())
         if local:
             return str(local["id"])
-        raise Stays(why.replace("there", "here"))
-    raise Stays("the named project cannot be matched here")
+        raise _Unknown(why.replace("there", "here"))
+    raise _Unknown("the named project cannot be matched here")
 
 
 def _place(
@@ -391,7 +913,6 @@ def _place(
     thread: str,
     all_: World,
     ways: Mapping[str, str],
-    placed: Collection[Row],
     missing: list[str],
     request: Row,
 ) -> Row:
@@ -407,13 +928,22 @@ def _place(
     wanted = str((strategy if parent else call).get("projectId") or own)
     auto = route == machines.AUTO
     named = bool(route) and not auto
+    if auto:
+        current(config, all_, here)
+    requested = route if named else here
+    if not instance or not name:
+        raise _Unknown("the model is unknown")
+    offered = all_.offers[requested]
+    if used(offered, instance, name, now) is None:
+        raise _Unknown(
+            f"there is no current model-specific limit for {instance} {name}"
+        )
+    if route == here:
+        return {}
     if named and (offer := all_.offers.get(route)):
-        limits = _limits(offer, instance, name, now)
-        if out := [until for used, until in limits if used >= FULL]:
-            until = f" until {day(max(out))}" if all(out) else ""
+        if why := account(offer, instance, name, now):
             return {
-                "waits": f"{all_.machines[route][0]} has no room left on its account of {instance}{until}. T3 begins nothing there before, and says "
-                'nothing about it. Stop this one, and give it environmentId "auto" or a machine that has room.'
+                "waits": f'{all_.machines[route][0]} has {why}. Check its limits or use environmentId "auto" with a machine that has room.'
             }
     if named and wanted != own:
         # Explicit destinations use the project id over there, not the local id.
@@ -426,7 +956,7 @@ def _place(
             else None
         )
         if not local:
-            return {}
+            raise _Unknown("the named project cannot be matched here")
         wanted = local["id"]
     if parent and wanted != own and not (auto and not worktree):
         raise Stays("the helper names a different project")
@@ -435,43 +965,60 @@ def _place(
     )
     projects = dict(threads.for_work()[0])
     folder = projects.get(wanted)
-    if not mine or not mine["repos"] or not folder:
-        raise Stays("nobody knows here which project it is for")
-    if not instance:
-        raise Stays("nobody knows here with which model it works")
+    if not mine or not folder or not mine["repos"]:
+        raise _Unknown("the project has no confirmed repository identity")
     ids = {*mine["repos"]}
-    load, runs = loads(all_, placed, now)
-    repos = places_trip.repositories(config, Path(folder))
+    runs = running(all_)
+    stores: dict[str, Path] = {}
+    repos = places_trip.repositories(config, Path(folder), stores) if ids else {}
+    peers = machines.load(config)
     if parent and (repos.keys() != ids or len(ids) != len(mine["repos"])):
-        raise Stays("the repositories of the parent are unclear")
+        raise _Unknown("the repositories of the parent are unclear")
     if worktree and not parent and not named:
         # A local fallback or a retry needs the same base and warning as a trip to another machine.
         request.update(
             neighbours_place.cached_start(config, repos.values(), strategy, now)
         )
     choices: dict[str, Row] = {}
+    target = {"providerInstanceId": instance, "model": name}
 
-    def worth(id_: str) -> float:
-        tight = _used(all_.offers[id_], instance, name, now) >= TIGHT
-        return load[id_] + 0.5 * tight
+    resets: list[float] = []
 
-    def not_there(id_: str) -> str:
-        """Why it can't be this machine. Empty if it can."""
-        said = all_.offers[id_]
-        if id_ not in ways:
-            return "it is not reached from here"
-        allowed = {
-            k for k, repo in repos.items() if machines.may_have(config, ways[id_], repo)
-        }
+    def limit(said: Row) -> str:
+        why = account(said, instance, name, now)
+        if (
+            why
+            and (amount := used(said, instance, name, now)) is not None
+            and amount >= FULL
+        ):
+            if until := _until(said, instance, name, FULL):
+                resets.append(until)
+        return why
+
+    def cannot(id_: str) -> str:
+        """Project and account checks cost no reservation. A named route remains advice only."""
+        said = all_.offers.get(id_, {})
+        if id_ == here:
+            # The local id and folder are known even for a T3 project without Git.
+            if why := neighbours_place.resources(all_, here, now):
+                return why
+            if why := limit(said):
+                return why
+            choices[id_] = mine
+            return ""
+        else:
+            if not ids:
+                return "there is no repository identity to match on another machine"
+            peer = peers.get(ways.get(id_, ""))
+            if not peer:
+                return "it is not reached from here"
+            if not said.get("takes"):
+                return "it takes no agents of others"
+            shut = machines.exclusions(config, peer)
+            allowed = {k for k in repos if machines.permits(shut, stores.get(k))}
         wanted = allowed if parent else ids
         if why := neighbours_place.why_not(all_, id_, here, wanted, now):
             return why
-        if not said["takes"]:
-            return "it takes no agents of others"
-        if instance not in said["providers"]:
-            return f"{instance} is not signed in"
-        if _used(said, instance, name, now) >= FULL:
-            return f"its account of {instance} is used up"
         project = neighbours_place.project_of(said, wanted)
         assert project
         its = project["repos"]
@@ -481,106 +1028,118 @@ def _place(
             return "it has a different set of repositories"
         if ids.intersection(its) - allowed:
             return "by the settings here it gets nothing of this project"
+        if why := limit(said):
+            return why
+        if not auto and load(said, runs[id_]) > BUSY:
+            return "no processor room"
         choices[id_] = project
         return ""
 
-    nots = {
-        id_: not_there(id_) if id_ in load else "no recent offer of room"
-        for id_ in all_.machines
-        if id_ != here
-    }
-    able = [id_ for id_, why in nots.items() if not why]
-    full = (
-        instance not in all_.offers[here]["providers"]
-        or _used(all_.offers[here], instance, name, now) >= FULL
-    )
-    light = (
-        bool(route) and host.settings(config).get("listener", {}).get("light") is True
-    )
-    local_ok = not light and not full and here in load
-    late = {id_ for id_ in able if all_.offers[id_]["last"]}
-    candidates = set(able)
-    if local_ok:
-        candidates.add(here)
-    if not any(worth(id_) < BUSY for id_ in candidates - late):
-        late.clear()
-
-    def rank(id_: str) -> tuple[bool, float, float, float]:
-        score = worth(id_)
-        return (
-            id_ in late,
-            round(score, 1),
-            -all_.offers[id_]["memory"],
-            score if auto else 0.0,
-        )
-
+    nots = {id_: why for id_ in all_.machines if (why := cannot(id_))}
     if named:
-        # A pin is advice-only. Do not read the brief, connect to a peer or reserve room.
-        alternatives = candidates - late - {route}
-        if (
-            not alternatives
-            or route not in load
-            or now - all_.machines[route][2] > neighbours_place.FRESH_S
-        ):
+        alternatives = [
+            k for k in choices if k != route and not all_.offers[k].get("last")
+        ]
+        if not alternatives or route not in all_.offers:
             return {}
-        better = min(alternatives, key=rank)
-        if load[better] > load[route] - NEAR:
+
+        def pressure(k: str) -> float:
+            return load(all_.offers[k], runs[k])
+
+        better = min(alternatives, key=pressure)
+        if pressure(better) > pressure(route) - NEAR:
             return {}
 
         def describe(id_: str) -> str:
-            return f"{all_.machines[id_][0]} has {_count(all_, runs, id_)} ({load[id_]:.0%} load)"
+            return f"{all_.machines[id_][0]} has {_count(all_, runs, id_)} ({pressure(id_):.0%} load)"
 
         return {
             "hint": f'{describe(route)} and {describe(better)}, so try environmentId "auto" next time.'
         }
 
-    # Filter before doing any preparation. A local choice never needs a transfer.
-    ready: list[str] = []
-    for best in sorted(able, key=rank):
-        if best in late and local_ok and worth(here) < BUSY:
-            nots[best] = "it is the last choice, and there is room here"
-        elif local_ok and worth(best) > worth(here) - NEAR:
-            nots[best] = "no more room than here"
-        else:
-            ready.append(best)
-
-    def stays(different: bool = False) -> Row:
+    def stays(local: bool, different: bool = False) -> Row:
         reasons = [f"{all_.machines[k][0]}: {why}" for k, why in nots.items()]
         reasons.extend(f"{name}: unreachable" for name in missing)
-        why = "no other machine can take it" + (
-            f" ({'; '.join(reasons)})" if reasons else ""
-        )
-        return {"to": here if auto else "", "why": why, "different": different}
+        why = "it is the best available place" if local else "no machine can take it"
+        if reasons:
+            why += " (" + "; ".join(reasons) + ")"
+        return {
+            "to": here if local else "",
+            "why": why,
+            "different": different,
+            "until": min(resets, default=0.0),
+        }
 
-    if not ready:
-        return stays()
-    checkout = Path(parent["folder"]) if parent else None
-    prepared = places_files.named(
-        str(call.get("task" if parent else "message") or ""),
-        Path(folder),
-        repos.values(),
-        Path.home(),
-        rules.shut,
-        checkout=checkout or (Path(folder) if auto else None),
-        auto=auto,
-        look=places_files.Look(
-            {os.path.realpath(path) for path in projects.values()},
-            min(end, time.monotonic() + places_files.LOOK_S),
-        ),
-    )
+    prepared: places_files.Parcel | None = None
     starts: dict[str, str] = {}
-    if worktree and not parent:
-        needed = {k for peer in ready for k in choices[peer]["repos"]}
-        starts = _starts(
-            {k: repo for k, repo in repos.items() if k in needed}, strategy, end
-        )
-
     different = False
-    for best in ready:
+    measured: dict[str, float] = {}
+    while choices:
         if time.monotonic() >= end:
-            nots[best] = "no time left to check it"
-            continue
+            raise Stays("no time left to confirm a place")
+        candidates = [
+            _Choice(k, p["id"], target, pressure=measured.get(k, 0.0))
+            for k, p in choices.items()
+        ]
+        choice = _reserve(
+            config,
+            all_,
+            here,
+            candidates,
+            now,
+            request["reservation"],
+            request=request,
+            # For an implicit worktree a busy peer was already excluded. The
+            # local start still occupies a place even when its processors are busy.
+            allow_busy=True,
+        )
+        best = choice.machine
+        over = choice.pressure > BUSY
+        warning = (
+            "Every eligible machine has busy processors. Starting on the best available one. "
+            if over
+            else ""
+        )
+        if best == here:
+            # The newest local cache may already contradict the last offer.
+            latest = _local_limits(config)
+            if used(latest, instance, name, now) is None:
+                raise _Unknown(
+                    f"there is no current model-specific limit for {instance} {name}"
+                )
+            if why := limit(latest):
+                nots[best] = why
+                del choices[best]
+                continue
+            return stays(True, different) | {
+                "warning": warning + request.get("warning", "")
+            }
         try:
+            if prepared is None:
+                checkout = Path(parent["folder"]) if parent else None
+                prepared = places_files.named(
+                    str(call.get("task" if parent else "message") or ""),
+                    Path(folder),
+                    repos.values(),
+                    Path.home(),
+                    rules.shut,
+                    checkout=checkout or (Path(folder) if auto else None),
+                    auto=auto,
+                    look=places_files.Look(
+                        {os.path.realpath(path) for path in projects.values()},
+                        min(end, time.monotonic() + places_files.LOOK_S),
+                    ),
+                )
+            if worktree and not parent and not starts:
+                needed = {
+                    k
+                    for peer, project in choices.items()
+                    if peer != here
+                    for k in project["repos"]
+                }
+                starts = _starts(
+                    {k: repo for k, repo in repos.items() if k in needed}, strategy, end
+                )
             change, parcel = _send(
                 config,
                 order,
@@ -592,6 +1151,8 @@ def _place(
                 model,
                 prepared,
                 starts,
+                request["reservation"],
+                over,
             )
             line = _line(
                 all_,
@@ -605,14 +1166,22 @@ def _place(
             )
             omitted = parcel.omissions()
             line = screen.line(line, HINT - len(omitted)) + omitted
-            return {"to": best, "why": "", "change": change, "line": line}
+            return {"to": best, "why": "", "change": change, "line": warning + line}
+        except places_trip.Busy as busy:
+            # Re-rank once with the receiver's current count. Only try a busy peer
+            # again if every other eligible destination has run out of processor room.
+            if auto and not over and busy.load > BUSY:
+                measured[best] = busy.load
+                continue
+            nots[best] = str(busy)
         except places_trip.Different as no:
             different = True
             if not auto:
                 return {
                     "to": "",
                     "why": str(no),
-                    "different": here in load and worth(best) < worth(here),
+                    "different": load(all_.offers[best], runs[best])
+                    < load(all_.offers[here], runs[here]),
                 }
             nots[best] = "T3 would start the helper from a different commit"
         except (Stays, shared.No, HarnessError, OSError) as exc:
@@ -626,7 +1195,8 @@ def _place(
             nots[best] = why.removeprefix(f"{ways[best]} says: ").removeprefix(
                 f"{ways[best]}: "
             )
-    return stays(different)
+        del choices[best]
+    return stays(False, different)
 
 
 def _send(
@@ -640,6 +1210,8 @@ def _send(
     model: Row,
     prepared: places_files.Parcel,
     starts: Mapping[str, str],
+    reservation: str,
+    allow_busy: bool,
 ) -> tuple[Row, places_files.Parcel]:
     call, strategy, _, worktree, parent, here, now, end = order
     its = set(project["repos"])
@@ -648,7 +1220,14 @@ def _send(
     field = "task" if parent else "message"
     text = str(call.get(field) or "")
     checkout = Path(parent["folder"]) if parent else None
-    asked: Row = {"project": project["id"], "key": places_trip.key(now)}
+    asked: Row = {
+        "project": project["id"],
+        "key": places_trip.key(now),
+        "reservation": reservation,
+        "allow_busy": allow_busy,
+        "destination": best,
+        "target": {"providerInstanceId": model["instanceId"], "model": model["model"]},
+    }
     if not worktree:
         asked.update(v=places_trip.ROOT, start={}, branch="", repos=list(repos))
     elif parent and checkout:

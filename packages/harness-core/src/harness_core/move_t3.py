@@ -322,7 +322,8 @@ def read_limits(instances: Iterable[str]) -> None:
         for one in instances:
             # If one can't be read now, the others can.
             with suppress(Changed, Lost):
-                asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True}, _READS_S)  # fmt: skip
+                # T3 may otherwise reuse its five-minute result across a reset.
+                asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)  # fmt: skip
 
 
 def order(thread: str, what: Order) -> None:

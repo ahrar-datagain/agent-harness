@@ -260,6 +260,7 @@ class _Capacity:
     ):
         self.driver = driver
         self.limits: dict[str, str] = {}
+        self.windows: dict[str, list[Report]] = {}
         if (
             not usage
             or usage.get("code")
@@ -268,7 +269,11 @@ class _Capacity:
         ):
             return
         checked = datetime.fromisoformat(usage["checked_at"])
-        if (now - checked).total_seconds() > thresholds["max_usage_age_minutes"] * 60:
+        if (
+            not 0
+            <= (now - checked).total_seconds()
+            <= thresholds["max_usage_age_minutes"] * 60
+        ):
             return
         windows: list[Report] = usage["windows"]
         ids = {w.get("id") for w in windows}
@@ -293,21 +298,22 @@ class _Capacity:
                 allowed = None if vendors is None else set(vendors)
                 for model in models:
                     if allowed is None or model.partition("/")[0] in allowed:
-                        self._add("model:" + model, state)
+                        self._add("model:" + model, state, window)
             elif vendors is not None:
                 for vendor in vendors:
-                    self._add("provider:" + vendor, state)
+                    self._add("provider:" + vendor, state, window)
             elif driver == "claudeAgent" and key.startswith("seven_day_"):
-                self._add("scope:" + key.removeprefix("seven_day_"), state)
+                self._add("scope:" + key.removeprefix("seven_day_"), state, window)
             elif driver == "antigravity" and key.startswith(("gemini-", "3p-")):
-                self._add("scope:" + key.split("-")[0], state)
+                self._add("scope:" + key.split("-")[0], state, window)
             else:
-                self._add("general", state)
+                self._add("general", state, window)
 
-    def _add(self, key: str, state: str) -> None:
+    def _add(self, key: str, state: str, window: Report) -> None:
+        self.windows.setdefault(key, []).append(window)
         self.limits[key] = max(state, self.limits.get(key, state), key=_STATES.index)
 
-    def for_model(self, slug: str) -> str:
+    def _keys(self, slug: str) -> list[str]:
         keys = ["general", "model:" + slug, "provider:" + slug.partition("/")[0]]
         if self.driver == "claudeAgent":
             tokens = re.split("[^a-z0-9]+", slug.lower())
@@ -318,11 +324,50 @@ class _Capacity:
                 keys.append("scope:gemini")
             elif slug.startswith(("claude-", "gpt-")):
                 keys.append("scope:3p")
+        return keys
+
+    def for_model(self, slug: str) -> str:
         return max(
-            (self.limits[k] for k in keys if k in self.limits),
+            (self.limits[k] for k in self._keys(slug) if k in self.limits),
             key=_STATES.index,
             default="unknown",
         )
+
+    def windows_for(self, slug: str) -> list[list[float]]:
+        """Only the windows that count for this model, including each separate reset."""
+        return [
+            [
+                window["usedPercent"],
+                datetime.fromisoformat(window["resetsAt"]).timestamp()
+                if window.get("resetsAt")
+                else 0.0,
+            ]
+            for key in self._keys(slug)
+            for window in self.windows.get(key, ())
+        ]
+
+
+def measured(snapshot: catalog.Catalog, instance: str) -> _Capacity:
+    from harness_core import limits_read
+
+    return _Capacity(
+        snapshot.instances.get(instance) or "",
+        snapshot.usage_limits(instance),
+        snapshot.now,
+        {"max_usage_age_minutes": limits_read.OLD_S / 60},
+        lambda _w, _checked, _now, _thresholds: "unknown",
+    )
+
+
+def available(
+    usage: list[list[float]], checked: float, now: float, age: float
+) -> float | None:
+    """A reading belongs to its window. A missing, stale or expired one is not headroom."""
+    if not usage or not checked or not 0 <= now - checked <= age:
+        return None
+    if any(not 0 <= used <= 100 or (reset and reset <= now) for used, reset in usage):
+        return None
+    return max(used for used, _ in usage)
 
 
 def has_room(
@@ -331,16 +376,20 @@ def has_room(
     """Whether less than this many percent are used in every window that counts for a model. What nobody knows is no room, and
     so is what was read before ``since`` or is too old."""
 
-    def state(window: Report, _checked: datetime, now: datetime, _limits: object) -> str:  # fmt: skip
-        over = "resetsAt" in window and datetime.fromisoformat(window["resetsAt"]) <= now  # fmt: skip
-        return "abundant" if over or window["usedPercent"] < below else "exhausted"
+    from harness_core import limits_read
 
-    usage = snapshot.usage_limits(instance)
-    checked = usage.get("checked_at") if usage else None
-    if not checked or datetime.fromisoformat(checked).timestamp() <= since:
+    checked = limits_read.read_at(snapshot, instance)
+    if checked <= since or not any(
+        i == instance and slug == model for i, _, slug in snapshot.models()
+    ):
         return False
-    driver, age = snapshot.instances.get(instance) or "", {"max_usage_age_minutes": 30.0}  # fmt: skip
-    return _Capacity(driver, usage, snapshot.now, age, state).for_model(model) == "abundant"  # fmt: skip
+    used = available(
+        measured(snapshot, instance).windows_for(model),
+        checked,
+        snapshot.now.timestamp(),
+        limits_read.OLD_S,
+    )
+    return used is not None and used < below
 
 
 def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
@@ -361,6 +410,21 @@ def _samples(counts: dict[str, int], verdicts: tuple[str, ...]) -> Report:
             **{name: sample(name, "model_total") for name in verdicts},
         },
     }
+
+
+def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
+    """Only model selections resolved by the receiving machine's current review policy."""
+    policy = Advice(snapshot).policy
+    order = policy.orders["review"]
+    entries: list[Report] = []
+    for selector in order["lines"]:
+        instance, _, line = selector.partition("/")
+        result = snapshot.resolve(
+            instance, line, order["effort"], trial="review" in policy.trial
+        )
+        if result["ok"]:
+            entries.append(result["target"])
+    return {"review": entries}
 
 
 class Advice:

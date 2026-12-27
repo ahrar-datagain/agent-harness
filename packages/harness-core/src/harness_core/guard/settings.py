@@ -379,6 +379,7 @@ class Registration:
     markers: tuple[str, ...]
     entry: dict[str, Any]
     container: str = "hooks"
+    append_only: bool = False
 
 
 def plan(
@@ -571,6 +572,7 @@ def plan(
             return change
     if (
         codex
+        and not registration.append_only
         and type(slot) is int
         and 0 <= slot < len(groups)
         and groups[slot] == EMPTY
@@ -580,7 +582,11 @@ def plan(
         change.splice(text, span.start, span.end, value)
         change.refilling = True
         depth = 3
-    elif codex and (at := _place(root.get(container, {}), groups)) < len(groups):
+    elif (
+        codex
+        and not registration.append_only
+        and (at := _place(root.get(container, {}), groups)) < len(groups)
+    ):
         slot, depth = at, 3
         start = containers[-1][1][slot].start
         change.splice(text, start, start, value + ",")

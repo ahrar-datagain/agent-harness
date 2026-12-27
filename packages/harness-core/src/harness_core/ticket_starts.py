@@ -30,6 +30,7 @@ from harness_core import (
     older,
     paths,
     places,
+    places_files,
     threads,
     ticket_back,
     ticket_of,
@@ -507,7 +508,7 @@ class Starts:
             with neighbours.opened(self.state) as db:
                 if not db:
                     raise handed.No("starts_no_list", "This machine has no list of the others yet.")  # fmt: skip
-                self._offers, _ = neighbours_list.world(db, self.world.here)
+                self._offers = neighbours_list.placement(db)
         return self._offers
 
     def repos(self, project: str) -> list[str]:
@@ -753,17 +754,23 @@ class Starts:
 
     def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str) -> tuple[Row, str]:  # fmt: skip
         """On which machine it begins and from which commit. Where this machine has the project as well, it is the same choice as for a lead
-        that opens a thread with `auto`. Otherwise it is the machine of its lead, or the first one that has room."""
+        that opens a thread with `auto`. Otherwise confirm a place on the machine with room before handing it out."""
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
         found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}  # fmt: skip
         if not found or not model:
             why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"  # fmt: skip
             raise handed.No("starts_nowhere", why)
-        nots = {m: neighbours_place.why_not(all_, m, here, one["repos"], self.now) for m, one in found.items()}  # fmt: skip
-        machine = here if here in found else next((m for m in found if not nots[m]), "")
-        if not machine:
-            return {}, f"No machine that has its program can take it now: {next(iter(nots.values()))}."  # fmt: skip
+        try:
+            machine = (
+                here
+                if here in found
+                else places.remote_project(
+                    self.config, all_, here, found, model, self.now
+                )
+            )
+        except (places_files.Stays, *neighbours.broken()) as exc:
+            return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
         base, server = project["base"], project["server"]
         call: Row = {
@@ -771,15 +778,19 @@ class Starts:
             **{"environmentId": machines.AUTO if machine == here else machine, "clientRequestId": number},
             "workspaceStrategy": {"type": "worktree", "baseRef": f"origin/{base}" if server else base, "startFromOrigin": server},
         }  # fmt: skip
-        payload: Row = {"tool_name": places.LAUNCH, "tool_input": call}
-        said = places.decide(self.config, payload, lead[1] if lead else MADE, self.now) if machine == here else None  # fmt: skip
-        call |= _table(
-            _table(_table(said).get("hookSpecificOutput")).get("updatedInput")
-        )
-        if call.get("environmentId") in (None, "", machines.AUTO):
-            call["environmentId"] = here
-        if places.full(all_.offers.get(call["environmentId"]) or {}, model, self.now):
-            return {}, "The account of its agent has no room left right now, and it begins as soon as there is some."  # fmt: skip
+        if machine == here:
+            payload: Row = {"tool_name": places.LAUNCH, "tool_input": call}
+            said = places.decide(
+                self.config, payload, lead[1] if lead else MADE, self.now
+            )
+            inside = _table(_table(said).get("hookSpecificOutput"))
+            # The complete replacement can deliberately omit environmentId for a confirmed local start.
+            call = _table(inside.get("updatedInput"))
+            if not call or call.get("environmentId") == machines.AUTO:
+                return {}, inside.get(
+                    "additionalContext"
+                ) or "No confirmed place for its agent. It will try again."
+            call.setdefault("environmentId", here)
         return call, ""
 
     def _launches(self, key: str, row: Row) -> None:

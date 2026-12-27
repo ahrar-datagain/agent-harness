@@ -10,7 +10,7 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | Provider | Event | Work |
 | --- | --- | --- |
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
-| Claude | `PreToolUse` for `t3_thread_launch` and `delegate_task` only | [Place a helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
+| All | `PreToolUse` for `t3_thread_launch` and `delegate_task` | [Place a thread or helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
 | All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
 | Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
 | Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
@@ -39,11 +39,16 @@ half hours everything looks late, so that look says and changes nothing, and the
 Once an hour the last finished step of each running thread is compared with our last look at it (`waiting.unheard`). If that is
 more than a quarter of an hour behind, the lead of the harness gets one line, until the steps reach us again.
 
-In Codex review the six `agent-harness-listener-v1-` commands under `/hooks`. Each calls
+In Codex, review the `agent-harness-listener-v1-` commands under `/hooks`. Each calls
 `/bin/bash <absolute-client-path> codex <event>`. The timeout is 20 seconds for SessionStart, 15 for PreToolUse, one for
-SessionEnd and five for the rest. Releases keep these entries stable. Until all six are approved the old
-commands remain. The next install or `harness doctor --fix` clears their slots without shifting other approvals.
-Start a fresh Codex session.
+SessionEnd and five for the rest. A fresh install has six commands. The PreToolUse command handles sending,
+launching and delegation, including calls through T3’s `tool_call`.
+
+Codex links approval to a command’s matcher and position. When the existing PreToolUse command handles only
+`t3_thread_send`, it stays exactly where it is. The installer appends `agent-harness-listener-v1-extra-PreToolUse`
+for the remaining calls. The two matchers are disjoint. Only Codex can grant approval after the person confirms
+each pending entry in `/hooks`. Restart the Codex session afterwards. The installer retires earlier hooks only
+once Codex confirms all the required entries.
 
 Whole seconds only stand in that client, because the Bash of a Mac refuses any other number and then waits for nothing.
 

@@ -115,6 +115,7 @@ class Rules(NamedTuple):
     take: bool = True
     last: bool = False
     shut: Mapping[Path, Sequence[str]] = {}
+    reader_slots: int = 0
 
 
 class File(NamedTuple):
@@ -190,12 +191,15 @@ def rules(config: paths.HarnessPaths) -> Rules:
     meant. Then it raises `Stays`, and no thread goes or comes."""
     said: object = host.settings(config).get("places", {})
     table = cast(Row, said) if isinstance(said, dict) else {"places": said}
-    if odd := [*(table.keys() - {"take", "last", "shut"})]:
+    if odd := [*(table.keys() - {"take", "last", "shut", "reader_slots"})]:
         raise Stays(f"`[places]` of host.toml has something unknown in it ({odd[0]})")
     take, last = table.get("take", True), table.get("last", False)
+    slots = table.get("reader_slots", 0)
     shut: object = table.get("shut", {})
     if type(take) is not bool or type(last) is not bool or not isinstance(shut, dict):
         raise Stays("in `[places]` of host.toml something has the wrong form")
+    if type(slots) is not int or not 0 <= slots <= 3:
+        raise Stays("`[places].reader_slots` must be an integer from 0 to 3")
     found: dict[Path, Sequence[str]] = {}
     for name, open_ in cast(dict[str, object], shut).items():
         at = host.place(config, name)
@@ -206,7 +210,7 @@ def rules(config: paths.HarnessPaths) -> Rules:
                 f"`[places.shut]` of host.toml names something that isn't there, or without a list of patterns ({name})"
             )
         found[at] = fits
-    return Rules(take, last, found)
+    return Rules(take, last, found, slots)
 
 
 def mark(at: Path) -> str:
