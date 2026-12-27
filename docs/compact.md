@@ -62,7 +62,12 @@ be read before anything else, because a lead writes there what holds for every p
 **Nothing is left out in silence.** Each part has room of its own, so a long order takes none from another part. The last line, "Not shown here", names
 what was cut and what is missing, with the way to it: so many messages in the thread, so many commits, the person's older words. Of eight packets from 26 and 27 December 2026
 three were for a repair, with orders of 1,200 to 2,000 words. Two of them had nothing of what was decided and one had no order, and none said so.
-Now all of it together, made for five of the same threads, has between 700 and 2,600 words, the message and the order with it.
+Now all of it together, made for five of the same threads, has between 700 and 2,600 words, the message and the order with it. Only an order with
+which the whole message would be longer than T3 takes (120,000 letters, as T3 counts them) loses its end, and that is named too. If the order of a piece can't be found, that
+is said, and no other order stands in its place.
+
+**A note that no reader sees says where the message ends,** with its length. A message can have every line of a packet in it, also a whole
+packet that it quotes. By that length it is found again word for word, for example when it didn't arrive and is sent once more.
 
 **It never happens** in a thread in which a person has ever written or answered something, or that has moved here from another machine: T3
 writes all that was said before the move as a person's words, also what agents had written. What an agent sends over a link is no such case.
@@ -88,7 +93,7 @@ writer's machine in the same way, and that one sends.
 **No clock is compared** ([`in_time.py`](../packages/harness-core/src/harness_core/in_time.py)). To open a connection and to start a program takes
 longer than all the rest. So the other machine first says that it is there, and only then hears how much time is left. Counted from its own word
 that is never more than the asker has. And a packet only counts once the asker has said that they take it. When findings go
-out, one lock decides between "sent" and "too late". If T3 never says whether it has taken them, its store does.
+out, one lock decides between "sent" and "too late". If T3 never says whether it has taken them, or the line breaks after that, its store does.
 
 A question takes about a second over the connection that stays open for two minutes, and three to four with a new one. It is only asked about a
 message that one of the two moments could be in, and only by whoever leads the helper, as far as that is known.

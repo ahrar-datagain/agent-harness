@@ -169,6 +169,8 @@ class _Line:
             block = self.socket.recv(1 << 16)
         except TimeoutError:
             raise Lost("no answer in time") from None
+        except OSError:
+            raise Lost("the line broke") from None
         if not block:
             raise Lost("the line was closed")
         self.rest += block
@@ -222,9 +224,12 @@ class _Session:
         self.count += 1
         number, until = str(self.count), time.monotonic() + seconds
         message = {"_tag": "Request", "id": number, "tag": what}
-        self.line.send(
-            json.dumps(message | {"payload": dict(about), "headers": []}).encode()
-        )
+        try:
+            self.line.send(
+                json.dumps(message | {"payload": dict(about), "headers": []}).encode()
+            )
+        except OSError:
+            raise Lost("the line broke") from None
         while True:
             found = json.loads(self.line.receive(until))
             for one in cast(list[Any], found if isinstance(found, list) else [found]):

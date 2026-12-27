@@ -1,6 +1,7 @@
 """Several sessions that open a store for the first time in the same moment wait for each other. And the one map of a program that all
 of them share says after each commit what a new one would say, and nobody reads half of one."""
 
+import json
 import sqlite3
 import subprocess
 import sys
@@ -12,6 +13,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.test_neighbours import Machine
+from tests.test_neighbours import another as another
+from tests.test_neighbours import ends as ends
+from tests.test_neighbours import one as one
+from tests.test_readings import LEAD, TICKET, P, goes_out, told
+from tests.test_readings import helper as helper
 
 from harness_core import (
     context_pack,
@@ -25,6 +32,7 @@ from harness_core import (
     radar,
     receipts,
     selection,
+    shared_words,
     telemetry,
     threads,
     where,
@@ -343,9 +351,9 @@ def test_nobodys_open_files_get_into_the_map_of_all(tmp_path: Path) -> None:
         where_map.replace(mine, ["app/gone.py"], [("app/mine.py", "", "def mine():\n    return 1\n")])  # fmt: skip
         ask = "SELECT count(*) FROM places WHERE name = 'mine'"
         assert (mine.execute(ask).fetchone(), other.execute(ask).fetchone()) == ((1,), (0,))  # fmt: skip
-        for ends in ("COMMIT", "END", "ROLLBACK"):
+        for word in ("COMMIT", "END", "ROLLBACK"):
             with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
-                mine.execute(ends)
+                mine.execute(word)
     assert at.read_bytes() == was
     assert [one.name for one in tmp_path.iterdir() if one.name.startswith(at.name)] == [at.name]  # fmt: skip
 
@@ -396,3 +404,27 @@ def test_whoever_is_to_change_something_gets_the_places_for_their_own_order(tmp_
     own = False
     assert not gets(title, order)
     assert not gets(title, order, workspacePaths=[str(tmp_path)], invocationNum=1, lastUserInput=begins + order)  # fmt: skip
+
+
+def test_no_order_and_no_word_of_a_person_is_lost_in_what_stands_around_them(helper: Machine, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    """A message that didn't arrive is kept and sent again as it was written, whatever lines of ours it has in it. A repair has the order of
+    its own piece, however much was said since."""
+    order = f"Your next unit: {TICKET}.\n\n---\n\n## Your order for this piece\n\nDon't change what is posted.\n\n---\n\nNot shown here. It stays."
+    told(helper, order, LEAD)
+    many = f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) INSERT INTO {P}messages
+               SELECT 'later' || i, 'mcp:helper', 'user', ?1, ?2, ?1 FROM n"""
+    helper.sql(many, packet._iso(time.time() - 700), json.dumps(LEAD | {"text": "Thanks."}))  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+    assert order in goes_out(helper, "The reader finds:\nHIGH a.py:1 · wrong.")["message"]  # fmt: skip
+    said = goes_out(helper, order)["message"]
+    quotes = f"{order}\n\nSo it went out:\n\n{said}"
+    for text, whole in ((order, said), (quotes, goes_out(helper, quotes)["message"])):
+        assert packet.order_of(whole) == text
+
+    def typed(*_: object, **__: object) -> shared_words.Found:
+        row = shared_words.Row(packet._iso(time.time()), "", "", "", f"Ship {TICKET} today.", "")  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+        return shared_words.Found([("", row)], [])
+
+    monkeypatch.setattr(shared_words, "everywhere", typed)
+    line = {"asked": f"Do not ship {TICKET} today"}
+    said = packet._person(helper.config, None, TICKET, line, packet._Left())  # pyright: ignore[reportPrivateUsage]  # fmt: skip
+    assert "Do not ship" in said and ": Ship" in said
