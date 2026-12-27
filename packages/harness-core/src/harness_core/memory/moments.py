@@ -257,12 +257,16 @@ def writes(came: Came) -> bool:
 
 def sent(payload: Row) -> str:
     """The message of another agent with which a turn has just begun, without what T3 writes above it. Empty for all else."""
+    said = asked(payload)
+    return said[by.end() :] if (by := _SENT.match(said)) else ""
+
+
+def asked(payload: Row) -> str:
+    """What a person or another agent has just said, with which a turn begins. Empty at every later step: Gemini asks before each one, with
+    the same message."""
     steps = payload.get("invocationNum")
     said = payload.get("prompt" if steps is None else "lastUserInput")
-    # Gemini asks before each step of its turn, with the same message.
-    if steps or not isinstance(said, str) or not (by := _SENT.match(said)):
-        return ""
-    return said[by.end() :]
+    return said if isinstance(said, str) and not steps else ""
 
 
 def folder(payload: Row) -> str:

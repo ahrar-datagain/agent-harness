@@ -23,9 +23,12 @@ def apart(command: Sequence[str], *, idle: bool = False) -> subprocess.Popen[byt
     process with the same surroundings, only that the service manager holds it. A Mac has no such manager. There, and where it
     doesn't answer, the program runs as it is. `idle`: only with what no other program wants. To be nice says nothing outside of its own unit."""
 
+    # Where nobody holds units, this is all there is.
+    last = ("nice", "-n", "19") if idle else ()
+
     def begin(*before: str) -> subprocess.Popen[bytes]:
         return subprocess.Popen(
-            [*before, *command],
+            [*before, *last, *command],
             env={"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", **os.environ},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

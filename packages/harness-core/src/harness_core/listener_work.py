@@ -190,17 +190,20 @@ def _lessons(ask: Ask) -> str:
 
 def _picture(ask: Ask) -> str:
     """What the program consists of. It is handed over at each start and at each turn, and goes out once in a conversation (`said_once`):
-    so also one that is there already gets it, and one that was cut down gets it again."""
+    so also one that is there already gets it, and one that was cut down gets it again. At a step only whoever began before it was made
+    has something to get."""
     from harness_core import neighbours, waiting, where_start
     from harness_core.memory import moments
 
+    if waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
+        return ""
+    if not (folder := moments.folder(ask.payload)):
+        return ""
+    who = str(ask.payload.get("session_id") or ask.payload.get("conversationId") or "")
     # Gemini asks before each call of its model.
-    if ask.payload.get("invocationNum") or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
-        return ""
-    if not neighbours.switched_on() or not (folder := moments.folder(ask.payload)):
-        return ""
+    step = "PostTool" in ask.event or ask.payload.get("invocationNum")
     with suppress(*neighbours.broken()):
-        return where_start.said(Path(folder))
+        return (where_start.later if step else where_start.begins)(Path(folder), who)
     return ""
 
 
@@ -217,11 +220,11 @@ def _drawn(ask: Ask) -> str:
 
 
 def _where(ask: Ask) -> str:
-    """The places in the program that an order is about, for whoever has just got it."""
+    """The places in the program that an order is about, or that a message names itself, for whoever has just got it."""
     from harness_core import neighbours, waiting, where_order
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
-    if not me or waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
+    if waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
         return ""
     with suppress(*neighbours.broken(), LookupError):
         return where_order.said(ask.payload, me)
@@ -627,6 +630,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("kept", _kept),
             ("leads", _leads),
             *_CHANGES,
+            ("picture", _picture),
             ("compact", _point),
             ("tickets", _tickets),
             ("leftovers", _leftovers),
@@ -651,6 +655,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("sent", _sent),
             ("leads", _leads),
             *_CHANGES,
+            ("picture", _picture),
             ("notices", _notices),
         ),
         "UserPromptSubmit": (*_PROMPT, *_TURN),

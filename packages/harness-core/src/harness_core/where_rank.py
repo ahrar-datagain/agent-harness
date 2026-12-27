@@ -73,7 +73,7 @@ def words(wish: str) -> list[str]:
     return [w for w in dict.fromkeys(found) if len(w) > 1 and w not in _NO_WORD]
 
 
-def _named(wish: str) -> set[str]:
+def named(wish: str) -> set[str]:
     """What can only be a name in the code or a file: `paid_bills`, `paidBills`, `app/bills.py`, or a word in backticks."""
     quoted = {one for text in re.findall(r"`([^`\n]+)`", wish) for one in _EXACT.findall(text)}  # fmt: skip
     plain = {one.strip("./()-") for one in _EXACT.findall(wish)}
@@ -95,7 +95,7 @@ class _Map:
             "path": self._fits("path"),
             "past": self._past(),
         }
-        self.exact = self._exact(_named(wish))
+        self.exact = self._exact(named(wish))
         # How many commits ago a file was changed: 1 for the last one, a half after ten.
         self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}  # fmt: skip
 

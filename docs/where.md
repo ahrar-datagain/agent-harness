@@ -29,25 +29,33 @@ that was read, and how many files of your own were read on top of it.
 
 ## Everybody begins with the picture
 
-Whoever begins a conversation in a program finds there what the program consists of: each part with its name, one sentence and the files it hangs on,
-and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.
+Whoever begins a conversation in a program finds there what the program consists of: each part with its name, one sentence and the file it hangs on, [the ways through it](#the-ways-through-a-program)
+with the place where each one begins, and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.
 
 ```text
 What this program consists of, and the files that each part hangs on. harness_core/ lies in packages/harness-core/src/.
 - Keeping secrets: Stores what a person gives once, so allowed agents use it by name … harness_core/vault_list.py
 …
+What people do here from beginning to end, and where that begins. `harness where --ways` says all 14, step by step.
+- From upload to a live version: web/app/api/upload/route.ts:POST
+…
 Before you search by hand, ask: `harness where "what you want to change or find"` names the places in seconds, …
 ```
 
-- **At most 900 tokens, however large the program is.** Two models count 2.75 to 3.05 letters of such text to a token, so it ends at 2,450 letters. First the second file of
-  each part goes, then the end of its sentence, and at last the smallest parts.
+- **At most 900 tokens, however large the program is,** by a count that says rather too many: on ten texts it lay between 2 % below and 22 % above what the model counts.
+  First the second file of each part goes, then the end of its sentence, then all but the first eight or five ways, and at last the smallest parts.
+- **The ways come as soon as they are found.** The text is there before them, because the first time they take up to a minute, and nobody waits for that.
 - **Once in a conversation,** also in one that was there before the harness could do this: then with its next message. After a summary it comes again, after a resume it doesn't.
+- **Whoever begins before there is one gets it with a later step,** as soon as it is made. Nobody waits for it, and nobody has to write another message.
 - **It is made before somebody asks** (`where_start.py`): when an agent begins or gets a message in a project with a new commit, and once an hour for all projects that T3 knows.
   The process takes only what no other program wants. A hook reads one small file, in one to two milliseconds.
+- **Each new commit gets its map, made in the same way,** so whoever asks doesn't wait for that either.
 - **A large program costs no more than a small one.** The text is made anew only when it is a hundred times as old as it took to make: after five minutes if that
   took three seconds, and after 80 minutes for a program of 22,000 files, where it takes 48.
-- **It says what it lacks.** If a tenth of the program or more is in a language that nobody reads here, that stands below. If it is more than four fifths, there is no picture.
-- **Copied code isn't in it:** what lies in a folder whose name begins with a dot. In one program that was five files of six, and nothing else was to be seen.
+- **It says what it lacks.** If a tenth of the program or more is in a language that nobody reads here, that stands below. If it is more than four fifths, one line says
+  that there is no map and why, and that `git grep` is the way there.
+- **Files that nothing binds together are grouped by their folders,** such as fifty scripts that each do one thing.
+- **Copied code isn't in it:** what lies in a folder whose name begins with a dot, wherever that is. In one program that was five files of six, and nothing else was to be seen.
 
 Whether it helps isn't settled. [A study of 138 tasks](https://arxiv.org/html/2602.11988v1) found that files of context which a model had written cost a fifth more, and that an overview in
 them brought agents no sooner to the first right file. That's why there is no advice in it, only names, files and what to ask.
@@ -102,14 +110,36 @@ before. Is one of them among the first five files?
 **When they come.** Nobody waits for them. The prompt goes on after 20 ms, and the places come with the next step. 107 of 114 helpers
 hadn't searched for anything until then. If there is no map yet, that order goes without, and the next one has it.
 
-**What a person types gets none.** Of 150 sentences from 14 days 20 named something to change. The best sign that was found, how many telling words a sentence has
-and how well they fit, was right in 13 of its first 20 where every third sentence was a wish. In 23 cases a sentence led to changes in the same
-thread and nothing else came between: it mostly said "yes, go ahead", and with its words 15 % of the files were found. With
-2,500 tokens for each of some 1,900 sentences that would be four million tokens for nothing much. A wish that goes on to a helper
-as an order gets its places there.
+**All others get what their message names itself** (`where_named.py`): what a person types, in T3 or in a terminal, and an order to look at something or to answer.
+
+```text
+Named in this message, looked up by a program:
+- src/bills.py: Bills, and what they come to.
+- src/prices.py:14 price: What one of them costs, with the discount of the day. (step 2 of 5 of 'From order to paid bill')
+```
+
+A file or a name from the code, letter by letter, in at most five lines or 200 tokens. A name counts if up to four places have it. A plain word in backticks doesn't, and what stands
+in quotation marks neither. The best places for the whole message were wrong more often than right, so they stay away:
+
+| One of the five was changed or opened | Right | By chance |
+| --- | --- | --- |
+| 107 sentences that a person typed and that led to changes, four projects, November and December 2026 | 18 (17 %) | |
+| 90 orders to change something, with a worktree of their own (they get the larger answer) | 57 (63 %) | 19 |
+| 21 other orders | 6 (29 %) | 2 |
+| **46 orders that name something, and only what they name** | **41 (89 %)** | |
+
+- **No sign tells a sentence for which it would be right.** How many words the map knows, how rare they are, how well they fit, how close together the places lie: of the best 20
+  by each of 14 signs 0 to 30 % were right. Most sentences name no place at all ("yes, go ahead"), and those that lead go on to a helper as an order.
+- **So it comes seldom.** Of 3,533 sentences on one machine 85 name something that is in the map, and of 58 orders that only look at something nine.
 
 Whether it helps shows by itself: it is the text `where to begin` in [`harness listener texts`](listener.md#what-changes-nothing-goes-by-itself), and is
 left out for half of the threads when its turn comes.
+
+## Beside a search by hand nothing stands
+
+When an agent searches by hand (`rg`, `grep`, `git grep`), the map's answer could stand beside the result: the places with that name, and who uses them. Tried on 1,440 recorded
+searches of three programs in December 2026, each with the three searches that came next: in 0 of them all three had been saved, and 1.1 % of the next searches (2.9 % if
+one of several new names is enough, 0.9 % with the answer to somebody else's search). An agent then looks for something else, and not for more of the same. So it wasn't built.
 
 ## One map for all, and your own changes on top
 
@@ -170,6 +200,17 @@ the next time.
 A program groups the files by who uses whom, into 9 to 16 parts. A small model gives each one a name and a sentence, once. It
 gets the names of files and the first words of their first comment, never code. If it doesn't answer, a part is called after its folder until
 the next commit.
+
+**No part swallows the program.** In the largest program one part had 41 % of the lines and half of all changes, and for most wishes the picture said no more than "in the large one". So of
+a part with more than a fourth of the lines the largest subjects become parts of their own, as long as there are at most 16. What a subject is, the links inside that part say. The one that the others hang on
+most stays with the rest, and all other parts keep their number and name.
+
+- Of 17 programs 11 had such a part. In eight of them none is above a fourth now. In the other three that part has one core that nothing divides.
+- Ten files by lot from each of the four new parts of the largest one: 30 of 40 belong to what the name says. An agent had judged 100 of 120 in the twelve parts before.
+- Subjects that are joined first, so that all of the large part is in new ones, were worse: 27 of 40.
+
+**A part with more than a tenth of the lines says which subjects are in it:** "Publishing and review: Uploads and approval, Sharing and versions, Visits and limits, Page comments".
+They stand in `harness where --parts` and in [what everybody begins with](#everybody-begins-with-the-picture), and are named in the same question to the model.
 
 **Whoever knows the picture finds it again.** The parts of a new commit begin from those before. A file stays where it is, unless it
 clearly belongs elsewhere now. A part keeps its number, and gets a new name only if more than a third of its files are others.

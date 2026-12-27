@@ -1,11 +1,13 @@
-"""What a program consists of, in so few words that everybody has them who begins to work there: its parts, where each one begins, what is
-run there most, and how to ask for more.
+"""What a program consists of, in so few words that everybody has them who begins to work there: its parts, the ways through it, where each one
+begins, what is run there most, and how to ask for more.
 
 It is made before somebody asks (`keep`), by a process that takes only what is idle, once for each commit, and lies there finished. So a
 hook reads one small file (`said`). Nobody waits for it: whoever comes before there is one gets it with their next message."""
 
+import hashlib
 import json
 import os
+import re
 import signal
 import sqlite3
 import time
@@ -17,7 +19,6 @@ from typing import Any, Final
 from harness_core import (
     files,
     migration_view,
-    needs,
     own_changes,
     paths,
     screen,
@@ -28,16 +29,19 @@ from harness_core import (
     where_picture,
 )
 from harness_core.errors import HarnessError
+from harness_core.needs import ONE_PROJECT
 
 type Row = dict[str, Any]
 
-FORM: Final = 2
+FORM: Final = 5
 """It goes up with every change of the text. Then each one is written anew."""
-MOST: Final = 2_450
-"""So many letters it has at most. Of such text two models count 2.75 to 3.05 letters to a token, so that is less than 900."""
+MOST: Final = 900
+"""So many tokens it has at most, however large the program is, by a careful count (`_tokens`)."""
 LIMIT_S: Final = 1800
 LOOKS_S: Final = 60
 """So long nobody looks again whether there is a new commit."""
+WAITS_S: Final = 86_400
+"""So long somebody is noted who began before there was one."""
 SHARE: Final = 100
 """It is made anew only when it is this many times as old as it took to make. So a program with 20,000 files, for which it takes a minute
 or two, doesn't cost a machine more than a hundredth of one processor, however often somebody commits there."""
@@ -45,13 +49,19 @@ LEAST: Final = 0.2
 """If less than this part of a program is in languages that are read here, a picture of it would lead somebody astray. Of more it says what it
 lacks."""
 _OFTEN: Final = 5
-_ANY: Final = frozenset("src source lib app".split())
-_ABOVE: Final = (
-    "What this program consists of, and the files that each part hangs on.{}"
+_WAYS: Final = "What people do here from beginning to end, and where that begins. `harness where --ways` says {}."
+_SUBJECTS: Final = 110
+"""So many letters the subjects of a wide part have in any case: it's in them that somebody finds what they look for."""
+_WAYS_SHOWN: Final = (8, 5, 3)
+"""So many of them, if there is no room for all with a sentence for each part."""
+_PIECE: Final = re.compile(
+    r"(?P<hump>(?<=[a-z\d])[A-Z][a-z]*)|[A-Z]?[a-z]+|[A-Z]+|\d|(?P<wide>[^\W\d_\x00-\x7f])|(?P<sign>[^\w\s]|_)"
 )
+_ANY: Final = frozenset("src source lib app".split())
+BEGINS: Final = "What this program consists of, and the files that each part hangs on."
 _ASK: Final = (
     'Before you search by hand, ask: `harness where "what you want to change or find"` names the places in seconds, and'
-    " `harness where --show FILE:NAME` shows one with everything that uses it. What people do here from beginning to end: `harness where --ways`."
+    " `harness where --show FILE:NAME` shows one with everything that uses it."
 )
 
 
@@ -64,18 +74,44 @@ def _kept(at: Path) -> Row:
     return said if isinstance(said, dict) and said.get("form") == FORM else {}
 
 
-def said(folder: Path) -> str:
-    """For a hook: the text for whoever works in this folder. Empty if there is none yet, or no program that is read here."""
+def said(folder: Path) -> str | None:
+    """For a hook: the text for whoever works in this folder. Empty if it is no program that is read here, and None as long as it isn't made."""
     around = own_changes.checkouts(folder)
-    if not 0 < len(around) <= needs.ONE_PROJECT:
+    if not 0 < len(around) <= ONE_PROJECT:
         return ""
-    return str(_kept(_store([git for _, git in around])).get("text", ""))
+    kept = _kept(_store([git for _, git in around]))
+    return str(kept["text"]) if kept else None
+
+
+def _waits(who: str) -> Path:
+    name = hashlib.sha256(who.encode()).hexdigest()[:24]
+    return paths.resolve().state / "where" / "waits" / name
+
+
+def begins(folder: Path, who: str) -> str:
+    """At a start and at a turn. Whoever comes before there is one is noted, and has it with one of the next steps (`later`)."""
+    text = said(folder)
+    if text is None and who:
+        mark = _waits(who)
+        files.ensure_private_dir(mark.parent, base=paths.resolve().state)
+        mark.touch(0o600)
+    return text or ""
+
+
+def later(folder: Path, who: str) -> str:
+    """At a step: one question to the disk, and more only for whoever waits."""
+    mark = _waits(who)
+    if not who or not mark.exists() or (text := said(folder)) is None:
+        return ""
+    # harness: allow-private-unlink A mark in our own private state, for the one step that reads it.
+    mark.unlink(missing_ok=True)
+    return text
 
 
 def look(folder: Path) -> None:
     """After a hook has answered: have it made if there is none, or if there is a new commit and it is old enough."""
     around = own_changes.checkouts(folder)
-    if not 0 < len(around) <= needs.ONE_PROJECT:
+    if not 0 < len(around) <= ONE_PROJECT:
         return
     at = _store([git for _, git in around])
     mark = at.with_suffix(".looked")
@@ -89,24 +125,31 @@ def look(folder: Path) -> None:
 
 
 def _is_due(at: Path, around: Sequence[tuple[Path, Path]]) -> bool:
+    """Whether there is a new commit. Its map is always made, and from it the text, as soon as that is old enough (`_is_old`)."""
     kept = _kept(at)
-    if not kept:
-        return True
-    if 0 <= time.time() - kept["made"] < SHARE * kept["took"]:
-        return False
     # harness: allow-loop-io the few repositories of one project
-    return kept["commits"] != [where.tip(repo) for repo, _ in around]
+    commits = [where.tip(repo) for repo, _ in around]
+    return not kept or kept["mapped"] != commits or _is_old(kept, commits)
+
+
+def _is_old(kept: Row, commits: Sequence[str]) -> bool:
+    """Whether the text says how it was at an earlier commit, and may be made anew."""
+    return not kept or kept["of"] != commits and not 0 <= time.time() - kept["made"] < SHARE * kept["took"]  # fmt: skip
 
 
 def everywhere() -> None:
     """Once an hour, for all projects of this machine that T3 knows. So a program has its picture before anybody begins there, and
     whoever begins after a fetch has the new one."""
     os.nice(19)
+    for mark in _waits("").parent.glob("*"):
+        with suppress(OSError):
+            if time.time() - mark.stat().st_mtime > WAITS_S:
+                mark.unlink()
     folders = [Path(folder) for _, folder in threads.for_work()[0]]
     for folder in folders:
         with suppress(*_BROKEN):
             around = own_changes.checkouts(folder)
-            if 0 < len(around) <= needs.ONE_PROJECT and _is_due(_store([git for _, git in around]), around):  # fmt: skip
+            if 0 < len(around) <= ONE_PROJECT and _is_due(_store([git for _, git in around]), around):  # fmt: skip
                 keep(str(folder))
 
 
@@ -123,22 +166,39 @@ def keep(folder: str) -> None:
     files.ensure_private_dir(at.parent, base=config.state)
     try:
         with files.exclusive_lock(at.with_suffix(".lock"), timeout_s=0):
-            began = time.time()
-            commits, text, why = list[str](), "", ""
-            try:
-                # harness: allow-loop-io the few repositories of one project
-                commits = [where.tip(repo) for repo, _ in around]
-                left = where.not_read(where.readable(around, LEAST))
+            began, kept = time.time(), _kept(at)
+            # harness: allow-loop-io the few repositories of one project
+            commits = [where.tip(repo) for repo, _ in around]
+            why = ""
+
+            def made() -> Row:
+                """The text, with the ways as far as they are known by now."""
                 often = [one for repo, _ in around for one in ways_first.often(repo, config.state)]  # fmt: skip
-                text = _text(where_picture.kept(Path(folder), LIMIT_S), often, left)
+                ways = where.ways(Path(folder))
+                return {"ways": len(ways), "text": _text(where_picture.kept(Path(folder), LIMIT_S), often, where.not_read(all_), ways)}  # fmt: skip
+
+            try:
+                all_ = where.readable(around, LEAST, line=True)
+                with where.of_the_line(Path(folder), LIMIT_S, idle=True):
+                    pass
+                row = made() if (old := _is_old(kept, commits)) else {}
             except where.NoAnswer as exc:
-                why = exc.why
-            row = {"form": FORM, "commits": commits, "made": time.time(), "took": time.time() - began, "text": text, "why_not": why}  # fmt: skip
-            files.atomic_write(at, json.dumps(row, ensure_ascii=False).encode())
+                # That is so as long as the commit is. Any other reason can be gone the next time.
+                if exc.code != "where_no_code":
+                    raise
+                old, row, why = True, {"ways": 0, "text": ""}, exc.why
+                if exc.others:
+                    row["text"] = f"There is no map of this program, because hardly any of it is in Python, TypeScript or JavaScript.{exc.others} Search it with `git grep`."  # fmt: skip
+            if old:
+                kept = {"form": FORM, "of": commits, "made": time.time(), "took": time.time() - began, **row, "why_not": why}  # fmt: skip
+            kept["mapped"] = commits
+            files.atomic_write(at, json.dumps(kept, ensure_ascii=False).encode())
             if not why:
                 # The text is there for everybody before the ways are asked for, and stays if they can't be had.
                 with suppress(*_BROKEN):
                     ways_found.keep(Path(folder), LIMIT_S)
+                    if (old or not kept["ways"]) and where.ways(Path(folder)):
+                        files.atomic_write(at, json.dumps({**kept, **made(), "of": commits}, ensure_ascii=False).encode())  # fmt: skip
     except HarnessError as exc:
         # Another one is at it.
         if exc.code != "state_lock_busy":
@@ -150,46 +210,68 @@ def keep(folder: str) -> None:
 # ---- The text -----------------------------------------------------------------------------------------------------------
 
 
-def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str = "") -> str:  # fmt: skip
-    """As much as fits: first the second file of each part goes, then the end of its sentence, and at last what would be the smallest parts."""
+def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, ways: Sequence[Mapping[str, Any]]) -> str:  # fmt: skip
+    """As much as fits. First the second file of each part goes, then the end of its sentence, then the ways that say least, the rest of the
+    sentences, and at last what would be the smallest parts."""
     parts: list[where_picture.Part] = sorted(kept["parts"], key=lambda part: -part["lines"])  # fmt: skip
     if not parts:
         return ""
-    end = [_ASK]
-    if often:
-        some = sorted(often, key=lambda one: -one[1])[:_OFTEN]
-        end = [f"Run here most often: {', '.join(f'`{screen.name(one)}`' for one, _ in some)}.", _ASK]  # fmt: skip
-    if left:
-        end = [f"This is not the whole program.{left}", *end]
-    text = ""
-    for many, letters in (
-        (2, 200),
-        *((1, letters) for letters in range(200, 20, -10)),
-        (1, 0),
-    ):
-        text = "\n".join(_rows(parts, many, letters) + end)
-        if len(text) <= MOST:
+    some = sorted(often, key=lambda one: -one[1])[:_OFTEN]
+    end = [f"This is not the whole program.{left}"] if left else []
+    end += [f"Run here most often: {', '.join(f'`{screen.name(one)}`' for one, _ in some)}."] if some else []  # fmt: skip
+    many = [n for n in (len(ways), *_WAYS_SHOWN) if n <= len(ways)] or [0]
+    sizes = [(many[0], 2, 200)]
+    sizes += [(n, 1, letters) for n in many[:-1] or many for letters in range(200, 40, -10)]  # fmt: skip
+    sizes += [(n, 1, letters) for n in many[-2:] for letters in (40, 30, 0)]
+    for n, files_, letters in sizes:
+        text = "\n".join(
+            [*_rows(parts, files_, letters, ways[:n], len(ways)), *end, _ASK]
+        )
+        if _tokens(text) <= MOST:
             return text
-    while len(text) > MOST and len(parts) > 1:
-        parts = parts[:-1]
-        more = "The smaller parts: harness where --parts"
-        text = "\n".join([*_rows(parts, 1, 0), more, *end])
-    return text
+    more = "The smaller parts: `harness where --parts`."
+    for n in range(len(parts) - 1, 0, -1):
+        text = "\n".join(
+            [*_rows(parts[:n], 1, 0, ways[: many[-1]], len(ways)), more, *end, _ASK]
+        )
+        if _tokens(text) <= MOST:
+            return text
+    # A name as long as a page, for example.
+    return "\n".join([BEGINS, more, _ASK])
 
 
-def _rows(parts: Sequence[where_picture.Part], many: int, letters: int) -> list[str]:
+def _tokens(text: str) -> int:
+    """How many tokens a provider makes of it at most. On ten texts, seven of real programs and three with awkward names of files, this was one to
+    a fifth more than what Claude counted. By letters alone one with numbers in its names had twice as many as it should."""
+    found = 0.0
+    for one in _PIECE.finditer(text):
+        # A letter of another alphabet is one or two.
+        found += (
+            1.6
+            if one["wide"]
+            else 1.1
+            if one["sign"]
+            else -(-len(one[0]) // 3) + bool(one["hump"])
+        )
+    return round(found)
+
+
+def _rows(parts: Sequence[where_picture.Part], many: int, letters: int, ways: Sequence[Mapping[str, Any]], all_ways: int) -> list[str]:  # fmt: skip
     shown = [part["main_files"][:many] for part in parts]
-    short = _short([file for some in shown for file in some])
+    doors = [str(way["steps"][0]["at"]) for way in ways]
+    short = _short([*(file for some in shown for file in some), *(door.partition(":")[0] for door in doors)])  # fmt: skip
     lies = ", ".join(f"{name}/ lies in {folder}" for folder, name in short.items())
-    rows = [_ABOVE.format(f" {screen.name(lies)}." if lies else "")]
+    rows = [BEGINS + (f" {screen.name(lies)}." if lies else "")]
     for part, some in zip(parts, shown, strict=True):
-        does = screen.line(part["does"], 200) if letters else ""
-        if len(does) > letters:
-            does = (
-                f"{does[:letters].rpartition(' ')[0].rstrip(',')} …" if letters else ""
-            )
+        # Of a wide part the subjects in it say more than its sentence.
+        within = ", ".join(where_picture.subjects(part))
+        does = screen.line(within or part["does"], 200)
+        if len(does) > (most := max(_SUBJECTS, letters) if within else letters):
+            does = f"{does[:most].rpartition(' ')[0].rstrip(',')} …" if most else ""
         named = ", ".join(screen.name(_cut(file, short)) for file in some)
         rows.append(f"- {screen.line(part['name'], 60)}: {f'{does} ' if does else ''}{named}")  # fmt: skip
+    rows += [_WAYS.format("each step" if len(ways) == all_ways else f"all {all_ways}, step by step")] if ways else []  # fmt: skip
+    rows += [f"- {screen.line(way['name'], 80)}: {screen.name(_cut(door, short))}" for way, door in zip(ways, doors, strict=True)]  # fmt: skip
     return rows
 
 

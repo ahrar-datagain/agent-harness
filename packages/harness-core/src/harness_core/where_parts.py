@@ -19,11 +19,20 @@ type Parts = dict[int, set[str]]
 
 FEWEST, MOST = 9, 16
 """So many parts a person can take in at a look. A small program has fewer."""
+_ROOM: Final = 4
+"""So many more are left for a part that has to be divided."""
 SMALLEST: Final = 0.02
 """What is a smaller share of the lines goes to the part that it has most to do with."""
+ALONE: Final = 0.1
 THIRD: Final = 1 / 3
 CLEARLY: Final = 0.2
 STILL_RIGHT: Final = 0.8
+WIDE: Final = 0.1
+"""A part with more of the lines says which subjects are in it."""
+LARGE: Final = 0.25
+"""A part with more of the lines swallows the program: for most wishes the picture then says no more than "in the large one"."""
+DIVIDED: Final = 0.3
+"""From this modularity on what hangs together inside a part is no accident (Newman and Girvan, 2004)."""
 
 
 def around(links: Links, files: Iterable[str]) -> Around:
@@ -104,13 +113,14 @@ class _Group:
     files: set[str]
 
 
-def _large(near: Around, size: Mapping[str, int], groups: list[set[str]]) -> list[set[str]]:  # fmt: skip
+def _large(near: Around, size: Mapping[str, int], groups: list[set[str]], floor: float = 0) -> list[set[str]]:  # fmt: skip
     """What is small goes to the group that it hangs on most. What hangs on nothing stays out. How large each group is stands beside it:
     a large program begins with thousands of them, and to add all of that up again for each took two minutes."""
-    floor = SMALLEST * sum(size.values())
+    whole = sum(size.values())
+    floor = floor or SMALLEST * whole
     rows = [_Group(sum(size[file] for file in some), min(some), some) for some in groups]  # fmt: skip
-    # A lone script or migration is no part, also if it's long. Only where everything is like that there would be nothing else to show.
-    rows = [row for row in rows if len(row.files) > 1 or near[row.first]] or rows
+    # A lone script or migration is no part, unless it is a good share of the whole.
+    rows = [row for row in rows if len(row.files) > 1 or near[row.first] or row.lines >= ALONE * whole]  # fmt: skip
     of = {file: row for row in rows for file in row.files}
     done: list[_Group] = []
     while rows:
@@ -145,7 +155,57 @@ def group(near: Around, size: Mapping[str, int]) -> list[set[str]]:
     while len(found) > MOST and fine > 0.3:
         fine -= 0.1
         found = cut(fine)
-    return sorted(found, key=lambda some: (-sum(size[file] for file in some), min(some)))  # fmt: skip
+    # A folder of scripts that have nothing to do with each other, for example: then only the folders say what belongs together.
+    found = found or _folders(near, size)
+    while len(found) > MOST - _ROOM and swallows(size, found) and fine > 0.3:
+        fine -= 0.1
+        found = cut(fine)
+    parts = divide(near, size, dict(enumerate(found)), len(found))
+    return sorted(parts.values(), key=lambda some: (-_lines(size, some), min(some)))
+
+
+def _lines(size: Mapping[str, int], some: Iterable[str]) -> int:
+    return sum(size[file] for file in some)
+
+
+def swallows(size: Mapping[str, int], parts: Iterable[Collection[str]]) -> bool:
+    return max((_lines(size, some) for some in parts), default=0) > LARGE * sum(size.values())  # fmt: skip
+
+
+def divide(near: Around, size: Mapping[str, int], parts: Parts, next_: int) -> Parts:
+    """Of a part that swallows the program the largest subjects become parts of their own, as long as there are not too many. The subject that the
+    others hang on most stays with the rest, and keeps the number. All other parts stay as they are."""
+    parts, whole = dict(parts), sum(size.values())
+    for n in sorted(parts, key=lambda n: (-_lines(size, parts[n]), n)):
+        room = MOST - len(parts)
+        if _lines(size, parts[n]) <= LARGE * whole or room < 1:
+            break
+        found = subjects(near, size, {*parts[n]})
+        of = {file: at for at, some in enumerate(found) for file in some}
+        hangs = [sum(much for file in some for other, much in near[file].items() if of.get(other, at) != at) for at, some in enumerate(found)]  # fmt: skip
+        core = max(range(len(found)), key=lambda at: (hangs[at], -at), default=0)
+        out = [some for at, some in enumerate(found) if at != core and _lines(size, some) >= SMALLEST * whole]  # fmt: skip
+        parts |= dict(enumerate(out[:room], next_))
+        next_ += len(out[:room])
+        parts[n] = parts[n].difference(*out[:room])
+    return parts
+
+
+def subjects(near: Around, size: Mapping[str, int], some: Collection[str]) -> list[set[str]]:  # fmt: skip
+    """What a part consists of, by the links that it has in itself, the largest first. Empty if they don't divide it clearly."""
+    inner = {file: {other: much for other, much in near[file].items() if other in some} for file in sorted(some)}  # fmt: skip
+    lines = {file: size[file] for file in inner}
+    found = _large(inner, lines, groups(inner, 1.0), SMALLEST / 2 * sum(size.values()))
+    found.sort(key=lambda one: (-_lines(size, one), min(one)))
+    return found if len(found) > 1 and quality(inner, found) >= DIVIDED else []
+
+
+def _folders(near: Around, size: Mapping[str, int]) -> list[set[str]]:
+    """The files by their folder, the largest ones."""
+    found = defaultdict[str, set[str]](set)
+    for file in near:
+        found[file.rpartition("/")[0]].add(file)
+    return sorted(found.values(), key=lambda some: (-sum(size[file] for file in some), min(some)))[:MOST]  # fmt: skip
 
 
 def _homes(left: Collection[str], of: Mapping[str, int]) -> dict[str, int]:
@@ -233,10 +293,11 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     settle(near, parts)
     _belong(near, parts)
     now = group(near, size)
-    if quality(near, parts.values()) < STILL_RIGHT * quality(near, now):
+    no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)  # fmt: skip
+    if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):  # fmt: skip
         parts = match(parts, now, next_)
         settle(near, parts)
-    return parts
+    return divide(near, size, parts, max([next_, *(n + 1 for n in parts)]))
 
 
 def other(then: Collection[str], now: Collection[str]) -> float:

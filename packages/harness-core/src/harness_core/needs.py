@@ -33,17 +33,29 @@ UNSEEN: Final = "…"
 
 # ---- What a project has ------------------------------------------------------------------------------------------------
 
-_LANGUAGES: Final = (
-    "go rs java kt kts swift scala groovy c h cc cpp cxx hh hpp cs fs vb m mm rb erb php pl pm lua ex exs erl cr dart vue svelte astro elm"
-    " coffee sol hs ml mli clj cljs cljc lisp el scm rkt nim zig d r jl ipynb f f90 pas adb sh bash ps1 sql cls sv vhd tf gd s"
-)
+OTHERS: Final = {
+    ending: language
+    for language, endings in {
+        **{"Go": "go", "Rust": "rs", "Java": "java", "Kotlin": "kt kts", "Swift": "swift", "Scala": "scala sc", "Groovy": "groovy"},
+        **{"C": "c h", "C++": "cc cpp cxx hh hpp hxx", "C#": "cs cshtml razor", "F#": "fs fsx", "Visual Basic": "vb", "Objective-C": "m mm"},
+        **{"Ruby": "rb erb", "PHP": "php", "Perl": "pl pm", "Lua": "lua", "Elixir": "ex exs heex", "Erlang": "erl hrl", "Crystal": "cr"},
+        **{"Dart": "dart", "Vue": "vue", "Svelte": "svelte", "Astro": "astro", "Elm": "elm", "CoffeeScript": "coffee", "Solidity": "sol"},
+        **{"Haskell": "hs", "OCaml": "ml mli", "Clojure": "clj cljs cljc", "Lisp": "lisp el scm rkt", "Nim": "nim", "Zig": "zig", "D": "d"},
+        **{"R": "r", "Julia": "jl", "Jupyter": "ipynb", "Fortran": "f f90 f95 for", "COBOL": "cbl cob cpy", "Pascal": "pas dpr", "Ada": "adb ads"},
+        **{"shell": "sh bash zsh fish", "PowerShell": "ps1 psm1", "SQL": "sql pls plsql", "Apex": "cls trigger", "ABAP": "abap"},
+        **{"Verilog": "sv svh", "VHDL": "vhd vhdl", "Terraform": "tf", "GDScript": "gd", "assembler": "asm s"},
+    }.items()
+    for ending in endings.split()
+}  # fmt: skip
+"""Languages that nobody reads here, by the ending of their files. One that is missing counts as no program at all, and then the few
+scripts beside it would be taken for the whole."""
 _READ: Final = r"\.(?:pyi?|[mc]?[jt]sx?)$"
 
 HAS: Final[Mapping[str, tuple[str, re.Pattern[str]]]] = {
     "code that is read": ("Python, TypeScript or JavaScript", re.compile(_READ, re.I)),
     "a program": (
         "a program",
-        re.compile(rf"{_READ}|\.(?:{'|'.join(_LANGUAGES.split())})$", re.I),
+        re.compile(rf"{_READ}|\.(?:{'|'.join(OTHERS)})$", re.I),
     ),  # fmt: skip
     "alembic": (
         "migrations of Alembic",
@@ -66,8 +78,9 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     # What the listener says between the steps of an agent.
     "migrations": ("alembic",),
     "where": ("code that is read",),
-    "picture": ("code that is read",),
-    "drawn": ("code that is read",),
+    # In another language it says in one line that there is no map, and where to look.
+    "picture": ("a program",),
+    "drawn": ("a program",),
     # These look at a file that was just changed, or at what somebody has written down about it, and never at the project.
     "same file": NOTHING,
     "rules": NOTHING,

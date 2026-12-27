@@ -86,12 +86,14 @@ try:
             break
         assert time.monotonic() < until and runs.poll() is None, errors.read_text()
         time.sleep(0.1)
-    # The first who comes has the picture made. It takes a moment, and whoever begins after that has it.
-    asks("claude", "SessionStart", "somebody-else", source="startup")
+    # The first who comes has the picture made. It takes a moment, and nobody waits: they get it with one of the next steps.
+    says = asks("claude", "SessionStart", "the-first", source="startup")
     until = time.monotonic() + 40
-    while not [*(state / "where").glob("*.start.json")] and time.monotonic() < until:
-        time.sleep(0.1)
-    # Whoever was there before gets it with the next message. If it isn't ready by then nobody waits, and it comes with one of the next steps.
+    while "What this program" not in says and time.monotonic() < until:
+        time.sleep(0.5)
+        says += "\n" + asks("claude", "PostToolBatch", "the-first", tool_calls=[{"tool_name": "Bash", "tool_input": {"command": "ls"}}])  # fmt: skip
+    shows("claude", "who began before there was a picture", "\n".join(line for line in says.split("\n") if not line.startswith("now ")))  # fmt: skip
+    # Whoever was there before the harness could do this gets it with the next message.
     says = asks("claude", "UserPromptSubmit", "somebody-else", prompt="Go on")
     while "What this program" not in says and time.monotonic() < until:
         time.sleep(0.5)
@@ -117,6 +119,18 @@ try:
         shows(provider, "after a summary", asks(provider, "SessionStart", talk, source="compact"))  # fmt: skip
         shows(provider, "opens the migration again", asks(provider, step, talk, **opens))  # fmt: skip
         shows(provider, "the end of its turn", asks(provider, "Stop", talk, stop_hook_active=False, last_assistant_message="Done."))  # fmt: skip
+    # What a message names itself is looked up, whoever wrote it. It comes with one of the next steps.
+    says = asks(
+        "claude",
+        "UserPromptSubmit",
+        "somebody-else",
+        prompt="Why does src/bills.py add 1 to it?",
+    )
+    until = time.monotonic() + 20
+    while "Named in this" not in says and time.monotonic() < until:
+        time.sleep(0.2)
+        says += "\n" + asks("claude", "PostToolBatch", "somebody-else", tool_calls=[{"tool_name": "Bash", "tool_input": {"command": "ls"}}])  # fmt: skip
+    shows("claude", "a person names a file", "\n".join(line for line in says.split("\n") if not line.startswith("now ")))  # fmt: skip
     talk, provider = "gemini-one", "antigravity"
     write = {"toolCall": {"name": "write_file", "args": {"file_path": file}}}
     shows("gemini", "start", asks(provider, "SessionStart", talk))

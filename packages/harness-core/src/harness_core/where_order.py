@@ -9,7 +9,9 @@ Which order gets them no word can say. What its lead has given with it does: a w
 Of 130 orders that were read one by one 56 of the 62 with that were wishes for a change and one was none, and of the others hardly one was. How
 well the words fit doesn't tell it: a wish fits another program nearly as well.
 
-What a person types gets none: one sentence in eight asks for a change that it names, and no sign was found that tells which."""
+All others get only what their message names itself (`where_named`): what a person types, and an order to look at something. For them the best
+places were wrong more often than right: right in 18 of 107 sentences and 6 of 21 orders, and in 57 of 90 orders to change something. No sign was
+found that tells which."""
 
 import re
 from collections.abc import Mapping
@@ -17,7 +19,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import packet, threads, where
+from harness_core import packet, threads, where, where_named
 from harness_core.memory import moments
 
 type Row = Mapping[str, Any]
@@ -65,9 +67,14 @@ def _changes(came: moments.Came, me: str) -> bool:
 
 def said(payload: Row, me: str) -> str:
     """For the hook of a turn that has just begun. Whoever calls it says what may go wrong with T3."""
-    if not (body := moments.sent(payload)) or not (folder := moments.folder(payload)):
+    if not (folder := moments.folder(payload)):
         return ""
-    came = moments.arrived(me, body)
-    if came is None or not (its := wishes(came)) or not _changes(came, me):
-        return ""
-    return where.places(Path(folder), its, ABOVE, WAIT_S)
+    message = moments.asked(payload)
+    if body := moments.sent(payload):
+        came = moments.arrived(me, body) if me else None
+        if came is None or not (its := wishes(came)):
+            return ""
+        if _changes(came, me):
+            return where.places(Path(folder), its, ABOVE, WAIT_S)
+        message = came.text
+    return where_named.said(Path(folder), message, WAIT_S)

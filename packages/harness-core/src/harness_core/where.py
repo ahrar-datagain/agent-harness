@@ -34,7 +34,7 @@ from harness_core import (
     where_rank,
 )
 from harness_core.errors import HarnessError
-from harness_core.needs import ONE_PROJECT
+from harness_core.needs import ONE_PROJECT, OTHERS
 
 SHOWN: Final = 20
 WHOLE: Final = 3
@@ -73,28 +73,16 @@ HINTS: Final = {
 }
 """What somebody can do, for each time there is no answer."""
 
-_OTHERS: Final = {
-    ending: language
-    for language, endings in {
-        **{"Go": "go", "Rust": "rs", "Java": "java", "Kotlin": "kt kts", "Swift": "swift", "Scala": "scala sc", "Groovy": "groovy"},
-        **{"C": "c h", "C++": "cc cpp cxx hh hpp hxx", "C#": "cs cshtml razor", "F#": "fs fsx", "Visual Basic": "vb", "Objective-C": "m mm"},
-        **{"Ruby": "rb erb", "PHP": "php", "Perl": "pl pm", "Lua": "lua", "Elixir": "ex exs heex", "Erlang": "erl hrl", "Crystal": "cr"},
-        **{"Dart": "dart", "Vue": "vue", "Svelte": "svelte", "Astro": "astro", "Elm": "elm", "CoffeeScript": "coffee", "Solidity": "sol"},
-        **{"Haskell": "hs", "OCaml": "ml mli", "Clojure": "clj cljs cljc", "Lisp": "lisp el scm rkt", "Nim": "nim", "Zig": "zig", "D": "d"},
-        **{"R": "r", "Julia": "jl", "Jupyter": "ipynb", "Fortran": "f f90 f95 for", "COBOL": "cbl cob cpy", "Pascal": "pas dpr", "Ada": "adb ads"},
-        **{"shell": "sh bash zsh fish", "PowerShell": "ps1 psm1", "SQL": "sql pls plsql", "Apex": "cls trigger", "ABAP": "abap"},
-        **{"Verilog": "sv svh", "VHDL": "vhd vhdl", "Terraform": "tf", "GDScript": "gd", "assembler": "asm s"},
-    }.items()
-    for ending in endings.split()
-}  # fmt: skip
-"""Languages that nobody reads here, by the ending of their files. One that is missing counts as no program at all, and then the few
-scripts beside it would be taken for the whole."""
+COPIED: Final = re.compile(r"(?:^|/)\.(?!github/)[^/]+/")
+"""A folder whose name begins with a dot is none of the program: other people's code that somebody has laid beside it, or what a tool keeps
+there. In one program it was five files of six, and its picture showed nothing else."""
 _NO_PROGRAM: Final = re.compile(
     r"(?:^|/)(?:migrations?|db/migrate|alembic/versions|seeds?|test[-_]?data|snapshots?|third[-_]party|target|Pods)/"
     r"|(?:[._-](?:test|spec)|(?<=[a-z\d])(?:Tests?|Spec))\.\w+$"
 )
 """Files that say nothing about how much of a program can be read, whatever their language, beside those that `reach` leaves out."""
 HALF: Final = 0.5
+IN_A_LINE: Final = 90
 
 
 _EVERYWHERE: Final = frozenset(
@@ -109,6 +97,8 @@ class NoAnswer(HarnessError):
     def __init__(self, code: str, **said: str | int) -> None:
         super().__init__(code)
         self.why = HINTS[code].format(**said)
+        self.others = str(said.get("others") or "")
+        """The languages that most of it is in, if that is why."""
 
 
 class Program(NamedTuple):
@@ -356,15 +346,16 @@ def _text(at: Path) -> str | None:
         return None
 
 
-def _program(repo: Path) -> Program:
-    """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published."""
+def _program(repo: Path, line: bool) -> Program:
+    """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published. `line`: of the
+    main line, whatever is checked out here, for what everybody gets."""
     read, large = 0, list[str]()
     others: dict[str, int] = {}
-    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
+    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", not line and _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
         # A link or a repository inside this one is no file of it.
-        if not said.startswith(b"100") or reach.is_beside(path):
+        if not said.startswith(b"100") or reach.is_beside(path) or line and COPIED.search(path):  # fmt: skip
             continue
         code = reach.is_code(path)
         if code and int(said.split()[-1]) > reach.LARGEST:
@@ -373,19 +364,19 @@ def _program(repo: Path) -> Program:
             continue
         elif code:
             read += 1
-        elif language := _OTHERS.get(os.path.splitext(path)[1][1:].lower()):
+        elif language := OTHERS.get(os.path.splitext(path)[1][1:].lower()):
             others[language] = others.get(language, 0) + 1
     return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
 
 
-def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0) -> list[Program]:  # fmt: skip
+def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False) -> list[Program]:  # fmt: skip
     """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
     be read, no map is made and nobody waits for one."""
     all_: list[Program] = []
     for repo, _ in around:
         # harness: allow-loop-io the few repositories of one project
         with asks_git(repo):
-            all_.append(_program(repo))
+            all_.append(_program(repo, line))
     read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
     if unread and read < max(1, share * (read + unread)):
         raise NoAnswer("where_no_code", others=not_read(all_))
@@ -498,7 +489,7 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False) -> Generator[list
     found: list[Map] = []
     until = time.monotonic() + wait_s
     around = repositories(root)
-    all_ = readable(around)
+    all_ = readable(around, line=True)
     try:
         for (repo, git), of in zip(around, all_, strict=True):
             with asks_git(repo):
@@ -611,6 +602,11 @@ def _mostly_unread(maps: Sequence[Map]) -> str:
     return f"Careful, most of this program is in other languages.{not_read(all_)} So the right place may not be among these.\n"
 
 
+def about(maps: Sequence[Map], hits: Sequence[tuple[int, int]]) -> list[Place]:
+    """These places without their code, each as the number of its map and its own."""
+    return _places(maps, hits, 0, 2)
+
+
 def _path(one: Place) -> str:
     return screen.name(f"{one.repo}/{one.path}" if one.repo else one.path)
 
@@ -619,6 +615,13 @@ def _short(path: str) -> str:
     """The end of a path, as far as one needs it to know which file is meant."""
     *_, folder, file = ("", *path.split("/"))
     return screen.name(f"{folder}/{file}" if file.partition(".")[0] in _EVERYWHERE and folder else file)  # fmt: skip
+
+
+def in_a_line(one: Place) -> str:
+    """Where it is and what it does, for whoever gets only this line. If it doesn't say what it does, who uses it says most about it."""
+    does = one.doc or ", ".join(f"{name} ({_short(path)})" for path, name, _ in one.used_by[:2])  # fmt: skip
+    says = f"{'' if one.doc else 'used by '}{does}" if does else ""
+    return f"{_path(one)}:{one.a} {screen.name(one.name)}{f': {screen.line(says, IN_A_LINE)}' if says else ''}"
 
 
 def _near(one: Place, most: int) -> str:

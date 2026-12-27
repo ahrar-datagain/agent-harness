@@ -52,6 +52,7 @@ TEXTS: Final[dict[str, Text]] = {
     "written by a program": Text("rules", "", "A change goes where it stays", never=GRAVE + "a change that is lost with the next writing"),
     "migrations": Text("migrations", "", "Two don't take the same number", r"alembic|harness migration|/versions/|/migrations?/"),
     "picture": Text("picture", "", "Whoever begins knows what the program consists of, and finds the place without searching all of it", _SEARCH, less=True, never="everybody has it, and `harness numbers` holds the days before against those after"),
+    "named in the message": Text("where", "Named in this message", "Whoever is asked about a file or a name goes straight to it", _SEARCH, less=True, whole=True, never="few messages name a place, and what it says is no guess"),
     "where to begin": Text("where", "", "Whoever gets a wish finds the place for it without searching half of the project", _SEARCH, less=True),
     "same place": Text("others", "Same place, another thread", "The two talk about it before Git has a clash", r"t3_thread_(?:send|read)", whole=True),
     "others": Text("others", "", "Who works beside whom is known"),

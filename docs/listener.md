@@ -12,8 +12,8 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 | All | `SessionStart` | [The rules for whoever leads](shared-rules.md#whoever-leads-others), to them alone. Brief, migrations and other threads. After compaction, Claude and Codex also get [their thread, lead and files](compact.md#after-compaction-in-t3). Claude restores its checkpoint |
 | All | `PreToolUse` for `t3_thread_launch` and `delegate_task` | [Place a thread or helper](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room) within 14 seconds. Discard late decisions |
 | All | `PreToolUse` for `t3_thread_send` only | Let a helper [begin a piece with a small conversation](compact.md#a-piece-begins-with-a-small-conversation). Any other message goes on after a few milliseconds. The same through T3's own `tool_call`, which T3 so far offers to Antigravity alone. Only `delegate_task` it has there directly, and at that call it gets the rules for leads |
-| Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands and leftovers |
-| Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale and the local clock |
+| Claude | `PostToolBatch` | Messages, delivery, conflicts, migrations, scale, compaction, tickets, completed commands, leftovers and a picture of the program that came late |
+| Codex | `PostToolUse` | Messages, delivery, conflicts, migrations, scale, the local clock and a picture of the program that came late |
 | Claude and Codex | `UserPromptSubmit`, `SessionEnd` | Say the [lessons](memory.md#a-lesson-at-its-moment) that another agent's order lacks, and report messages, scale risks and migrations at a prompt. Release claims at the end |
 | Claude | `PreCompact`, `PostCompact` | Supply plain summary instructions before compaction and reset advice afterward |
 | T3 Antigravity | `PostToolUse` on file writes and edits | Record changes and queue advice |
@@ -22,9 +22,10 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
-At a start, or with the next message if there was none yet, everybody gets [what the program consists of](where.md#everybody-begins-with-the-picture).
+At a start, or with the next message if there was none yet, everybody gets [what the program consists of](where.md#everybody-begins-with-the-picture). Whoever
+begins before that is made gets it with a later step.
 At a prompt with an order from another agent, whoever is to change something also gets [the places it is about](where.md#beside-an-order-it-stands-by-itself),
-one step later.
+one step later. With any other message, typed or sent, come the files and names from the code that it names itself.
 
 ## Where a hook has to be a program
 

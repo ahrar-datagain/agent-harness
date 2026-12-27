@@ -8,13 +8,12 @@ the first words of their first comment, never code. If it doesn't answer, a part
 import hashlib
 import json
 import os
-import re
 import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Final, TypedDict, cast
+from typing import Any, Final, NotRequired, TypedDict, cast
 
 from harness_core import (
     ask,
@@ -32,20 +31,22 @@ from harness_core.errors import HarnessError
 type Row = dict[str, Any]
 
 FORM: Final = 1
-RULE: Final = 2
+RULE: Final = 4
 """It goes up when other files belong to a picture than before. Then each one is made anew from the one that is there, and keeps its names."""
 NAMED_BY: Final = 9
 """So many files of a part the model is told."""
+SUBJECTS: Final = 7
+"""So many subjects of a wide part are named."""
+SUBJECT: Final = 1000
+"""From this number on it is a subject and no part, in the question to the model."""
 WAIT_S: Final = 120.0
 AT_WORK: Final = ("running", "waiting", "starting")
 STILL_S: Final = 7200
 """A thread that has rested for less than this still counts as working there."""
-_COPIED: Final = re.compile(r"\.(?!github/)[^/]+/")
-"""A folder whose name begins with a dot is none of the program: other people's code that somebody has laid beside it, or what a tool keeps
-there. In one program it was five files of six, and the picture showed nothing else."""
 _SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files with the first line of each.
 Give each part a name of two to four plain words that says what it does for the people who use the program (no file names, no technical words, no abbreviations, no two names alike, none that is taken), and one sentence of at most eighteen words that says what happens there. Say nothing that the lines don't show. If a part had a name before, keep that name as long as it still fits: people know it.
-Answer with JSON only: {"parts": [{"id": 0, "name": "...", "does": "..."}]}"""
+Some parts are wide. Then you also get the subjects inside them. Give each subject a name of one to three plain words, and no sentence. It must not repeat the name of its part.
+Answer with JSON only: {"parts": [{"id": 0, "name": "...", "does": "..."}], "subjects": [{"id": 1000, "name": "..."}]}"""
 
 
 def store(config: paths.HarnessPaths, gits: Sequence[Path]) -> Path:
@@ -72,7 +73,7 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     for prefix, one in maps:
         # harness: allow-loop-io the few repositories of one project
         for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
-            if not _COPIED.match(path):
+            if not where.COPIED.search(path):
                 size[prefix + path], says[prefix + path] = lines, said
         links |= {(prefix + a, prefix + b): much for (a, b), much in where_map.between_files(one.db).items()}  # fmt: skip
         if len(maps) > 1:
@@ -87,6 +88,17 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     return size, says, {(a, b): much for (a, b), much in links.items() if a in size and b in size}  # fmt: skip
 
 
+class Subject(TypedDict):
+    """One of those that a wide part consists of."""
+
+    name: str
+    """Empty as long as no model has given it one. A folder says too little here."""
+    named: list[str]
+    """Its files when it got its name."""
+    files: list[str]
+    main_files: list[str]
+
+
 class Part(TypedDict):
     """One part as it is kept."""
 
@@ -99,6 +111,8 @@ class Part(TypedDict):
     files: list[str]
     lines: int
     main_files: list[str]
+    within: NotRequired[list[Subject]]
+    """What a wide one consists of, the largest first."""
 
 
 def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
@@ -110,24 +124,33 @@ def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
 
 
 def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
-    """Ask once for all parts that need a name. What the model gets: the names of files and what these say of themselves."""
+    """Ask once for all parts and subjects that need a name. What the model gets: the names of files and what these say of themselves."""
     needs = [part for part in parts if not part["named"]]
-    if not needs:
+    inside = [(part, one) for part in parts for one in part.get("within", ()) if not one["named"]]  # fmt: skip
+    if not needs and not inside:
         return {}
     taken = [part["name"] for part in parts if part["named"]]
     said = [f"The program is called {screen.line(project, 80)}."]
     said += [f"Taken: {', '.join(taken)}."] if taken else []
+
+    def lines(some: Sequence[str]) -> list[str]:
+        return [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some]  # fmt: skip
+
     for part in needs:
         before = f", called {part['name']!r} until now" if part["does"] else ""
-        some = part["main_files"][:NAMED_BY]
-        lines = [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some]  # fmt: skip
         head = f"Part {part['id']} ({len(part['files'])} files{before}):"
-        said.append("\n".join([head, *lines]))
+        said.append("\n".join([head, *lines(part["main_files"][:NAMED_BY])]))
+    for n, (part, one) in enumerate(inside, SUBJECT):
+        called = f" ({part['name']})" if part["named"] else ""
+        head = f"Subject {n} inside part {part['id']}{called}, {len(one['files'])} files:"  # fmt: skip
+        said.append("\n".join([head, *lines(one["main_files"][:NAMED_BY])]))
     reply = ask.ask(_SYSTEM, "\n\n".join(said), limit_s=60)
     why, rows = reply.why, dict[int, tuple[str, str]]()
     try:
         for row in (reply.answer or {}).get("parts", []):
             rows[int(row["id"])] = screen.line(row["name"], 60), screen.line(row["does"], 200)  # fmt: skip
+        for row in (reply.answer or {}).get("subjects", []):
+            rows[int(row["id"])] = screen.line(row["name"], 40), ""
     except KeyError, TypeError, ValueError:
         rows, why = {}, ask.BROKEN
     used = {name.lower() for name in taken}
@@ -136,7 +159,35 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
         if name and does and name.lower() not in used:
             used.add(name.lower())
             part.update({"name": name, "does": does, "named": part["files"]})
+    for n, (_, one) in enumerate(inside, SUBJECT):
+        if name := rows.get(n, ("", ""))[0]:
+            one.update({"name": name, "named": one["files"]})
     return {"why_not": why, "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}  # fmt: skip
+
+
+def _within(near: where_parts.Around, size: Mapping[str, int], some: Collection[str], was: Sequence[Subject]) -> list[Subject]:  # fmt: skip
+    """The largest subjects of a part, each with the name that it had."""
+    found = where_parts.subjects(near, size, some)[:SUBJECTS]
+    old = where_parts.match({n: {*one["files"]} for n, one in enumerate(was)}, found, len(was))  # fmt: skip
+    of = {min(files): n for n, files in old.items()}
+    its: list[Subject] = []
+    for files_ in found:
+        n = of[min(files_)]
+        before = was[n] if n < len(was) else None
+        if before and where_parts.other([file for file in before["named"] if file in size], files_) > where_parts.THIRD:  # fmt: skip
+            before = None
+        hangs = {file: sum(much for other, much in near[file].items() if other in files_) for file in files_}  # fmt: skip
+        its.append(
+            Subject(
+                name=before["name"] if before else "",
+                named=before["named"] if before else [],
+                files=sorted(files_),
+                main_files=sorted(files_, key=lambda file: (-hangs[file], file))[
+                    :NAMED_BY
+                ],
+            )
+        )
+    return its
 
 
 def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.Around, size: Mapping[str, int]) -> tuple[where_parts.Parts, dict[int, Part]]:  # fmt: skip
@@ -183,6 +234,7 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
             inner[a] += much
             inner[b] += much
     parts: list[Part] = []
+    wide = where_parts.WIDE * sum(size.values())
     for n, some in sorted(found.items()):
         was = old.get(n)
         parts.append(
@@ -198,6 +250,9 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
                 ],
             )
         )
+        if parts[-1]["lines"] > wide:
+            before = was.get("within", []) if was else []
+            parts[-1]["within"] = _within(near, size, some, before)
     named = _ask(project, parts, says)
     for part in parts:
         if not part["name"]:
@@ -304,6 +359,11 @@ def _week(
     return found
 
 
+def subjects(part: Part) -> list[str]:
+    """What a wide part consists of, in words."""
+    return [one["name"] for one in part.get("within", ()) if one["name"]]
+
+
 def parts(root: Path, wait_s: float = WAIT_S) -> Row:
     """The program that this folder belongs to, for a picture: its parts, what they use of each other, and their week."""
     kept, repos = _picture(root, wait_s)
@@ -321,6 +381,7 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
             **{
                 "files": len(part["files"]),
                 "main_files": part["main_files"][:6],
+                "within": subjects(part),
                 "week": week.get(part["id"], {}),
             },
         }
