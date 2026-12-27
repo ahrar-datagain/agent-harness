@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
@@ -69,7 +70,7 @@ SEEN_S, LOOK_S = 60, 300
 QUICK_S: Final = 600
 """What takes seconds may take so long on a busy machine. If it takes longer, nobody knows whether it is right."""
 AGAIN: Final = os.EX_TEMPFAIL
-"""`put` ends with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
+"""`put` and `check` end with this if nobody could look at the version and nothing was sent. Then it stays and is tried again by itself."""
 LATE_S: Final = 600
 """After so long whoever sent a version, and the lead, hear that it doesn't run yet."""
 LOOKS: Final = (0, 60, 180, 300)
@@ -114,6 +115,8 @@ class Plan(NamedTuple):
     look: str = ""
     # Anything else that takes seconds and has to be right before something is sent.
     quick: str = ""
+    # What takes minutes and has to be right as well. It runs beside the main ways.
+    check: str = ""
     yes: str = LEAD
     # Where only a lead lands work, and only what they have read, that is the reader's yes. A reader's no counts nevertheless.
     read: str = EACH
@@ -190,6 +193,7 @@ def read(table: Mapping[str, Any]) -> Plan:
         "back",
         "look",
         "quick",
+        "check",
         "yes",
         "read",
         "on",
@@ -229,7 +233,7 @@ class Said(NamedTuple):
     last: str
 
 
-def call(command: str, at: Path, more: Mapping[str, str], limit_s: float, log: Path, late: Callable[[], None] | None = None, *, leaves: bool = False) -> Said:  # fmt: skip
+def call(command: str, at: Path, more: Mapping[str, str], limit_s: float, log: Path, late: Callable[[], None] | None = None, *, leaves: bool = False, stop: Stop | None = None) -> Said:  # fmt: skip
     """Run a command of the project with everything it starts, and end all of that with it. One that `leaves` something running may do
     so, such as a server that it has begun. `late` is called once if it still runs after ten minutes."""
     env = os.environ | {"PATH": f"{Path.home() / '.local/bin'}:{os.environ.get('PATH', '')}", **more}  # fmt: skip
@@ -237,6 +241,8 @@ def call(command: str, at: Path, more: Mapping[str, str], limit_s: float, log: P
     with log.open("ab") as out:
         start = out.tell()
         its = subprocess.Popen(["/bin/sh", "-c", command], cwd=at, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)  # fmt: skip
+        if stop:
+            stop.then(partial(_leave, its))
         code: int | None = None
         try:
             for until, then in ((LATE_S, late), (limit_s, None)):
@@ -260,6 +266,12 @@ def call(command: str, at: Path, more: Mapping[str, str], limit_s: float, log: P
         text = file.read(2_000_000).decode(errors="replace")
     lines = [threads.one_line(line, 200) for line in text.splitlines() if line.strip()]
     return Said(code, text, lines[-1] if lines else "It has said nothing.")
+
+
+def _leave(its: subprocess.Popen[bytes]) -> None:
+    if its.poll() is None:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(its.pid, signal.SIGTERM)
 
 
 def _commit(root: Path, name: str) -> str:
@@ -533,9 +545,9 @@ def first(root: Path, how: Plan, old: str, new: str, log: Path) -> list[str]:
     """All that takes seconds and could turn the version away later. The tools look at the whole of it, not only at what has changed: a
     formatter also reads the code in documents. What they said of the live version already is no fault of this one."""
     wrong = list[str]()
-    for name in ("put", "seen", "back"):
+    for name in ("put", "seen", "back", "check"):
         command = getattr(how, name)
-        if not command and name != "back":
+        if not command and name in ("put", "seen"):
             wrong.append(f"`{name}` is missing in [live].")
         elif command and not _there(command, root):
             wrong.append(f"`{name}` calls a program that isn't there: {threads.one_line(command, 80)}")  # fmt: skip
@@ -880,11 +892,32 @@ class Go:
         return one
 
     def _wrong(self, one: Run) -> list[str]:
-        """What takes seconds, and then the main ways."""
+        """What takes seconds, and then the main ways with the check of the project beside them."""
         try:
-            return first(self.root, self.how, one.old, one.new, self._log(one)) or self._ways(one)  # fmt: skip
+            if wrong := first(self.root, self.how, one.old, one.new, self._log(one)):
+                return wrong
         except Unseen as exc:
             return self._unseen(one, f"Nobody could look at it: {exc.said}")
+        with ThreadPoolExecutor(1) as beside:
+            checks = beside.submit(self._checks, one)
+            ways = self._ways(one)
+            if not checks.done():
+                self._does(one, "is checked")
+            wrong, nobody = checks.result()
+        # What is wrong for certain isn't tried again because somebody else could say nothing.
+        if certain := [*([] if one.unsure else ways), *([] if nobody else wrong)]:
+            one.unsure = False
+            return certain
+        return self._unseen(one, " ".join([*ways, *wrong])) if ways or wrong else []
+
+    def _checks(self, one: Run) -> tuple[list[str], bool]:
+        """What the check of the project says against it, and whether that is only that nobody could say it."""
+        if not self.how.check:
+            return [], False
+        said = call(self.how.check, self.root, self._env(one), self.how.limit_s, self._log(one), stop=self.stop)  # fmt: skip
+        if said.code in (None, AGAIN):
+            return [f"Nobody could check it: {said.last}"], True
+        return [f"The check says no: {said.last}"] if said.code else [], False
 
     def _ways(self, one: Run) -> list[str]:
         """The main ways on both versions, where the project names some. They compare two commits and never touch what is live."""
@@ -895,9 +928,11 @@ class Go:
         try:
             result = ways.run(self.root, one.old, one.new, purpose="release", stop=self.stop, tell=partial(self._does, one))  # fmt: skip
         except HarnessError as exc:
-            return self._unseen(one, f"{_NOT_GONE}: {exc.code}")
+            one.unsure = True
+            return [f"{_NOT_GONE}: {exc.code}"]
         if result.nobody:
-            return self._unseen(one, f"{_NOT_GONE}: {result.ways[0].said}")
+            one.unsure = True
+            return [f"{_NOT_GONE}: {result.ways[0].said}"]
         for way in result.ways:
             if way.alone:
                 one.notes.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip

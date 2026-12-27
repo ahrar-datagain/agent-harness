@@ -327,8 +327,9 @@ def _swept(root: Path, commit: str) -> None:
             _does(["git", "push", "-q", "origin", *gone], root, env, 120)
 
 
-def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "") -> int:
-    """Onto all machines, or onto one that was away while the others got what is live now."""
+def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "", *, sends: bool = True) -> int:  # fmt: skip
+    """Onto all machines, or onto one that was away while the others got what is live now. If it isn't sent, it is only checked and its
+    package lies here, so that sending it takes no longer than that."""
     # From here on the files of this program are exchanged.
     stays.load("harness_core", "harness_cli")
     store = _store(config)
@@ -345,14 +346,17 @@ def put(config: paths.HarnessPaths, root: Path, commit: str, place: str = "") ->
         if not kept.is_file():
             # Published already, and only the package is gone: then it is checked against what came before it.
             files.atomic_write(kept, _checked(root, commit, live if live != commit else _commit(root, f"{commit}^"), at, accept))  # fmt: skip
-        if live != commit and not place:
+        if sends and live != commit and not place:
             trouble = _published(root, live, commit)
     except (Stopped, Nobody, HarnessError, subprocess.TimeoutExpired) as exc:
         if isinstance(exc, Nobody) or late(exc):
-            print(f"Not sent yet, because nobody could look at it: {exc if isinstance(exc, Nobody) else 'a step came to no end'}")  # fmt: skip
+            print(f"{'Not sent yet, because nobody' if sends else 'Nobody'} could look at it: {exc if isinstance(exc, Nobody) else 'a step came to no end'}")  # fmt: skip
             return AGAIN
-        print(f"Not sent. {exc}")
+        print(f"{'Not sent. ' * sends}{exc}")
         return 1
+    if not sends:
+        print(f"{commit[:9]} is checked, and its package lies here.")
+        return 0
     began, was = time.monotonic(), version_there.has(version_there.data() / "runtime")
     was = os.environ.get("LIVE") or (_kept(last).get("was", "") if was == commit else was)  # fmt: skip
     there = [str(root)] + ([str(root.relative_to(Path.home()))] if root.is_relative_to(Path.home()) else [])  # fmt: skip
@@ -438,6 +442,8 @@ def run(argv: Sequence[str]) -> int:
     goes = those.add_parser("back", help="The version of before, everywhere or in one place.")  # fmt: skip
     goes.add_argument("place", nargs="?", default="")
     goes.add_argument("--to", default="", metavar="COMMIT")
+    ready = those.add_parser("ready", help="Check a version and make its package, and send nothing.")  # fmt: skip
+    ready.add_argument("commit")
     makes = those.add_parser("make", help="In a copy of a version: its package, tried once, into $HARNESS_OUT.")  # fmt: skip
     makes.add_argument("commit")
     accept = those.add_parser("accept", help="The lead takes what the release check holds, as it is.")  # fmt: skip
@@ -465,4 +471,4 @@ def run(argv: Sequence[str]) -> int:
         files.atomic_write(file, json.dumps({**kept, commit: args.digest}).encode())
         print(f"{commit[:9]} may go out with that. `harness live go` tries again.")
         return 0
-    return put(config, root, commit, args.place)
+    return put(config, root, commit, getattr(args, "place", ""), sends=args.action == "put")  # fmt: skip

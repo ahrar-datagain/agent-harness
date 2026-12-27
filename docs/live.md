@@ -19,6 +19,7 @@ seen   = "curl -fsS https://example.org/version"    # prints the commit that is 
 back   = "make rollback"                            # to $LIVE, in $PLACE only if that is set
 look   = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
+check  = "make check"                               # whatever takes minutes and has to be right. It runs beside the main ways
 yes    = "nobody"                                   # who says yes: nobody, the lead or a person. Without it: the lead
 read   = "each"                                     # each commit needs its reader's yes. "landed": what a lead lands is read
 on     = "servername"                               # the machine that does it. Without it: the one with the commits of all
@@ -39,9 +40,9 @@ wait for it, and `seen` still says whether it has arrived.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.
 3. **[The main ways](ways.md)** of the old and the new version, side by side on [whichever machine has room](ways.md#where-they-go), before everything else that
-   waits there. A way that fails now and didn't before, on two machines, stops it before anybody meets it. `harness live` says where they are gone, or what they wait for and since when.
+   waits there. `check` runs at the same time, and what it says against the version stops it as well. A way that fails now and didn't before, on two machines, stops it before anybody meets it. `harness live` says where they are gone, or what they wait for and since when.
    **If nobody could go a single one of them,** nobody has looked at this version, so it doesn't go out. That is said once, and it is tried again every ten minutes, without a new commit.
-   The same if something of point 2 comes to no end, or if `put` ends with 75, which says that nobody could look and nothing was sent. If only one of several can't be gone, the version goes out and the lead reads which one.
+   The same if something of point 2 comes to no end, or if `check` or `put` ends with 75, which says that nobody could look and nothing was sent. If only one of several can't be gone, the version goes out and the lead reads which one.
 4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
    of what failed.
 5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and

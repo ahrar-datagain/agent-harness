@@ -711,8 +711,14 @@ def test_what_is_not_green_goes_nowhere(out: dict[str, Any]) -> None:
     for word, code in ((version_check.RED, 1), (version_check.NONE, live.AGAIN)):
         out["check"] = word
         assert version_out.put(paths.resolve(), out["repo"].root, out["new"]) == code
+    # Checked while the last one is watched. Nothing of it is seen anywhere before it is sent, and then nobody checks it again.
+    out["check"] = version_check.GREEN
+    root = out["repo"].root
+    assert version_out.put(paths.resolve(), root, out["new"], sends=False) == 0
     assert not out["asked"]
     assert out["repo"].git("ls-remote", "origin", "main").split()[0] == out["live"]
+    out["check"] = version_check.RED
+    assert version_out.put(paths.resolve(), root, out["new"]) == 0 and out["asked"]
 
 
 def test_a_check_without_an_answer_holds_nothing_and_asks_nobody(

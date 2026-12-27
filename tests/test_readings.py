@@ -755,6 +755,29 @@ def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
     assert (four.id, four.state, its.runs()) == (three.id, live.LIVE, [late, late])
 
 
+def test_what_the_check_of_a_project_refuses_is_not_sent(
+    shop: Callable[[str], Shop], lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It runs beside the main ways, and an answer that nobody could give isn't a no."""
+    its = shop("nobody")
+    monkeypatch.setattr(live, "AWAY_S", 0)
+    settings, code, old = its.on.root / ".harness.toml", its.on.home / "code", its.runs()[0]  # fmt: skip
+    text = settings.read_text().replace("[live]\n", '[live]\nread = "landed"\n')
+    text = text.replace("quick = ", f'check = "echo what it says; exit $(cat {code})"\nquick = ')  # fmt: skip
+    code.write_text(str(live.AGAIN))
+    new = its.commit("Checked", **{".harness.toml": f'{text}[ways]\nprice = "echo fine > $OUT/said.txt"\n'})  # fmt: skip
+    one = its.go(by_hand=False)
+    assert (one.state, one.unsure, its.runs()) == (live.NOT_OUT, True, [old, old])
+    assert "Nobody could check it: what it says. It is tried again" in one.why
+    code.write_text("1")
+    two = its.go(by_hand=False)
+    assert (two.id, two.state, two.unsure, two.why) == (one.id, live.NOT_OUT, False, "The check says no: what it says")  # fmt: skip
+    assert "The check says no" in lead.run(), "that nobody could say it was said before, and this wasn't"  # fmt: skip
+    assert its.go(by_hand=False).ended == two.ended and its.runs() == [old, old]
+    code.write_text("0")
+    assert its.go().state == live.LIVE and its.runs() == [new, new]
+
+
 def test_nothing_goes_back_over_data_and_silence_is_no_success(
     shop: Callable[[str], Shop], lead: Desk
 ) -> None:
