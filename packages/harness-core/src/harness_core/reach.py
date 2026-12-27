@@ -155,8 +155,13 @@ def is_program(path: str) -> bool:
     return path.rpartition(".")[2].lower() in _CODE
 
 
+def is_beside(path: str) -> bool:
+    """A test, something from elsewhere, or what a program has made."""
+    return bool(_TEST.search(path))
+
+
 def is_code(path: str) -> bool:
-    return is_program(path) and not _TEST.search(path)
+    return is_program(path) and not is_beside(path)
 
 
 def _is_python(path: str) -> bool:

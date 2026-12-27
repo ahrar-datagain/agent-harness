@@ -601,6 +601,10 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
+  first trial, and only what they say goes into the hand-in.
+- **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
+  measured afterwards takes only what was there at the time, or says what it couldn't take out.
 - **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
   went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
 - **27 Dec, 10:12.** Everything on one machine was slow for a day, and what agents wrote came up to 40 minutes late. The one program that all of it goes through was at a full processor, and two thirds of its

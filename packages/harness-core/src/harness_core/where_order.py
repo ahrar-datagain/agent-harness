@@ -13,6 +13,7 @@ What a person types gets none: one sentence in eight asks for a change that it n
 
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -24,34 +25,35 @@ type Row = Mapping[str, Any]
 FIRST: Final = 4_000
 """So many letters of an order count beside its title. With all of it fewer files were found."""
 SHORT: Final = 2_500
-"""An order with fewer letters mostly says in which file the order stands."""
+"""An order with fewer letters mostly says in which file more of it stands. That file adds a wording, and takes nothing away."""
 WAIT_S: Final = 3.0
 """So long it waits for the first map of a program. After that the map is there for the next order."""
 ABOVE: Final = (
     "Where your order may belong, looked up by a program from its words, in {}. A beginning and not a list of everything: some of it"
     " won't fit, and what has to change can also lie elsewhere."
 )
-_FILE: Final = re.compile(r"(?:~|/)[\w./@+-]+\.(?:md|txt)\b")
+_FILE: Final = re.compile(r"(?<![\w.])(?:~|/)[\w./@+-]+\.(?:md|txt)\b")
 
 
-def _text(order: str) -> str:
-    """What the order says: its beginning, or that of the file which it names if it says little itself."""
-    if len(order) >= SHORT or not (named := _FILE.search(order)):
-        return order[:FIRST]
-    try:
-        with Path(named[0]).expanduser().open(encoding="utf-8", errors="replace") as file:  # fmt: skip
-            return file.read(FIRST) or order
-    except OSError, RuntimeError:
-        return order
+def _named(order: str) -> str:
+    """The beginning of the first document that a short order names and that can be read here."""
+    for name in _FILE.findall(order) if len(order) < SHORT else ():
+        with suppress(OSError, RuntimeError):
+            # harness: allow-loop-io the few documents that a short order names, up to the first one that is there
+            with Path(name).expanduser().open(encoding="utf-8", errors="replace") as file:  # fmt: skip
+                if text := file.read(FIRST):
+                    return text
+    return ""
 
 
 def wishes(came: moments.Came) -> list[str]:
-    """What this order wants, in two or three wordings. Empty if it isn't one that begins a piece."""
-    if came.first:
-        return [came.title, f"{came.title}\n{_text(came.text)}"]
-    name, order = packet.new_piece(came.text)
-    # The title of the thread can still be that of the piece before.
-    return [name, came.title, _text(order)] if order else []
+    """What this order wants, in two or three wordings, its own words first. Empty if it isn't one that begins a piece."""
+    # In a later piece the title of the thread can still be that of the one before.
+    name, order = (came.title, came.text) if came.first else packet.new_piece(came.text)  # fmt: skip
+    if not order:
+        return []
+    more = [order[:FIRST], *filter(None, [_named(order)])]
+    return [name, *(f"{name}\n{text}" for text in more)]
 
 
 def _changes(came: moments.Came, me: str) -> bool:

@@ -303,6 +303,24 @@ def test_nobody_reads_half_a_map(
     assert not (folder / "why").exists()
 
 
+def test_nobodys_open_files_get_into_the_map_of_all(tmp_path: Path) -> None:
+    repo, at = tmp_path / "shop", tmp_path / "shop.db"
+    _program(repo, BEFORE)
+    first = _commit(repo)
+    with closing(sqlite3.connect(at, isolation_level=None)) as db:
+        where_map.make(db, repo, first)
+    was = at.read_bytes()
+    with closing(where._own_layer(at)) as mine, closing(where._own_layer(at)) as other:  # pyright: ignore[reportPrivateUsage]
+        where_map.replace(mine, ["app/gone.py"], [("app/mine.py", "", "def mine():\n    return 1\n")])  # fmt: skip
+        ask = "SELECT count(*) FROM places WHERE name = 'mine'"
+        assert (mine.execute(ask).fetchone(), other.execute(ask).fetchone()) == ((1,), (0,))  # fmt: skip
+        for ends in ("COMMIT", "END", "ROLLBACK"):
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                mine.execute(ends)
+    assert at.read_bytes() == was
+    assert [one.name for one in tmp_path.iterdir() if one.name.startswith(at.name)] == [at.name]  # fmt: skip
+
+
 def test_whoever_is_to_change_something_gets_the_places_for_their_own_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
     """A wrong answer here says nothing: a reader would pay for places that nobody needs, a helper would do without theirs, or get
     those of the piece before."""
@@ -334,12 +352,15 @@ def test_whoever_is_to_change_something_gets_the_places_for_their_own_order(tmp_
     order = "Bills that were paid twice are shown in red. " * 200
     title = "PAID TWICE · shown in red"
     assert gets(title, order) == [title, f"{title}\n{order[: where_order.FIRST]}"]
+    # A document that a short order names adds a wording, and the order's own words stay.
     (tmp_path / "ORDER.md").write_text(order)
-    assert gets(title, f"Your order is `{tmp_path}/ORDER.md`.") == gets(title, order)
+    short = f"Mend `reader.py`. Rules: `/not/here.md`, `{tmp_path}/ORDER.md`."
+    assert gets(title, short) == [title, f"{title}\n{short}", gets(title, order)[1]]
     # A new piece in the same thread, with the packet around it: the title and the packet speak of the one before.
     piece = "Your next piece: **the export has a column for the day.** It stands beside the amount."
     whole = f"{packet.first_line('me')}\n\n{piece}\n\n---\n\n## The piece before\nPAID TWICE"
-    assert gets(title, whole, order) == [piece.partition(": ")[2], title, piece]
+    name = piece.partition(": ")[2]
+    assert gets(title, whole, order) == [name, f"{name}\n{piece}"]
     assert not gets(title, "Thank you, that is right. Go on.", order)
     assert not gets("REVIEW · the reader of PAID TWICE", order)
     assert not gets(title, f"Read-only. {order}")

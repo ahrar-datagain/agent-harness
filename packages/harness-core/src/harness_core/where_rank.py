@@ -42,9 +42,13 @@ _MOST_WORDS: Final = 48
 """Of a long order only the most telling words."""
 _FILES: Final = 8
 _EACH: Final = 40
-"""So many places of each wording count."""
+"""So many files of each wording count."""
 _HIGH: Final = 10
 """How much the first ones of a wording weigh more than those behind them. The smaller, the more."""
+_SECOND: Final = 0.5
+"""So much the second place of a file adds to its best one."""
+_NEXT: Final = 0.6
+"""And so much of the place before it each further place of a file is worth, or the first five would often lie in one file."""
 
 _NO_WORD: Final = frozenset(
     "the a an and or of to in on for with is are be was were it its that this these those as at by from not no nothing if when then"
@@ -236,18 +240,27 @@ def signs(
 
 
 def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:  # fmt: skip
-    """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording has its own
-    order, and what stands high in more than one of them comes first. In one long text the title would be lost: put together like
-    this 32 % of the changed files were found, as one text 24 % (docs/where.md)."""
-    if len(wishes) == 1:
-        return order(maps, wishes[0], most)
-    worth: dict[tuple[int, int], float] = defaultdict(float)
-    hits: dict[tuple[int, int], Hit] = {}
+    """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording puts the files
+    in an order of its own, and what stands high in more than one of them comes first. In one long text the title would be lost. And
+    a file with two places that fit is more often the right one than a file with one (docs/where.md)."""
+    worth = defaultdict[tuple[int, int], float](float)
+    places = defaultdict[tuple[int, int], dict[int, Hit]](dict)
     for wish in wishes:
-        for n, hit in enumerate(order(maps, wish, _EACH)):
-            hits[hit[:2]] = hit
-            worth[hit[:2]] += 1 / (_HIGH + n)
-    return [hits[at]._replace(worth=worth[at]) for at in sorted(hits, key=lambda at: (-worth[at], at))][:most]  # fmt: skip
+        fits = defaultdict[tuple[int, int], list[Hit]](list)
+        for hit in order(maps, wish, _LOOKED):
+            fits[hit.map, hit.file].append(hit)
+        # The best place of each file stands first in its list, and then the second one.
+        much = {at: some[0].worth + _SECOND * sum(hit.worth for hit in some[1:2]) for at, some in fits.items()}  # fmt: skip
+        for n, at in enumerate(sorted(much, key=lambda at: (-much[at], at))[:_EACH]):
+            worth[at] += 1 / (_HIGH + n)
+            for hit in fits[at]:
+                had = places[at].get(hit.place)
+                places[at][hit.place] = hit._replace(worth=hit.worth + (had.worth if had else 0.0))  # fmt: skip
+    found: list[Hit] = []
+    for at, some in places.items():
+        best = sorted(some.values(), key=lambda hit: (-hit.worth, hit.place))
+        found += [hit._replace(worth=worth[at] * _NEXT**n) for n, hit in enumerate(best)]  # fmt: skip
+    return sorted(found, key=lambda hit: (-hit.worth, hit.map, hit.place))[:most]
 
 
 def order(maps: Sequence[sqlite3.Connection], wish: str, most: int) -> list[Hit]:

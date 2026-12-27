@@ -19,8 +19,8 @@ that was read, and how many files of your own were read on top of it.
 
 - **It's a beginning, not a list of everything.** See [how good it is](#how-good-it-is).
 - **"Uses" and "used by" show only what is sure,** two each. `--show` has up to 60.
-- **It says what it hasn't read:** files in other languages, and program files above 2 MB, which no person writes. If most of a
-  program is in another language, that stands first.
+- **It says what it hasn't read:** files in other languages, and program files above 2 MB, which no person writes. If more of a
+  program is in other languages than in those, that stands first.
 - **If it can't answer,** it says why in one sentence: no Git here, a repository that Git can't read, no commit yet, nothing in a language that
   is read, no such word, more than 12 repositories in one folder, or more than 3,000 open files that are in no commit.
 
@@ -42,21 +42,34 @@ as read-only don't. 545 of the 1,197 orders had this sign. An agent read 130 of 
 How well the words fit was no help: a wish fits another program nearly as well as its own (0.72 to 0.77, where 0.5 is chance). So
 there is no limit for it.
 
-**Which words are the wish.** For 130 orders the commits were known that their thread then made, on average 30 changed files each. The order
-itself names 17 % of them. Counted with 20 places and 8 further files:
+**Which words are the wish.** The title, and the title with the first 4,000 letters, each asked alone. What stands high in both comes
+first (`where_rank.together`): in one long text the title would be lost. Tried on 130 orders, that named half as many changed files again as
+the whole order did.
 
-| Asked with | Changed files that it names | One of the first three places is right |
-| --- | --- | --- |
-| The whole order | 22 % | 42 % |
-| Its title | 29 % | 57 % |
-| Title and first 2,500 letters as one text | 24 % | 47 % |
-| The title and twelve sentences, each asked alone | 29 % | 52 % |
-| Its 15 most telling words | 26 % | 58 % |
-| **The title, and the title with the first 4,000 letters, put together** | **33 %** | **68 %** |
+- **An order's own words always count.** If a short one names a document, the beginning of the first one that is there is asked as
+  well. It adds a wording and takes none away.
+- **In a later piece the title of the thread isn't asked.** It can still be that of the piece before. What the new order calls its piece takes its place.
+- **Each wording puts files in an order, not places.** A second place that fits counts half. So a file with two of them comes before
+  one with a single one, and the first five places lie in five files.
 
-In a long text the title is lost. So both are asked alone, and what stands high in both comes first (`where_rank.together`). If an order says
-little more than in which file it stands, the beginning of that file counts. As it is shown now, with less code and 20 further files, it
-is 36 %, and 96 % of the orders have at least one right file in it.
+**How good that is.** 263 orders from 18 to 27 December 2026, of five projects on three machines, whose threads then changed files that were there
+before. Is one of them among the first five files?
+
+| | Orders | Before | Now |
+| --- | --- | --- | --- |
+| The large project, a server and its screens | 180 | 95 (53 %) | 101 (56 %) |
+| This program | 69 | 51 (74 %) | 48 (70 %) |
+| Three others | 14 | 9 | 11 |
+| **All** | **263** | **155 (59 %)** | **160 (61 %)** |
+| Of the changed files the answer names, all orders | | 33 % | 38 % |
+
+- **For the first five that is no proven gain:** 28 orders won and 23 lost, which chance does as well. 100 of the 263 were kept apart until the way was chosen. There it was
+  57 before and 56 now, and 23 and 26 % of the changed files.
+- **It's a bit too good, before and now.** T3 keeps only the last title of a thread, and a title is often written anew once it is known what the work
+  became. "Before" also asked with it in later pieces.
+- **New weights don't help.** Fitted on the large project they won 7 orders in the others, and the other way round they lost 2. So those that were found on commits stay.
+- Plain search for words finds one of the right files among the first five in 57 to 65 % of the reports of faults in open programs
+  ([one study](https://arxiv.org/abs/2507.18319), [another](https://arxiv.org/abs/2512.07022)). A model that writes the question anew first brings 8 to 12 points more, for a call with each order.
 
 **When they come.** Nobody waits for them. The prompt goes on after 20 ms, and the places come with the next step. 107 of 114 helpers
 hadn't searched for anything until then. If there is no map yet, that order goes without, and the next one has it.
@@ -80,6 +93,10 @@ nothing of it is in Git, nobody edits it, and two agents can't clash over it.
 - **Nobody waits for it but the very first.** As long as a new one is being made, the one before answers.
 - **It's never old.** What your checkout has otherwise than the map, open files too, is read when you ask.
 - **Nobody reads half of one.** It gets its name only when it is whole. If its maker is ended, the next who asks begins anew.
+- **One whose commit is gone is passed over.** That happens after a branch was written anew. The next one is made from it all the same,
+  because it goes by the files.
+- **Your own changes cost only what they touch.** They go into a transaction on the map of all that is never ended. SQLite keeps those pages in
+  memory, writes none of them, and refuses to end it. Before, each asker with one open file had the whole map in memory.
 - **The two that were used last stay.** The maps of a repository that is gone go too.
 
 A checkout that differs from the main line in more than 150 files gets the map of the commit where it left the line, or of its own
@@ -96,6 +113,9 @@ On a machine with little else to do:
 Twenty agents in twenty worktrees, each with changes of its own, asked in the same second when there was no map. Each got its own answer
 after 4 seconds here and 15 in the server, and the map was made once.
 
+Ten who asked in the same second in the largest one, each with 14 open files, held 2.6 GB of memory together while everybody had a copy, and
+hold 0.9 GB now. They have their answer after 4.6 seconds instead of 6.4.
+
 ## For a program
 
 ```python
@@ -105,7 +125,7 @@ where.working(root)
 ```
 
 - **`places`** gives the answer as text, with `above` before it, and `{}` in that is the commit. Several texts are one wish in several wordings. It's
-  empty if there is no answer, or if most of the program is in languages that nobody reads here. It never fails, and waits at most 5 seconds for a map.
+  empty if there is no answer, or if [more of the program can't be read than can](#another-language). It never fails, and waits at most 5 seconds for a map.
 - **`parts`** gives the picture as data: each part with its name, sentence, files and week, and how much each uses the others.
 - **`working`** says who is at work now, and in which parts. It is the list of `harness radar threads`.
 
@@ -142,6 +162,9 @@ what was then changed the answer names, with 20 places and 8 further files. No m
 Twelve changes are few: twelve drawn by lot from the 152 name anything from 42 to 83 % of the places. All 152 together are good to 6 points.
 It was lowest in the server, 42 %.
 
+The files are put in order by their best two places since 27 December. On 67 other commits of five programs one of the first five files was right
+in 67 % instead of 64 %. The answer named 63 % of the changed files instead of 60 %, and 23 % of the places instead of 25 %.
+
 **What decides the order:** how well the words fit the text, the name and the path, how many of the telling words are there, whether earlier
 commits with like words changed the file, whether it was changed just now, what the places around it say, and how long it is.
 The weights were fitted on 300 changes of six programs, and each program was judged by weights that hadn't seen it. "Changed just now" is
@@ -161,6 +184,10 @@ those that are there are found. The first version went by the name alone. Then 6
   a function, but a wish names none ([compared](plan.md#10-a-map-of-the-code-that-draws-itself)).
 
 ## Another language
+
+**How much of a program can be read is known before there is a map,** from the names of its files, in one question to Git. All languages that
+nobody reads count together. Migrations, tests, test data and what comes from elsewhere don't count on either side. If more can't be read than
+can, no order gets places and no map is made for it. `harness where` still answers, because somebody has asked, and says it first.
 
 It reads Python, TypeScript and JavaScript, all through `reach.py`. Nothing on our machines reads the others for us: there is no
 ctags and no tree-sitter. A trial of 27 lines, without a new package, found 87 % of the functions in a program of 5,100 Rust files, and

@@ -8,6 +8,7 @@ has to watch files. What can't be answered is said in a sentence (`HINTS`)."""
 
 import hashlib
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -74,11 +75,27 @@ HINTS: Final = {
 """What somebody can do, for each time there is no answer."""
 
 _OTHERS: Final = {
-    **{"go": "Go", "rs": "Rust", "java": "Java", "kt": "Kotlin", "swift": "Swift"},
-    **{"rb": "Ruby", "php": "PHP", "cs": "C#", "c": "C", "h": "C", "cc": "C++"},
-    **{"cpp": "C++", "hpp": "C++", "m": "Objective-C", "scala": "Scala", "dart": "Dart"},
-    **{"vue": "Vue", "svelte": "Svelte", "sql": "SQL", "sh": "shell", "ex": "Elixir"},
+    ending: language
+    for language, endings in {
+        **{"Go": "go", "Rust": "rs", "Java": "java", "Kotlin": "kt kts", "Swift": "swift", "Scala": "scala sc", "Groovy": "groovy"},
+        **{"C": "c h", "C++": "cc cpp cxx hh hpp hxx", "C#": "cs cshtml razor", "F#": "fs fsx", "Visual Basic": "vb", "Objective-C": "m mm"},
+        **{"Ruby": "rb erb", "PHP": "php", "Perl": "pl pm", "Lua": "lua", "Elixir": "ex exs heex", "Erlang": "erl hrl", "Crystal": "cr"},
+        **{"Dart": "dart", "Vue": "vue", "Svelte": "svelte", "Astro": "astro", "Elm": "elm", "CoffeeScript": "coffee", "Solidity": "sol"},
+        **{"Haskell": "hs", "OCaml": "ml mli", "Clojure": "clj cljs cljc", "Lisp": "lisp el scm rkt", "Nim": "nim", "Zig": "zig", "D": "d"},
+        **{"R": "r", "Julia": "jl", "Jupyter": "ipynb", "Fortran": "f f90 f95 for", "COBOL": "cbl cob cpy", "Pascal": "pas dpr", "Ada": "adb ads"},
+        **{"shell": "sh bash zsh fish", "PowerShell": "ps1 psm1", "SQL": "sql pls plsql", "Apex": "cls trigger", "ABAP": "abap"},
+        **{"Verilog": "sv svh", "VHDL": "vhd vhdl", "Terraform": "tf", "GDScript": "gd", "assembler": "asm s"},
+    }.items()
+    for ending in endings.split()
 }  # fmt: skip
+"""Languages that nobody reads here, by the ending of their files. One that is missing counts as no program at all, and then the few
+scripts beside it would be taken for the whole."""
+_NO_PROGRAM: Final = re.compile(
+    r"(?:^|/)(?:migrations?|db/migrate|alembic/versions|seeds?|test[-_]?data|snapshots?|third[-_]party|target|Pods)/"
+    r"|(?:[._-](?:test|spec)|(?<=[a-z\d])(?:Tests?|Spec))\.\w+$"
+)
+"""And their files that say nothing about how much of a program can be read, beside those that `reach` leaves out in every language."""
+HALF: Final = 0.5
 
 
 _EVERYWHERE: Final = frozenset(
@@ -95,6 +112,16 @@ class NoAnswer(HarnessError):
         self.why = HINTS[code].format(**said)
 
 
+class Program(NamedTuple):
+    """How much of a repository can be read here. The names of its files say that, before there is a map."""
+
+    read: int
+    others: dict[str, int]
+    """Languages that nobody reads here, with the number of files."""
+    large: list[str]
+    """Program files that are too large to be one that a person writes."""
+
+
 class Map(NamedTuple):
     """The map of one repository as the asker has it: that of a commit, with their own files on top."""
 
@@ -104,10 +131,7 @@ class Map(NamedTuple):
     changed: dict[str, str]
     """The files that this checkout has otherwise than the commit, with their text. One that is gone has none."""
     gone: int
-    others: dict[str, int]
-    """Languages that nobody reads here, with the number of files."""
-    large: list[str]
-    """Program files that are too large to be one that a person writes."""
+    of: Program
 
 
 class Place(NamedTuple):
@@ -288,10 +312,12 @@ def _map(repo: Path, git: Path, wait_s: float) -> tuple[Path, str, list[str]]:
         _ready(folder)
         for other in _kept(folder):
             one = other.name.partition(".")[0]
-            # harness: allow-loop-io the two maps that are kept
-            if len(some := _changed(repo, one)) <= FAR:
-                _begin(repo, folder, commit)
-                return other, one, some
+            # After a branch was written anew its commit can be gone. Nobody can say then what is otherwise here, so it isn't taken.
+            with suppress(HarnessError):
+                # harness: allow-loop-io the two maps that are kept
+                if len(some := _changed(repo, one)) <= FAR:
+                    _begin(repo, folder, commit)
+                    return other, one, some
         at = _wait(repo, folder, commit, until)
     # The two that were used last are kept.
     with suppress(OSError):
@@ -331,19 +357,21 @@ def _text(at: Path) -> str | None:
         return None
 
 
-def _left(repo: Path, commit: str, changes: Iterable[str]) -> tuple[dict[str, int], list[str]]:  # fmt: skip
-    """What nobody reads here: files in other languages, how many of each, and program files that are too large."""
+def _program(repo: Path) -> Program:
+    """What there is to read, in one question to Git. Whoever has made no commit of their own yet gets what is published."""
+    read, large = 0, list[str]()
     others: dict[str, int] = {}
-    large = [path for path in changes if _size(repo / path) > reach.LARGEST]
-    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", commit).split(b"\0"):
+    for row in calm_git.look(repo, "ls-tree", "-r", "-l", "-z", _own(repo) or tip(repo)).split(b"\0"):  # fmt: skip
         said, _, name = row.partition(b"\t")
         path = os.fsdecode(name)
-        if language := _OTHERS.get(path.rpartition(".")[2].lower()):
-            others[language] = others.get(language, 0) + 1
-        elif row and reach.is_code(path) and path not in changes:
+        if row and reach.is_code(path):
+            read += 1
             size = said.split()[-1]
             large += [path] if size.isdigit() and int(size) > reach.LARGEST else []
-    return dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large
+        elif language := _OTHERS.get(path.rpartition(".")[2].lower()):
+            if not reach.is_beside(path) and not _NO_PROGRAM.search(path):
+                others[language] = others.get(language, 0) + 1
+    return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
 
 
 def _size(at: Path) -> int:
@@ -375,14 +403,23 @@ def asks_git(repo: Path) -> Generator[None]:
 
 
 @contextmanager
-def opened(root: Path, wait_s: float = WAIT_S) -> Generator[list[Map]]:
-    """The map of each repository that this folder lies in or holds, as whoever asks has it."""
+def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
+    """The map of each repository that this folder lies in or holds, as whoever asks has it. If it is in other languages, and less
+    than such a share or nothing at all can be read, no map is made and nobody waits for one."""
+    around, all_ = repositories(root), list[Program]()
+    for repo, _ in around:
+        # harness: allow-loop-io the few repositories of one project
+        with asks_git(repo):
+            all_.append(_program(repo))
+    read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
+    if unread and read < max(1, share * (read + unread)):
+        raise NoAnswer("where_no_code", others=_not_read(all_))
     found: list[Map] = []
     try:
-        for repo, git in repositories(root):
+        for (repo, git), of in zip(around, all_, strict=True):
             # harness: allow-loop-io the few repositories of one project
             with asks_git(repo):
-                found.append(_one(repo, git, wait_s))
+                found.append(_one(repo, git, of, wait_s))
         yield found
     finally:
         for one in found:
@@ -394,23 +431,54 @@ def _reader(at: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{at.as_uri()}?mode=ro&immutable=1", uri=True)
 
 
-def _one(repo: Path, git: Path, wait_s: float) -> Map:
+def _never_ends(what: int, said: str | None, *_: str | None) -> int:
+    ends = what == sqlite3.SQLITE_TRANSACTION and said != "BEGIN"
+    return sqlite3.SQLITE_DENY if ends else sqlite3.SQLITE_OK
+
+
+def _own_layer(at: Path) -> sqlite3.Connection:
+    """The map for somebody who has changed files. What is otherwise with them goes into a transaction that is never ended: SQLite
+    holds the pages that it touches in memory and writes none of them, and all others read the same file meanwhile. A copy of the
+    whole map took as much memory as the map is large, for each of them (docs/where.md)."""
+    try:
+        os.close(os.open(at, os.O_RDWR))
+    except OSError:
+        # Whoever may not write there gets a copy: SQLite takes no changes then, not even such.
+        copy = sqlite3.connect(":memory:", isolation_level=None)
+        with closing(_reader(at)) as db:
+            db.backup(copy)
+        return copy
+    db = sqlite3.connect(f"{at.as_uri()}?mode=rw&nolock=1", uri=True, isolation_level=None)  # fmt: skip
+    try:
+        db.execute("PRAGMA journal_mode=MEMORY")
+        db.execute("PRAGMA cache_spill=OFF")
+        db.execute(f"PRAGMA mmap_size={at.stat().st_size}")
+        db.execute("BEGIN")
+        db.set_authorizer(_never_ends)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _one(repo: Path, git: Path, of: Program, wait_s: float) -> Map:
     at, commit, changed = _map(repo, git, wait_s)
     try:
-        db = _reader(at)
-    except sqlite3.OperationalError:
+        db = _own_layer(at) if changed else _reader(at)
+    except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
         # It was the oldest one, and has gone in this very moment.
         at, commit, changed = _map(repo, git, wait_s)
-        db = _reader(at)
+        db = _own_layer(at) if changed else _reader(at)
     texts = {path: _text(repo / path) for path in changed}
-    if changed:
-        copy = sqlite3.connect(":memory:", isolation_level=None)
-        with closing(db):
-            db.backup(copy)
-        db = copy
-        where_map.replace(db, changed, ((path, "", text) for path, text in texts.items() if text is not None))  # fmt: skip
     there = {path: text for path, text in texts.items() if text is not None}
-    return Map(repo, db, commit, there, len(texts) - len(there), *_left(repo, commit, texts.keys()))  # fmt: skip
+    if changed:
+        try:
+            where_map.replace(db, changed, ((path, "", text) for path, text in there.items()))  # fmt: skip
+        except BaseException:
+            db.close()
+            raise
+    large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
+    return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large))  # fmt: skip
 
 
 @contextmanager
@@ -424,7 +492,7 @@ def of_the_line(root: Path, wait_s: float) -> Generator[list[Map]]:
                 folder, commit = _folder(paths.resolve(), git), tip(repo)
             _ready(folder)
             # harness: allow-loop-io the few repositories of one project
-            found.append(Map(repo, _reader(_wait(repo, folder, commit, until)), commit, {}, 0, {}, []))  # fmt: skip
+            found.append(Map(repo, _reader(_wait(repo, folder, commit, until)), commit, {}, 0, Program(0, {}, [])))  # fmt: skip
         yield found
     finally:
         for one in found:
@@ -495,7 +563,7 @@ def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
         raise NoAnswer("where_no_words")
     # harness: allow-loop-io the few repositories of one project
     if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
-        raise NoAnswer("where_no_code", others=_unread(maps))
+        raise NoAnswer("where_no_code", others=_not_read([one.of for one in maps]))
     hits = where_rank.together([one.db for one in maps], wishes, SHOWN + 200)
     if not hits:
         raise NoAnswer("where_nothing")
@@ -506,26 +574,28 @@ def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
     return _places(maps, [(hit.map, hit.place) for hit in hits[:SHOWN]], WHOLE, NEAR), ["/".join(filter(None, one)) for one in also]  # fmt: skip
 
 
-def _unread(maps: Sequence[Map], share: float = 0.1) -> str:
-    """The languages that nobody has read, if they are at least such a share of what was read."""
-    # harness: allow-loop-io the few repositories of one project
-    read = sum(one.db.execute("SELECT count(*) FROM files").fetchone()[0] for one in maps)  # fmt: skip
+def _unread(all_: Iterable[Program]) -> dict[str, int]:
+    """The languages that nobody has read, in all repositories of one program."""
     left: dict[str, int] = {}
-    for one in maps:
+    for one in all_:
         for language, many in one.others.items():
             left[language] = left.get(language, 0) + many
-    much = [f"{many:,} files in {name}" for name, many in left.items() if many > share * read]  # fmt: skip
+    return left
+
+
+def _not_read(all_: Sequence[Program]) -> str:
+    """Those of them that are a tenth or more of what was read."""
+    read = sum(one.read for one in all_)
+    much = [f"{many:,} files in {name}" for name, many in _unread(all_).items() if many > 0.1 * read]  # fmt: skip
     return f" Not read: {', '.join(much)}." if much else ""
 
 
 def _mostly_unread(maps: Sequence[Map]) -> str:
     """Said first, so that nobody takes the answer for more than it is."""
-    much = _unread(maps, 1).strip()
-    return (
-        f"Careful, most of this program is in other languages. {much} So the right place may not be among these.\n"
-        if much
-        else ""
-    )
+    all_ = [one.of for one in maps]
+    if sum(_unread(all_).values()) <= sum(one.read for one in all_):
+        return ""
+    return f"Careful, most of this program is in other languages.{_not_read(all_)} So the right place may not be among these.\n"
 
 
 def _path(one: Place) -> str:
@@ -592,9 +662,9 @@ def _commits(maps: Sequence[Map]) -> list[str]:
 
 def _notes(maps: Sequence[Map], commits: bool) -> list[str]:
     said = [f"From {one}." for one in _commits(maps)] if commits else []
-    if large := [path for one in maps for path in one.large]:
+    if large := [path for one in maps for path in one.of.large]:
         said.append(f"Too large to be read: {screen.named(large)}.")
-    return [*said, *filter(None, [_unread(maps).strip()])]
+    return [*said, *filter(None, [_not_read([one.of for one in maps]).strip()])]
 
 
 def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) -> dict[str, Any]:  # fmt: skip
@@ -602,7 +672,7 @@ def data(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str] = ()) 
         near = {how: [{"path": path, "name": name, "line": a} for path, name, a in rows] for how, rows in (("uses", one.uses), ("used_by", one.used_by))}  # fmt: skip
         return {"repo": one.repo, "path": one.path, "name": one.name, "lines": [one.a, one.b], "says": one.doc, **near, "code": one.code}  # fmt: skip
 
-    of = [{"repo": one.repo.name, "commit": one.commit, "changed_here": sorted(one.changed), "gone_here": one.gone, "not_read": one.others, "too_large": one.large} for one in maps]  # fmt: skip
+    of = [{"repo": one.repo.name, "commit": one.commit, "changed_here": sorted(one.changed), "gone_here": one.gone, "not_read": one.of.others, "too_large": one.of.large} for one in maps]  # fmt: skip
     return {"maps": of, "places": [row(one) for one in found], "also": list(also)}
 
 
@@ -652,12 +722,10 @@ def working(root: Path) -> list[dict[str, Any]]:
 
 def places(root: Path, wishes: Sequence[str], above: str, wait_s: float = 5.0) -> str:
     """The answer beside an order that a program has read. No answer is an empty text, whatever the reason: nobody's order waits for
-    this, or fails because of it. If there is no map yet, one is there the next time. If most of the program is in languages that
-    nobody reads here, it says nothing, because nobody has asked for it."""
+    this, or fails because of it. If there is no map yet, one is there the next time. If more of the program is in languages that
+    nobody reads here, it says nothing and makes no map, because nobody has asked for it."""
     try:
-        with opened(root, wait_s) as maps:
-            if _mostly_unread(maps):
-                return ""
+        with opened(root, wait_s, HALF) as maps:
             return text(maps, *look(maps, *wishes), above)
     except (HarnessError, OSError, sqlite3.Error, ValueError, LookupError, RecursionError, MemoryError):  # fmt: skip
         return ""
