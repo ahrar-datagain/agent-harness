@@ -271,7 +271,7 @@ Pyright may use its bundled Node independently of this selection.
 A test should run when a source file it exercises changes. Adjacent test
 names are automatic. For a shared test or one in a nested directory, add
 the paths of the real sources to `[verify.mappings]`. A source without a test
-is fine: this repository has [at most 100 test files](release-check.md#at-most-100-test-files).
+is fine: this repository has [none](release-check.md#no-tests-to-keep).
 
 ## Mapping a source file to shared tests
 

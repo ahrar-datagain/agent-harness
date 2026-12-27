@@ -156,7 +156,7 @@ nothing by itself. More: [release check](docs/release-check.md).
 | `packages/harness-cli`, `packages/harness-core` | The program: the commands, and what they do |
 | `skills/` | The skills |
 | `docs/` | One page per subject, with all details |
-| `tests/`, `packages/*/tests/` | Tests, [at most 100 files](docs/release-check.md#at-most-100-test-files) |
+| `ways/` | What people do every day with the harness. Each version is gone through [beside the old one](docs/ways.md). There are no tests to keep |
 | `AGENTS.md` | The map of the code, for agents and developers |
 | `.harness.toml` in **your** project | What your project demands: who reviews, which proofs, which files are ignored |
 | `~/.config/agent-harness` | Settings of this machine, such as the list of other machines |

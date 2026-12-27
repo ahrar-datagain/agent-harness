@@ -97,5 +97,5 @@ too, take `@{2}` and so on, or a commit of the remote, such as `origin/main`.
 A merge, a cherry-pick or a rebase that had stopped can go on. Git no longer lists its conflicts. They are the files that
 the first step named as `is unmerged`, and `git -C FOLDER diff --check` finds the marks that are left in them.
 
-`tests/test_git_packs.py` holds the exact moment with the real Git, and runs every command on this page. When its half
-without the setting fails, Git has mended the defect, and this page can go.
+The exact moment with the real Git is in the tag `all-tests-2026-12-27`, in `tests/test_git_packs.py`. When its half without the setting
+fails, Git has mended the defect, and this page can go.

@@ -361,7 +361,7 @@ Nobody switches an account or a sign-in.
 ## Who hears of a thread
 
 There is news about thread X. Who hears it now, and how? `harness_core/who_hears.py` answers that for everybody, so nobody works
-it out again. Each row is a test with its number, in `tests/test_who_hears.py`. Those of group H have none any more.
+it out again.
 
 ```
 world = desk.world(state, here)                        # read once, some ms

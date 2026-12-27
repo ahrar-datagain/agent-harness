@@ -36,212 +36,10 @@ places = ".venv/bin/python ways/places.py"
 notes = ".venv/bin/python ways/notes.py"
 check = ".venv/bin/python ways/check.py"
 install = ".venv/bin/python ways/install.py"
+commands = ".venv/bin/python ways/commands.py"
 
 [ways.room]
 cores = 3
-
-[verify.mappings]
-# Only what is there: a change to a file without a line here runs no test, and nobody has to write one for it.
-"limits.toml" = ["tests/test_limits.py"]
-"conftest.py" = ["tests/test_state_guard.py"]
-"packages/harness-cli/src/harness_cli/__init__.py" = ["tests/test_every_command.py"]
-"packages/harness-cli/src/harness_cli/board.py" = ["tests/test_board.py"]
-"packages/harness-cli/src/harness_cli/copies.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
-"packages/harness-cli/src/harness_cli/creds.py" = ["packages/harness-core/tests/test_vault.py"]
-"packages/harness-cli/src/harness_cli/desk.py" = ["tests/test_desk.py"]
-"packages/harness-cli/src/harness_cli/discovery.py" = ["packages/harness-cli/tests/test_onboarding.py", "packages/harness-cli/tests/test_skills_kept.py"]
-"packages/harness-cli/src/harness_cli/disk.py" = ["tests/test_disk_clean.py"]
-"packages/harness-cli/src/harness_cli/history.py" = ["tests/test_history.py"]
-"packages/harness-cli/src/harness_cli/hooks.py" = ["tests/test_provider_hook_contracts.py"]
-"packages/harness-cli/src/harness_cli/leak.py" = ["packages/harness-cli/tests/test_leak_cli.py"]
-"packages/harness-cli/src/harness_cli/memory.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-cli/src/harness_cli/move.py" = ["tests/test_move.py"]
-"packages/harness-cli/src/harness_cli/onboarding.py" = [
-  "packages/harness-cli/tests/test_onboarding.py",
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-cli/tests/test_runtime_hooks.py",
-  "packages/harness-cli/tests/test_skills_kept.py",
-  "tests/test_harness_v3.py",
-]
-"packages/harness-cli/src/harness_cli/radar.py" = ["tests/test_cleanup_links.py", "tests/test_parity.py"]
-"packages/harness-cli/src/harness_cli/live.py" = ["tests/test_readings.py"]
-"packages/harness-cli/src/harness_cli/readings.py" = ["tests/test_readings.py"]
-"packages/harness-cli/src/harness_cli/release_check.py" = ["packages/harness-cli/tests/test_release_check.py"]
-"packages/harness-cli/src/harness_cli/review_hooks.py" = ["packages/harness-cli/tests/test_runtime_hooks.py", "tests/test_provider_hook_contracts.py"]
-"packages/harness-cli/src/harness_cli/roster_versions.py" = ["tests/test_version_upgrade.py"]
-"packages/harness-cli/src/harness_cli/rules.py" = ["tests/test_words.py"]
-"packages/harness-cli/src/harness_cli/rules_bring.py" = ["tests/test_words.py"]
-"packages/harness-cli/src/harness_cli/skills.py" = [
-  "packages/harness-cli/tests/test_onboarding.py",
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-cli/tests/test_skills_kept.py",
-]
-"packages/harness-cli/src/harness_cli/vault.py" = ["packages/harness-core/tests/test_vault.py"]
-"packages/harness-cli/src/harness_cli/version_check.py" = ["packages/harness-cli/tests/test_release_check.py"]
-"packages/harness-cli/src/harness_cli/version_out.py" = ["packages/harness-cli/tests/test_release_check.py"]
-"packages/harness-cli/src/harness_cli/words.py" = ["tests/test_words.py"]
-"packages/harness-cli/src/harness_cli/workflow.py" = ["tests/test_harness_v3.py"]
-"packages/harness-core/src/harness_core/_directories.py" = ["packages/harness-core/tests/test_files.py", "tests/test_owned_cleanup.py"]
-"packages/harness-core/src/harness_core/board.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/board_page.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/board_send.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/board_timer.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/calm_git.py" = ["tests/test_calm_git.py"]
-"packages/harness-core/src/harness_core/clash_left.py" = ["tests/test_clash_left.py"]
-"packages/harness-core/src/harness_core/colophon_tickets.py" = ["tests/test_work_ticket_fields.py"]
-"packages/harness-core/src/harness_core/consult.py" = ["tests/test_harness_v3.py", "tests/test_review_independence.py"]
-"packages/harness-core/src/harness_core/copies.py" = ["tests/test_copies.py"]
-"packages/harness-core/src/harness_core/copies_allowed.py" = ["tests/test_copies.py", "tests/test_copies_allowed.py"]
-"packages/harness-core/src/harness_core/copies_back.py" = ["tests/test_copies_back.py"]
-"packages/harness-core/src/harness_core/copies_compare.py" = ["tests/test_copies.py"]
-"packages/harness-core/src/harness_core/copies_night.py" = ["tests/test_copies.py"]
-"packages/harness-core/src/harness_core/copies_pieces.py" = ["tests/test_copies.py", "tests/test_hidden_files.py"]
-"packages/harness-core/src/harness_core/copies_text.py" = ["tests/test_copies.py", "tests/test_copies_back.py"]
-"packages/harness-core/src/harness_core/credential_text.py" = ["tests/test_copies_allowed.py", "tests/test_credential_text.py", "tests/test_history.py"]
-"packages/harness-core/src/harness_core/damaged_names.py" = ["tests/test_damaged_names.py"]
-"packages/harness-core/src/harness_core/desk.py" = ["tests/test_desk.py"]
-"packages/harness-core/src/harness_core/disk.py" = ["tests/test_disk_clean.py"]
-"packages/harness-core/src/harness_core/disk_clean.py" = ["tests/test_disk_clean.py"]
-"packages/harness-core/src/harness_core/disk_cleaners.py" = ["tests/test_disk_clean.py"]
-"packages/harness-core/src/harness_core/disk_look.py" = ["tests/test_disk_clean.py"]
-"packages/harness-core/src/harness_core/disk_night.py" = ["tests/test_disk_clean.py"]
-"packages/harness-core/src/harness_core/files.py" = ["tests/test_opening_at_once.py"]
-"packages/harness-core/src/harness_core/fs.py" = ["tests/test_owned_cleanup.py"]
-"packages/harness-core/src/harness_core/gc.py" = ["tests/test_cleanup_links.py"]
-"packages/harness-core/src/harness_core/git_version.py" = ["tests/test_git_version.py"]
-"packages/harness-core/src/harness_core/goes_on.py" = ["tests/test_desk.py"]
-"packages/harness-core/src/harness_core/guard/codex.py" = ["packages/harness-cli/tests/test_runtime_hooks.py"]
-"packages/harness-core/src/harness_core/guard/hook.py" = ["packages/harness-cli/tests/test_runtime_hooks.py"]
-"packages/harness-core/src/harness_core/guard/shell.py" = ["packages/harness-cli/tests/test_hooks.py"]
-"packages/harness-core/src/harness_core/hidden_files.py" = ["tests/test_copies.py", "tests/test_hidden_files.py"]
-"packages/harness-core/src/harness_core/history.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_days.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_find.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_rules.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_state.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_t3.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/history_text.py" = ["tests/test_history.py"]
-"packages/harness-core/src/harness_core/installation.py" = ["packages/harness-cli/tests/test_release_placements.py"]
-"packages/harness-core/src/harness_core/leak/builtins.py" = ["packages/harness-core/tests/leak/test_leak_patterns.py"]
-"packages/harness-core/src/harness_core/leak/denylist.py" = ["packages/harness-core/tests/leak/test_leak_denylist.py"]
-"packages/harness-core/src/harness_core/leak/repository.py" = [
-  "packages/harness-core/tests/leak/test_leak_git.py",
-  "tests/test_only_the_parents_decide.py",
-  "tests/test_what_goes_out.py",
-]
-"packages/harness-core/src/harness_core/leak/review.py" = ["tests/test_what_goes_out.py"]
-"packages/harness-core/src/harness_core/line_versions.py" = ["tests/test_line_versions.py"]
-"packages/harness-core/src/harness_core/creds.py" = ["packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/masked.py" = ["tests/test_secret_files.py"]
-"packages/harness-core/src/harness_core/memory/ask.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/notes.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/notice.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/old_archive.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/retire.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/sharing.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/stores.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/memory/write.py" = ["packages/harness-cli/tests/test_memory_cli.py"]
-"packages/harness-core/src/harness_core/move.py" = ["tests/test_move.py", "tests/test_words.py"]
-"packages/harness-core/src/harness_core/move_code.py" = ["tests/test_damaged_names.py", "tests/test_move.py"]
-"packages/harness-core/src/harness_core/move_projects.py" = ["tests/test_move.py"]
-"packages/harness-core/src/harness_core/move_t3.py" = ["tests/test_move.py"]
-"packages/harness-core/src/harness_core/move_there.py" = ["tests/test_move.py", "tests/test_words.py"]
-"packages/harness-core/src/harness_core/neighbours.py" = ["tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/neighbours_clash.py" = ["tests/test_damaged_names.py", "tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/neighbours_list.py" = ["tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/neighbours_look.py" = ["tests/test_damaged_names.py", "tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/neighbours_meet.py" = ["tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/open_file.py" = ["tests/test_copies.py"]
-"packages/harness-core/src/harness_core/own_changes.py" = ["tests/test_damaged_names.py", "tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/live.py" = ["tests/test_readings.py"]
-"packages/harness-core/src/harness_core/packet.py" = ["tests/test_readings.py"]
-"packages/harness-core/src/harness_core/parity.py" = ["tests/test_only_the_parents_decide.py", "tests/test_parity.py"]
-"packages/harness-core/src/harness_core/proof_plan.py" = ["tests/test_damaged_names.py"]
-"packages/harness-core/src/harness_core/radar.py" = ["tests/test_session_start_cost.py", "tests/test_workspace_members.py"]
-"packages/harness-core/src/harness_core/readings.py" = ["tests/test_readings.py"]
-"packages/harness-core/src/harness_core/receipts.py" = ["tests/test_harness_v3.py", "tests/test_review_independence.py", "tests/test_store_rules.py"]
-"packages/harness-core/src/harness_core/rules_lead.py" = ["tests/test_words.py"]
-"packages/harness-core/src/harness_core/rules_look.py" = ["tests/test_words.py"]
-"packages/harness-core/src/harness_core/rules_source.py" = ["tests/test_words.py"]
-"packages/harness-core/src/harness_core/said_once.py" = ["tests/test_waiting.py"]
-"packages/harness-core/src/harness_core/improve.py" = ["tests/test_waiting.py", "tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/texts.py" = ["tests/test_waiting.py"]
-"packages/harness-core/src/harness_core/screen.py" = ["tests/test_screen.py"]
-"packages/harness-core/src/harness_core/secret_files.py" = ["tests/test_copies_allowed.py", "tests/test_move.py", "tests/test_secret_files.py"]
-"packages/harness-core/src/harness_core/sensors.py" = ["tests/test_clash_left.py"]
-"packages/harness-core/src/harness_core/skills/bundle.py" = [
-  "packages/harness-cli/tests/test_release_check.py",
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/skills/install.py" = [
-  "packages/harness-cli/tests/test_skills_kept.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/skills/kept.py" = ["packages/harness-cli/tests/test_skills_kept.py"]
-"packages/harness-core/src/harness_core/skills/move.py" = [
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-cli/tests/test_skills_kept.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/skills/placements.py" = [
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/skills/placing.py" = [
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-cli/tests/test_skills_kept.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/skills/presence.py" = [
-  "packages/harness-cli/tests/test_release_placements.py",
-  "packages/harness-cli/tests/test_skills_kept.py",
-  "packages/harness-core/tests/skills/test_move.py",
-]
-"packages/harness-core/src/harness_core/threads.py" = ["tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/ticket_of.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/ticket_shows.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/ticket_writer.py" = ["tests/test_board.py"]
-"packages/harness-core/src/harness_core/ui_proof.py" = ["tests/test_damaged_names.py"]
-"packages/harness-core/src/harness_core/vault.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_take.py"]
-"packages/harness-core/src/harness_core/vault_list.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/vault_rules.py" = ["packages/harness-core/tests/test_vault.py", "packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/vault_ask.py" = ["packages/harness-core/tests/test_vault.py"]
-"packages/harness-core/src/harness_core/vault_over.py" = ["packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/vault_server.py" = ["packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/vault_take.py" = ["packages/harness-core/tests/test_vault_take.py"]
-"packages/harness-core/src/harness_core/sign_in.py" = ["packages/harness-core/tests/test_vault_take.py"]
-"packages/harness-core/src/harness_core/_sign_in.cjs" = ["packages/harness-core/tests/test_vault_rules.py"]
-"packages/harness-core/src/harness_core/version_evidence.py" = ["tests/test_version_upgrade.py"]
-"packages/harness-core/src/harness_core/version_trials.py" = ["tests/test_version_upgrade.py"]
-"packages/harness-core/src/harness_core/watchdog.py" = ["tests/test_harness_v3.py"]
-"packages/harness-core/src/harness_core/_ways_worker.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/bench/sure.py" = ["tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/numbers/alarm.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/numbers/days.py" = ["tests/test_every_command.py", "tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/numbers/lines.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/numbers/night.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/numbers/table.py" = ["tests/test_every_command.py", "tests/test_neighbours.py"]
-"packages/harness-core/src/harness_core/stays.py" = ["tests/test_readings.py"]
-"packages/harness-core/src/harness_core/version_there.py" = ["packages/harness-cli/tests/test_release_check.py"]
-"packages/harness-core/src/harness_core/ways.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/ways_away.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/ways_compare.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/ways_go.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/ways_read.py" = ["tests/test_every_command.py"]
-"packages/harness-core/src/harness_core/who_hears.py" = ["tests/test_who_hears.py"]
-"packages/harness-core/src/harness_core/words.py" = ["tests/test_words.py"]
-"packages/harness-core/src/harness_core/work.py" = [
-  "tests/test_damaged_names.py",
-  "tests/test_harness_v3.py",
-  "tests/test_store_rules.py",
-  "tests/test_work_ticket_fields.py",
-]
-"packages/harness-core/src/harness_core/work_scope.py" = ["tests/test_damaged_names.py"]
-"packages/harness-core/src/harness_core/workspace_policy.py" = ["tests/test_damaged_names.py", "tests/test_parity.py"]
-
-[verify.commands."."]
-node = ["node", "--test"]
 
 [live]
 # docs/live.md. Whoever lands here has read it, so nothing waits for a second yes. `aside`: what no machine runs.
@@ -249,7 +47,6 @@ put = "harness release put $COMMIT $PLACE"
 seen = "harness release seen"
 back = "harness release back --to $LIVE $PLACE"
 look = "harness release look"
-quick = "python3 -B tests/check_release_step.py limits"
 check = "harness release ready $COMMIT"
 yes = "nobody"
 read = "landed"
@@ -257,8 +54,6 @@ line = "main"
 limit = "40m"
 aside = [
   "docs/",
-  "tests/",
-  "packages/*/tests/",
   "ways/",
   "AGENTS.md",
   "README.md",

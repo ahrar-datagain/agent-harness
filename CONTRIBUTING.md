@@ -65,10 +65,9 @@ git switch -c example-change
 ```
 
 Git should say it switched to the new branch. Edit the relevant package
-under `packages/`. A change needs no test of its own. If it is worth one, write it
-into a test file that is there: there are
-[at most 100](docs/release-check.md#at-most-100-test-files), and one more stops
-every test. From the top folder, run the checks below. Nothing runs by itself on a pull request.
+under `packages/`. Then use it once as an agent or a person would. We keep no tests: what people do every day is gone on the old
+and the new version beside each other, and [these main ways](docs/ways.md) are in `ways/`. If you add something that people use, add
+it to one of them. From the top folder, run the checks below. Nothing runs by itself on a pull request.
 
 ```sh
 uv lock --check
@@ -77,23 +76,13 @@ uv run --no-sync harness skills validate
 uv run --no-sync ruff check
 uv run --no-sync ruff format --check
 uv run --no-sync pyright
-uv run --no-sync pytest
+uv run --no-sync harness ways run
 ```
-
-**No test may touch the real folders of the person who runs it.** `conftest.py` in the top folder gives each test a home
-of its own and refuses a call, or the start of a program, that would reach the real ones. Without that file a run does
-not start: the environment has a small plugin of ours for it (`tests/own_home`). So:
-
-- Run tests in the project, or in a complete copy of it (`git archive`). Never with `--noconftest`.
-- "Missing required plugins: harness-tests-home" means that the environment is older than this. Run `uv sync --frozen`.
-- Give a program that a test starts the test's environment (`os.environ | {…}`), or at least a `HOME` of the test.
-- What a service does that a test starts, nobody sees: `systemd-run` gives it the real home. If the harness's settings
-  changed during a run, the run is red at its end and names the file.
 
 The lock check verifies the dependency versions. The sync step installs
 them. The remaining commands check skills, code quality, formatting and
-types, then run the tests. Expect no errors, no files needing formatting
-and no failed tests. Stop at the first failure, fix it and rerun the checks.
+types, then go the main ways. Expect no errors, no files needing formatting
+and no difference that you didn't want. Stop at the first failure, fix it and rerun the checks.
 The [workflow](.github/workflows/ci.yml) lists the full set, for Linux. A maintainer
 runs that set on our own machines before a change goes to `main`.
 

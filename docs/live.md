@@ -81,13 +81,12 @@ put   = "harness release put $COMMIT $PLACE"
 seen  = "harness release seen"
 back  = "harness release back --to $LIVE $PLACE"
 look  = "harness release look"
-quick = "python3 -B tests/check_release_step.py limits"
 check = "harness release ready $COMMIT"
 yes   = "nobody"
 read  = "landed"
 line  = "main"
 limit = "40m"
-aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONTRIBUTING.md", "limits.toml", ".harness.toml", "ways/"]
+aside = ["docs/", "AGENTS.md", "README.md", "CONTRIBUTING.md", "limits.toml", ".harness.toml", "ways/"]
 ```
 
 **A new name in this table lands one version after the code that knows it.** The version that is live reads the table first, refuses a name that it doesn't know, and then nothing goes out any more.
@@ -98,11 +97,10 @@ moves the published `main` forward to it, and sends the package to all machines 
 - **The pull request** has the titles and texts of the commits, and a branch of its own that goes again once `main` is there. If it can't be opened, the version goes out all the same,
   and the lead hears why. If `main` itself can't move forward, nothing is sent.
 
-- **The check** is the [release check](release-check.md), the rules, all tests in 60 parts on every machine that takes runs, and the package, which is built, looked at and tried in an
+- **The check** is the [release check](release-check.md), the rules, and the package, which is built, looked at and tried in an
   empty home. All of it at once and wherever there is room: on a machine with room the package takes 10 seconds, and on a busy one more than a minute. Only what needs the history and the
   private names stays on the machine that sends. Red is
-  red, and a run without a result is never green. A red test counts as unsteady only if nothing near it has changed, at most three are red, and it then passes
-  three times alone and once more among those it ran with.
+  red, and a run without a result is never green. There are [no tests to keep](release-check.md#no-tests-to-keep).
 - **A step that took too long says nothing about the version,** only about whoever was busy then. So it isn't held, no lead is asked for anything, and it is tried again
   by itself. The limits of the steps are there only so that nothing hangs for ever.
 - **Each machine decides for itself** (`version_there.py`). It builds the new program out of a copy of its own and the package, with the checksums of the lock. Then it asks the old

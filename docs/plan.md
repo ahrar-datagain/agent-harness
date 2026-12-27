@@ -125,7 +125,7 @@ person, with the reason.
 | Asked for | Said on | Where |
 | --- | --- | --- |
 | Somebody notices before I do that an agent waits, asks or goes wrong | 26, 27 Dec | 2 |
-| Show the main ways, from import to export and settings, instead of a pile of tests | 26 Dec | 8: `harness ways` is there, 7 calls it |
+| Show the main ways, from import to export and settings, instead of a pile of tests | 25, 26, 27 Dec | 8: `harness ways` is there, 7 calls it. Our own 1,311 tests are gone since 27 Dec |
 | It fits any project, and uses what one project taught for all | 27 Dec | the five questions, 5, 7 |
 | It looks after itself without eating the tokens | 26 Dec | 3, 4, 6, 9 |
 | Maps and graphs that draw themselves, for each repository, for agents and for people | 21, 22, 23, 26 Dec | 10 |
@@ -435,6 +435,7 @@ goes every way twice on the old one and once on the new one. What differs betwee
 count, at exactly that place. What else differs has to come a second time. Then a model gets it with the words of the wish and says
 whether it was meant, and the program looks whether the words it names are there. If nothing differs, no model is asked.
 
+- *It is all we have ourselves.* The harness has [no tests to keep](release-check.md#no-tests-to-keep) since 27 December, only its main ways in `ways/`.
 - *It keeps itself up to date,* because the live version says what is right. A way has to be changed only when the way itself changes.
 - *It sees what got slower:* each way notes its seconds. More than half as long again, and more than a second, counts as a difference.
 - *It fits any project:* a command line program, a library with a small example, a service, an app that a program walks through.
@@ -646,6 +647,15 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 15:10.** The person asked for the seventeenth time in three days why there are so many tests. 336 test files had become 69, with 4,112 cases in them: one sentence of theirs, "at most 100 files", had been
+  taken for the order, and "collections of tests that somebody has to keep" under [What we don't build](#what-we-dont-build) for a line about others. In 29 versions the tests had stopped two, both for no reason. They are gone now, and
+  the main ways stay. Follows: an order is carried out when what it is for is there, not when its number fits.
+- **27 Dec, 15:00.** The map of the code had been live for half a day and had reached 23 of several hundred conversations. It was tied to one kind of beginning, and everybody else never heard of it. Follows: on the first
+  day of a new part count who gets it, out of how many.
+- **27 Dec, 14:55.** The person had asked for plain CI/CD from one server to the other. What was built for it had alarms, a way back and a list of six grave faults, and nothing was live. Follows: build what was asked for, let it be
+  used, and only then ask whether more is wanted.
+- **27 Dec, 14:50.** The guard of `git push` was changed so that a lead between two turns may push. With it came helpers of other machines and threads that had been stopped. Follows: before a rule is loosened, list every kind of
+  thread there is, and say for each whether it may.
 - **27 Dec, 14:45.** A piece of four commits had its yes, and the release still held it for refused. On the main line each commit has another number, and only the last one of a piece was compared with what
   the reader had read. Follows: when a piece is put on the line under other numbers, ask for each of its commits whether its yes was found. Of 230 commits 16 had one that nobody saw.
 - **27 Dec, 14:25.** Two parts were on for every second thread only, so that somebody could count later whether they help. The threads in which the person writes had nearly all fallen into the other half: in nine hours 1 end of

@@ -177,8 +177,7 @@ is not there for anybody, also not by its number.
 | A machine that stands only in `[helpers]`, or one that the place doesn't know | Branches of this harness's own repository, and no word on who works there |
 
 On 594 of 711 collected days the list leads to whoever made the commit. On seven it names a hand-in that nobody can look
-into. On the others that branch was deleted without a trace. `uv run python tests/check_who_has.py` measures it again
-after a change.
+into. On the others that branch was deleted without a trace.
 
 ## Before a thread is opened: `harness work place`
 

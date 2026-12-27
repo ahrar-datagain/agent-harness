@@ -14,9 +14,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "harness-tests-home",
     "pyright[nodejs]==1.1.414",
-    "pytest==9.2.0",
     "ruff==0.17.7",
 ]
 
@@ -33,7 +31,6 @@ harness-cli = { workspace = true }
 harness-core = { workspace = true }
 harness-guardd = { workspace = true }
 harness-tickets = { workspace = true }
-harness-tests-home = { path = "tests/own_home" }
 
 [tool.ruff]
 target-version = "py315"
@@ -43,16 +40,6 @@ src = ["packages/*/src"]
 select = ["E4", "E7", "E9", "F", "I", "UP"]
 
 [tool.pyright]
-include = ["packages", "tests"]
+include = ["packages"]
 pythonVersion = "3.15"
 typeCheckingMode = "strict"
-
-[tool.pytest.ini_options]
-testpaths = ["packages", "tests"]
-required_plugins = ["harness-tests-home"]
-addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
-markers = [
-  "on_disk: give each test a folder on a disk, also where temporary files are kept in memory",
-]
-xfail_strict = true
-filterwarnings = ["error"]

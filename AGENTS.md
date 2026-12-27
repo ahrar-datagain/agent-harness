@@ -16,8 +16,8 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
   and `harness land-check <paths>` before committing. Use clean `git archive` exports for
   release gates and `harness leak scan` before pushing.
 - **No loops over rows.** Prove constant O(1) SQL / batched work at 1 vs. 1,000 items.
-- **At most 100 test files.** The 101st stops every test. A change needs none of its own, and one worth it goes into
-  [a file that is there](docs/release-check.md#at-most-100-test-files).
+- **No tests to keep.** What people do every day is gone on the old and the new version beside each other: the [main ways](docs/ways.md),
+  in `ways/`. Prove a change once by using it, and throw that proof away. New work of an agent or a person gets a line in a way.
 
 ## What The Machine Needs
 
@@ -55,8 +55,8 @@ git grep -n -m1 -i '^""".*migration' -- '*/src/*.py'       # one word
 **Look there before you write a helper.** Much of it is the one place for its rule: text from outside, credentials, Git in somebody's
 checkout, who hears of a thread, timers. Keep that first line true when you change what a module does. It is the only map.
 
-- `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts. Tests are in
-  `tests/` and in each package.
+- `packages/harness-core/` is the library, `packages/harness-cli/` the commands, and the other packages are smaller parts.
+- `ways/` has the main ways.
 - `skills/` has the skills for all providers.
 
 ## Deep Docs (Load On Demand)

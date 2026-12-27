@@ -78,7 +78,7 @@ def t3(*threads: tuple[str, str, str]) -> Path:
     store.parent.mkdir(parents=True)
     (store.parent / "environment-id").write_text("environment-here")
     db = sqlite3.connect(store)
-    db.executescript((ROOT / "tests/t3_tables.sql").read_text())
+    db.executescript((ROOT / "ways/t3_tables.sql").read_text())
     put(db, "projection_projects", project_id="p", title="Shop", workspace_root=str(SHOP))  # fmt: skip
     for name, title, by in threads:
         payload = {"id": f"mcp:{name}", "projectId": "p", "title": title, "worktreePath": str(SHOP), "providerInstanceId": "claudeAgent"}  # fmt: skip

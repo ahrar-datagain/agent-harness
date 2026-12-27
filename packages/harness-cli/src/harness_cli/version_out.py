@@ -212,7 +212,7 @@ def _made(check: version_check.Check) -> bytes:
     to = check.at / "made"
     shutil.rmtree(to, ignore_errors=True)
     size = ["--cores", "2", "--memory", "3", "--bring", str(to)]
-    its = check.run("package", "auto", size, ["uv", "run", "--no-sync", "harness", "release", "make", check.commit])  # fmt: skip
+    its = check.run("package", size, ["uv", "run", "--no-sync", "harness", "release", "make", check.commit])  # fmt: skip
     said = (check.at / "package.log").read_text(errors="replace").splitlines()
     why = next((x.removeprefix(_WHY) for x in reversed(said) if x.startswith(_WHY)), its.get("reason") or "no report")  # fmt: skip
     if its.get("outcome") != "finished" or its["exit_code"] == AGAIN:
@@ -262,7 +262,7 @@ def _released(root: Path, commit: str, live: str, accept: str) -> None:
 def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes:
     """The package, once everything that could be wrong with this commit has been looked at. All of it at once, and what needs a
     processor on whichever machine has room."""
-    check = version_check.Check(root, commit, live, at)
+    check = version_check.Check(root, commit, at)
     with ThreadPoolExecutor(2) as beside:
         source, made = beside.submit(_released, root, commit, live, accept), beside.submit(_made, check)  # fmt: skip
         said = check.verdict()
@@ -277,7 +277,6 @@ def _checked(root: Path, commit: str, live: str, at: Path, accept: str) -> bytes
     package = made.result()
     if said.word != version_check.GREEN:
         raise Nobody(f"{said.word}: {said.why[0]}")
-    files.atomic_write(at.parent / "skipped.json", json.dumps(check.skipped()).encode())
     return package
 
 

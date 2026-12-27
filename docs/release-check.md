@@ -52,27 +52,28 @@ nothing to release. The command never pushes.
 The rest of the way out, from the full set of checks to all machines and back, is one command: [`harness live go`](live.md#the-harness-itself). This check is a
 part of it.
 
-The full set runs on our own machines. [The workflow](../.github/workflows/ci.yml) lists it: lock, lint, format, types,
-skills, every test and the mapped Node tests with Node 22, 24 and 26. A test that needs a T3 takes its tables from `tests/t3_tables.py`. Nothing compares them with the real T3 any
-more, so write them anew with `uv run python -m tests.t3_tables` after a T3 that builds them in another way.
-GitHub starts none of this by itself. The workflow is only there to be started
-by hand, and that uses paid minutes, so ask the owner first.
+The check runs on our own machines: lock, format, lint, types and skills, beside the [main ways](ways.md) on the old and the new version.
+[The workflow](../.github/workflows/ci.yml) lists the same. GitHub starts none of this by itself. The workflow is only there to be
+started by hand, and that uses paid minutes, so ask the owner first.
 
-A run that stopped early, or that reports fewer tests than it collected, is no
-result. Only a commit that is green as a whole is published and installed.
+A run that stopped early is no result. Only a commit that is green as a whole is published and installed.
 
-## At most 100 test files
+## No tests to keep
 
-The owner decided it on 25 December 2026, and it holds for good: this repository has at most 100 test files with at most
-1,000 lines each, and all tests together take at most 10 minutes. Every file in a folder `tests` counts, helpers too.
-`tests/limits.py` holds the numbers. The 101st file is refused in two places: no test runs at all then, and the check
-of a version has a step of its own for it, `uv run python tests/check_release_step.py limits`.
+The owner has said it many times since 25 December 2026: a proof is thrown away once it has proved something, and what stays is the real
+work from beginning to end. Until 27 December this repository had 1,311 test functions in 69 files, because "at most 100 files" had been
+taken for the order. In 29 versions they had stopped two, both for no reason: a test file with 36 lines too many, and a machine that was
+slow.
 
-- **A change needs no test of its own.** `harness verify`, `harness land-check` and the strict hand-in ask for none.
-- **Whoever needs one writes it into a file that is there,** or takes an old one out first. What is worth one: no commit is
-  lost, nothing of somebody else is deleted, no secret goes out, versions and migrations fit, no hook blocks or costs time,
-  and each command works once from beginning to end (`tests/test_every_command.py`).
-- The tests from before are in the tag `all-tests-2026-12-25`: `git show all-tests-2026-12-25:tests/test_disk.py`.
+- **What stays is in `ways/`:** what an agent, a lead and the owner do every day, gone on the old and the new version beside each other.
+  Whoever adds something that people use adds it to a way. No way says what is right. It shows what is different.
+- **While you build,** prove what you like in any way you like, such as a program that plays random days against your rules. It goes
+  before you hand in.
+- **What only happens on a rare day,** the [reader](readings.md) of another provider looks for.
+- The tests from before are in the tags `all-tests-2026-12-27` and `all-tests-2026-12-25`.
+
+The structure of the T3 tables that a way needs is in `ways/t3_tables.sql`, without a single row. After a T3 that builds them in another
+way, write it anew from that T3.
 
 ## Publish the release's skills
 
