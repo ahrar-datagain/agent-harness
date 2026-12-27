@@ -241,6 +241,29 @@ cores = 3
 [verify.commands."."]
 node = ["node", "--test"]
 
+[live]
+# docs/live.md. Whoever lands here has read it, so nothing waits for a second yes. `aside`: what no machine runs.
+put = "harness release put $COMMIT $PLACE"
+seen = "harness release seen"
+back = "harness release back --to $LIVE $PLACE"
+look = "harness release look"
+quick = "python3 -B tests/check_release_step.py limits"
+yes = "nobody"
+read = "landed"
+line = "main"
+limit = "40m"
+aside = [
+  "docs/",
+  "tests/",
+  "packages/*/tests/",
+  "ways/",
+  "AGENTS.md",
+  "README.md",
+  "CONTRIBUTING.md",
+  "limits.toml",
+  ".harness.toml",
+]
+
 [neighbours]
 # Each worktree has its own record there. It isn't in Git. And whoever builds a piece adds what it taught to one list of the plan.
 ignore = [".lane/*", "docs/plan.md#Learned while building"]
