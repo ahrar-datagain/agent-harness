@@ -397,7 +397,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 | It hands in | Finished, how it was tried, what is not done, what is different from the order. At once |
 | A reader has read it | Who and when, and each finding as a point. What the next verdict doesn't name again gets its tick. At once |
 | A walk is published with `harness ui publish`, or the hand-in links a page | Among its outputs. A newer version of the page takes the place of the older one |
-| It is on the live line | Live, since when and as which version. If nothing else is open there, the ticket closes |
+| It runs | Live, since when and as which version. If nothing else is open there, the ticket closes |
 | Somebody presses Stop on its thread | "Stopped since", by whom (its lead, a person or another agent), and the reason they gave |
 | Its thread is put to rest until a day in T3 | "Rests until" that day |
 | Its lead says on the desk that it waits, or answers its question so | "Rests since", and what the lead has said |
@@ -424,7 +424,8 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
   alone doesn't reach the ticket: most of them come from neighbours, and no word in them says for sure that a piece is put off.
 - **All agents are stopped** if five of one project are stopped within 15 minutes. Whoever ended a turn by itself within three hours of that rests with them. It is over once as many have worked again as still stand,
   and then each of the others says its own reason.
-- **Live** means here: a version that has the commit [was seen running](live.md). Where the project doesn't say how to see that, the commit is on the live line of its repository. It
+- **Live** means here: a version that has the commit was seen running and stayed. `running.py` says so [for every part of the harness](readings.md#when-a-repair-is-live), and what is only on the main line
+  is not live yet. Where the project doesn't say how to see what runs, it is enough that the commit is on the live line of its repository. It
   counts as well if a lead has put the piece together anew and nine tenths of the lines it added are there.
 
 **What a person writes there reaches the agent.** A comment, an answer to a question, a changed text or a step comes into the conversation of whoever works on the ticket, as a word of that person with the

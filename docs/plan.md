@@ -726,6 +726,9 @@ The newest first. One or two lines each: what happened, and what follows for the
   once.
 - **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
   a state of its own, beside working and being finished.
+- **27 Dec, 10:45.** Three places decided for themselves whether a repair is live, and each had another answer: one took the hour of the hand-in, one the main line, one said yes for a commit that it couldn't find.
+  Two tickets said "Live" too early because of that, and 138 repairs were never looked up because nobody had said in which repository they are. Follows: a word that a person relies on is decided at one place, and
+  "I can't see it" is an answer of its own there, never a yes.
 - **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
   went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
 - **27 Dec, 10:25.** "Of 100 changes 8 had to be repaired" was wrong for the largest project, it is 38, and for the harness 51 instead of 30. A repair in the same push as its fault had

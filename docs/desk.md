@@ -77,8 +77,8 @@ harness desk take-over THREAD     # you lead in the place of that thread now
 [it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
 
 **A hand-in that is live leaves by itself,** once every commit of its branch is on the published line of its own repository, as it
-is or as the same change under another number. `harness desk` shows it once as `went live by itself`, and `harness desk units` for a day. Nobody
-gets a message. Its open word, a stuck or a don't stays. The hand-in stays too
+is or as the same change under another number. `harness desk` shows it once as `went live by itself`, and `harness desk units` for a day. If it doesn't
+[run yet](readings.md#when-a-repair-is-live), it leaves the desk just the same and is called `is on the main line`. Nobody gets a message. Its open word, a stuck or a don't stays. The hand-in stays too
 
 - if one commit is missing, was changed on the way, or joins two branches;
 - if its commit can be somebody else's. It is their own only if T3 has this folder for their thread alone, if they began before it

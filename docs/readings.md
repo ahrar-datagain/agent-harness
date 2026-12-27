@@ -194,13 +194,14 @@ has it as the reader wrote it.
 
 | When | What |
 | --- | --- |
-| Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. |
-| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one. |
+| Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
+| It is there already | Nobody gets a second line. The first one says "again by …". Two reports are one fault if they are at the same function and three quarters of the words of the shorter title stand in the other one. Whoever passes a page on is no second reader of it. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
+| It is new | The writer who has changes in that file hears of it. If nobody has, everybody hears it who works on the ticket of the piece in which it was seen, and whoever has written the file takes it. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
 | Nobody works on a ticket with a CRITICAL or a HIGH | [Whoever leads the project](desk.md#as-a-lead) has it on their desk, in one line for all such tickets. Start one agent for each. A fault that only waits for its repair to go live doesn't count, here and in `harness older`. |
-| The repair is live | The line gets its tick, whoever has made it. That holds also if the lead has put it together anew: then nine tenths of the lines that it added stand in the live version. |
-| It is back | A reader finds it in a version that has the repair, or the repair is taken back: the same line is open again and says why. That commit ticks it no second time. |
+| The repair runs | The line gets its tick, whoever has made it. [What runs](#when-a-repair-is-live) is asked at one place. The tick holds also if the lead has put it together anew: then nine tenths of the lines that it added stand in the live version. |
+| It is back | A reader finds it in a version that has the repair, or the repair is taken back: the same line is open again and says why. That commit ticks it no second time. If the version went back for another reason, the line waits for the next one. |
 | All lines have their tick | The ticket closes. One that asks for a person or a proof doesn't. |
 
 **Into which ticket:** the one with an open line at the same function, or else with the most words in common about the same file. On 231 faults
@@ -231,8 +232,21 @@ harness older add FILE                          # a report that no reader has sa
 
 A file for `add` can hold the findings alone, or one group: `# NAME` at the top, with `Cause:` and `Ticket:` below it.
 
-You may rename a line, write below its note, tick it, open it or take it off. That stays. A line that you open again isn't
-ticked for the same commit once more.
+You may rename a line, write below its note, tick it, open it or take it off. That stays, whatever a reader says later: only a line that the
+program itself has ticked opens again by itself. A line that you open again isn't ticked for the same commit once more. If a new name leaves out
+how grave it is, the note keeps that.
+
+### When a repair is live
+
+`running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket and `harness older` all ask it.
+
+| The project | A commit is live |
+| --- | --- |
+| says [how to see what runs](live.md) | once a version that has it was seen running and stayed. On the main line it only waits, and on a machine that brings nothing out nothing is live |
+| says nothing of it | as soon as it stands on the live line of the repository |
+| either way | never while its repository or the commit isn't here. Then the line stays as it is |
+
+A repair of a line of which nobody knows the repository is looked up in every repository of its project.
 
 ### Where it lies, and what if something is missing
 
@@ -242,9 +256,12 @@ ticked for the same commit once more.
 - **The project has no tickets in Colophon:** its faults stay on the machines, and `harness older` shows them on each one. Whoever opens the file
   reads them all the same. A day after its repair is live, or after somebody has said that it is none, a fault is gone from there.
 - **A private name or a key** never goes out: that sentence is left out and the line says so.
-- **Machines with different versions of the harness:** the list that a machine had kept goes out with the first look of the new version, by the
-  same numbers. What it finds from then on waits there until the machine that writes the tickets has the new version too, and so long
-  it goes on telling its old list, because the version before would take its lines off the tickets otherwise. The old list is deleted 15 days later.
+  The name of a repository that is private goes out as "a repository" with six characters of its number, and that of a reader as "a reader with a private name".
+- **Who writes:** one machine that has the list of private names. It goes on for as long as the others hear it. If it sleeps, another one takes over after a
+  quarter of an hour, and it doesn't take the work back when it wakes. If several could write, the one that hears less than half of all machines stops after ten minutes,
+  so two halves that are cut off from each other never write both.
+- **Machines with different versions of the harness:** the version before 27 December 2026 asks nobody and writes if it comes first by name. As long as it is heard, all others leave it to
+  that one. A word that only a newer version knows waits until the one that writes has it. Colophon refuses whoever has read an older state of a ticket, so nothing is written over.
 
 ## The days it has to hold
 
