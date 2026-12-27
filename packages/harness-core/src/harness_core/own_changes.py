@@ -536,7 +536,18 @@ def lines_of(repo: Path) -> list[str]:
 
         its = migration_map.settings_of(repo)
         names |= {its[key] for key in ("live", "qa") if its[key]}
-    return [f"refs/remotes/{name}" for name in sorted(names)]
+    return [f"refs/remotes/{name}" for name in sorted(names)] + _servers_own(repo, names)  # fmt: skip
+
+
+def _servers_own(repo: Path, names: Iterable[str]) -> list[str]:
+    """What the server itself calls its main line, if it has none of these."""
+    from harness_core import parity
+
+    known = [f"{parity.REMOTE}{name}" for name in names]
+    raw = ask(repo, "for-each-ref", "--format=%(refname) %(symref)", parity.SERVERS_OWN, *known)  # fmt: skip
+    rows = dict(row.split(" ", 1) for row in raw.splitlines())
+    own = rows.pop(parity.SERVERS_OWN, "")
+    return [own] if own and not rows else []
 
 
 def published(

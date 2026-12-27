@@ -528,7 +528,7 @@ def pick_reviewer_target(
     candidates: list[ModelSpec] = []
     seen: set[tuple[str, str]] = set()
     traces: dict[tuple[str, str], catalog.Report] = {}
-    issues: list[str] = []
+    unresolved: dict[str, list[str]] = {}
     requested = prefer_provider.strip()
     preferred_failed = False
     for spec in policy.allowed_models:
@@ -540,8 +540,9 @@ def pick_reviewer_target(
             resolved, trace = _resolve_line(spec, snapshot)
             if resolved is None:
                 if allowed:
-                    issues.append(
-                        f"{spec.providerInstanceId}/{spec.line} ({trace['code']}). {trace['hint']}"
+                    why = f"({trace['code']}). {trace['hint']}"
+                    unresolved.setdefault(why, []).append(
+                        f"{spec.providerInstanceId}/{spec.line}"
                     )
                     if requested == spec.providerInstanceId:
                         preferred_failed = True
@@ -566,6 +567,8 @@ def pick_reviewer_target(
             if not families or not families.isdisjoint(excluded_families):
                 continue
         candidates.append(model)
+    # What holds for all of them, such as a T3 without settings, is said once.
+    issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
     verified_opposite = [
         m
         for m in candidates

@@ -110,7 +110,8 @@ work. The harness never pushes, discards uncommitted changes or drops stashes.
 
 The following example selects a default cached remote line and overrides
 one sibling repository. Omit the line to use the current branch's remote
-upstream, then the first cached origin/qa, origin/main or origin/master.
+upstream, then the first cached origin/qa, origin/main or origin/master,
+then what the server itself calls its main line (`origin/HEAD`), such as `dev`.
 
 ```toml
 [parity]

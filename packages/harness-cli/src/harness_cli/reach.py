@@ -8,11 +8,12 @@ import signal
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import (
     calm_git,
     language_server,
+    needs,
     own_changes,
     parity,
     radar,
@@ -27,6 +28,8 @@ _LITTLE_USE = (
     f"The list would be of little use: more than {reach.MANY} places are hardly one piece of work, and what is like all of them says "
     "little. Name the commits of one piece instead: harness reach BASE..TIP"
 )
+
+_READ: Final = needs.HAS["code that is read"][0]
 
 
 def _repository(folder: Path) -> Path:
@@ -82,9 +85,7 @@ def _text(found: reach.Reach, top: int | None, loose: int) -> str:
         )
         said.append(f"Newly called in several of them, perhaps your rule: {new}")
     if not found.changed:
-        said.append(
-            "No place in a program was changed, so there is nothing to compare."
-        )
+        said.append(f"No place in {_READ} was changed, and only those are read here.")
         return "\n".join(said)
     if len(found.changed) > reach.MANY:
         said.append(f"\n{_LITTLE_USE}")
@@ -208,7 +209,7 @@ def _users_text(found: users.Users, top: int | None, loose: int) -> str:
     if loose:
         said.append(f"{_many(loose, 'open file')} with changes that are in no commit yet. They don't count here.")  # fmt: skip
     if not found.parts:
-        return "\n".join([*said, "Nothing in a program was changed, so nobody can use it."])  # fmt: skip
+        return "\n".join([*said, f"Nothing in {_READ} was changed, and only those are read here."])  # fmt: skip
     if found.not_looked:
         said.append(found.not_looked)
     if len(found.parts) > reach.MANY and top is None:
@@ -388,6 +389,10 @@ def run(argv: Sequence[str]) -> int:
                     "--pieces needs both: the last version whose seams were read, and this one, as in BASE..TIP"
                 )
             return _seams(repo, base, tip, args.pieces, args.json)
+        if not needs.fits("harness reach", repo):
+            # Nothing has failed, but whoever wants data gets none.
+            print(needs.lacks("harness reach", repo), file=sys.stderr if args.json else sys.stdout)  # fmt: skip
+            return int(args.json)
         tip = tip or "HEAD"
         base = base or _start(repo)
         for number in (signal.SIGTERM, signal.SIGHUP) if args.users else ():

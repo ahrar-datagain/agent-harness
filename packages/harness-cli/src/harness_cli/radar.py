@@ -15,6 +15,7 @@ from typing import Any, Final, cast
 from harness_core import (
     change_shown,
     gc,
+    needs,
     parity,
     paths,
     radar,
@@ -595,7 +596,7 @@ def run_brief(argv: Sequence[str]) -> int:
         data["leftovers"] = parity.display_snapshot(data["leftovers"])
         print(json.dumps({"brief": text, "snapshot": data}))
     elif text:
-        print(text)
+        print("\n".join(filter(None, (text, needs.told(ws)))))
         radar.shown(config, data)
     return 0
 
@@ -1051,6 +1052,9 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             if not step["ok"] and step["output"]:
                 for ln in str(step["output"]).splitlines()[:15]:
                     print(f"    {ln}")
+        # Beside a step that says it itself nobody needs it twice.
+        if report["status"] == "untested" and not opts.no_tests and (said := needs.tests_of(ws, report["targets"])):  # fmt: skip
+            print(f"  {said}")
     if not report["targets"]:
         return 2
     if report["status"] == "timeout":

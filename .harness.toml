@@ -37,6 +37,7 @@ notes = ".venv/bin/python ways/notes.py"
 check = ".venv/bin/python ways/check.py"
 install = ".venv/bin/python ways/install.py"
 commands = ".venv/bin/python ways/commands.py"
+strange = ".venv/bin/python ways/strange.py"
 
 [ways.room]
 cores = 3

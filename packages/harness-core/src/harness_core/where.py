@@ -34,6 +34,7 @@ from harness_core import (
     where_rank,
 )
 from harness_core.errors import HarnessError
+from harness_core.needs import ONE_PROJECT
 
 SHOWN: Final = 20
 WHOLE: Final = 3
@@ -52,8 +53,6 @@ FAR: Final = 150
 """A checkout with more files that are otherwise than in a commit gets the map of a nearer one. To read so many again takes about a
 second."""
 TOO_MANY: Final = 20 * FAR
-ONE_PROJECT: Final = 12
-"""A folder with more repositories than this is no project, but a place where many lie side by side."""
 LIMIT_S: Final = 900
 KEPT: Final = 2
 _BEGUN_S: Final = 5.0
@@ -648,7 +647,11 @@ def _entry(n: int, one: Place) -> str:
 def text(maps: Sequence[Map], found: Sequence[Place], also: Sequence[str], above: str = "") -> str:  # fmt: skip
     """The answer for whoever begins the work, in at most `MOST` letters. What belongs to one file stands together, and the
     numbers say which place is the likeliest. `above` is said first, with the commits in it."""
-    first = f"{_mostly_unread(maps)}The places that fit best, 1 is the likeliest. `harness where --show FILE:NAME` shows one whole, with everything that uses it."
+    careful = _mostly_unread(maps)
+    if careful:
+        # Then the right place is hardly among them, and their code would only be in the way.
+        found = [one._replace(code="") for one in found]
+    first = f"{careful}The places that fit best, 1 is the likeliest. `harness where --show FILE:NAME` shows one whole, with everything that uses it."
     if above:
         first = f"{above.format(' and '.join(_commits(maps)))}\n{first}"
     more = [f"Perhaps also in: {', '.join(map(screen.name, also))}"] if also else []

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from harness_core import screen, where
+from harness_core import needs, screen, where
 
 
 def _parts(found: dict[str, Any], working: Sequence[dict[str, Any]]) -> str:
@@ -52,6 +52,9 @@ def run(argv: Sequence[str]) -> int:
         if args.parts:
             parts, working = where.parts(root), where.working(root)
             data, text = {**parts, "working": working}, _parts(parts, working)
+        elif not needs.fits("harness where", root):
+            print(f"{needs.lacks('harness where', root)} Search with `git grep`.", file=sys.stderr)  # fmt: skip
+            return 1
         else:
             with where.opened(root) as maps:
                 if args.show:

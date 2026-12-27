@@ -93,13 +93,16 @@ def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:
     if not begins and not leads(config.state, thread, time.time()):
         return ""
     raw = host.read(rules_source.leads_file(config))
-    return "\n".join(filter(None, (raw.decode().strip() if raw else "", _whole(config.state, thread))))  # fmt: skip
+    return "\n".join(filter(None, (raw.decode().strip() if raw else "", _whole(config.state, thread, begins))))  # fmt: skip
 
 
-def _whole(state: Path, thread: str) -> str:
-    """The question for whoever leads others in a project of which nobody has said yet who leads all of it."""
+def _whole(state: Path, thread: str, begins: bool) -> str:
+    """The question for whoever leads others in a project of which nobody has said yet who leads all of it. Whoever works alone there
+    is asked nothing."""
     here = threads.machine()
     world = desk.glimpse(state, here) if here else None
-    if not world or not who_hears.unsaid(world, (here, thread)):
+    if not world or not who_hears.unsaid(world, me := (here, thread)):
+        return ""
+    if not begins and all(world.now(lead) != me for lead in world.led.values()):
         return ""
     return f"Nobody has said yet who leads all of this project, so what is about the whole of it goes to whoever leads the harness. If that is you, and not only a part of it: `{desk.LEADS}`, once."

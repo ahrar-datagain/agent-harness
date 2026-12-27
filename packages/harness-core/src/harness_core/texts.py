@@ -63,6 +63,7 @@ TEXTS: Final[dict[str, Text]] = {
     "start: where you are": Text("begins", "Harness brief", "Nobody works in the wrong folder or on the wrong branch", r"\bgit\b[^\n]{0,60}\b(?:status|branch|log)\b", less=True),
     "start: ask first": Text("begins", "Known here: ", "Notes and what was said are asked before the person is", r"harness (?:memory|history)\b"),
     "start: the owner's words": Text("begins", "What the owner has said: ", "A question for what is open gets the whole list", r"harness desk (?:open|words|note)"),
+    "start: how it is tested": Text("begins", r"[^\n]* (?:is|are) (?:tested|checked|built) (?:with `|as [^\n]+ says)|Nothing here says how this project", "Whoever changes something tests it as this project is tested, and looks for nothing", r"\b(?:test|tests|rspec|vet|check|lint)\b"),
     "start: the year": Text("begins", "In a web search", "Searches find what is new", r"(?:earch|brave)[^\n]*\b20\d\d\b"),
     "start: not settled": Text("begins", "Not settled yet", "Two that change the same place still talk about it", r"t3_thread_(?:send|read)|harness radar"),
     "start: your own files": Text("begins", r"Uncommitted in|Committed by|Edits recorded|No uncommitted files|Missing here: your|Checkout unknown", "After a summary nobody searches for their own work", whole=True),

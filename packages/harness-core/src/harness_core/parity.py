@@ -34,6 +34,8 @@ REMOTE = "refs/remotes/"
 FALLBACK_LINES = tuple(
     REMOTE + name for name in ("origin/qa", "origin/main", "origin/master")
 )
+SERVERS_OWN = REMOTE + "origin/HEAD"
+"""It counts only where none of those lines is there: many projects call theirs `dev`, `develop` or `trunk`."""
 DEFAULT_REGENERABLE_DIRS = (
     ".venv",
     "__pycache__",
@@ -855,7 +857,8 @@ def ref_inventory(
     decides: bool = False,
     remarks: list[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count.
+    """Read only direct local refs. Symbolic aliases such as origin/HEAD never count. What the server itself calls its main line, as Git
+    noted it at the clone, stands as what that alias follows.
 
     `broken` gets each name that Git leaves out because it cannot read it, with what to do (`damaged_names.ways`). It is
     not the same as one that is not there. Whoever `decides` something by that says so. `remarks` gets what Git says and
@@ -871,6 +874,8 @@ def ref_inventory(
         if not sym:
             refs[ref] = oid(raw)
             upstreams[ref] = up
+        elif ref == SERVERS_OWN:
+            upstreams[ref] = sym
     if broken is not None and warned is not None:
         broken |= _damaged(repo, warned, refs, decides, remarks)
     return refs, upstreams
@@ -927,6 +932,8 @@ def resolve_line(
             return line, "fallback" if line in refs else "unreadable"
         if rest:
             return "", "unreadable"
+    if (line := upstreams.get(SERVERS_OWN, "")) in (*refs, *broken):
+        return line, "fallback" if line in refs else "unreadable"
     return None, "missing"
 
 
@@ -1827,7 +1834,7 @@ def leftovers_snapshot(
     if not repos and not broken:
         issues.append(
             {
-                "code": "parity_no_repositories",
+                "code": NONE_HERE,
                 "repo": ws.name,
                 "count": 0,
                 "paths": [],
@@ -1908,6 +1915,27 @@ def unit_snapshot(
     if not _supports_topics(snap, require_patches=False):
         raise HarnessError("parity_topic_evidence_required")
     return snap
+
+
+NONE_HERE = "parity_no_repositories"
+"""It says that there is nothing to look at, so only whoever checks the repositories hears of it."""
+_COUNTED = {
+    "ahead": ("commit that is not on the server", "commits that are not on the server"),
+    "behind": ("commit behind", "commits behind"),
+    "stash": ("stash", "stashes"),
+    "unowned_dirty": ("changed file nobody has claimed", "changed files nobody has claimed"),
+    "worktree_leftover": ("worktree left over", "worktrees left over"),
+    "branch_leftover": ("branch left over", "branches left over"),
+}  # fmt: skip
+"""One of them, and more."""
+
+
+def short(issue: Row) -> str:
+    """The same for somebody who wants to know how things stand, and not which file."""
+    if words := _COUNTED.get(issue["code"].removeprefix("parity_")):
+        many = issue["count"]
+        return f"{issue['repo']} {many} {words[many != 1]}"
+    return f"{issue['repo']}: {issue['message'].rstrip('.')}"
 
 
 def describe(issue: Row, *, full: bool = False, include_repo: bool = True) -> str:

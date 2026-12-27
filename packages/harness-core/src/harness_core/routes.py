@@ -2389,6 +2389,8 @@ def format_routes_text(report: dict[str, Any]) -> str:
         f"Routes ({', '.join(report['repos'])} @ {report['ref']}): "
         f"{report['matched_routes']}/{report['total_routes']} route(s) in {report['duration_ms']}ms"
     )
+    if not report["total_routes"]:
+        return f"No route is read in {', '.join(report['repos'])}. Those of FastAPI, Starlette, Next.js, Express and Hono are."
     if not routes:
         return header + "\n  (no matching routes)"
     lines = [header]

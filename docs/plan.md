@@ -735,6 +735,9 @@ The newest first. One or two lines each: what happened, and what follows for the
   the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
 - **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
   everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 13:05.** The harness was played in ten public projects that nobody here knows. It left nothing behind and was mostly quiet, but it said "no folder of migrations here" beside 70 of them, "0 routes" where it can't
+  read them, and "eslint passed" where nobody uses eslint. Each part had looked for itself, in 28 modules, and took "I can't read that" for "there is none". Follows: what a part needs of a project stands
+  [in one list](needs.md), and an answer says for what it is before it says that there is nothing.
 - **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
   read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 11:50.** With the old Team went a rule that nobody had written down: its store made 642 of 671 plain folders on one machine belong to their project. Follows:

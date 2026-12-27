@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sqlite3
 import sys
 from collections.abc import Iterator, Sequence
@@ -31,6 +30,7 @@ from harness_core import (
     git_packs,
     git_version,
     host,
+    needs,
     parity,
     paths,
     proof_plan,
@@ -1016,39 +1016,21 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     checks.extend(_copies_checks(config))
     checks.extend(_notes_checks(ws, config))
 
-    # 5. Verification tooling / check setup
-    found_tools: list[str] = []
-    for repo in repos or [ws]:
-        if (repo / "pyproject.toml").is_file() or (repo / "requirements.txt").is_file():
-            if "python" not in found_tools:
-                found_tools.append("python")
-        if (repo / "package.json").is_file():
-            if "node" not in found_tools:
-                found_tools.append("node")
-    avail_bins = [
-        b for b in ("ruff", "pyright", "pytest") if shutil.which(b) is not None
-    ]
-    if found_tools or avail_bins:
-        desc = ", ".join(found_tools + avail_bins)
-        checks.append(
-            Check(
-                "workspace",
-                "workspace.check_setup",
-                "ok",
-                f"Verification ready for `harness verify` ({desc}).",
-            )
+    # 5. How this project is tested
+    how = needs.told(ws, asked=True)
+    unknown = how == needs.UNKNOWN
+    checks.append(
+        Check(
+            "workspace",
+            "workspace.check_setup",
+            "you" if unknown else "ok",
+            how,
+            "Write it into the project's AGENTS.md or CLAUDE.md, and every agent knows it."
+            if unknown
+            else "",
+            unknown,
         )
-    else:
-        checks.append(
-            Check(
-                "workspace",
-                "workspace.check_setup",
-                "you",
-                "No language tooling detected for automatic verification.",
-                "Add pyproject.toml/package.json or pass explicit paths to `harness verify`.",
-                True,
-            )
-        )
+    )
 
     # 6. Colophon work-item connectivity & project discovery (read-only)
     cstatus = colophon_tickets.whoami()

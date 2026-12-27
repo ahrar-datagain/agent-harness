@@ -25,6 +25,7 @@ from harness_core import (
     migration_giver,
     migration_map,
     migration_view,
+    needs,
     parity,
     paths,
     radar,
@@ -654,7 +655,7 @@ def run_migration(argv: Sequence[str]) -> int:
     for one in unread:
         print(f"NOT READ: {one['repo']}, {one['why']}.")
     if not maps and not code:
-        print(f"migrations ({ws.name}): no folder of migrations here")
+        print(f"migrations ({ws.name}): {needs.lacks('harness migration', ws)}")
     return code
 
 

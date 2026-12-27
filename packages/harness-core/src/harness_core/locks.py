@@ -19,7 +19,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, inbox, parity, paths, radar, sensors
+from harness_core import files, inbox, needs, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
 
@@ -469,6 +469,8 @@ def allocate_migration(
         return {"ok": False, **about, "reason": "no_number", "next": why}
 
     if not folder:
+        if not needs.fits("harness migration", workspace):
+            return refuse(needs.lacks("harness migration", workspace).rstrip("."))
         return refuse(f"{versions_dir} is no folder in there, or nobody can enter it")
     # It decides by the settings, so where nobody knows which ones hold it is refused.
     migration_map.settings_of(workspace)

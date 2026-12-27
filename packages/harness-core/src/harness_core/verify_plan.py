@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from harness_core import mapped_runner, verify_inputs
+from harness_core import mapped_runner, needs, verify_inputs
 from harness_core.errors import HarnessError
 from harness_core.verify_policy import VerifyPolicy
 
@@ -141,7 +141,8 @@ class Plan:
                 "unverified",
                 0,
                 [],
-                f"no test command known for {self.label}",
+                needs.tests_of(self.repo, self.tests)
+                or f"no test command known for {self.label}",
             ).with_execution(self.tests)
         run = (
             mapped_runner.run_pytest if self.name == PYTEST else mapped_runner.run_node

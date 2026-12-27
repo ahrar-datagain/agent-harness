@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_core import (
     changed_findings,
+    needs,
     paths,
     radar,
     receipts,
@@ -365,7 +366,8 @@ def verify_changed(
     if fix_format:
         for repo, files in grouped.items():
             py = [f for f in files if f.endswith(".py")]
-            if py and (tool := _find_tool(repo, "ruff")):
+            # In a project that doesn't use ruff its form would be a foreign one.
+            if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):  # fmt: skip
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
     comparison = (
         changed_findings.Comparison()
@@ -517,7 +519,8 @@ def verify_changed(
         if py_files:
             ruff = _find_tool(repo, "ruff")
             if ruff:
-                if whole_tree and not fix_format:
+                only = () if needs.fits("ruff", repo) else changed_findings.REAL
+                if whole_tree and not fix_format and not only:
                     steps.append(
                         _run_step(
                             "ruff-format",
@@ -528,11 +531,13 @@ def verify_changed(
                     )
                 if whole_tree:
                     steps.append(
-                        _run_step("ruff-check", repo, ws, [*ruff, "check", *py_files])
+                        _run_step(
+                            "ruff-check", repo, ws, [*ruff, "check", *only, *py_files]
+                        )  # fmt: skip
                     )
 
             pyright = _find_tool(repo, "pyright")
-            if pyright and (repo / "pyproject.toml").is_file():
+            if pyright and needs.fits("pyright", repo):
                 steps.append(
                     _run_step("pyright", repo, ws, [*pyright, *py_files], timeout=90)
                 )
@@ -543,7 +548,8 @@ def verify_changed(
 
         if ts_js_files:
             for linter in ("oxlint", "eslint"):
-                lbin = _find_tool(repo, linter)
+                # One of this machine says nothing about a project that doesn't use it.
+                lbin = needs.fits(linter, repo) and _find_tool(repo, linter)
                 if lbin:
                     steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
                     break

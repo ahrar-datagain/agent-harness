@@ -15,9 +15,9 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
-from harness_core import clash_left, parity, radar, receipts, sensors
+from harness_core import clash_left, needs, parity, radar, receipts, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -293,6 +293,10 @@ def _sensor_rows(
         )
 
 
+REAL: Final = ("--select=E9,F63,F7,F82",)
+"""What of ruff's rules finds code that cannot run: no whole sentence, a name that is nowhere."""
+
+
 def _ruff[T](
     root: Path,
     files: list[str],
@@ -323,6 +327,7 @@ def _lint_rows(
     tool: list[str],
     prefix: str,
     aliases: dict[str, str] | None = None,
+    only: Sequence[str] = (),
 ) -> Iterable[Occurrence]:
     if not files:
         return
@@ -340,7 +345,7 @@ def _lint_rows(
         return found
 
     sources: dict[str, list[str]] = {}
-    ask = ("check", "--output-format=json")
+    ask = ("check", "--output-format=json", *only)
     for rel, code, message, start, stop, col in _ruff(root, files, tool, ask, read):
         if rel not in sources:
             sources[rel] = (root / rel).read_text().splitlines()
@@ -624,13 +629,16 @@ def compare(
                         and prior[p].path not in broken
                     ]
                     _configure(parent, repo, old)
+                    # Whoever doesn't use ruff has a form of their own. What cannot run is wrong everywhere.
+                    only = () if needs.fits("ruff", repo) else REAL
+                    if not only:
+                        result.add(
+                            _format_rows(parent, old, tool, prefix, aliases),
+                            _format_rows(repo, py, tool, prefix),
+                        )
                     result.add(
-                        _format_rows(parent, old, tool, prefix, aliases),
-                        _format_rows(repo, py, tool, prefix),
-                    )
-                    result.add(
-                        _lint_rows(parent, old, tool, prefix, aliases),
-                        _lint_rows(repo, py, tool, prefix),
+                        _lint_rows(parent, old, tool, prefix, aliases, only),
+                        _lint_rows(repo, py, tool, prefix, only=only),
                     )
                 result.notes += [
                     f"{prefix}{aliases[path]} could not be parsed before this change, "

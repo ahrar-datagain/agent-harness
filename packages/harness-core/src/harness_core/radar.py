@@ -2187,17 +2187,10 @@ def build_brief(
     lines.extend(reminders)
     # At a start nobody did anything about these, the peers, the board, the work in hand or a machine that wasn't reached: it was the
     # same with and without them (docs/listener.md). Whoever asks gets them.
-    if issues and not advisory:
-        lines.append(
-            "Workspace: "
-            + ", ".join(
-                f"{i['repo']} "
-                + ("root " if i["code"] in ("parity_ahead", "parity_behind") else "")
-                + f"{i['code'].removeprefix('parity_')}={i['count']}"
-                for i in issues[:5]
-            )
-            + ". Run harness radar for details."
-        )
+    if told := [parity.short(i) for i in issues if i["code"] != parity.NONE_HERE]:
+        if not advisory:
+            more = f", and {len(told) - 5} more" if len(told) > 5 else ""
+            lines.append(f"Workspace: {', '.join(told[:5])}{more}. `harness radar` has more.")  # fmt: skip
     if collisions:
         sample = "; ".join(
             f"{c['path']} [{', '.join(h['thread_id'] for h in c['holders'])}]"

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 from zoneinfo import ZoneInfo
 
+from harness_core import needs
+
 type Row = dict[str, Any]
 
 DEAR_MS: Final = 20
@@ -269,13 +271,18 @@ def _slow(ask: Ask) -> str:
 
 
 def _migrations(ask: Ask) -> str:
-    """All numbers for whoever has a migration in hand, and at a turn what has become red for this thread. And that there may be
-    a new commit, at each turn."""
-    from harness_core import migration_view, shared_wake
+    """All numbers for whoever has a migration in hand, and at a turn what has become red for this thread."""
+    from harness_core import migration_view
 
-    if "PostTool" not in ask.event:
-        shared_wake.at_event(ask.state)
     return migration_view.at_event(ask.event, ask.payload, ask.state)
+
+
+def _commits(ask: Ask) -> str:
+    """That there may be a new commit, at each turn. It never says anything here."""
+    from harness_core import shared_wake
+
+    shared_wake.at_event(ask.state)
+    return ""
 
 
 def _others(ask: Ask) -> str:
@@ -375,6 +382,18 @@ def _clock(ask: Ask) -> str:
     return f"now {now:%H:%M:%S %Z %Y-%m-%d} ({day}{utc:%H:%M:%S}Z)"
 
 
+def _tested(ask: Ask) -> str:
+    """How this project is tested, for whoever begins there. Whoever goes on has worked in it already."""
+    from harness_core.errors import HarnessError
+
+    folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
+    if ask.goes_on or ask.payload.get("source") in ("resume", "compact") or not isinstance(folder, str) or not folder:  # fmt: skip
+        return ""
+    with suppress(HarnessError, OSError):
+        return needs.told(Path(folder), ask.provider)
+    return ""
+
+
 def _begins(ask: Ask) -> str:
     """What a session should know at its start. Git has half of the time, so the rest is said also if it doesn't answer. Of one that
     goes on only what is new gets out of here (`said_once`), and the migrations wait until it has one in hand."""
@@ -389,7 +408,7 @@ def _begins(ask: Ask) -> str:
     with repository.within(radar.START_S / 2):
         says = radar.acp_context if ask.provider == "antigravity" else radar.context
         brief = says(ask.event, ask.payload, ask.state / "radar", goes_on=ask.goes_on)
-        brief = "\n".join(filter(None, (brief, year)))
+        brief = "\n".join(filter(None, (brief, _tested(ask), year)))
         if ask.provider == "antigravity" or ask.payload.get("source") != "compact":
             return brief
         from harness_core import compact
@@ -538,6 +557,7 @@ _CHANGES: Final = (
 )
 _TURN: Final = (
     ("scale", _slow),
+    ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
     ("notices", _notices),
@@ -548,6 +568,7 @@ _BEGIN: Final = (
     ("leads", _leads),
     ("checks", _checks),
     ("begins", _begins),
+    ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
 )
@@ -629,7 +650,9 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         )
     },
 }
-"""What is said at each event, the most important first. A new part goes in here and nowhere else."""
+"""What is said at each event, the most important first. A new part goes in here, and what it needs of a project into `needs.NEEDS`."""
+if without := {name for events in PARTS.values() for parts in events.values() for name, _ in parts} - needs.NEEDS.keys():  # fmt: skip
+    raise RuntimeError(f"needs.NEEDS has no line for {', '.join(sorted(without))}")
 
 
 # ---- The program --------------------------------------------------------------------------------------------------------
@@ -695,6 +718,16 @@ def _names(event: str, payload: Row) -> None:
         os.environ["T3CODE_THREAD_ID"] = thread
 
 
+def _fits(name: str, ask: Ask) -> bool:
+    """Whether the project of this conversation has what the part needs, or this step has it in hand."""
+    if not needs.NEEDS.get(name) or ask.payload.get("invocationNum"):
+        # Gemini hears of a step only with its next one, and that names no file any more.
+        return True
+    folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
+    step = json.dumps([call.get("tool_input") for call in calls(ask)] + [ask.payload.get("toolCall")]) if "Tool" in ask.event else ""  # fmt: skip
+    return not isinstance(folder, str) or not folder or needs.fits(name, Path(folder), step)  # fmt: skip
+
+
 def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     from harness_core import inbox, paths
 
@@ -733,7 +766,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
             continue
         began, said = _spent(), cast("str | Row", "")
         try:
-            said = part(ask)
+            said = part(ask) if _fits(name, ask) else ""
         except Exception as exc:
             # One that fails takes nothing from the others.
             print(f"{name} not said ({type(exc).__name__}).", file=sys.stderr)
