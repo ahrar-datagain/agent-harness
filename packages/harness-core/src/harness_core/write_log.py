@@ -20,6 +20,7 @@ from harness_core import (
     desk,
     files,
     leftovers,
+    listener_cost,
     migration_view,
     neighbours,
     paths,
@@ -38,8 +39,6 @@ STAYS_S: Final = 600
 """So long a line stays at least. After an end the log is small again within seconds, and nobody would have read it."""
 POLITE_S: Final = 10
 SAMPLES: Final = 4
-_READS: Final = 123, 127
-"""From here to there are the five places in the shared file of a store where SQLite locks as long as a read lasts (`WAL_READ_LOCK` in its `wal.c`)."""
 _PROC: Final = Path("/proc")
 PART: Final = "write-log"
 NOBODY: Final = "nobody"
@@ -80,6 +79,33 @@ def _size(store: Path) -> int:
 
 def _note(state: Path) -> Path:
     return state / "write-log.json"
+
+
+def sample(state: Path) -> None:
+    """A passive observation. The existing alarm and its actions retain their own thresholds."""
+    old = listener_cost.t3_sample(state)
+    current = listener_cost.measured(old)
+    if current and _size(_store()) > listener_cost.WAL_MB << 20:
+        now = current["at"]
+        before: dict[str, Any] = (
+            old.get("readers", {})
+            if old.get("id") == current["id"] and 0 <= now - old.get("at", 0) <= 120
+            else {}
+        )
+        current["readers"] = {
+            one.key: [
+                before.get(one.key, [now])[0],
+                threads.one_line(one.name, 80),
+                one.pid,
+            ]
+            for one in readers(_store())
+        }
+    if current or old:
+        files.atomic_write(
+            listener_cost.folder(state) / "t3.json",
+            json.dumps(current).encode(),
+            durable=False,
+        )
 
 
 def look(state: Path) -> None:
@@ -140,20 +166,6 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
 # ---- Who reads ----------------------------------------------------------------------------------------------------------
 
 
-def _locked(shared: int) -> set[int]:
-    """Who is reading at this moment, by the locks on the shared file with this number."""
-    found = set[int]()
-    for line in (_PROC / "locks").read_text().splitlines():
-        # `7: POSIX  ADVISORY  READ 4711 fd:01:131 124 125`. Who only waits for a lock has an arrow there. The kernel makes one
-        # range of locks that lie side by side.
-        words = line.split()
-        if len(words) != 8 or words[3] != "READ" or not words[5].endswith(f":{shared}"):
-            continue
-        if int(words[6]) <= _READS[1] and int(words[7].replace("EOF", "999")) >= _READS[0]:  # fmt: skip
-            found.add(int(words[4]))
-    return found
-
-
 def readers(store: Path) -> list[Reader]:
     """All programs of this user that read this store without a break, but T3 itself and what it has started itself."""
     own = 0
@@ -161,11 +173,11 @@ def readers(store: Path) -> list[Reader]:
         own = int(json.loads((store.parent / "server-runtime.json").read_text())["pid"])
     try:
         shared = _beside(store, "-shm").stat().st_ino
-        pids = _locked(shared)
+        pids = listener_cost.locked(_PROC, shared)
         for _ in range(SAMPLES - 1):
             # Most reads take milliseconds, and one that was there by chance is gone by now.
             time.sleep(0.1)
-            pids &= _locked(shared)
+            pids &= listener_cost.locked(_PROC, shared)
     except OSError, ValueError:
         return []
     found = [_reader(pid, store) for pid in pids - {own, os.getpid()}]
@@ -260,7 +272,9 @@ def _ends(one: Reader, store: Path) -> str:
         return f"that failed ({type(exc).__name__})"
     try:
         # A number can belong to somebody else a moment later, and this handle can't. So it is looked at once more behind it.
-        reads = one.pid in _locked(_beside(store, "-shm").stat().st_ino)
+        reads = one.pid in listener_cost.locked(
+            _PROC, _beside(store, "-shm").stat().st_ino
+        )
         if not reads or _reader(one.pid, store) != one or _keeps(one, store):
             return "it was no longer the same when it was looked at again"
         for how, seconds in ((signal.SIGTERM, POLITE_S), (signal.SIGKILL, POLITE_S)):

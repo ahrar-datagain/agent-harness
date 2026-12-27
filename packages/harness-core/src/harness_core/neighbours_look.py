@@ -1267,7 +1267,14 @@ def _say_all(
     quiet: Row = {**new[HANDED], "read": [], "made": 0}
     # That a step is ticked goes along with the next exchange as well.
     named = {id_: one["ticket"] for id_, one in tickets.items()}, tickets_.get("rests")
-    readings = more.get("offer", {}).get("read", {})
+    from harness_core import listener_cost
+
+    room = more.get("offer", {})
+    readings = (
+        room.get("read", {}),
+        room.get("t3_at", 0) // listener_cost.T3_PUBLISH_S,
+        room.get("t3_main", 0) > listener_cost.T3_BUSY,
+    )
     mark = digest({**said, "threads": calm, "offer": readings, "called": {}, "full": full, "tickets": named, HANDED: quiet})  # fmt: skip
     news = decided or bool(changed - {THREADS, HANDED, NUMBERS, TEXTS, PACKETS})
     previous = migration_view.kept(db, "mark", "last_agent")

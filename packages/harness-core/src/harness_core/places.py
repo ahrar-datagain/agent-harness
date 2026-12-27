@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from harness_core import (
     host,
+    listener_cost,
     machines,
     migration_view,
     neighbours,
@@ -430,12 +431,29 @@ def running(all_: World, *, readers: bool = False) -> Counter[str]:
     return Counter(m for (m, _), row in all_.people.items() if row["state"] in _RUNS)
 
 
-def load(offer: Row, count: int) -> float:
+def _main(offer: Row, now: float) -> float | None:
+    used = offer.get("t3_main")
+    when = offer.get("t3_at", 0.0)
+    if (
+        used is None
+        or not 0 <= used <= 100
+        or not 0 <= now - when <= listener_cost.T3_WINDOW
+    ):
+        return None
+    return used
+
+
+def load(offer: Row, count: int, *, helper_at: float | None = None) -> float:
     """Projected share of processors after one more start, including this one."""
     cores = offer.get("cores", 0)
-    return (
+    cpu = (
         offer["busy"] / 100 + PER_AGENT * (count + 1) / cores if cores else float("inf")
     )
+    if helper_at is not None:
+        main = _main(offer, helper_at)
+        if main is not None and main > listener_cost.T3_BUSY:
+            return max(cpu, main / listener_cost.T3_BUSY)
+    return cpu
 
 
 def rank(
@@ -484,6 +502,7 @@ def _reserve(
     request: Row | None = None,
     reading: bool = False,
     confirming: bool = False,
+    helper: bool = False,
     allow_busy: bool = False,
 ) -> _Choice:
     """Serialize only recounting and claiming. No Git, T3, network or policy callbacks under the lock."""
@@ -525,7 +544,10 @@ def _reserve(
             if amount is None or amount >= (READER_LIMIT if reading else FULL):
                 continue
             near = bool(request and not request["auto"] and where == here)
-            pressure = max(one.pressure, load(said, runs[where]))
+            pressure = max(
+                one.pressure,
+                load(said, runs[where], helper_at=now if reading or helper else None),
+            )
             over = pressure > BUSY
             if over:
                 if confirming and not reading and not allow_busy:
@@ -586,6 +608,7 @@ def admit(
     reservation: str,
     reading: bool = False,
     expected: str = "",
+    helper: bool = False,
     allow_busy: bool = False,
 ) -> None:
     """The receiving machine has the final say, including its own concurrent starts."""
@@ -625,6 +648,7 @@ def admit(
         reservation,
         reading=reading,
         confirming=True,
+        helper=helper,
         allow_busy=allow_busy,
     )
 
@@ -934,7 +958,8 @@ def _place(
     if not instance or not name:
         raise _Unknown("the model is unknown")
     offered = all_.offers[requested]
-    if used(offered, instance, name, now) is None:
+    amount = used(offered, instance, name, now)
+    if amount is None:
         raise _Unknown(
             f"there is no current model-specific limit for {instance} {name}"
         )
@@ -995,6 +1020,9 @@ def _place(
                 resets.append(until)
         return why
 
+    def pressure(k: str) -> float:
+        return load(all_.offers[k], runs[k], helper_at=now if parent else None)
+
     def cannot(id_: str) -> str:
         """Project and account checks cost no reservation. A named route remains advice only."""
         said = all_.offers.get(id_, {})
@@ -1030,7 +1058,7 @@ def _place(
             return "by the settings here it gets nothing of this project"
         if why := limit(said):
             return why
-        if not auto and load(said, runs[id_]) > BUSY:
+        if not auto and pressure(id_) > BUSY:
             return "no processor room"
         choices[id_] = project
         return ""
@@ -1043,15 +1071,16 @@ def _place(
         if not alternatives or route not in all_.offers:
             return {}
 
-        def pressure(k: str) -> float:
-            return load(all_.offers[k], runs[k])
-
         better = min(alternatives, key=pressure)
         if pressure(better) > pressure(route) - NEAR:
             return {}
 
         def describe(id_: str) -> str:
-            return f"{all_.machines[id_][0]} has {_count(all_, runs, id_)} ({pressure(id_):.0%} load)"
+            offer = all_.offers[id_]
+            info = f"{load(offer, runs[id_]):.0%} projected CPU load"
+            if parent and (main := _main(offer, now)) is not None:
+                info += f", T3 main thread {main:.1f}%"
+            return f"{all_.machines[id_][0]} has {_count(all_, runs, id_)} ({info})"
 
         return {
             "hint": f'{describe(route)} and {describe(better)}, so try environmentId "auto" next time.'
@@ -1089,6 +1118,7 @@ def _place(
             now,
             request["reservation"],
             request=request,
+            helper=bool(parent),
             # For an implicit worktree a busy peer was already excluded. The
             # local start still occupies a place even when its processors are busy.
             allow_busy=True,
@@ -1096,7 +1126,11 @@ def _place(
         best = choice.machine
         over = choice.pressure > BUSY
         warning = (
-            "Every eligible machine has busy processors. Starting on the best available one. "
+            (
+                "All eligible machines have busy processors or a busy T3 main thread. Starting on the best available one. "
+                if parent
+                else "Every eligible machine has busy processors. Starting on the best available one. "
+            )
             if over
             else ""
         )
@@ -1180,8 +1214,7 @@ def _place(
                 return {
                     "to": "",
                     "why": str(no),
-                    "different": load(all_.offers[best], runs[best])
-                    < load(all_.offers[here], runs[here]),
+                    "different": pressure(best) < pressure(here),
                 }
             nots[best] = "T3 would start the helper from a different commit"
         except (Stays, shared.No, HarnessError, OSError) as exc:
@@ -1230,6 +1263,8 @@ def _send(
     }
     if not worktree:
         asked.update(v=places_trip.ROOT, start={}, branch="", repos=list(repos))
+        if parent:
+            asked["helper"] = True
     elif parent and checkout:
         asked |= places_trip.for_helper(folder, repos, checkout, parent["branch"])
         asked.update(caller=here, root=str(folder.resolve()))

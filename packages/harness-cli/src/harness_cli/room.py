@@ -26,6 +26,7 @@ from harness_core import (
     files,
     handed,
     host,
+    listener_cost,
     newest,
     parts,
     paths,
@@ -856,6 +857,8 @@ def machines(argv: Sequence[str]) -> int:
             print(view["not_set"])
         else:
             _show(view)
+        if report := view.get("t3"):
+            _t3(report)
         # An older harness on another machine does not say it.
         for part in ("disk", "checks"):
             if view.get(part):
@@ -875,6 +878,23 @@ def _look(row: Mapping[str, Any]) -> dict[str, Any]:
         return trip.look(machines_.reach(row))
     except trip.Gone as gone:
         return {"unreachable": f"connection_{gone}"}
+
+
+def _t3(report: Mapping[str, Any]) -> None:
+    main, wal = report.get("t3_main"), report.get("t3_wal")
+    used = f"{main:.1f}%" if main is not None else "unknown"
+    size = f"{wal / (1 << 20):.1f} MiB" if wal is not None else "unknown"
+    line = f"T3 main thread {used}, write log {size}"
+    if wal is not None and wal > listener_cost.WAL_MB << 20:
+        if readers := report.get("longest"):
+            names = ", ".join(f"{row['name']} (PID {row['pid']})" for row in readers)
+            age = int(report["observed"] - readers[0]["since"])
+            line += (
+                f", longest observed read {names} for at least {age} s at last sample"
+            )
+        else:
+            line += ", no sustained reader identified"
+    print(line)
 
 
 def _show(view: Mapping[str, Any]) -> None:

@@ -33,6 +33,7 @@ NEW: Final = (
     _PIECES,
     "the usage windows for each offered model, the review targets and the number of reader places",
     "why no reader is at a hand-in, and when one begins",
+    "the T3 main thread reading, its time and the write log size",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -270,6 +271,8 @@ def _offer(said: Any) -> Row:
             **{key: _ids(said[key]) for key in ("providers", "links")},
             # A machine with an older harness doesn't say these. Then nobody is put there without having named it.
             "cores": _number(said.get("cores", 0)),
+            **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
+            **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
             **{key: bool(said.get(key)) for key in ("takes", "last")},
             "used": _table(
                 said.get("used", {}), _id, partial(_table, key=_id, one=limit)
@@ -1078,6 +1081,8 @@ def active(db: Any) -> World:
 
 def _by_our_clock(offer: Row, shift: float) -> Row:
     """T3 checked on the peer's clock. Reset times come from the provider. Cached rows stay untouched."""
+    if shift and offer.get("t3_at"):
+        offer = offer | {"t3_at": offer["t3_at"] + shift}
     if shift and (read := offer.get("read")):
         return {
             **offer,

@@ -173,7 +173,7 @@ def offer(
 ) -> tuple[Row, dict[str, str], list[str]]:
     """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
     which nobody can say it. One that has just failed is not asked again for that."""
-    from harness_core import limits_read, roster_advice
+    from harness_core import limits_read, listener_cost, roster_advice
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
@@ -217,6 +217,7 @@ def offer(
         "cores": os.cpu_count() or 1,
         "fresh": roster_advice.placement_targets(catalog),
         **_taken(config),
+        **listener_cost.pressure(config.state),
         **limits_read.said(catalog, ready, state=config.state),
     }
     return has, known, [git for git in all_ if git not in known]
@@ -423,7 +424,11 @@ def _machines(
                 "not": why,
                 "busy_processors": not why and pressure > places.BUSY,
                 "providers": sorted({key[0] for key in able}),
-                **{k: said[k] for k in ("busy", "memory") if k in said},
+                **{
+                    k: said[k]
+                    for k in ("busy", "memory", "t3_main", "t3_at", "t3_wal")
+                    if k in said
+                },
             }
         )
     free = any(not row["not"] and not row["busy_processors"] for row in rows)

@@ -481,6 +481,9 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             time.time(),
             reservation=key,
             expected=asked["destination"],
+            # Shared helpers and ordinary launches both use the project's root.
+            helper=asked.get("v") == HELPER
+            or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
         )
     except Busy:

@@ -4,6 +4,19 @@
 share a machine need not ask each other for a turn. `harness machines` shows
 who has room, who waits and what is idle, and [which version of the harness is where](release-check.md#which-version-is-where).
 
+The T3 line shows the share of one processor used by the server's main thread over the last two to three
+minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.
+After a restart, a long gap or a missing reading, the figure is unknown. Over 85% counts as busy for
+placement of helpers and independent readers. A missing figure leaves that choice to the other readings.
+The listener publishes fresh figures about once a minute and when the main thread crosses the threshold.
+Machines reporting neither measurement omit this line. Heavy commands keep their own admission rules.
+
+The same line shows the size of the write-ahead log. Above 256 MiB the listener samples SQLite read locks.
+The machine report names the program and process ID of the longest observed reader still holding a lock.
+Readers first seen together share that distinction. A large log alone cannot identify a reader.
+The measurement opens neither the database nor its log and changes no process. In JSON these fields are
+under `t3` on each machine. Shared offers contain the load, reading time and log size only.
+
 ```sh
 harness machines --set-up      # once on each machine, see "What a machine gives"
 harness run --cores 4 --memory 6 --disk 2 --limit 20m --for hand-in -- uv run pytest -q

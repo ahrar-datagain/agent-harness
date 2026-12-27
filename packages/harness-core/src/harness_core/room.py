@@ -283,7 +283,7 @@ def look(
 ) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
-    full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state)}  # fmt: skip
+    full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
     try:
         return Room(config, needs=needs).view(size) | full
     except HarnessError as error:

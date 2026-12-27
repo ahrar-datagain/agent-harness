@@ -207,18 +207,22 @@ def _due(config: paths.HarnessPaths, old: Mapping[str, float], now: float, reset
 def tend(config: paths.HarnessPaths) -> None:
     """The listener's periodic look, even without a T3 client. Never wait in the front or a hook."""
     from harness_core import (
+        listener_cost,
         machines,
         migration_view,
         neighbours,
         neighbours_meet,
         places_files,
         threads,
+        write_log,
     )
 
     state = config.state
     try:
         if not (here := threads.machine()) or neighbours_meet.second(state):
             return
+        with suppress(OSError, ValueError, HarnessError):
+            write_log.sample(state)
         with neighbours.opened(state) as db:
             kept = (
                 migration_view.kept(db, "here", "offer", "last_agent", "counts")
@@ -241,8 +245,17 @@ def tend(config: paths.HarnessPaths) -> None:
         if not receives and not recent:
             return
         snapshot = fresh(config, Catalog(), age=_RENEW_S)
-        advertised = kept.get("offer", {}).get("said", {}).get("read", {})
-        if advertised == _readings(snapshot, snapshot.ready(), state):
+        offer = kept.get("offer", {}).get("said", {})
+        health = listener_cost.pressure(state)
+        old_busy = offer.get("t3_main", 0) > listener_cost.T3_BUSY
+        busy = health.get("t3_main", 0) > listener_cost.T3_BUSY
+        changed = old_busy != busy or ("t3_main" in health) != ("t3_main" in offer)
+        changed |= (
+            health.get("t3_at", 0) - offer.get("t3_at", 0) >= listener_cost.T3_PUBLISH_S
+        )
+        if not changed and offer.get("read", {}) == _readings(
+            snapshot, snapshot.ready(), state
+        ):
             return
         # A quiet machine has no edits to start the next exchange. Keep its
         # repository identities and expire only the minute cache of the offer.

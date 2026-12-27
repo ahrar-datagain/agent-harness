@@ -720,15 +720,10 @@ def room_elsewhere(
 ) -> Machine:
     two, now = another("two"), datetime.now(UTC).isoformat()
     model = {"instanceId": "claudeAgent", "model": "claude-opus-5-6"}
-    one_model: dict[str, Any] = {
-        "slug": "claude-opus-5-6",
-        "capabilities": {"optionDescriptors": []},
-    }
-    about: dict[str, Any] = {
-        "instanceId": "claudeAgent",
-        "driver": "claudeAgent",
-        "enabled": True,
-    }
+    one_model: dict[str, Any] = {"slug": model["model"], "capabilities": {"optionDescriptors": []}}  # fmt: skip
+    about: dict[str, Any] = dict(
+        instanceId="claudeAgent", driver="claudeAgent", enabled=True
+    )
     about |= {"installed": True, "status": "ready", "auth": {"status": "ok"}}
     about |= {"checkedAt": now, "models": [one_model]}
     about["usageLimits"] = {"checkedAt": now, "windows": [{"kind": "session", "usedPercent": 10}]}  # fmt: skip
@@ -747,6 +742,8 @@ def room_elsewhere(
         (t3 / "userdata/settings.json").write_text(json.dumps(own))
         machine.sql("INSERT INTO peer_environment_links VALUES(?, '')", other.id)
     one.thread("lead", modelSelection=model)
+
+    # Before T3 has enough samples, all other readings still count.
     monkeypatch.setattr(neighbours_place, "_memory", lambda: 50)
     monkeypatch.setattr(neighbours_place, "_busy", lambda: 0)
     two.look()

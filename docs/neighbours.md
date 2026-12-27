@@ -235,6 +235,12 @@ still counts toward this machine's load. Memory, disk, account limits and projec
 `light = true` in `[listener]` prefers another machine for automatic starts and can still run work locally.
 A project without Git can start under its confirmed local T3 ID. Its folder name cannot identify it elsewhere.
 
+For helpers and independent readers, a T3 main thread using more than 85% of one CPU counts as busy even when
+the rest of the machine is idle. A less busy eligible destination comes first. If the T3 reading is missing
+or more than three minutes old, the other measurements decide. The receiver checks its own load for helpers
+in both shared and separate checkouts. The [machine report](room.md) also shows the log size.
+Neither this measurement nor the size of the log changes the queue for builds or checks.
+
 If the local machine wins, the hook removes `auto` and explains why. When the requested machine has no current
 reading for the model or the project has no repository identity, the start stays where it was requested. A named
 destination stays named. For `auto` the original local T3 call goes through with one sentence explaining the gap.

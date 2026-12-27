@@ -269,6 +269,8 @@ def test_unknown_keeps_destination_and_only_measured_full_refuses(
         "options": {"effort": "high"},
     }
     valid: dict[str, Any] = {
+        "t3_main": 20,
+        "t3_at": now,
         "providers": ["codex"],
         "read": {"codex": now},
         "capacity": {"codex": {"example": [[23, now + 3600]]}},

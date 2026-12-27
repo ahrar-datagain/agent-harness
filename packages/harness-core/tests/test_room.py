@@ -35,6 +35,140 @@ ONE = Size(1, GIB, 0)
 ONE_AND_DISK = Size(1, GIB, GIB)
 
 
+def test_main_thread_pressure_uses_one_task_and_never_crosses_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from harness_core import listener_cost, places, write_log
+
+    state = tmp_path / "state"
+    (state / "listener").mkdir(parents=True)
+    data = tmp_path / ".t3" / "userdata"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("T3CODE_HOME", str(data.parent))
+    thread = Mock()
+    monkeypatch.setattr(listener_cost, "_thread", thread)
+    clock = [1000.0]
+    monkeypatch.setattr(
+        listener_cost,
+        "time",
+        SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]),
+    )
+
+    def measure(pid: str, used: float) -> dict[str, Any]:
+        thread.return_value = pid, used
+        clock[0] += 60
+        write_log.sample(state)
+        return listener_cost.pressure(state)
+
+    assert "t3_main" not in measure("1:2", 0)
+    assert "t3_main" not in measure("1:2", 51)
+    healthy = measure("1:2", 102)
+    assert healthy["t3_main"] == 85
+    busy = measure("1:2", 157)
+    assert 87 < busy["t3_main"] < 88
+    host = {"cores": 32, "busy": 8}
+    assert places.load(host | healthy, 1, helper_at=clock[0]) < 1
+    assert places.load(host | busy, 1, helper_at=clock[0]) > 1
+    assert places.load(host | busy, 1) < 1
+    assert places.load(host, 1, helper_at=clock[0]) == places.load(host, 1)
+    assert places.load(host | busy, 1, helper_at=clock[0] + 181) < 1
+    thread.return_value = "1:3", 3
+    assert "t3_main" not in listener_cost.pressure(state)
+    assert "t3_main" not in measure("1:3", 3)
+    clock[0] += 200
+    assert "t3_main" not in measure("1:3", 130)
+
+
+def test_receiver_checks_both_kinds_of_helpers_but_not_ordinary_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from harness_core import neighbours, neighbours_list, places, places_trip, shared
+
+    cfg = paths.resolve({"HOME": str(tmp_path)})
+    now = time.time()
+    local = dict(
+        providers=["codex"],
+        read={"codex": now},
+        capacity={"codex": {"example": [[5, now + 3600]]}},
+    ) | dict(cores=32, busy=5, disk=20, memory=16, t3_main=99, t3_at=now)
+    world = neighbours_list.World({"here": ("here", now, now)}, offers={"here": local})
+    with neighbours.writing(cfg.state) as db:
+        neighbours_list.keep(db, now, here={"id": "here"})
+    monkeypatch.setattr(paths, "resolve", Mock(return_value=cfg))
+    monkeypatch.setattr(neighbours_list, "placement", Mock(return_value=world))
+    monkeypatch.setattr(places, "_local_limits", Mock(return_value=local))
+    monkeypatch.setattr(places_trip, "_take", Mock(return_value={"ready": True}))
+    hear, say = Mock(), Mock()
+    monkeypatch.setattr(shared, "hear", hear)
+    monkeypatch.setattr(shared, "say", say)
+    root: dict[str, Any] = dict(
+        v=places_trip.ROOT,
+        destination="here",
+        reservation="test",
+        target={"providerInstanceId": "codex", "model": "example"},
+    )
+    for extra in ({"helper": True}, {"v": places_trip.HELPER}):
+        hear.return_value = root | extra
+        assert places_trip.serve(["admit"]) == 1
+        assert say.call_args.args[1]["load"] > 1
+    hear.return_value = root
+    assert places_trip.serve(["admit"]) == 0
+    local.pop("t3_main")
+    world.offers["here"] = local
+    hear.return_value = root | {"helper": True}
+    assert places_trip.serve(["admit"]) == 0
+
+
+def test_large_log_names_longest_observed_reader_only_on_the_machine_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from harness_core import listener_cost, write_log
+
+    state = tmp_path / "state"
+    (state / "listener").mkdir(parents=True)
+    data = tmp_path / ".t3" / "userdata"
+    data.mkdir(parents=True)
+    monkeypatch.setenv("T3CODE_HOME", str(data.parent))
+    monkeypatch.setattr(listener_cost, "_thread", Mock(return_value=("2:5", 1)))
+    wal = data / "statev2.sqlite-wal"
+    threshold = 256 << 20
+    # Sparse file, never open a T3 database.
+    with wal.open("wb") as stream:
+        stream.truncate(threshold)
+    older = write_log.Reader(12, 50, 1, "query", "", False, True, 1)
+    other = older._replace(pid=15, name="other")
+    start = time.time()
+    found = Mock(side_effect=[[older], [other, older], [other], []])
+    monkeypatch.setattr(write_log, "readers", found)
+
+    def active(seen: dict[str, Any]) -> list[Any]:
+        return list(seen.values())
+
+    monkeypatch.setattr(listener_cost, "_still_reading", active)
+    write_log.sample(state)
+    found.assert_not_called()
+    with wal.open("ab") as stream:
+        stream.write(b"x")
+    write_log.sample(state)
+    write_log.sample(state)
+    offered = listener_cost.pressure(state)
+    assert offered == {"t3_wal": threshold + 1}
+    reported = listener_cost.pressure(state, readers=True)
+    assert [r["name"] for r in reported["longest"]] == ["query"]
+    assert reported["longest"][0]["since"] >= start
+    write_log.sample(state)
+    assert listener_cost.pressure(state, readers=True)["longest"][0]["name"] == "other"
+    write_log.sample(state)
+    assert "longest" not in listener_cost.pressure(state, readers=True)
+
+
 def given(cores: object = 1, **more: object) -> str:
     """All settings as they stand in the file. What is not named is off."""
     rows: dict[str, object] = {"cores": cores, "memory_gb": 1, "disk_gb": 1}
