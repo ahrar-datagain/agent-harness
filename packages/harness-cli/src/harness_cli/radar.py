@@ -248,6 +248,11 @@ def run_radar(argv: Sequence[str]) -> int:
     )
 
     sub.add_parser("prune", parents=[sub_common], help="Remove expired radar claims.")
+    drop_p = sub.add_parser(
+        "drop",
+        help="Take a message that you have read and done out of your own queue in T3. Nobody is told that you were stopped.",
+    )
+    drop_p.add_argument("run", metavar="RUN", help="Its number, as it stood below it.")
 
     cfg_cmd = sub.add_parser(
         "config",
@@ -439,6 +444,13 @@ def run_radar(argv: Sequence[str]) -> int:
                 f"lease_minutes={saved['lease_minutes']} scratch_warn_mb={saved['scratch_warn_mb']}"
             )
         return 0
+
+    if action == "drop":
+        from harness_core import waiting
+
+        good, line = waiting.drop(opts.run)
+        print(line)
+        return 0 if good else 1
 
     if action == "who" and (opts.commit or opts.work or opts.get):
         from harness_core import screen, shared_get, who_has

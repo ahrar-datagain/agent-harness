@@ -18,7 +18,7 @@ from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import (
     desk,
@@ -31,6 +31,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
+from harness_core.threads import Address
 
 EVENTS: Final = ("PostToolUse",)
 """Claude: after a card, which must not depend on whether the listener is there. What waits for a thread is brought by the listener, after each step."""
@@ -56,6 +57,7 @@ _RUNS: Final = "orchestration_v2_projection_runs"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _THREADS: Final = "orchestration_v2_projection_threads"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
+_TASKS: Final = "orchestration_v2_projection_subagents"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: {
         **dict.fromkeys(("run_id", "thread_id", "status", "requested_at"), "TEXT"),
@@ -68,9 +70,18 @@ _INDEXES: Final = {
     _RUNS + "_thread_status_idx": ("thread_id", "status"),
     _RUNS + "_recovery_idx": ("status", "thread_id"),
 }
+# With these a task can be told apart: its thread, and the thread that waits for its end.
+_OF_TASKS: Final[dict[str, Mapping[str, str]]] = {
+    _RUNS: _COLUMNS[_RUNS],
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "run_id", "role", "updated_at", "payload_json"), "TEXT"),
+    _TASKS: dict.fromkeys(("subagent_id", "thread_id", "child_thread_id", "status", "started_at", "payload_json"), "TEXT"),
+}  # fmt: skip
+_BY_TASK: Final = {
+    _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")
+}
 _FUNCTIONS: Final = (
     *("json_extract", "json_valid", "json_array", "json_array_length", "json_type"),
-    *("length", "substr"),
+    *("length", "substr", "instr"),
     *("count", "min", "max", "coalesce"),
 )
 
@@ -155,6 +166,36 @@ _CHANGED: Final = f"""
     SELECT {_with("r")} <> (SELECT {_with("x")} FROM {_RUNS} x INDEXED BY {_RUNS}_thread_status_idx
             WHERE x.thread_id = r.thread_id AND x.status = 'failed' AND x.run_id <> r.run_id ORDER BY x.ordinal DESC LIMIT 1)
       FROM {_RUNS} r WHERE r.run_id = ?
+"""
+
+
+# The message of a task, and how many turns T3 counts to it. The same words as in the index, or SQLite would not take it.
+_DROP: Final = f"""
+    SELECT r.thread_id, r.status, {_json("m", "createdBy")}, coalesce(s.thread_id, ''), coalesce(s.subagent_id, ''),
+           (SELECT count(*) FROM {_RUNS} o INDEXED BY {_RUNS}_delegated_task_idx
+             WHERE o.thread_id = r.thread_id AND json_valid(o.payload_json) AND json_extract(o.payload_json, '$.delegatedTaskId') = s.subagent_id)
+      FROM {_RUNS} r LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+      LEFT JOIN {_TASKS} s ON s.subagent_id = {_json("r", "delegatedTaskId")} AND s.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+     WHERE r.run_id = ?
+"""
+# What T3 has told a thread lately of tasks that ended, if it calls one cancelled.
+_CALLED: Final = f"""
+    SELECT {_json("m", "delegatedCompletion.taskIds")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND {_json("m", "delegatedCompletion")} IS NOT NULL
+       AND instr({_json("m", "text")}, '[cancelled]') ORDER BY m.updated_at DESC LIMIT 20
+"""
+# Those of them that never began, and nobody has stopped: their message has left the queue. On another machine nobody sees the turn
+# here, but T3 says there what it says of a turn without an end, and of one that somebody has stopped it says that.
+_NEVER: Final = f"""
+    SELECT s.subagent_id, coalesce({_json("s", "remoteChild.environmentId")}, ''), coalesce(s.child_thread_id, {_json("s", "remoteChild.threadId")}),
+           s.started_at, {_json("s", "title")}, coalesce(m.message_id, ''), coalesce(m.run_id <> r.run_id, 0)
+      FROM json_each(?) k CROSS JOIN {_TASKS} s ON s.subagent_id = k.value
+      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_delegated_task_idx ON r.thread_id = s.child_thread_id AND json_valid(r.payload_json)
+            AND json_extract(r.payload_json, '$.delegatedTaskId') = s.subagent_id
+      LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+     WHERE s.status = 'cancelled' AND {_json("s", "cancelledRunId")} IS NULL
+       AND CASE WHEN s.child_thread_id IS NULL THEN {_json("s", "result")} = '(The thread in the linked environment ended without a reply.)'
+             ELSE r.status = 'cancelled' AND {_json("r", "startedAt")} IS NULL END
 """
 
 
@@ -405,14 +446,14 @@ def _ways(one: One, active: str) -> str:
     if _COMMAND.match(one.first) and not one.with_:
         maybe = "If this is a command, leave it: T3 carries it out itself after this turn. If it is none: "
     if one.alone:
-        # Of a dropped task T3 says only "cancelled", and only to whoever leads this thread. One that asks for nothing gets no
-        # answer, or two children would answer each other for ever. A new piece of work would be done in a conversation that is
-        # full of the one before.
+        # Of a dropped task T3 says "cancelled" to whoever leads this thread, so it is dropped with a call of ours (`drop`). One that
+        # asks for nothing gets no answer, or two children would answer each other for ever. A new piece of work would be done in a
+        # conversation that is full of the one before.
         to = (one.machine, one.there) if one.there else (threads.machine(), one.sender)
         return (
             f"{maybe}If it is a new piece of work, leave it: T3 gives it a turn of its own after this one. If it is short or about what "
             f"you are doing, do it now. If it asks for something, tell its sender in one line what came of it, or nobody hears of it: "
-            f"{neighbours.send(*to, '')}. Only then drop it: {_call('cancel', queuedRunId=one.run)}."
+            f"{neighbours.send(*to, '')}. Only then drop it: `harness radar drop {one.run}`."
         )
     # T3 shows one that was taken in as a part of the turn. One that was dropped is nowhere in the thread.
     drop = f"If it is of no use any more: {_call('cancel', queuedRunId=one.run)}, and it is gone from this thread."
@@ -488,6 +529,76 @@ def _again(
     return [said_once.once(line)]
 
 
+_WORKS_ON: Final = frozenset(("preparing", "starting", "running", "waiting"))
+
+
+def _works_on(state: Path, me: str, kept: Row, before: float, now: float) -> list[str]:
+    """That a helper works on of which T3 has just said "cancelled". T3 says so of each message that leaves a queue without a turn of
+    its own, also if the helper has taken it into the turn that runs. Of one that somebody has stopped nothing is said here."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(max(before - 60, now - 3600)))
+    with t3_runs.table_reader(_OF_TASKS, _BY_TASK, functions=_FUNCTIONS) as db:
+        called = {str(id_) for (ids,) in db.execute(_CALLED, (me, at)) for id_ in json.loads(ids)}  # fmt: skip
+        told = {id_: when for id_, when in kept.get("works", {}).items() if now - when < 7200}  # fmt: skip
+        new = called - told.keys()
+        rows = db.execute(_NEVER, (json.dumps(sorted(new)),)).fetchall() if new else []
+    here, its = threads.machine(), dict[tuple[Address, str], list[tuple[float, str]]]()
+    for _, machine, thread, sent, title, message, taken in rows:
+        # What another machine has shown to its thread nobody knows here.
+        read = not machine and message in _kept_of(state, thread, "read")
+        its.setdefault(((machine or here, thread), "taken" if taken else "read" if read else ""), []).append((_seconds(sent), str(title or thread)))  # fmt: skip
+    world = desk.glimpse(state, here) if its else None
+    out: list[str] = []
+    for (who, how), sent_ in its.items():
+        state_ = desk.state_of(world, who) if world else ""
+        if state_ not in _WORKS_ON and state_ != "completed":
+            continue
+        one, when = len(sent_) == 1, " and ".join(desk.clock(at) for at, _ in sorted(sent_))  # fmt: skip
+        what = f"your {'message' if one else 'messages'} of {when}"
+        did = {
+            "taken": f"It has taken {what} into its turn",
+            "read": f"It has read {what} and taken {'it' if one else 'them'} out of its queue",
+            "": f"Only {what} {'has' if one else 'have'} left its queue",
+        }[how]
+        goes = "works on" if state_ in _WORKS_ON else "was not stopped"
+        out.append(f'"{threads.one_line(sent_[0][1], 90)}" {goes}. {did}, and T3 calls that "cancelled".')  # fmt: skip
+    kept["works"] = told | dict.fromkeys(new, now)
+    return out
+
+
+def drop(run: str) -> tuple[bool, str]:
+    """Take a message that was read and done out of the queue of its own thread, without T3 calling the helper cancelled to whoever
+    leads it. Whether it is out now, and what to say to whoever did it."""
+    from harness_core import move_t3
+
+    columns = {**_OF_TASKS, _MESSAGES: _COLUMNS[_MESSAGES]}
+
+    def stands() -> tuple[str, str, str, str, str, int] | None:
+        with t3_runs.table_reader(columns, {}, functions=_FUNCTIONS) as db:
+            return db.execute(_DROP, (run,)).fetchone()
+
+    came, me = "", os.environ.get("T3CODE_THREAD_ID", "")
+    try:
+        if not (row := stands()):
+            return False, "T3 knows no such message."
+        thread, status, by, parent, task, turns = row
+        if me and thread != me:
+            return False, "That message waits for another thread, so it stays there."
+        if by == "user":
+            return False, "Your user typed it, so it stays in the queue."
+        if status == "queued":
+            # A task that has had a turn already ends with that, and whoever gave it is to hear of it.
+            parent = parent if turns == 1 else ""
+            came = move_t3.drop(thread, run, parent, task, lambda: stands() == row)
+    except sqlite3.Error, HarnessError, move_t3.Changed, move_t3.Refused, move_t3.Lost:
+        with suppress(sqlite3.Error, HarnessError):
+            came = "gone" if (row := stands()) and row[1] == "cancelled" else ""
+        if not came:
+            return False, f"T3 can't be asked for that right now. Drop it with {_call('cancel', queuedRunId=run)}."  # fmt: skip
+    if came == "began":
+        return False, "Its turn has begun in this moment, so do it there. T3 won't tell how it ends: tell whoever sent it."  # fmt: skip
+    return True, "It is out of the queue." if came == "gone" else "It no longer waits."
+
+
 HEAD: Final = "Messages wait for you in T3's queue. T3 itself would bring only one of them, after this turn."
 TAIL: Final = (
     "Each that you don't drop comes once more as a message of its own, soon if you take it in, else after this turn. It is the same one: don't do"
@@ -557,6 +668,8 @@ def _look(state: Path, me: str, room: int, now: float, always: bool, first: bool
         _next(state, me, now + EVERY_S, always)
         said: list[str] = kept.pop("notes", [])
         out: list[str] = []
+        with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+            said += _works_on(state, me, kept, before, now)
         with suppress(Closed), _reader() as db:
             queue, active = _queue(db, me)
             # One that is to go into the turn as soon as T3 can do it needs nobody.
@@ -953,12 +1066,12 @@ def after_sent(payload: Mapping[str, Any], state: Path) -> str:
 # ---- For all machines ---------------------------------------------------------------------------------------------------
 
 
-def _read(state: Path, thread: str) -> Row:
-    """What this thread has been shown of its queue. T3 leaves it there all the same."""
+def _kept_of(state: Path, thread: str, what: Literal["shown", "read"]) -> Row:
+    """What this thread has been shown of its queue: what T3 still has there, by its turn, or all of the last weeks, by its message."""
     with suppress(OSError, ValueError, AttributeError):
         if at := _file(state, thread, "json"):
-            shown: object = json.loads(at.read_bytes()).get("shown")
-            return cast(Row, shown) if isinstance(shown, dict) else {}
+            its: object = json.loads(at.read_bytes()).get(what)
+            return cast(Row, its) if isinstance(its, dict) else {}
     return {}
 
 
@@ -970,7 +1083,7 @@ def everywhere(state: Path) -> Row:
         rows = db.execute(_ALL).fetchall()
     held = {id_ for id_, _, _, stopped, _ in rows if stopped}
     # Whoever was stopped, by hand or by an error, has done nothing about what they were shown last either.
-    seen = {id_: {} if id_ in held else _read(state, id_) for id_ in {row[0] for row in rows}}  # fmt: skip
+    seen = {id_: {} if id_ in held else _kept_of(state, id_, "shown") for id_ in {row[0] for row in rows}}  # fmt: skip
     unread: dict[str, list[float]] = {}
     for id_, run, at, _, _ in rows:
         if run not in seen[id_]:

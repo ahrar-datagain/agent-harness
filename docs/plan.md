@@ -659,6 +659,8 @@ The newest first. One or two lines each: what happened, and what follows for the
   if the one needs the other.
 - **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
   everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 12:10.** T3 told leads 620 times in three days that a helper was "cancelled" which worked on, and one of them told the owner that it had been stopped. Our own text had asked
+  the helpers for the call that causes it. Follows: before a text tells an agent to call something, try who else hears of that call, and what.
 - **27 Dec, 11:36.** A look of ours into the store of another program had no end: for eleven minutes it kept that program from emptying its write log, which grew to 738 MB, and everything there got slower. It was found
   because another agent watched that log. Follows: whoever only looks sets how long the look may take (`timeout 10`), and asks by a whole name and not by an end of one, which reads everything.
 - **27 Dec, 11:34.** Two readers had been at work for 45 minutes, by what we saw. They had given their verdict after 21. The one program that writes down every step was that late. Follows: before anybody calls an

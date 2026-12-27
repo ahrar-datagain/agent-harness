@@ -251,6 +251,7 @@ and never keep an agent from working.
 | --- | --- |
 | `harness radar` | Who works on what in this project, and what collides |
 | `harness radar who PATH` · `threads` | Who changes this file · every open thread on every machine |
+| `harness radar drop RUN` | Take a message that you have done out of your queue in T3, and nobody is told that you were stopped |
 | `harness radar who --commit COMMIT` | Whose is this commit: where it was made, on which branches it is, and who handed it in. A refused close names the command |
 | `harness machines` | Which machine has room now, what runs there, who waits |
 | `harness run -- COMMAND` | Waits for room, runs the command with a limit on time, processors and memory, and ends everything it started. `--on auto` takes the machine with the most room. `--tests --parts 14` cuts a test set into parts of equal length and gives one verdict. (Linux) |

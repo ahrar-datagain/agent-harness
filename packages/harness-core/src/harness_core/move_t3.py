@@ -1,6 +1,7 @@
 """What the harness asks of T3's inner interface: move this thread, clear the notice of a move that failed, press Stop on a
-thread that rests, and let go of the messages that a Stop holds back. T3's own command has none of the four. It has the fifth, a
-message with which a thread begins anew, but needs 4 to 6 seconds for it. This way takes 2, and T3 waits only so long for a hook.
+thread that rests, let go of the messages that a Stop holds back, and take a message out of a queue without calling its task
+cancelled. T3's own command has none of the five. It has the sixth, a message with which a thread begins anew, but needs 4 to 6
+seconds for it. This way takes 2, and T3 waits only so long for a hook.
 
 T3 promises nothing about this interface, so each use first asks the same of a thread that does not exist. Only the
 answer we know shows that the request is still understood as we mean it. Anything else is `Changed`, and then a person
@@ -43,7 +44,8 @@ _NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
 type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]  # fmt: skip
-type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "message.dispatch"]  # fmt: skip
+type Order = Literal["thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"]  # fmt: skip
+type Give = Callable[[str, Mapping[str, object]], object]
 
 
 class Changed(Exception):
@@ -340,22 +342,46 @@ def stop(thread: str, why: str) -> None:
 
 
 @contextmanager
-def _orders(what: Order, more: Mapping[str, object]) -> Generator[Callable[[str, Mapping[str, object]], object]]:  # fmt: skip
-    """Give T3 orders of one kind, after it has shown with a thread that nobody has that it still knows this kind."""
+def _orders(what: Order, more: Mapping[str, object]) -> Generator[Give]:
+    """Give T3 orders of one kind."""
+    with _signed_in() as asked:
+        yield _known(asked, what, more)
+
+
+def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
+    """How to give an order of this kind, after T3 has shown with a thread that nobody has that it still knows it."""
 
     def give(whom: str, its: Mapping[str, object]) -> object:
         about = {"type": what, "threadId": whom, "commandId": f"harness:{secrets.token_hex(12)}"}  # fmt: skip
         return asked.ask(_ORDER, {**about, **more, **its}, _ANSWER_S)
 
+    try:
+        give(_NOBODY, {})
+    except Refused as no:
+        if no.args[0] == what:
+            return give
+    raise Changed("T3 does not understand the request as it did")
+
+
+def drop(thread: str, run: str, parent: str, task: str, waits: Callable[[], bool]) -> Literal["gone", "left", "began"]:  # fmt: skip
+    """Take a message out of the queue of a thread that has read it, and have T3 say nothing of that to the `parent` that waits for
+    this `task`, if there is one. T3 calls the task cancelled, and whoever reads that takes the helper for stopped.
+
+    First what is not to be said, because T3 says it at once. From then on it doesn't tell either how the task ends, so `waits` says
+    right before that whether the message still stands there. It had `left` by then, or its turn `began` in that moment all the same."""
     with _signed_in() as asked:
+        cancel = _known(asked, "queued-run.cancel", {"runId": _NOBODY})
+        its = {"parentThreadId": _NOBODY, "taskId": _NOBODY}
+        hush = _known(asked, "delegated_task.completion-delivery.dispose", its) if parent else None  # fmt: skip
+        if not waits():
+            return "left"
+        if hush:
+            hush(thread, {"parentThreadId": parent, "taskId": task})
         try:
-            give(_NOBODY, {})
-        except Refused as no:
-            if no.args[0] != what:
-                raise Changed("T3 does not understand the request as it did") from None
-        else:
-            raise Changed("T3 does not understand the request as it did")
-        yield give
+            cancel(thread, {"runId": run})
+        except Refused:
+            return "began" if hush else "left"
+    return "gone"
 
 
 @contextmanager

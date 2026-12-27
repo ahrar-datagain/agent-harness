@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -30,6 +30,7 @@ from harness_core import (
     listener_cpu,
     listener_work,
     migration_view,
+    move_t3,
     neighbours,
     neighbours_list,
     radar,
@@ -264,13 +265,65 @@ def test_a_task_is_dropped_only_once_its_sender_has_been_told(
     task = {"delegatedTaskId": "t1"}
     run = queue.put("Is it live?", run=task)
     said = step(one)
-    told, drop = said.index('t3_thread_send(threadId="mcp:beta"'), said.index(f'"cancel", queuedRunId="{run}"')  # fmt: skip
+    told, drop = (
+        said.index('t3_thread_send(threadId="mcp:beta"'),
+        said.index(f"harness radar drop {run}"),
+    )
     assert said.index("do it now") < told < drop
     stay: tuple[dict[str, Any], ...] = ({"createdBy": "user"}, {"senderThreadId": None}, {"attachments": [{}]}, {"text": "[reading 0123abcd] Read it"})  # fmt: skip
     for more in stay:
         queue.put(run=task, **more)
         said = step(one)
-        assert "Leave this one in the queue" in said and "cancel" not in said
+        assert "Leave this one in the queue" in said and "radar drop" not in said
+
+
+def test_t3_is_told_to_keep_quiet_only_of_a_task_that_never_begins(
+    one: Machine, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After that word T3 doesn't tell how the task ends. So whoever waits for a task that goes on would wait for ever."""
+    one.sql(f"CREATE TABLE IF NOT EXISTS {T3}subagents(subagent_id TEXT PRIMARY KEY, thread_id TEXT, child_thread_id TEXT, status TEXT, started_at TEXT, payload_json TEXT)")  # fmt: skip
+    one.sql(f"CREATE INDEX IF NOT EXISTS {RUNS}_delegated_task_idx ON {RUNS}(thread_id, json_extract(payload_json, '$.delegatedTaskId')) WHERE json_valid(payload_json) AND json_extract(payload_json, '$.delegatedTaskId') IS NOT NULL")  # fmt: skip
+    given: list[str] = []
+    meanwhile: dict[str, Callable[[], None]] = {}
+
+    class T3Line:
+        def ask(self, _what: str, about: dict[str, Any], _seconds: float) -> None:
+            kind = str(about["type"]).rpartition(".")[2]
+            if about["threadId"] == move_t3._NOBODY:  # pyright: ignore[reportPrivateUsage]
+                raise move_t3.Refused(about["type"])
+            given.append(kind)
+            if kind in meanwhile:
+                raise move_t3.Refused(about["type"])
+
+    @contextmanager
+    def signed_in() -> Generator[T3Line]:
+        meanwhile.get("before", lambda: None)()
+        yield T3Line()
+
+    monkeypatch.setattr(move_t3, "_signed_in", signed_in)
+
+    def task(id_: str, **more: Any) -> str:
+        one.sql(f"INSERT INTO {T3}subagents(subagent_id, thread_id, child_thread_id, status) VALUES(?, 'mcp:beta', ?, 'pending')", id_, ME)  # fmt: skip
+        return queue.put(run={"delegatedTaskId": id_}, **more)
+
+    def drop(run: str) -> tuple[bool, list[str]]:
+        given.clear()
+        return waiting.drop(run)[0], [*given]
+
+    assert drop(task("t1")) == (True, ["dispose", "cancel"])
+    assert drop(queue.put()) == (True, ["cancel"])
+    assert drop(task("t2", createdBy="user")) == (False, [])
+    assert drop(queue.put(to="beta")) == (False, [])
+    # It has had a turn, and its end is still to come.
+    task("t3")
+    assert drop(queue.put(run={"delegatedTaskId": "t3"})) == (True, ["cancel"])
+    # Its turn begins while we sign in, or right after the word.
+    run = task("t4")
+    meanwhile["before"] = lambda: queue.leaves(run)
+    assert drop(run) == (True, [])
+    meanwhile.clear()
+    meanwhile["cancel"] = lambda: None
+    assert drop(task("t5")) == (False, ["dispose", "cancel"])
 
 
 def test_nothing_is_said_twice_and_no_message_is_lost_by_that(tmp_path: Path) -> None:
