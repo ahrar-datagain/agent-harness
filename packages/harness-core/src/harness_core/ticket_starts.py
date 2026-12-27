@@ -137,7 +137,7 @@ def prepares(project: str) -> list[str]:
         if shown and not any(STEP in one["statuses"] for one in columns):
             columns.insert(shown[-1] + 1, {"name": STEP_NAME, "statuses": [STEP]})
     # It reads a file here, and "-" is none to it.
-    colophon_tickets.call(["project", "apply", "/dev/stdin", "--json"], stdin=json.dumps(page))  # fmt: skip
+    colophon_tickets.call(["project", "apply", "/dev/stdin"], stdin=json.dumps(page))  # fmt: skip
     return new
 
 

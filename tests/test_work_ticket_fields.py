@@ -159,8 +159,8 @@ elif name == "project export":
         refuse("No project " + args[2] + " that you can see.")
     print(json.dumps(config))
 elif name == "issue list":
-    proj = flag("--project")
-    print(json.dumps([v for v in db["issues"].values() if not proj or v["project"] == proj]))
+    proj = args[2].removeprefix("project = ")
+    print(json.dumps([v for v in db["issues"].values() if v["project"] == proj]))
 elif name == "issue edit":
     print(json.dumps(db["issues"][args[2]]))
 elif name == "issue view":

@@ -929,12 +929,9 @@ def list_issues(
 
     A refused listing raises `TicketCallError` with Colophon's reason; it is never an empty list.
     """
-    args = ["issue", "list"]
-    if tql.strip():
-        args.append(tql.strip())
-    else:
-        args.extend(["--project", project_key])
-    args.extend(["--limit", str(max(1, min(200, limit))), "--json"])
+    # The project is a part of the question. `--project` is no option of this call, and Colophon then lists every project.
+    asked = tql.strip() or f"project = {project_key}"
+    args = ["issue", "list", asked, "--limit", str(max(1, min(200, limit))), "--json"]  # fmt: skip
     proc = _run_colophon(args, binary=binary, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_issue_list_failed", proc)

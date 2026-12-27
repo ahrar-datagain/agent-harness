@@ -108,10 +108,8 @@ if args[:2] == ["project", "list"]:
     sys.exit(0)
 
 if args[:2] == ["issue", "list"]:
-    proj = ""
-    if "--project" in args:
-        proj = args[args.index("--project") + 1]
-    out = [v for v in db["issues"].values() if not proj or v["project"] == proj]
+    proj = args[2].removeprefix("project = ")
+    out = [v for v in db["issues"].values() if v["project"] == proj]
     print(json.dumps(out))
     sys.exit(0)
 
