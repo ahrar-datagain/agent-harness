@@ -900,6 +900,8 @@ def test_a_known_fault_is_one_line_in_its_own_project(garden: Garden) -> None:
         garden.tells("b", older.Word(older.FOUND, garden.now + n, "e" * 8, "HIGH", title.partition(" · ")[2], path="sum.py", line=3, by=f"C{n}", project=project, day=project))  # fmt: skip
     assert len(looks(200)) == 2 and len(looks(270)) == 2
     assert [key for key, at in found.all.items() if "When: OTHER" in str(at)] == ["OTHER-2"]  # fmt: skip
+    # And its number is that of one line, or a repair in one project would tick both.
+    assert str([[*at["items"].values()] for at in found.all.values()]).count("e" * 8) == 1  # fmt: skip
 
 
 def test_what_nobody_can_take_says_whose_it_is_and_comes_only_from_a_reader(

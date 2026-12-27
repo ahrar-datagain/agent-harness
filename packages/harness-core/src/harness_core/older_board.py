@@ -407,10 +407,20 @@ class _Board:
         mine = {project, *(key.rpartition("-")[0] for key in (word.ticket, one.piece))} - {""}  # fmt: skip
         here = [(t, old) for t, old in its if t.project in mine or (old.repo and old.repo == one.repo)]  # fmt: skip
         ids = {one.id, _other(project, one.id)}
-        exact = next(((t, old) for t, old in (here if word.kind == FOUND and not one.repo else its) if old.id in ids or one.id in old.ids), None)  # fmt: skip
+        exact = next(((t, old) for t, old in (here if word.kind == FOUND and not one.repo else its) if ids & _ids(old)), None)  # fmt: skip
         return exact or next(((t, old) for t, old in here if older.same(old, one)), None)  # fmt: skip
 
+    def numbered(self, project: str, one: Fault, old: Fault | None) -> Fault:
+        """The same report with the number under which it is noted. One that stands in another project already is another fault, made from the
+        same words. A repair names it, and would tick both."""
+        mine, its = _other(project, one.id), _ids(old) if old else set[str]()
+        if mine in its or (one.id not in its and any(one.id in _ids(x) for t in self.there.values() if t.project != project for x in t.now.values())):  # fmt: skip
+            return one._replace(id=mine)
+        return one
+
     def found(self, word: Word, one: Fault, hit: tuple[Ticket, Fault] | None) -> set[str] | None:  # fmt: skip
+        if project := self.project(word):
+            one = self.numbered(project, one, hit[1] if hit else None)
         if hit:
             ticket, old = hit
             new = self.again(word, one, old)
@@ -423,14 +433,11 @@ class _Board:
                 return {ticket.key}
             # Colophon takes nothing in a closed ticket. So it goes on as a new line where its like stands now.
             one = new._replace(item="")
-        project = self.project(word)
         if not project:
             return None
         ticket = self.there.get(word.ticket) or self.there.get(one.piece)
         if not ticket or ticket.shut:
             ticket = self.group(project, word.group, word.cause) if word.group else self.like(project, one)  # fmt: skip
-        if not hit and any(one.id in other.now for other in self.there.values()):
-            one = one._replace(id=_other(project, one.id))
         ticket.now[one.id] = one
         if not word.told:
             self.new[one.id] = one, word
@@ -442,7 +449,7 @@ class _Board:
         adds = {name: value for name in ("also", "day", "came", "known", "piece") if (value := getattr(one, name)) and not getattr(old, name)}  # fmt: skip
         if not old.path or (not old.repo and older.one_file(old, one) and (one.repo or len(one.path) > len(old.path))):  # fmt: skip
             adds |= {name: value for name in ("repo", "path", "line", "place") if (value := getattr(one, name))}  # fmt: skip
-        if one.id != old.id and one.id not in old.ids and len(old.ids) < 100:
+        if one.id not in _ids(old) and len(old.ids) < 100:
             adds["ids"] = f"{old.ids}, {one.id}".strip(", ")
         new = old._replace(**adds)
         # A page that somebody passes on is no second reader of it: written in the same minute, with the same name.
@@ -794,6 +801,11 @@ def _name(key: str) -> str:
 def _other(project: str, id_: str) -> str:
     """The number of a fault whose own one stands in another project already. Without a repository both are made from the same words."""
     return digest([project, id_])[:8]
+
+
+def _ids(one: Fault) -> set[str]:
+    """Every number that this fault has."""
+    return {one.id, *one.ids.split(", ")} - {""}
 
 
 def _opens(one: Fault, why: str) -> Fault:
