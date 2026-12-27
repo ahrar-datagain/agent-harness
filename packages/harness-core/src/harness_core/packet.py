@@ -261,13 +261,11 @@ def order_of(message: str) -> str:
     """What somebody has written, word for word, without the packet that we have put around it."""
     if not message.startswith(_ANEW):
         return message
-    its = message.partition("\n\n")[2]
-    ends = [*_ENDS.finditer(its)]
-    for one in ends:
-        if one.start() == int(one[1]):
-            return its[: one.start()]
+    first, _, its = message.partition("\n\n")
+    if (told := _LONG.search(first)) and its.startswith(_BELOW, int(told[1])):
+        return its[: int(told[1])]
     # Somebody has changed it in T3's queue, or a version before has sent it.
-    return its[: ends[0].start()] if ends else _PACKET.split(its, maxsplit=1)[0]
+    return _PACKET.split(its, maxsplit=1)[0]
 
 
 def new_piece(message: str) -> tuple[str, str]:
@@ -959,14 +957,16 @@ def _said(db: sqlite3.Connection, who: Helper, lead: str, since: str, but: Colle
 
 
 _ANEW: Final = "You begin anew here. "
-_ENDS: Final = re.compile(r"\n\n<!-- the message ends here, (\d+) letters -->\n---\n\n")
-"""Between the message and its packet. A message can have every line of a packet in it, also a whole one that it quotes. Only this says
-where it ends."""
+_LONG: Final = re.compile(r" <!-- the message below has (\d+) letters -->$")
+"""At the end of our own first line. A message can have every line of a packet in it, also a whole one that it quotes or goes on with. So
+nothing in it can say where it ends, and only this does."""
+_BELOW: Final = "\n\n---\n\n"
+"""Between the message and its packet."""
 _PACKET: Final = re.compile(
-    r"\n\n---\n\n## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
+    rf"{_BELOW}## (?:What a person has said about it|The files and lines|What has been decided|How you handed it in|The piece before"
     r"|The first order in this thread|The checkout|How it was checked last)"
 )
-"""How a packet of a version before begins."""
+"""How a packet begins for a version before, on another machine that isn't updated yet. So one of these headings always comes first."""
 
 
 def _whose(one: Address) -> str:
@@ -1040,9 +1040,12 @@ def build(config: paths.HarnessPaths, db: sqlite3.Connection, who: Helper, piece
 
     def message() -> str:
         packet = [f"## {name}\n{said.strip()}" for name, said in parts.items() if said.strip()]  # fmt: skip
+        if packet[0].startswith(f"## {whole}"):
+            # The version before doesn't know this heading.
+            packet[:2] = reversed(packet[:2])
         # What came from commands can hold a password that was typed there.
         below = words.credential_text_without("\n\n".join([*packet, *filter(None, [left.line()])]))  # fmt: skip
-        return f"{first}\n\n{text}\n\n<!-- the message ends here, {len(text)} letters -->\n---\n\n{below}"
+        return f"{first} <!-- the message below has {len(text)} letters -->\n\n{text}{_BELOW}{below}"
 
     if letters(said := message()) > LETTERS and parts.get(whole):
         left.out("the end of your order for this piece")

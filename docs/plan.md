@@ -672,7 +672,8 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 11:58.** A helper repaired its second piece, and its commit didn't have the word that its first order had asked for in every commit. That order was named in the last line of the packet, and nobody
   read it. In the first line, as the thing to do before anything else, it was read. Follows: what somebody has to do stands at the top as an order. A note at the end is for whoever looks for something.
 - **27 Dec, 13:00.** What we put around a message was found again by its headings, and an order with the same heading in it was cut there. Sent once more, it would have had no restriction any more. Follows: where
-  something of ours begins inside somebody's text, a length says it. No word can, because everybody may write that word.
+  somebody's text ends inside ours, a length in our own part says it. A word can't, and a length beside their text can't either, because both can be copied with it. And what
+  another machine has to understand stays as the version before knows it.
 - **27 Dec, 12:15.** T3 can be told that its report of a finished helper isn't needed, and one trial showed that nobody then reads it twice. On a day of real ends 25 of 60 late ones had more turns in the same round,
   whose answers would have been lost with it. Follows: whatever keeps a message from somebody is tried on the days that have gone wrong, not on one that went well.
 - **27 Dec, 11:10.** One machine nearly stood still, and the largest single program on it was one of ours: to keep 2 GB of a store in memory it read and took apart 186,000 messages every two minutes. To touch

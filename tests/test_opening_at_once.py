@@ -411,14 +411,20 @@ def test_no_order_and_no_word_of_a_person_is_lost_in_what_stands_around_them(hel
     its own piece, however much was said since."""
     order = f"Your next unit: {TICKET}.\n\n---\n\n## Your order for this piece\n\nDon't change what is posted.\n\n---\n\nNot shown here. It stays."
     told(helper, order, LEAD)
+    finds = "The reader finds:\nHIGH a.py:1 · wrong."
+    found = goes_out(helper, finds)["message"].partition("\n\n")[2]
+    # Another machine that isn't updated yet looks for the first heading, and it sends once more what it takes for something else.
+    assert packet._PACKET.split(found, maxsplit=1)[0] == finds and order in found  # pyright: ignore[reportPrivateUsage]
     many = f"""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250) INSERT INTO {P}messages
                SELECT 'later' || i, 'mcp:helper', 'user', ?1, ?2, ?1 FROM n"""
     helper.sql(many, packet._iso(time.time() - 700), json.dumps(LEAD | {"text": "Thanks."}))  # pyright: ignore[reportPrivateUsage]  # fmt: skip
-    assert order in goes_out(helper, "The reader finds:\nHIGH a.py:1 · wrong.")["message"]  # fmt: skip
+    assert order in goes_out(helper, finds)["message"]
     said = goes_out(helper, order)["message"]
+    # With a whole packet in the middle, and with the body of one and more behind it.
     quotes = f"{order}\n\nSo it went out:\n\n{said}"
-    for text, whole in ((order, said), (quotes, goes_out(helper, quotes)["message"])):
-        assert packet.order_of(whole) == text
+    goes_on = f"{said.partition('\n\n')[2]}\n\nAnd leave the old ones alone."
+    for text in (order, quotes, goes_on):
+        assert packet.order_of(goes_out(helper, text)["message"]) == text
 
     def typed(*_: object, **__: object) -> shared_words.Found:
         row = shared_words.Row(packet._iso(time.time()), "", "", "", f"Ship {TICKET} today.", "")  # pyright: ignore[reportPrivateUsage]  # fmt: skip
