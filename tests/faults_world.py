@@ -4,6 +4,7 @@ import json
 import time
 from dataclasses import asdict
 from functools import partial
+from pathlib import Path
 from typing import Any, Final
 
 import pytest
@@ -151,3 +152,14 @@ MENDED: Final = "    seen = len(rows)\n    return sum(row for row in rows if row
 
 def fault(what: str, base: str, weight: str = "HIGH") -> str:
     return f"## OLDER\n\n### {weight}: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"
+
+
+def whose_turn(patch: pytest.MonkeyPatch, state: Path, now: float, me: str, ago: dict[str, int], turns: dict[str, int] = {}, old: str = "", lists: str = "ab", unread: str = "") -> str | None:  # fmt: skip
+    """Whom this machine takes for the one that writes the tickets, if it heard the others so many minutes ago. None if it can't say it."""
+    its: dict[str, Any] = {}
+    for name in (me, *ago):
+        turn = {} if name in old else {"turn": turns.get(name, 0)}
+        its[name] = {"board": {"list": True, "had": {}, **turn} if name in lists else {}}  # fmt: skip
+    patch.setattr(older, "everywhere", partial(says, its.pop(me)))
+    listed = {name: now - 60 * minutes for name, minutes in ago.items()}
+    return older.turn(state, desk.World(me, now, older=its, listed=listed, unread={*unread}))[0]  # fmt: skip

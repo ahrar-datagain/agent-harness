@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
-from tests.faults_world import MENDED, SUM, Garden, fault
+from tests.faults_world import MENDED, SUM, Garden, fault, whose_turn
 from tests.faults_world import garden as garden
 from tests.test_desk import Desk, launched
 from tests.test_desk import later as later
@@ -838,15 +838,7 @@ def test_only_one_machine_writes_also_when_one_sleeps_or_is_cut_off(
     one.here()
     state, now = paths.resolve().state, time.time()
 
-    def writer(me: str, ago: dict[str, int], turns: dict[str, int] = {}, old: str = "", lists: str = "ab", unread: str = "") -> str | None:  # fmt: skip
-        """Whom this one takes for the writer, if it heard the others so many minutes ago. None if it can't say it."""
-        its: dict[str, Any] = {}
-        for name in (me, *ago):
-            turn = {} if name in old else {"turn": turns.get(name, 0)}
-            its[name] = {"board": {"list": True, "had": {}, **turn} if name in lists else {}}  # fmt: skip
-        monkeypatch.setattr(older, "everywhere", partial(_says, its.pop(me)))
-        return older.turn(state, desk.World(me, now, older=its, listed={name: now - 60 * m for name, m in ago.items()}, unread={*unread}))[0]  # fmt: skip
-
+    writer = partial(whose_turn, monkeypatch, state, now)
     assert [writer(me, {name: 0 for name in "abc" if name != me}) for me in "abc"] == ["a"] * 3  # fmt: skip
     # The first one sleeps. Another takes over after a while, and goes on when the first is there again and still takes itself for the one.
     first, second = {"a": 1}, {"a": 1, "b": 2}
