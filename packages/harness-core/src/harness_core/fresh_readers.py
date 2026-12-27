@@ -474,9 +474,9 @@ class _Go:
         for hand in hands:
             if hand.next.get("begun"):
                 want[hand.next["place"]["machine"]][hand.next["new"]["thread"]] = readings.mark(hand.next["id"])  # fmt: skip
-            one = self.its.of(hand.tip)
-            if one and _still(one) and one.began and one.reader[1]:
-                want[one.reader[0]][one.reader[1]] = readings.mark(one.id)
+            for one in (self.its.of(hand.tip), self.own(hand)):
+                if one and _still(one) and one.began and one.reader[1]:
+                    want[one.reader[0]][one.reader[1]] = readings.mark(one.id)
         # harness: allow-loop-io one question for each machine that has a reader of ours, a handful at most
         for machine, its in want.items():
             try:
@@ -489,7 +489,7 @@ class _Go:
         """Write down what came of the readers that were begun from here. T3 tells their writer nothing of them."""
         ended: list[tuple[Any, ...]] = []
         for hand in hands:
-            one = self.its.of(hand.tip)
+            one = self.own(hand)
             if not one or not _still(one) or not one.reader[1].startswith(readings.OURS):  # fmt: skip
                 continue
             stand = self.asked.get(one.reader)
@@ -533,35 +533,39 @@ class _Go:
 
     # ---- One hand-in ----------------------------------------------------------------------------------------------------
 
+    def own(self, hand: Hand) -> Reading | None:
+        """The reading that was begun for this very hand-in: for the same thread on this machine. Only that one is judged, stopped, closed
+        and replaced here. Of somebody else's reading of the same commit a hand-in takes the verdict, or waits for it."""
+        return self.its.of(hand.tip, (self.here, hand.thread))
+
     def one(self, hand: Hand) -> None:
-        hand = self.tells_ends(hand)
-        one = self.its.of(hand.tip)
-        done = one and one.state in (GO, FIX)
-        if one and one.state == OPEN and one.began and one.reader[1].startswith(readings.OURS):  # fmt: skip
+        hand = self.tells_ends(self.for_a_unit(hand))
+        one, own = self.its.of(hand.tip), self.own(hand)
+        if own and own.state == OPEN and own.began and own.reader[1].startswith(readings.OURS):  # fmt: skip
             # Nobody else hears how one of ours ends. So it is watched until then, also if its lead has dealt with the piece meanwhile.
-            if self.its.stopped(self.its.world.now(hand.lead), hand.unit):
-                self.halts(hand, one, readings.STOPPED)
+            if word := self.ends_it(hand):
+                self.halts(hand, own, word)
                 return
-            if self.nobody(hand):
-                self.halts(hand, one, readings.NEEDLESS)
-                return
-            code, _, due = self.at_work(one, hand)
+            code, _, due = self.at_work(own)
             if not code:
                 self.rests(hand, "", due)
                 return
-            if not self.still(hand):
-                self.halts(hand, one, readings.NEEDLESS)
+            if one is not own or not self.still(hand):
+                self.halts(hand, own, readings.NEEDLESS)
                 return
-        if done or hand.over or not self.still(hand):
-            self.over(hand, one)
+        theirs = one if one is not own and not hand.over and self.still(hand) else None
+        if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
+            self.rests(hand, "", self.now + 30)
+            return
+        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand):
+            self.over(hand, own)
             return
         if hand.next and (why := self.unwanted(hand)) is not None:
             if why:
                 # Nobody knows it for sure right now. Whoever was asked is neither begun nor given the piece until somebody does.
                 self.rests(hand, why, self.now + 30)
                 return
-            self.lets_go(hand)
-            hand = self.tells_ends(_notes(self.state, hand, next={}, ends=[*hand.ends, _its(hand.next)]))  # fmt: skip
+            hand = self.drops(hand)
         for _ in range(AT_ONCE):
             if hand.next:
                 hand, again = self.begins(hand)
@@ -577,15 +581,48 @@ class _Go:
             hand = taken
         _notes(self.state, hand, due=self.now + SHORT_S)
 
-    def nobody(self, hand: Hand) -> bool:
-        """Whether its lead has said that nobody has to read it, or that the reader of another unit does."""
-        plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
-        return bool(plan and (plan.joined or not plan.target))
+    def shares(self, hand: Hand, one: Reading) -> bool:
+        """Tell this writer whose reading it was that counts for them too, once they rest. True if they have it, or have moved."""
+        to = self.its.world.now((self.here, hand.thread))
+        said = readings.shared(self.its, one, to)
+        if not said or to[0] != self.here or self.now - one.began > 86_400:
+            return True
+        return bool(who_hears.wake(self.state, self.its.world, to, {f"reading:{one.id}": f"{hand.unit}: {said}"}, self.now))  # fmt: skip
+
+    def drops(self, hand: Hand) -> Hand:
+        """Whoever was about to begin doesn't, and is told so."""
+        self.lets_go(hand)
+        return self.tells_ends(_notes(self.state, hand, next={}, ends=[*hand.ends, _its(hand.next)]))  # fmt: skip
+
+    def word(self, lead: Address, unit: str) -> str:
+        """Why no reader reads this unit any more, by a word of its lead: it is stopped, nobody has to read it, or the reader of another
+        unit does. Empty if none of it was said."""
+        lead = self.its.world.now(lead)
+        if self.its.stopped(lead, unit):
+            return readings.STOPPED
+        plan = self.its.plan(lead, unit)
+        return readings.NEEDLESS if plan and (plan.joined or not plan.target) else ""
+
+    def ends_it(self, hand: Hand) -> str:
+        """The word of its lead that ends the reader of this hand-in. If somebody else has handed in the same commit and still needs it
+        read, only a stop does: the reader is at that commit already, and what it says counts for them too."""
+        word = self.word(hand.lead, hand.unit)
+        others = (x for x in self.its.world.lines if x.sender != (self.here, hand.thread) and self.ready(x, hand.tip))  # fmt: skip
+        return "" if word == readings.NEEDLESS and any(not self.word(x.lead, x.unit) for x in others) else word  # fmt: skip
+
+    def for_a_unit(self, hand: Hand) -> Hand:
+        """One thread can hand in the same commit for two units, and has one reader for it. What its lead says of one of them doesn't count
+        for the other. So the hand-in is for one that needs a reader, as long as there is one."""
+        mine = (x for x in self.its.world.lines if x.sender == (self.here, hand.thread))
+        lie = [line.unit for line in mine if self.ready(line, hand.tip)]
+        wants = [unit for unit in lie if not self.word(hand.lead, unit)]
+        among = wants or lie or [hand.unit]
+        return hand if hand.unit in among else _notes(self.state, hand, unit=among[0])
 
     def unwanted(self, hand: Hand) -> str | None:
         """Whether no reader may begin with this now. Why, if nobody knows it for sure, and empty if somebody has said so."""
         lead = self.its.world.now(hand.lead)
-        if self.its.stopped(lead, hand.unit) or self.nobody(hand):
+        if self.word(hand.lead, hand.unit):
             return ""
         if self.its.world.trouble or silent(self.state, lead, self.here, self.now):
             return "no reader begins, because nobody knows right now whether it was stopped"
@@ -593,24 +630,26 @@ class _Go:
 
     def still(self, hand: Hand) -> bool:
         """Whether this commit still lies on the desk as ready. Its lead may have taken it, and it may be live."""
-        world = self.its.world
-        its = (x for x in world.lines if x.sender == (self.here, hand.thread) and x.unit == hand.unit)  # fmt: skip
-        line = next(its, None)
-        return bool(line and line.ready and line.tip == hand.tip and world.mark(line.key).over < line.at)  # fmt: skip
+        its = (x for x in self.its.world.lines if x.sender == (self.here, hand.thread) and x.unit == hand.unit)  # fmt: skip
+        return any(self.ready(line, hand.tip) for line in its)
 
-    def over(self, hand: Hand, one: Reading | None) -> None:
+    def ready(self, line: desk.Line, tip: str) -> bool:
+        return bool(line.ready and line.tip == tip and self.its.world.mark(line.key).over < line.at)  # fmt: skip
+
+    def over(self, hand: Hand, own: Reading | None) -> None:
         """Nobody has to begin any more. Whoever was about to, and our own reader that has finished, is closed."""
         self.closes(hand)
         gone = [*hand.ends]
         if hand.next:
             self.lets_go(hand)
             gone.append(_its(hand.next))
-        if one and one.reader[1].startswith(readings.OURS):
-            gone.append([*one.reader, readings.mark(one.id)])
-            if one.state in (GO, FIX) and not self.told(one):
+        if own and own.reader[1].startswith(readings.OURS):
+            gone.append([*own.reader, readings.mark(own.id)])
+            if own.state in (GO, FIX) and not self.told(own):
                 # Its writer still has to hear it.
                 _notes(self.state, hand, next={}, ends=gone[:-1], due=self.now + 30, why="")  # fmt: skip
                 return
+        one = self.its.of(hand.tip)
         began = one.began if one and one.state != VOID else hand.began
         hand = _notes(self.state, hand, over=hand.over or self.now, began=began, next={}, ends=gone, why="")  # fmt: skip
         self.tells_ends(hand)
@@ -662,11 +701,12 @@ class _Go:
             late = one.when + UNSENT_S
             if not one.began:
                 return (UNSENT, "", 0) if now >= late else ("", "", late)
-            return self.at_work(one, hand)
-        if one:
-            return self.ended(one, hand)
+            return self.at_work(one)
+        if own := self.own(hand):
+            return self.ended(own, hand)
         if plan:
-            return UNNAMED, "", 0
+            # Without one of its own it has waited for the reader of somebody else, and that one has ended without a verdict.
+            return UNSENT if one else UNNAMED, "", 0
         if now < (by := hand.at + ALONE_S):
             return "", "", by
         if by_hand := self.by_hand(hand):
@@ -695,7 +735,7 @@ class _Go:
                     # harness: allow-loop-io the one question of this hand-in
                     desk.close(self.state, world, mine, x.id, self.now)
 
-    def at_work(self, one: Reading, hand: Hand) -> tuple[str, str, float]:
+    def at_work(self, one: Reading) -> tuple[str, str, float]:
         """Told apart: one whose turn has begun is at work, also if nothing has been heard of it for an hour."""
         now, late = self.now, one.began + UNSENT_S
         if stand := self.asked.get(one.reader):
@@ -713,7 +753,7 @@ class _Go:
 
     def ended(self, one: Reading, hand: Hand) -> tuple[str, str, float]:
         lead = self.its.world.now(hand.lead)
-        if one.why == readings.STOPPED and self.its.renewed(lead, hand.unit) < one.when:  # fmt: skip
+        if one.why == readings.STOPPED and one.unit == hand.unit and self.its.renewed(lead, hand.unit) < one.when:  # fmt: skip
             return "", "its reader was stopped by somebody, so nobody begins by itself", self.now + UNSENT_S  # fmt: skip
         if one.why == readings.FULL:
             stand = self.asked.get(one.reader)
@@ -748,6 +788,9 @@ class _Go:
 
     def takes(self, hand: Hand, code: str) -> Hand:
         """Choose who reads it now, and note it before anybody is asked to begin."""
+        if _hands(self.state, "tip = ? AND thread <> ? AND next <> ''", hand.tip, hand.thread):  # fmt: skip
+            # Somebody else has handed in the same commit, and their reader is just beginning.
+            return _notes(self.state, hand, due=self.now + 30)
         causes = [*hand.causes, *([code] if code not in hand.causes else [])]
         piece, by = _piece(hand), (hand.about["by"][0], hand.about["by"][1])
         old = self.its.of(hand.tip)
@@ -837,7 +880,8 @@ class _Go:
             seconds = readings.EMPTY_S if until is not None else AGAIN_S
             return self.wrong(hand, seconds, until=until or 0, tells=True, grows=until is None), True  # fmt: skip
         if stand and stand["began"]:
-            self.admits(hand, stand["began"])
+            if not self.admits(hand, stand["began"]):
+                self.drops(hand)
             return hand, False
         if late and self.now - its["begun"] > BEGINS_S:
             return self.wrong(hand, AGAIN_S, tells=True, grows=True), True
@@ -856,9 +900,16 @@ class _Go:
         ends_ = [*hand.ends, *([_its(its)] if tells else [])]
         return _notes(self.state, hand, next={}, avoid=[*avoid.values()], ends=ends_)
 
-    def admits(self, hand: Hand, began: float) -> None:
-        """The one write by which the piece goes from the first reader to this one. A verdict that was there before it counts."""
+    def admits(self, hand: Hand, began: float) -> bool:
+        """The one write by which the piece goes from the first reader to this one. A verdict that was there before it counts, and so does
+        a reader that somebody else with the same commit has got since this one was chosen. Then it doesn't get the piece."""
         its = hand.next
+        if (
+            (one := self.its.of(hand.tip))
+            and one.state != VOID
+            and one.id != its["old"]
+        ):
+            return False
         target, machine = its["place"]["target"], its["place"]["machine"]
         name, _ = self.its.world.told.get(machine, ("", 0.0))
         where = "" if machine == self.here else f" on {threads.one_line(name, 40) or 'another machine'}"  # fmt: skip
@@ -868,8 +919,8 @@ class _Go:
         with readings.writing(self.state) as db:
             ask = "SELECT id, state, reader, began FROM readings WHERE tip = ? AND state <> 'void'"
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()  # fmt: skip
-            if was and was[1] != OPEN:
-                return
+            if was and (was[1] != OPEN or was[0] != its["old"]):
+                return False
             ask = "SELECT id, reader FROM readings WHERE tip = ? AND state = 'void' AND instr(reader, ?) > 0"
             for id_, reader in db.execute(ask, (hand.tip, f"\t{readings.OURS}")):
                 # What has ended without a verdict lies open in T3 until somebody else has it.
@@ -893,6 +944,7 @@ class _Go:
                 "UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ? WHERE thread = ? AND tip = ?",
                 (json.dumps(ends_), began, self.now + SHORT_S, hand.thread, hand.tip),
             )
+        return True
 
 
 def _its(next_: Row) -> list[str]:

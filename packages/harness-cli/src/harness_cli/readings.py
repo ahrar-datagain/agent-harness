@@ -411,15 +411,19 @@ def ready(
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
     step = readings.next_step(its, mine, lead, unit, piece)
-    if step.why and not step.unnamed:
+    # Somebody else has handed in the same commit, and their reader is at it. If that one is stopped, this hand-in still needs one.
+    theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)  # fmt: skip
+    if step.why and not step.unnamed and not theirs:
         about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
         return about or {"why": step.why}, [step.why]
     if silent := fresh_readers.silent(state, lead, mine[0], now):
         return {"why": "silent"}, [silent]
-    if step.reading:
+    if step.reading and not theirs:
         return _again(state, step.reading)
     piece, may = _around(repo, piece, readings.last_verdict(its, mine, lead, unit, piece))  # fmt: skip
     hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(repo, piece, mine, its.world), may, now)  # fmt: skip
+    if theirs and step.reading:
+        return {"id": step.reading.id, "state": step.reading.state}, [step.why]
     if fresh_readers.nobody_may(hand):
         why = "its review policy has no reader of another provider than the writer for these files. `[[review.allowed_models]]` in its .harness.toml says whom it has"  # fmt: skip
         return {"why": "reading_not_allowed"}, [f"No reader begins: {why}."]

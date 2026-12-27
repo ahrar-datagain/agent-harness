@@ -240,22 +240,26 @@ class Known:
 
     world: World
     readings: list[Reading] = field(default_factory=list[Reading])
-    tips: dict[str, Reading] = field(default_factory=dict[str, Reading])
+    # By commit, and by commit and writer.
+    tips: dict[tuple[str, Address | None], Reading] = field(default_factory=dict[tuple[str, Address | None], Reading])  # fmt: skip
     plans: list[Plan] = field(default_factory=list[Plan])
     stops: list[Stop] = field(default_factory=list[Stop])
     # By commit, why no reader is at a hand-in and when one begins.
     waits: dict[str, str] = field(default_factory=dict[str, str])
 
-    def of(self, tip: str) -> Reading | None:
-        """The reading of this commit that counts, or else the last one that ended without a verdict."""
-        return self.tips.get(tip)
+    def of(self, tip: str, writer: Address | None = None) -> Reading | None:
+        """The reading of this commit that counts, or else the last one that ended without a verdict. With a `writer` only what was begun
+        for them: two can hand in the same commit, and then the verdict on it counts for both, but the reader is only one's own."""
+        return self.tips.get((tip, writer))
 
     def add(self, one: Reading) -> None:
         self.readings.append(one)
         # Two machines can have the same commit for a moment. Then the word that holds it up counts.
-        last, rank = self.tips.get(one.tip), (VOID, OPEN, GO, FIX).index
-        if not last or (rank(last.state), last.when) <= (rank(one.state), one.when):
-            self.tips[one.tip] = one
+        rank = (VOID, OPEN, GO, FIX).index
+        for whose in (None, one.writer):
+            last = self.tips.get((one.tip, whose))
+            if not last or (rank(last.state), last.when) <= (rank(one.state), one.when):
+                self.tips[one.tip, whose] = one
 
     def plan(self, lead: Address, unit: str) -> Plan | None:
         """What this lead has said of the unit, or else of all."""
@@ -602,6 +606,8 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece)
         return Step(f"{whose} stopped it, so no reader begins. What you have said is on the desk.")  # fmt: skip
     last = its.of(piece.tip)
     unsent = last and last.state == OPEN and not last.began and last.writer == mine
+    if last and last.state != VOID and (theirs := shared(its, last, mine)):
+        return Step(theirs, last)
     if last and last.state != VOID and not unsent:
         return Step(told(last), last)
     if its.world.trouble:
@@ -1195,6 +1201,24 @@ def told(one: Reading) -> str:
     return f"{commit} is being read, round {one.round} of {ROUNDS}."
 
 
+def shared(its: Known, one: Reading, mine: Address) -> str:
+    """The reading of a commit that somebody else has handed in as well, in words for this one. They would look for a reader of their own
+    otherwise. Empty if it is their own, also from before they have moved."""
+    if (who := its.world.now(one.writer)) == its.world.now(mine):
+        return ""
+    title, _ = its.world.titles.get(who, ("", 0.0))
+    whose = f'{one.unit}, from "{threads.one_line(title, 60)}"' if title else one.unit
+    if one.state == OPEN:
+        return f"{told(one)} Its reader is that of {whose}, with the same commit. The verdict counts for yours too and comes to you by itself, so no reader of your own begins."  # fmt: skip
+    found = f" What it has found: {'; '.join(one.found[: desk.SHOWN])}." if one.found else ""  # fmt: skip
+    return f"{told(one)} It was read for {whose}, with the same commit. That counts for yours too, so no reader of your own begins.{found}{_whole(its, one)}"  # fmt: skip
+
+
+def _whole(its: Known, one: Reading) -> str:
+    there = f"environmentId={json.dumps(one.reader[0])}, " if one.reader[0] != its.world.here else ""  # fmt: skip
+    return f" Its whole answer: `t3_thread_read({there}threadId={json.dumps(one.reader[1])})`."  # fmt: skip
+
+
 def note(its: Known, line: desk.Line, now: float) -> str:
     """What stands behind a line on the desk that is ready."""
     if not line.ready or not line.tip:
@@ -1370,8 +1394,7 @@ def heard(its: Known, one: Reading) -> str:
     said = _next(its, one) + _leaves(its, one)
     if one.state in (GO, FIX) and one.reader[1].startswith(OURS):
         # T3 brings its writer only what their own child has answered.
-        there = f"environmentId={json.dumps(one.reader[0])}, " if one.reader[0] != its.world.here else ""  # fmt: skip
-        said += f" Its whole answer: `t3_thread_read({there}threadId={json.dumps(one.reader[1])})`."
+        said += _whole(its, one)
     return said
 
 

@@ -253,7 +253,8 @@ ticked for the same commit once more.
 | The lead names a reader after somebody has said "ready" | It begins by itself within 5 minutes, whether its writer works or rests. After a day it can take an hour |
 | The lead has named nobody | They are asked once whether it needs a reader. Whether it does can't be seen from here: of 40 such hand-ins 6 needed one, and the others were read by hand, only layout, or parts of something bigger |
 | The lead's machine has not said who reads | The writer reads that it isn't known, and since when. "Your lead had named no reader" is only said if that machine has said so |
-| "Ready" is said twice, or two threads have the same commit | One reader. As long as it wasn't started the same call comes again |
+| "Ready" is said twice | One reader. As long as it wasn't started the same call comes again |
+| Two threads hand in the same commit, or one does for two units | One reader, for whoever got it first, and its verdict counts for both. The other one waits, reads in one line whose reading it was, and gets a reader of their own if that one ends without a verdict. What a lead says of one unit never ends the reader of the other |
 | A call was printed and never sent | After a minute and a half another reader begins by itself |
 | A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
 | The reader ends in an error or gives no verdict | It counts as not read, the writer hears why, and another one begins. After two in a row the lead decides |
