@@ -542,7 +542,7 @@ class _Go:
             if self.its.stopped(self.its.world.now(hand.lead), hand.unit):
                 self.halts(hand, one, readings.STOPPED)
                 return
-            if (plan := self.nobody(hand)) and plan.when > one.when:
+            if self.nobody(hand):
                 self.halts(hand, one, readings.NEEDLESS)
                 return
             code, _, due = self.at_work(one, hand)
@@ -577,10 +577,10 @@ class _Go:
             hand = taken
         _notes(self.state, hand, due=self.now + SHORT_S)
 
-    def nobody(self, hand: Hand) -> readings.Plan | None:
-        """The word of its lead that nobody has to read it, or that the reader of another unit does."""
+    def nobody(self, hand: Hand) -> bool:
+        """Whether its lead has said that nobody has to read it, or that the reader of another unit does."""
         plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
-        return plan if plan and (plan.joined or not plan.target) else None
+        return bool(plan and (plan.joined or not plan.target))
 
     def unwanted(self, hand: Hand) -> str | None:
         """Whether no reader may begin with this now. Why, if nobody knows it for sure, and empty if somebody has said so."""

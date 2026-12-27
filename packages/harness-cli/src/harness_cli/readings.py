@@ -268,12 +268,16 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[
     return names, {*perhaps} - names
 
 
+_FIRST: Final = re.compile(r"(commit( \([\w-]+\))?|revert): |(merge|pull)\b.*: (Merge made by|In-index merge)")  # fmt: skip
+"""How Git's log says of a commit that it was first made here, a merge too. What a merge brings in is told apart by itself."""
+
+
 def _made_here(repo: Path, thread: str, oids: Sequence[str]) -> bool:
     """Whether each of these commits was first made in this folder, and only this thread works here. A rebase or an amend keeps who has
     made it and when, and what was picked from elsewhere has no such line in Git's log."""
     if not _alone(thread, repo):
         return False
-    first = [oid for _, oid, _, why in parity.ref_moves(repo, "HEAD") if why.startswith("commit")]  # fmt: skip
+    first = [oid for _, oid, _, why in parity.ref_moves(repo, "HEAD") if _FIRST.match(why)]  # fmt: skip
     keys = {one.key for one in own_changes.left(repo, first).values()}
     return all(one.key in keys for one in own_changes.left(repo, oids).values())
 
@@ -435,6 +439,8 @@ def ready(
         if not step.waits:
             return {"why": step.why}, [step.why]
         fresh_readers.waits_for(state, hand, fresh_readers.NO_ROOM, now, step.why)
+        # The line itself is with the other machines already. Without the reason the one of the lead would wake them for it.
+        desk.spread(state, now)
         return {"why": "no_room", "until": step.until, "call": None}, [f"It waits: {step.why}. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
 
     def lets_go() -> None:
