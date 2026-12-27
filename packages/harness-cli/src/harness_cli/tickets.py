@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from harness_core import (
     colophon_tickets,
     desk,
-    older_board,
+    older,
     paths,
     threads,
     ticket_facts,
@@ -75,7 +75,7 @@ def _status(config: paths.HarnessPaths, now: float, as_json: bool) -> int:
         print(json.dumps({"writes": ticket_writer.writes(config.state, world), "tickets": mine, "left_alone": place.get("alone", [])}))  # fmt: skip
         return 0
     if not ticket_writer.writes(config.state, world):
-        name = next(iter(older_board._boards(config.state, world)), "")  # pyright: ignore[reportPrivateUsage]
+        name = older.writer(config.state, world)
         told = world.told.get(name, ("", 0.0))[0]
         print(f"The tickets are written on {told or 'another machine'}." if name else "Nobody writes the tickets: no machine that this one has heard from has the list of private names.")  # fmt: skip
         return 0

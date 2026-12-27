@@ -210,7 +210,8 @@ def findings(text: str) -> tuple[list[str], list[str], list[tuple[int, str, str]
     return flat[0], flat[1], sorted(wrong)
 
 
-def _words(text: str) -> Counter[str]:
+def words(text: str) -> Counter[str]:
+    """The words of a text that say what it is about, and how often each stands there."""
     return Counter(w for w in _WORD.findall(text.lower()) if w not in _COMMON)
 
 
@@ -220,7 +221,7 @@ def index(pieces: Sequence[Piece]) -> Callable[[str], list[tuple[Piece, list[str
     A ticket is what stands in it: its name and its lines, each by itself, so a long list doesn't win by its length. The three
     lines that are most alike count most. On 506 real tickets the right one was among the first eight for 84%, and for 75%
     where they had no names yet."""
-    has = [(n, _words(one)) for n, piece in enumerate(pieces) for one in (f"{piece.title} {piece.subject}", *piece.lines)]  # fmt: skip
+    has = [(n, words(one)) for n, piece in enumerate(pieces) for one in (f"{piece.title} {piece.subject}", *piece.lines)]  # fmt: skip
     often = Counter(word for _, words in has for word in words)
 
     def weighed(words: Counter[str]) -> dict[str, float]:
@@ -229,13 +230,13 @@ def index(pieces: Sequence[Piece]) -> Callable[[str], list[tuple[Piece, list[str
         return {word: weight / size for word, weight in its.items()}
 
     where: defaultdict[str, list[tuple[int, int, float]]] = defaultdict(list)
-    for at, (n, words) in enumerate(has):
-        for word, weight in weighed(words).items():
+    for at, (n, its) in enumerate(has):
+        for word, weight in weighed(its).items():
             where[word].append((n, at, weight))
 
     def suggest(text: str) -> list[tuple[Piece, list[str]]]:
         alike, why = defaultdict[int, Any](Counter), defaultdict[int, Any](Counter)
-        for word, asked in weighed(_words(text)).items():
+        for word, asked in weighed(words(text)).items():
             for n, at, weight in where[word]:
                 alike[n][at] += asked * weight
                 why[n][word] += asked * weight

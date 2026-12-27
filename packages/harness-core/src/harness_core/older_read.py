@@ -1,4 +1,4 @@
-"""Read older findings out of a file or a new T3 answer. Only the author of a message is its reader."""
+"""What readers say of faults: out of a new answer in T3, a page that it names, or a file. Only the author of a message is its reader."""
 
 import json
 import os
@@ -6,10 +6,18 @@ import re
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import credential_text, noticed, pieces, t3_runs, threads
+from harness_core import (
+    credential_text,
+    noticed,
+    pieces,
+    read_words,
+    readings,
+    t3_runs,
+    threads,
+)
 from harness_core.neighbours import Row
 from harness_core.threads import Address
 
@@ -30,25 +38,26 @@ class Said(NamedTuple):
 
 class Finding(NamedTuple):
     weight: str
+    """How grave it is, or `GONE`."""
     what: str
-    path: str
-    line: int
-    base: str
-    day: str
-    came: str
-    source: str
+    path: str = ""
+    line: int = 0
     also: str = ""
-    repair: str = ""
+    base: str = ""
+    day: str = ""
+    came: str = ""
+    source: str = ""
+    known: str = ""
     mended: str = ""
+    piece: str | None = None
+    """The number or the name of the piece with which it is due the same day, empty if the reader names none."""
 
 
 class Heading(NamedTuple):
     name: str
-    cause: str
-    under: str
-    ticket: str
-    who: str = ""
-    until: str = ""
+    cause: str = ""
+    under: str = ""
+    ticket: str = ""
 
 
 class Report(NamedTuple):
@@ -57,29 +66,47 @@ class Report(NamedTuple):
     wrong: list[str]
 
 
+GONE: Final = "GONE"
 _FIELD: Final = re.compile(
-    r"^(Where|When|From|With|Cause|Under|Ticket|Repair|Mended|Who|Until):[ \t]*(.+)$",
-    re.M,
+    r"(?:(?<=\s)|^)[*_]{0,2}(Where|When|From|With|Cause|Under|Ticket|Repair|Mended|Who|Until)[*_]{0,2}:[*_]{0,2}\s+"
 )
-_PLACE: Final = re.compile(r"(?<![\w./])([\w./$@+-]+):([1-9]\d{0,8})\b")
-_BASE: Final = re.compile(r"(?i)\b[0-9a-f]{7,64}\b")
+_W: Final = rf"({'|'.join((*readings.ALL_WEIGHTS, GONE))})"
+_BEGINS: Final = re.compile(
+    rf"^\W*(?:[A-Z]?\d+[.)]\s+)?(?:OLDER\s+)?\W*{_W}\b(?:\s*\([^()]*\))?[\s:*·—–.\])-]*"
+)
+_NEAR: Final = re.compile(rf"^(.{{0,60}}?)[\s(*]*\b{_W}\b(\W*)(.*)$", re.S)
+_PASSING: Final = re.compile(r"(?=.*\w)(?!\W*[\w-]*\d[\w-]*\W*$).*[\w'’]\s*$", re.S)
+"""What stands before a weight that is named in passing, as in "two of the LOW ones". Behind a number or a sign it is one."""
+_LETTER: Final = re.compile(
+    r"(?i)(?<![\w-])(critical|high|medium|low)(?=[*`]*\s*[:—–)\]])"
+)
+_TALK: Final = re.compile(
+    r"IS IT THAT|\bREADY (?:yes|no)\b|^\W*(?:Asked|Seen|Limits of|Older faults)\b"
+)
+_PLACE: Final = re.compile(
+    r"(?<![\w./])([\w./$@+-]*[\w$@+-]\.[A-Za-z]\w{0,5}):L?([1-9]\d{0,8})\b"
+)
+_FILE: Final = re.compile(r"(?<![\w./])([\w./$@+-]*/[\w$@+-]+\.[A-Za-z]\w{0,5})\b")
+_BASE: Final = re.compile(
+    r"(?i)(?:\b(?:in|at|base)\s+)?(?<![\w/.-])([0-9a-f]{7,64})\b:?"
+)
 _NONE: Final = re.compile(
     r"(?i)\W*(?:none|nothing|no other findings?|no\s+[^\n.]*?\b(?:older|additional|separate|further))\b"
 )
-_TITLE: Final = re.compile(
-    r"^###\s+(?P<number>O\d+\.\s+)?(?P<weight>CRITICAL|HIGH|MEDIUM|LOW):\s+(?P<what>.+)$"
-)
-_ITEM: Final = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
-_NUMBER: Final = re.compile(r"^O\d+\.\s+")
-_BRACKETS: Final = re.compile(r"\s+\(([^()]+)\)\.?$")
-_SUMMARY: Final = re.compile(
-    r"OLDER (CRITICAL|HIGH|MEDIUM|LOW) (`?[^\s]+`?)\s+·\s+(.+?)\s+·\s+(.+)"
-)
-_LABEL: Final = re.compile(
-    r"(Where|When|With|From|CRITICAL|HIGH|MEDIUM|LOW)(?:\*\*)?([:.])"
-)
 _TICKET: Final = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
-_BLANK: Final = re.compile(r"<[^>\n]+>")
+_CAME: Final = re.compile(r"([A-Z][A-Z0-9_]*-\d+|(?i:[a-f0-9]{7,64}))\b")
+_LAST: Final = re.compile(r"\s+\([^()]*\)[.\s]*$")
+_LINK: Final = re.compile(r"\[([^\[\]]*)\]\([^()\s]*\)")
+_STAYS: Final = re.compile(rf"\s*#|\s*(?:[-*+]|\d+[.)])\s+\W*{_W}\b")
+"""A heading, or a point that is about such a line."""
+_PIECE: Final = re.compile(
+    r"(?:(?:([A-Z][A-Z0-9_]*)-)?(\d+)|([^:·]{2,60}?))[\s*]*:[\s*]*(\S.*)", re.S
+)
+"""The number of its ticket, or the name of a piece that has none. A point can also begin with "404 for" or "UTF-8: "."""
+
+
+_FRONT: Final = re.compile(r"^[\s•,.;:·—–-]+")
+_HEADED: Final = re.compile(r"`?[\w./@-]+\.\w{1,5}(?::[\d, -]+)?`?:\s+(?=\S)")
 
 
 def safe(text: str) -> bool:
@@ -89,211 +116,120 @@ def safe(text: str) -> bool:
     )
 
 
-def _plain(line: str) -> str:
-    """Accept list entries and bold labels without changing the words after them."""
-    text, item = _ITEM.subn("", line.strip(), count=1)
-    heading = text.startswith("### ")
-    label = text.removeprefix("### ").lstrip()
-    bold = label.startswith("**")
-    label = label.removeprefix("**")
-    number = _NUMBER.match(label) if item else None
-    if number:
-        label = label[number.end() :]
-    if not (match := _LABEL.match(label)):
-        return line
-    weight = match[1].isupper()
-    if weight and not (heading or item):
-        return line
-    if not weight and (heading or match[2] != ":"):
-        return line
-    value = label[match.end() :]
-    if bold and "**" not in match[0]:
-        value = (
-            value.removeprefix("**")
-            if value.startswith("**")
-            else value.removesuffix("**")
-        )
-    if weight and bold:
-        value = value.replace("**", "")
-    return (
-        ("### " if weight else "")
-        + (number[0] if number else "")
-        + match[1]
-        + ": "
-        + value.strip()
-    )
+def _tidy(text: str) -> str:
+    return " ".join(text.replace("**", "").split()).strip(" ·—–*_").removesuffix(".")
 
 
-def _summaries(text: str) -> list[tuple[str, str, str, str]]:
-    """Only an explicit OLDER line in the final verdict can fill a gap. Leave examples alone."""
-    rows = pieces.below(text, "Verdict").strip().splitlines()
-    if (
-        len(rows) < 4
-        or rows[0].strip() not in ("```", "```text")
-        or not re.fullmatch(
-            r"VERDICT [0-9a-f]{8} (?:GO|FIX) [0-9a-f]{40,64}", rows[1].strip()
-        )
-    ):
-        return []
-    found: list[tuple[str, str, str, str]] = []
-    for row in rows[2:]:
-        if row.strip() == "```":
-            return found
-        if (m := _SUMMARY.fullmatch(row.strip())) and _PLACE.fullmatch(
-            path := m[2].strip("`")
-        ):
-            found.append((m[1], path, m[3], m[4]))
-    return []
+def _finding(row: str) -> Finding | None:
+    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more."""
+    row = _LINK.sub(r"\1", row)
+    row = _LETTER.sub(lambda hit: hit[0].upper(), row[:80]) + row[80:]
+    if hit := _BEGINS.match(row):
+        weight, text = hit[1], row[hit.end() :]
+    elif _NONE.match(row) or _TALK.search(row):
+        return None
+    elif (hit := _NEAR.match(row)) and (not _PASSING.match(hit[1]) or re.match(r"[*`)\]]*\s*[:·—–)\]]", hit[3])):  # fmt: skip
+        weight, text = hit[2], f"{hit[1]} {'`' * hit[3].endswith('`')}{hit[4]}"
+    elif _PLACE.search(row):
+        # Somebody has to look at it to know how grave it is.
+        weight, text = "MEDIUM", row
+    else:
+        return None
+    what, *more = _FIELD.split(text)
+    said = {name: _tidy(value) for name, value in zip(more[::2], more[1::2], strict=True)}  # fmt: skip
+    where, day = said.get("Where", ""), said.get("When", "")
+    if not where and " · " in what:
+        what, *rest = what.split(" · ")
+        at = next((n for n, part in enumerate(rest) if _PLACE.search(part) or _FILE.search(part)), None)  # fmt: skip
+        where = rest.pop(at) if at is not None else ""
+        day = day or " · ".join(rest)
+    where = where.replace("`", "")
+    # Without a field for it the place stands somewhere in the words, and it stays there.
+    spot = _PLACE.search(where or what) or _FILE.search(where or what)
+    also = where[: spot.start()] + where[spot.end() :] if where and spot else where
+    base = _BASE.search(_PLACE.sub("", where or what))
+    came = _CAME.match(said.get("With", ""))
+    known, mended = said.get("Repair", ""), said.get("Mended", "")
+    if came:
+        also = f"{also} {said['With'][came.end() :]}"
+    elif said.get("With"):
+        # In words, so nobody can look it up.
+        also = f"{also} it came with {said['With']}"
+    elif base and where.lower().startswith("not live yet"):
+        came = base
+    if spot and not where and (end := _LAST.search(what)) and spot[0] in end[0]:
+        what = what[: end.start()]
+    # What is left of a list or of the place in front of the words says nothing.
+    what = _tidy(_FRONT.sub("", what))
+    if spot and not where and (front := _HEADED.match(what)) and spot[1].strip("`") in front[0]:  # fmt: skip
+        what = what[front.end() :]
+    if not re.search(r"\w{3}", what) or what.startswith("="):
+        return None
+    if day and re.fullmatch(r"[\w-]*\d[\w-]*", what):
+        # Only a number stands there, so the day says what it is about.
+        what = f"{what}: {_tidy(day)}"
+    return Finding(
+        weight,
+        what,
+        spot[1].replace("`", "") if spot else "",
+        int(spot[2]) if spot and len(spot.groups()) > 1 else 0,
+        re.sub(r"\s+([,.;])", r"\1", " ".join(_BASE.sub("", also).split())).strip(" ,;.").removeprefix("and "),
+        base[1].lower() if base else "",
+        _tidy(day),
+        came[1] if came else "",
+        said.get("From", ""),
+        known,
+        mended.lower() if re.fullmatch(r"[0-9a-fA-F]{7,64}", mended) else "",
+    )  # fmt: skip
 
 
-def _sections(body: str, summaries: list[tuple[str, str, str, str]]) -> list[str]:
-    """Prefer complete fields. Use the matching verdict line once for a place described in prose."""
-    parts = re.split(r"(?m)(?=^#{1,3} )", body)
-    for weight, location, what, when in summaries:
-        path, line = location.rsplit(":", 1)
-        for index, part in enumerate(parts):
-            title = _TITLE.fullmatch(part.partition("\n")[0].strip())
-            if not title or title["weight"] != weight:
-                continue
-            fields = dict(_FIELD.findall(part))
-            matches = any(
-                n == line
-                and (
-                    p == path
-                    or p.endswith("/" + path)
-                    or "/" not in p
-                    and path.endswith("/" + p)
-                )
-                for p, n in _PLACE.findall(fields.get("Where", part))
-            )
-            if title["what"] != what and not matches:
-                continue
-            if not fields:
-                parts[index] = f"### {weight}: {what}\nWhere: {location}\nWhen: {when}"
-            else:
-                if "Where" not in fields:
-                    parts[index] += f"\nWhere: {location}"
-                if "When" not in fields:
-                    parts[index] += f"\nWhen: {when}"
-            break
-        else:
-            parts.append(f"### {weight}: {what}\nWhere: {location}\nWhen: {when}")
-    return parts
+def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
+    """The piece that a point names, and its words. Without a colon after it a number is none, and whoever counts their points begins
+    with 1."""
+    if hit := _PIECE.match(what):
+        key, number, name, after = hit.groups()
+        if number and (key or number in known or int(number) > rows):
+            return f"{key}-{number}" if key else number, after
+        if name and len(its := read_words.numbers(name) or {name}) == 1 and its <= known:  # fmt: skip
+            return its.pop(), after
+    return "", what
 
 
-def parse(text: str, manual: bool = False) -> Report:
-    """Only an explicit section counts in a conversation. From a file accept a heading for the whole group."""
-    clean = "\n".join(_plain(line) for line in pieces.prose(text).splitlines())
-    body = pieces.below(clean, "OLDER")
-    if not manual and (
-        not body.strip()
-        or (
-            _NONE.match(body)
-            and not any(_TITLE.fullmatch(x) for x in body.splitlines())
-        )
-    ):
-        return Report(None, [], [])
+def parse(text: str, file: bool = False, own: bool = True) -> Report:
+    """What stands under `## OLDER` and `## SAME DAY`. A file can also hold the findings alone, or one group with a heading."""
+    said = read_words.said(text, own)
+    # The word about a piece often stands right below its last point, and is no part of that.
+    ready = {one.line for one in said} | {*read_words.odd(text)}
+    text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))  # fmt: skip
+    clean = pieces.prose(text)
+    parts = [pieces.below(clean, "OLDER"), pieces.below(clean, readings.SAME_DAY)]
     head = None
-    if manual:
-        body = body or clean
-        before = clean.partition("###")[0].strip()
-        if before.startswith("# "):
-            meta = {k: v.strip() for k, v in _FIELD.findall(before)}
-            head = Heading(
-                before.splitlines()[0][2:].strip(),
-                meta.get("Cause", ""),
-                meta.get("Under", ""),
-                meta.get("Ticket", ""),
-                meta.get("Who", ""),
-                meta.get("Until", ""),
-            )
-            if (
-                not head.name
-                or _BLANK.fullmatch(head.name.strip(" `*_."))
-                or not safe(before)
-                or (head.until and not head.who)
-                or any(not _TICKET.fullmatch(key) for key in head[2:4] if key)
-            ):
-                return Report(None, [], ["The group heading or ticket is not clear."])
-    wrong: list[str] = []
+    if file:
+        first, _, rest = clean.strip().partition("\n")
+        if first.startswith("# "):
+            _, *more = _FIELD.split("\n" + rest.partition("\n##")[0])
+            its = {name: _tidy(value) for name, value in zip(more[::2], more[1::2], strict=True)}  # fmt: skip
+            head = Heading(_tidy(first[2:]), its.get("Cause", ""), its.get("Under", ""), its.get("Ticket", ""))  # fmt: skip
+        if not any(part.strip() for part in parts):
+            parts[0] = clean if not head else rest[rest.find("\n##") + 1 :]
+    if head and (not head.name or head.name.startswith("<") or not safe(" ".join(head)) or any(key and not _TICKET.fullmatch(key) for key in head[2:])):  # fmt: skip
+        return Report(None, [], ["The name of the group or its ticket isn't clear."])
+    known = {name for one in said for name in read_words.numbers(one.unit) or {one.unit}}  # fmt: skip
     found: list[Finding] = []
-    for section in _sections(body, [] if manual else _summaries(text)):
-        first = section.partition("\n")[0].strip()
-        if re.match(r"^#+ (?:SAME DAY|Verdict)\b", first, re.I):
-            break
-        if not section.strip() or first.startswith("# "):
-            continue
-        if not (title := _TITLE.fullmatch(first)):
-            if first.startswith("###") and "Where:" not in section:
-                break
-            if (
-                "Where:" in section
-                or "When:" in section
-                or re.search(r"(?m)^[-*] (CRITICAL|HIGH|MEDIUM|LOW)", section)
-            ):
-                wrong.append("A finding needs a heading with its weight.")
-            continue
-        fields = _FIELD.findall(section)
-        data = {k: v.strip().replace(chr(96), "") for k, v in fields}
-        what = title["what"]
-        location = data.get("Where", "")
-        inline = _BRACKETS.search(what) if title["number"] and not location else None
-        if inline:
-            location = inline[1].replace("`", "")
-            what = what[: inline.start()]
-        where = _PLACE.search(location)
-        base = _BASE.search(_PLACE.sub("", location))
-        day, came = data.get("When", ""), data.get("With", "")
-        reference = re.match(r"([A-Z][A-Z0-9_]*-\d+|[a-fA-F0-9]{7,64})\b(.*)", came)
-        if reference:
-            came = reference[1]
-        mended = data.get("Mended", "")
-        if mended and (not manual or not re.fullmatch(r"[0-9a-fA-F]{7,64}", mended)):
-            wrong.append("Mended needs one commit in a file.")
-        elif any(
-            _BLANK.fullmatch(value.strip(" `*_.")) for value in (what, location, day)
-        ) or not safe(section):
-            wrong.append("A blank or a possible secret was left out.")
-        elif not where or (not day and not inline) or len(data) != len(fields):
-            wrong.append("Give one Where with a file and line, and one When.")
-        elif came and not (
-            _TICKET.fullmatch(came) or re.fullmatch("[a-fA-F0-9]{7,64}", came)
-        ):
-            wrong.append("With needs a ticket or commit.")
-        elif (
-            PurePosixPath(where[1]).is_absolute()
-            or ".." in PurePosixPath(where[1]).parts
-            or not where[1].isprintable()
-        ):
-            wrong.append("Give the file from the root of the repository.")
-        else:
-            more = location[: where.start()] + location[where.end() :]
-            if base:
-                more = re.sub(
-                    r"(?i)\b(?:in |at |base )?" + base[0] + r"\b", "", more, count=1
-                )
-            more = more.strip(" ,;.").removeprefix("and ")
-            if reference and reference[2]:
-                more = " ".join(filter(None, (more, reference[2].strip(" ,;."))))
-            if location.lower().startswith("not live yet:") and not came and base:
-                came = base[0].lower()
-            found.append(
-                Finding(
-                    title["weight"],
-                    what,
-                    str(PurePosixPath(where[1])),
-                    int(where[2]),
-                    base[0].lower() if base else "",
-                    day,
-                    came,
-                    data.get("From", ""),
-                    more,
-                    data.get("Repair", ""),
-                    mended.lower(),
-                )
-            )
-    if not found and not wrong and (manual or body.strip()):
-        wrong.append("No complete older finding was understood.")
+    wrong: list[str] = []
+    for part, due in zip(parts, (False, True), strict=True):
+        good, rest_, _ = pieces.findings(part)
+        for row in (rows := [*good, *rest_]):
+            if not (one := _finding(row)) or (one.weight == GONE and not due):
+                continue
+            if not safe(row):
+                wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")  # fmt: skip
+                continue
+            if due:
+                piece, what = _piece(one.what, known, len(rows))
+                one = one._replace(piece=piece, what=what)
+            if one.what and not one.what.startswith("<"):
+                found.append(one)
     return Report(head, found, wrong)
 
 
@@ -361,7 +297,7 @@ _STRETCH: Final = 4 * 3600
 
 
 def messages(
-    here: str, before: Row, now: float, marks: Sequence[str] = ("## OLDER",)
+    here: str, before: Row, now: float, marks: Sequence[str]
 ) -> tuple[list[Said], Row]:
     """What agents have said with one of these marks in it, from whoever it is. Several ask for it, each with a cursor of their own.
 

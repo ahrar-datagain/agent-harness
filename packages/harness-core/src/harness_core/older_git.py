@@ -1,9 +1,9 @@
-"""The live line of a repository, the function of a finding, its author and commits that end it."""
+"""The live line of a repository, the function of a finding, and the commits that end one."""
 
 import os
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import batched
 from pathlib import Path
@@ -11,21 +11,19 @@ from typing import Final, NamedTuple
 
 from harness_core import migration_map, own_changes, parity, reach, shared, who_has
 from harness_core.leak.repository import lines
-from harness_core.neighbours import Row
-from harness_core.older import COMMIT, WEEK, Fault
-from harness_core.threads import Address
 
 type At = tuple[str, str]
-type Spot = tuple[str, str, int]
-type Sample = dict[str, int]
-_PICK: Final = re.compile(r"^\(cherry picked from commit ([0-9a-f]{7,64})\)", re.M)
+COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 _MENDS: Final = re.compile(
     r"^Mends:[ \t]+([0-9a-f]{8}(?:[ \t]+[0-9a-f]{8})*)[ \t]*$", re.M
 )
+_BACK: Final = re.compile(r"^This reverts commit ([0-9a-f]{40,64})\b", re.M)
 _HEAD: Final = re.compile(
     r"^\s*(?:export (?:default )?)?(?:pub )?(?:async )?(?:class|def|func|fn|function|interface|struct|trait|module|enum)\b"
 )
-_BLAME: Final = re.compile(r"^([0-9a-f]{40,64}) \d+ (\d+) (\d+)$")
+_MOST: Final = 0.9
+_ENOUGH, _SHORT = 5, 11
+"""A repair that was put together anew is known by nearly all the lines it has added. Fewer than so many, or shorter ones, are no proof."""
 
 
 class Version(NamedTuple):
@@ -101,31 +99,14 @@ class File:
                     one.places[name].append((i, end))
         return one
 
-    def where(self, line: int) -> tuple[str, Sample]:
-        place, a, b = next(
-            (
-                (name, a, b)
-                for name, spans in self.places.items()
-                for a, b in spans
-                if a <= line <= b
-            ),
-            ("", 1, len(self.text)),
-        )
-        found: Sample = {}
-        for i in sorted(
-            range(max(a, line - 8), min(b, line + 8) + 1), key=lambda n: abs(n - line)
-        ):
-            text = self.text[i - 1].strip()
-            if len(text) >= 6 and not _HEAD.match(text):
-                found.setdefault(text, i - line)
-            if len(found) == 5:
-                break
-        return place, found
+    def where(self, line: int) -> str:
+        """The function in which a line stands, or nothing outside of one."""
+        spans = ((name, span) for name, its in self.places.items() for span in its)
+        return next((name for name, (a, b) in spans if a <= line <= b), "")
 
 
-def contents(repo: Path, wanted: Iterable[At]) -> dict[At, File]:
+def blobs(repo: Path, wanted: Iterable[At]) -> Generator[tuple[At, bytes]]:
     """A single request per batch, including names which need not be in that version."""
-    found: dict[At, File] = {}
     for batch in batched(dict.fromkeys(wanted), 128):
         data = os.fsencode("".join(f"{rev}:{path}\0" for rev, path in batch))
         # harness: allow-loop-io one batch of files, not one request per fault
@@ -140,261 +121,47 @@ def contents(repo: Path, wanted: Iterable[At]) -> dict[At, File]:
             size = int(fields[-1])
             body = raw[start : start + size]
             if fields[1] == b"blob" and b"\0" not in body:
-                found[key] = File.read(key[1], body.decode(errors="replace"))
+                yield key, body
             start += size + 1
-    return found
 
 
-def _search(repo: Path, tip: str, samples: Collection[str]) -> list[str]:
-    """One search for all missing functions. The lines themselves never go into the exchange."""
-    if not samples:
-        return []
-    raw = parity.read(
-        repo,
-        "grep",
-        "-I",
-        "-l",
-        "-z",
-        "-F",
-        "-f",
-        "-",
-        tip,
-        "--",
-        data=("\n".join(sorted(samples)) + "\n").encode(),
-        missing=True,
-    )
-    return [os.fsdecode(x).removeprefix(tip + ":") for x in raw.split(b"\0") if x]
+def contents(repo: Path, wanted: Iterable[At]) -> dict[At, File]:
+    return {at: File.read(at[1], body.decode(errors="replace")) for at, body in blobs(repo, wanted)}  # fmt: skip
 
 
-def follow(
-    repo: Path,
-    tip: str,
-    files: dict[At, File],
-    faults: Mapping[str, Fault],
-    samples: Mapping[str, Sample],
-) -> dict[str, Fault]:
-    """A unique match by surrounding lines survives moves and renames. An ambiguous one stays missing."""
-    result: dict[str, Fault] = {}
-    missing: dict[str, Fault] = {}
-    for key, one in faults.items():
-        f = files.get((tip, one.path))
-        if (
-            f
-            and one.line <= len(f.text)
-            and not one.gone
-            and (sample := samples.get(key))
-            and all(
-                1 <= one.line + d <= len(f.text)
-                and f.text[one.line + d - 1].strip() == s
-                for s, d in sample.items()
-            )
-            and f.where(one.line)[0] == one.place
-        ):
-            result[key] = one
-            continue
-        spans = f.places.get(one.place, []) if f else []
-        if f and len(spans) == 1:
-            a, b = spans[0]
-            sample = samples.get(key, {})
-            line = next(
-                (
-                    i - sample[s]
-                    for i in range(a, b + 1)
-                    if (s := f.text[i - 1].strip()) in sample
-                    and a <= i - sample[s] <= b
-                ),
-                max(a, min(b, one.line)),
-            )
-            result[key] = one._replace(gone=False, line=line)
-        elif f and not one.place and not samples.get(key) and len(f.text) >= one.line:
-            result[key] = one._replace(gone=False)
-        else:
-            missing[key] = one
-    if not missing:
-        return result
-    needles = defaultdict[str, list[tuple[str, int]]](list)
-    for key in missing:
-        for line, offset in samples.get(key, {}).items():
-            needles[line].append((key, offset))
-    paths = _search(repo, tip, needles.keys())
-    votes = defaultdict[str, dict[Spot, int]](lambda: defaultdict(int))
-    for batch in batched(paths, 128):
-        for (_, path), file in contents(repo, ((tip, path) for path in batch)).items():
-            for i, s in enumerate(file.text, 1):
-                for key, offset in needles.get(s.strip(), ()):
-                    at = i - offset
-                    if 0 < at <= len(file.text):
-                        place, _ = file.where(at)
-                        votes[key][path, place, at] += 1
-    for key, one in missing.items():
-        best = max(votes[key].values(), default=0)
-        wins = [spot for spot, n in votes[key].items() if n == best]
-        if len(wins) != 1 or best < min(2, len(samples.get(key, {}))):
-            result[key] = one._replace(gone=True)
-            continue
-        path, place, line = wins[0]
-        names = one.names.copy()
-        if (one.path, one.place) != (path, place) and [
-            one.path,
-            one.place,
-        ] not in names:
-            names.append([one.path, one.place])
-        result[key] = one._replace(
-            path=path, place=place, line=line, names=names, gone=False
-        )
-    return result
+def names(repo: Path, rev: str) -> list[str]:
+    raw = parity.read(repo, "ls-tree", "-r", "-z", "--name-only", rev)
+    return [os.fsdecode(one) for one in raw.split(b"\0") if one]
 
 
-def _blame(
-    repo: Path, tip: str, path: str, wanted: dict[int, list[str]], now: float
-) -> dict[str, str]:
-    """All wanted lines from one file in a single blame, including a file with many reports."""
-    ranges = [arg for n in sorted(wanted) for arg in ("-L", f"{n},{n}")]
-    fields = (
-        "blame",
-        *ranges,
-        "--incremental",
-        "--no-textconv",
-        f"--since=@{int(now - WEEK)}",
-        tip,
-        "--",
-        path,
-    )
-    raw = parity.read(repo, *fields).decode(errors="replace")
-    found: dict[str, str] = {}
-    for line in raw.splitlines():
-        if hit := _BLAME.match(line):
-            start = int(hit[2])
-            for n in range(start, start + int(hit[3])):
-                for key in wanted.get(n, ()):
-                    found[key] = hit[1]
-    return found
+def named(path: str, there: Collection[str]) -> str:
+    """The one file that somebody means with this. They can have left out its first folders or have written some too many."""
+    if path in there:
+        return path
+    tail = "/" + path.rpartition("/")[2]
+    its = [one for one in there if f"/{one}".endswith(tail)]
+    found = [one for one in its if f"/{one}".endswith("/" + path) or f"/{path}".endswith("/" + one)]  # fmt: skip
+    return found[0] if len(found) == 1 else ""
 
 
-def _authors(
-    repo: Path, tip: str, faults: Collection[Fault], now: float
-) -> dict[str, tuple[float, str]]:
-    wanted = defaultdict[str, dict[int, list[str]]](lambda: defaultdict(list))
-    for one in faults:
-        if not one.gone:
-            wanted[one.path][one.line].append(one.id)
-    by: dict[str, str] = {}
-    for path, locations in wanted.items():
-        # harness: allow-loop-io git blame takes exactly one file, covering every fault in the file
-        by.update(_blame(repo, tip, path, locations, now))
-    if not by:
-        return {}
-    raw = parity.read(
-        repo,
-        "log",
-        "--stdin",
-        "--no-walk",
-        "--no-show-signature",
-        "--format=%H %at%n%B%x00",
-        data=lines(sorted(set(by.values()))),
-    )
-    authors: dict[str, tuple[float, str]] = {}
-    for entry in raw.decode(errors="replace").strip().split("\0"):
-        if entry.strip():
-            head, _, body = entry.strip().partition("\n")
-            oid, at = head.split()
-            if now - WEEK <= int(at) <= now:
-                pick = _PICK.search(body)
-                authors[oid] = float(at), pick[1] if pick else oid
-    return {key: authors[oid] for key, oid in by.items() if oid in authors}
-
-
-def writers(
-    repo: Path,
-    version: Version,
-    faults: Collection[Fault],
-    people: Mapping[Address, Row],
-    now: float,
-) -> Row:
-    """Follow the origin commit through the branch logs. A shared author name or two possible threads proves nothing."""
-    if not people:
-        return {one.id: {} for one in faults}
-    current = [
-        one
-        for one in faults
-        if one.state == "open" and one.weight in ("CRITICAL", "HIGH")
-    ]
-    authors = _authors(repo, version.tip, current, now) if version.tip else {}
-    wanted = {one.came for one in faults if one.came and COMMIT.fullmatch(one.came)}
-    wanted.update(c for _, c in authors.values())
-    commits = (
-        dict(zip(sorted(wanted), who_has.commits_of(repo, sorted(wanted)), strict=True))
-        if wanted
-        else {}
-    )
-    live = publication(
-        repo, version.tip, {one.came for one in faults if COMMIT.fullmatch(one.came)}
-    )
-    known = set(commits.values()) - {""}
-    branches = defaultdict[str, set[Address]](set)
-    tickets = defaultdict[str, set[Address]](set)
-    for who, row in people.items():
-        if row["branch"]:
-            branches[row["branch"]].add(who)
-        if row["ticket"]:
-            tickets[row["ticket"]].add(who)
-    made = defaultdict[str, set[Address]](set)
-    for ref, end in version.refs.items():
-        source = shared.named(ref)
-        branch = (
-            source.rest
-            if source and not source.over
-            else ref.removeprefix("refs/heads/")
-        )
-        if branch not in branches:
-            continue
-        if end in known:
-            made[end].update(branches[branch])
-        if ref.startswith("refs/heads/"):
-            # harness: allow-loop-io one local reflog per working branch, shared across all lines
-            log = own_changes.read_log(parity.ref_moves(repo, ref))
-            for oid in log.made.keys() & known:
-                made[oid].update(branches[branch])
-    found: Row = {}
-    for one in faults:
-        row: Row = {}
-        if source_ := authors.get(one.id):
-            at, number = source_
-            if len(possible := made[commits[number]]) == 1:
-                row["author"] = [at, next(iter(possible))]
-        if one.came and one.came not in live:
-            oid = commits.get(one.came)
-            possible = made[oid] if oid else tickets[one.came]
-            if len(possible) == 1:
-                row["with"] = next(iter(possible))
-        found[one.id] = row
-    return found
-
-
-def _mends(
-    repo: Path, tips: Iterable[str], since: float, skip: str = ""
-) -> dict[str, str]:
+def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tuple[dict[str, str], set[str]]:  # fmt: skip
+    """The newest commit that names each fault as repaired, and which commits were taken back there. Those count for nothing."""
     heads = sorted(set(tips) - {""})
     if not heads:
-        return {}
+        return {}, set()
     revisions = [*heads, *(["^" + skip] if skip else [])]
-    raw = parity.read(
-        repo,
-        "log",
-        "--no-show-signature",
-        "--stdin",
-        "--grep=^Mends:",
-        f"--since=@{int(since)}",
-        "--format=%H%n%B%x00",
-        data=lines(revisions),
-    )
+    raw = parity.read(repo, "log", "--no-show-signature", "--stdin", "--grep=^Mends:", "--grep=^This reverts commit ", f"--since=@{int(since)}", "--format=%H%n%B%x00", data=lines(revisions))  # fmt: skip
     result: dict[str, str] = {}
+    back: set[str] = set()
     for block in raw.decode(errors="replace").split("\0"):
         oid, _, body = block.strip().partition("\n")
-        for row in _MENDS.findall(body):
-            for key in row.split():
-                result.setdefault(key, oid)
-    return result
+        # The newest stands first, so what was taken back is known by the time its repair comes.
+        if oid not in back:
+            back |= {*_BACK.findall(body)}
+            for row in _MENDS.findall(body):
+                for key in row.split():
+                    result.setdefault(key, oid)
+    return result, back
 
 
 def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
@@ -438,35 +205,65 @@ def publication(repo: Path, live: str, wanted: set[str]) -> dict[str, str]:
     return {word: here[c] for word, c in full.items() if c in here}
 
 
-def repairs(
-    repo: Path, version: Version, faults: Collection[Fault], returned: Mapping[str, str]
-) -> dict[str, tuple[str, bool]]:
-    """One history for all open lines. A trailer on a branch establishes a mend but cannot close it."""
-    if not faults:
-        return {}
-    since = min(one.at for one in faults) - 86400
-    live = _mends(repo, [version.tip], since)
-    # An old trailer must not hide the new repair of a fault reported again.
-    live = {k: v for k, v in live.items() if returned.get(k) != v}
-    working = _mends(
-        repo,
-        [
-            end
-            for ref, end in version.refs.items()
-            if ref.startswith("refs/heads/") or shared.named(ref)
-        ],
-        since,
-        version.tip,
-    )
-    named = {one.id: one.commit or working.get(one.id, "") for one in faults}
-    done = publication(
-        repo, version.tip, {c for c in named.values() if COMMIT.fullmatch(c)}
-    )
-    return {
-        key: (live.get(key) or done.get(oid, oid), key in live or oid in done)
-        for key, oid in named.items()
-        if oid or key in live
-    }
+def _carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
+    """Which of these stand on the live line although no commit there is the same: nearly all the lines they have added are in the files
+    that they have changed. A lead often puts several repairs together anew."""
+    if not commits:
+        return set()
+    added = defaultdict[str, dict[str, list[bytes]]](lambda: defaultdict(list))
+    raw = parity.read(repo, "log", "--no-walk", "--stdin", "--no-show-signature", "-m", "--first-parent", "-U0", "--no-renames", "--no-ext-diff", "--no-color", "--format=%x00%H", data=lines(sorted(commits)))  # fmt: skip
+    for block in raw.split(b"\0")[1:]:
+        oid, path = block[: block.index(b"\n")].decode(), ""
+        for row in block.splitlines()[1:]:
+            if row[:4] == b"+++ ":
+                path = os.fsdecode(row[6:]) if row[4:6] == b"b/" else ""
+            elif row[:1] == b"+" and path and len(line := row[1:].strip()) > _SHORT:
+                added[oid][path].append(line)
+    wanted = {(live, path) for its in added.values() for path in its}
+    there = {path: {*map(bytes.strip, body.splitlines())} for (_, path), body in blobs(repo, wanted)}  # fmt: skip
+    found: set[str] = set()
+    for oid, its in added.items():
+        many = sum(len(rows) for rows in its.values())
+        has = sum(row in there.get(path, ()) for path, rows in its.items() for row in rows)  # fmt: skip
+        if many >= _ENOUGH and has >= _MOST * many:
+            found.add(oid)
+    return found
+
+
+class Repairs(NamedTuple):
+    of: dict[str, tuple[str, bool]]
+    """The repair of each fault that has one, and whether it is live."""
+    checked: dict[str, str]
+    """For each commit that was asked about the one on the live line that is the same, or nothing."""
+    back: list[str]
+    """What was taken back on the live line."""
+
+
+def repairs(repo: Path, version: Version, faults: Mapping[str, str], checked: Mapping[str, str], now: float) -> Repairs:  # fmt: skip
+    """The repair of each of these faults, by the commit that somebody has named for it, if any. A `Mends:` on a branch says that there is
+    a repair, and only the live line says that the fault is gone. `checked` is what was asked before of this same live version."""
+    since = now - 60 * 86_400
+    live, back = _mends(repo, [version.tip], since)
+    heads = [end for ref, end in version.refs.items() if ref.startswith("refs/heads/") or shared.named(ref)]  # fmt: skip
+    working, _ = _mends(repo, heads, since, version.tip)
+    named_ = {key: working.get(key) or commit for key, commit in faults.items()}
+    known = {one for one in named_.values() if COMMIT.fullmatch(one)}
+    done = {word: oid for word, oid in checked.items() if word in known}
+    if version.tip and (new := sorted(known - done.keys())):
+        there = publication(repo, version.tip, {*new})
+        full = dict(zip(new, who_has.commits_of(repo, new), strict=True))
+        carried = _carried(repo, version.tip, {full[one] for one in new if one not in there} - {""})  # fmt: skip
+        # One that this machine doesn't have yet is asked for again.
+        done |= {word: there.get(word) or (full[word] if full[word] in carried else "") for word in new if full[word]}  # fmt: skip
+    of: dict[str, tuple[str, bool]] = {}
+    for key, oid in named_.items():
+        # One that was named for it goes first: an earlier one that is live too may not have held.
+        here = done.get(oid, "")
+        if here and here not in back:
+            of[key] = here, True
+        elif key in live or oid:
+            of[key] = live.get(key) or oid, key in live
+    return Repairs(of, done, sorted(back))
 
 
 def contains(repo: Path, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
@@ -491,16 +288,3 @@ def _included(
         for parent in parents:
             has[parent] = has.get(parent, 0) | has.get(oid, 0)
     return {(a, b) for a, b in pairs if has.get(b, 0) & bits[a]}
-
-
-def unique_names(repo: Path, rev: str) -> dict[str, str]:
-    """One tree per cited version. An empty path means the short name is ambiguous."""
-    names: dict[str, str] = {}
-    for raw in parity.read(repo, "ls-tree", "-r", "-z", "--name-only", rev).split(
-        b"\0"
-    ):
-        if raw:
-            path = os.fsdecode(raw)
-            name = path.rpartition("/")[2]
-            names[name] = path if name not in names else ""
-    return names

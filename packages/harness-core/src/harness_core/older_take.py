@@ -1,636 +1,308 @@
-"""Take in a reading once, follow its places when the live line moves and close published repairs."""
+"""What this machine has to say of known faults: what its readers have said, looked up once in Git, and which repairs its Git has.
 
+What a reader names is never dropped. If nobody finds the place, the fault still gets its line, with the place as the reader wrote it."""
+
+import json
 import re
+import sqlite3
 from collections import defaultdict
-from collections.abc import Callable, Collection, Mapping
-from functools import lru_cache
+from collections.abc import Collection, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
-from typing import NamedTuple
+from typing import Final
 
 from harness_core import (
     desk,
     files,
+    live,
     migration_view,
     neighbours_list,
     older,
     older_git,
     older_read,
+    older_told,
     paths,
     places_trip,
+    read_words,
     readings,
     threads,
     who_has,
     who_hears,
+    words,
 )
+from harness_core.errors import HarnessError
 from harness_core.leak import repository
-from harness_core.neighbours import Row
 from harness_core.neighbours_list import digest
-from harness_core.older import CLOSED, LIES, MENDED, NOT, OPEN, Fault
-from harness_core.older_groups import MONTH, Book, changes, same
+from harness_core.older import FOUND, GONE, MENDED, NO, WAS, Row, Word
 from harness_core.older_read import Finding, Said
 
-
-class Entry(NamedTuple):
-    said: Said
-    found: Finding
-    repos: tuple[str, ...]
-    unit: str
-    writer: threads.Address | None
-
-
-@lru_cache(4096)
-def _words(text: str) -> tuple[str, ...]:
-    return tuple(re.findall(r"\w+", text.casefold()))
+MARKS: Final = (f"## {readings.OLDER}", f"## {readings.SAME_DAY}", "READY ", ".md")
+KEPT_S: Final = 30 * 86_400
+_READY_S: Final = 300
+"""So often the branches are asked for new repairs. A new live version is asked at once."""
+_ANSWERS: Final = re.compile(
+    r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)"
+)
+"""What only an answer has. An order shows the same headings, but as an example."""
+_VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) [0-9a-f]{40,64}\b")
 
 
-def _title(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text.casefold()) or text
+def look(state: Path, world: desk.World, now: float) -> None:
+    files.ensure_private_dir(older.store(state).parent, base=state)
+    at = older.store(state).with_suffix(".lock")
+    with files.exclusive_lock(at, timeout_s=0), repository.within(30):
+        read: Row = older.kept(state, "read")["read"]
+        new: list[Word] = []
+        if "cursor" not in read:
+            new, read["from"] = hands_over(state, read, now), now
+        its = older.parts(state, world)
+        read["beside"] = "had" not in its[by]["board"] if (by := older.writer(state, world)) else False  # fmt: skip
+        if now - read.get("from", now) > KEPT_S / 2 and not read["beside"]:
+            for one in ("older/older.sqlite3", "older/board.sqlite3", "same-day/points.sqlite3"):  # fmt: skip
+                (state / one).unlink(missing_ok=True)
+        said, read["cursor"] = older_read.messages(world.here, read["cursor"], now, MARKS)  # fmt: skip
+        texts = [one for one in said if not one.first]
+        pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
+        # Of a page that was there before anybody here looked nobody knows how old its lines are.
+        texts += [Said(one.who, one.at, "", one.text, str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if one.since is None and _ANSWERS.search(one.text)]  # fmt: skip
+        found, wrong = take(state, world, texts, now)
+        new += _fresh(read, found, now)
+        read["wrong"] = {key: at_ for key, at_ in read.get("wrong", {}).items() if now - at_[0] < 7 * 86_400}  # fmt: skip
+        for reader, why in wrong:
+            if (key := digest([reader, why])) not in read["wrong"]:
+                heard = older_told.sends(state, world, reader, key, f"{why} Write it again in its form, under the same heading.", now)  # fmt: skip
+                read["wrong"][key] = [now, "" if heard else why]
+        if any(why for _, why in read["wrong"].values()) or read.get("late"):
+            # Its reader has ended and can't write it again.
+            read["late"] = sorted({why for _, why in read["wrong"].values() if why})
+            who_hears.matter(state, "faults:reports", "FAULTS", f"Nobody could take this out of a reader's report, and the reader has ended: {' '.join(read['late'])}"[: desk.LETTERS] if read["late"] else "")  # fmt: skip
+        mends = repairs(state, world, now)
+        had = older.over(state, world, mends, now)
+        with migration_view.writing(state, older.store(state), 1) as db:
+            out: Row = migration_view.kept(db, "out").get("out", {})
+            out |= {digest(older.short(word)): older.short(word) for word in new}
+            out = {key: word for key, word in out.items() if key not in had}
+            neighbours_list.keep(db, now, out=out, read=read, mends=mends)
+    older_told.places(state, world)
 
 
-def _wrong(said: Said, reason: str) -> Row:
-    return {"reader": said.reader, "at": said.at, "source": said.file, "why": reason}
+def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
+    """Each fault once for each reader and version. The same answer often goes to several, or stands in a page as well."""
+    known: Row = {key: at for key, at in read.get("said", {}).items() if now - at < KEPT_S}  # fmt: skip
+    read["said"] = known
+    new: list[Word] = []
+    for word in found:
+        key = digest([word.kind, word.id, word.piece, word.who, word.base, word.group])
+        if key not in known:
+            known[key] = now
+            new.append(word)
+    return new
 
 
-def _entries(
-    book: Book, messages: Collection[Said], repos: dict[str, Path], wrong: Row
-) -> tuple[list[Entry], older_read.Heading | None]:
-    entries: list[Entry] = []
-    head = None
+# ---- Out of a text -------------------------------------------------------------------------------------------------------
+
+
+def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[threads.Address, str]]]:  # fmt: skip
+    """The words of these texts, each fault with its place in Git, and what can't be taken."""
+    if not texts:
+        return [], []
+    repos = older.repositories(state)
     readers: dict[threads.Address, readings.Reading] = {}
-    if messages:
-        for r in sorted(
-            readings.known(book.state, book.world, book.now).readings,
-            key=lambda r: r.at,
-        ):
-            readers[book.world.now(r.reader)] = r
-    by_root: dict[str, dict[str, Path]] = {}
-    for said in sorted(messages, key=lambda s: s.at):
-        parsed = older_read.parse(said.text, bool(said.file))
-        head = parsed.head or head
-        for i, reason in enumerate(parsed.wrong):
-            wrong[digest([said.reader, said.file, said.text, i])] = _wrong(said, reason)
-        if not parsed.faults:
+    known = readings.known(state, world, now).readings
+    for one in sorted(known, key=lambda one: one.at):
+        readers[world.now(one.reader)] = one
+    asked = {one.id for one in known}
+    roots: dict[str, dict[str, Path]] = {}
+    rows: list[tuple[Word, Finding, list[str]]] = []
+    wrong: list[tuple[threads.Address, str]] = []
+    for said in sorted(texts, key=lambda one: one.at):
+        own = not said.file and said.thread == said.reader[1]
+        report = older_read.parse(said.text, bool(said.file) and not _ANSWERS.search(said.text), own)  # fmt: skip
+        wrong += [(said.reader, why) for why in report.wrong]
+        if own and _ANSWERS.search(said.text) and (lines := read_words.odd(said.text)):
+            wrong.append((said.reader, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
+        if not report.faults:
             continue
-        reader = book.world.now(said.reader)
-        read = readers.get(reader)
-        options = book.world.repos.get(reader, ())
-        if said.root and (not options or said.file or not set(options) & repos.keys()):
-            if said.root not in by_root:
-                # One discovery per project, only for a manual import or a reader no longer listed.
-                by_root[said.root] = places_trip.repositories(
-                    paths.resolve(), Path(said.root)
-                )
-            repos.update(by_root[said.root])
-            options = by_root[said.root].keys()
-            if options:
-                book.world.repos.setdefault(reader, tuple(options))
-        unit = (
-            read.unit
-            if read
-            else said.file or desk.unit_of(book.world.titles.get(reader, ("", 0))[0])
-        )
-        if not older_read.safe(unit):
-            unit = ""
-        for index, finding in enumerate(parsed.faults):
-            work = read if read and read.base.startswith(finding.base) else None
-            if not finding.base and work:
-                finding = finding._replace(base=work.base)
-            chosen = (work.repo,) if work and work.repo else tuple(options)
-            entries.append(
-                Entry(
-                    said._replace(at=said.at + index / 1000) if said.file else said,
-                    finding,
-                    chosen,
-                    unit,
-                    work.writer if work else None,
-                )
-            )
-    return entries, head
+        reader = world.now(said.reader)
+        reading = readers.get(reader)
+        options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
+        if said.root and not options:
+            if said.root not in roots:
+                # harness: allow-loop-io once for each folder, for a reader that isn't open any more or a file
+                roots[said.root] = places_trip.repositories(paths.resolve(), Path(said.root))  # fmt: skip
+            repos |= roots[said.root]
+            options = [*roots[said.root]]
+        title = desk.unit_of(world.titles.get(reader, ("", 0))[0]) or "a reader that has finished"  # fmt: skip
+        name = f"{title}, {clock(said.at)}" + f", {Path(said.file).name}" * bool(said.file)  # fmt: skip
+        project = world.projects.get(reader, "")
+        head = report.head or older_read.Heading("")
+        ends = [word.ids[-1].rpartition("..")[2] for word in read_words.said(said.text, own) if word.ids]  # fmt: skip
+        for one in report.faults:
+            work = reading if reading and reading.base.startswith(one.base) else None
+            # What is due the same day was seen in the piece itself, and the rest in the version from which that began.
+            seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""  # fmt: skip
+            word = Word(
+                GONE if one.weight == older_read.GONE else FOUND,
+                said.at,
+                weight=one.weight if one.weight in older.WEIGHTS else "MEDIUM",
+                what=one.what[:3000],
+                path=one.path,
+                line=one.line,
+                also=one.also[:600],
+                day=one.day[:1200],
+                came=one.came,
+                piece="" if one.piece is None else one.piece or (reading.unit if reading else "") or older.NAMELESS,
+                known=one.known[:600],
+                commit=one.mended,
+                base=one.base or seen,
+                by=f"{name} ({one.source})" if one.source else name,
+                who=[*said.reader],
+                project=project,
+                group=head.name,
+                cause=head.cause,
+                ticket=head.ticket,
+                told=any(id_ in asked for id_ in _VERDICT.findall(said.text)),
+            )  # fmt: skip
+            rows.append((word, one, [work.repo] if work and work.repo in repos else options))  # fmt: skip
+    return _placed(rows, repos), wrong
 
 
-def _resolve(
-    entries: list[Entry],
-    repos: Mapping[str, Path],
-    versions: dict[str, older_git.Version],
-    wrong: Row,
-    home: str,
-    files_by_repo: dict[str, dict[older_git.At, older_git.File]],
-) -> list[Fault]:
-    """Check all cited places in a repository together. Prefer the cited commit over the live fallback."""
-    by_repo = defaultdict[str, list[int]](list)
-    for i, entry in enumerate(entries):
-        for repo in entry.repos:
-            if repo in repos:
-                by_repo[repo].append(i)
-    options = defaultdict[int, list[tuple[bool, Fault]]](list)
-    ambiguous: set[int] = set()
-    for repo, indices in by_repo.items():
-        root = repos[repo]
-        version = versions[repo] = older_git.version(root)
-        requested = sorted({entries[i].found.base for i in indices})
-        named = [rev for rev in requested if rev]
-        full = (
-            dict(zip(named, who_has.commits_of(root, named), strict=True))
-            if named
-            else {}
-        )
-        full[""] = version.tip
-        wanted = defaultdict[int, list[older_git.At]](list)
-        for i in indices:
-            f = entries[i].found
-            for rev in dict.fromkeys((full[f.base], version.tip)):
-                if rev:
-                    wanted[i].append((rev, f.path))
-                    if f.path.startswith(root.name + "/"):
-                        wanted[i].append((rev, f.path.partition("/")[2]))
-        # A bare name is a place only if it occurs exactly once in that version.
-        short = {
-            rev for batch in wanted.values() for rev, path in batch if "/" not in path
-        }
-        unique = {rev: older_git.unique_names(root, rev) for rev in short}
-        for i, batch in wanted.items():
-            if any(
-                "/" not in path
-                and rev == full[entries[i].found.base]
-                and unique[rev].get(path) == ""
-                for rev, path in batch
-            ):
-                ambiguous.add(i)
-                wanted[i] = []
-                continue
-            wanted[i] = [
-                (rev, unique[rev][path] if "/" not in path else path)
-                for rev, path in batch
-                if "/" in path or unique[rev].get(path)
-            ]
-        data = files_by_repo[repo] = older_git.contents(
-            root, (loc for batch in wanted.values() for loc in batch)
-        )
-        for i in indices:
-            said, f, _, unit, writer = entries[i]
-            for rev, path in wanted[i]:
-                file = data.get((rev, path))
-                if not file or f.line > len(file.text):
-                    continue
-                place, _ = file.where(f.line)
-                key = digest([repo, path, place or f.line, _words(f.what)])[:8]
-                state = OPEN if f.weight in ("CRITICAL", "HIGH") else LIES
-                one = Fault(
-                    key,
-                    home,
-                    f.weight,
-                    repo,
-                    path,
-                    place,
-                    f.line,
-                    full[f.base] or rev,
-                    [],
-                    False,
-                    f.what,
-                    f.day,
-                    f.came,
-                    unit,
-                    said.reader,
-                    said.model,
-                    writer,
-                    said.at,
-                    [[said.at, *said.reader]],
-                    state,
-                    None,
-                    0,
-                    0,
-                    "",
-                    0,
-                    0,
-                    "",
-                    "",
-                    0,
-                    source=f.source or said.file,
-                    also=f.also,
-                    repair=f.repair,
-                )
-                if f.mended:
-                    one = one._replace(state=MENDED, commit=f.mended, over=said.at)
-                options[i].append((rev == full[f.base], one))
-                break
-    found: list[Fault] = []
-    for i, entry in enumerate(entries):
-        choices = [f for exact, f in options[i] if exact] or [f for _, f in options[i]]
-        if len(choices) == 1 and i not in ambiguous:
-            found.extend(choices)
+def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
+    """Look up all the places together. The version that the reader names goes before the live one."""
+    by = defaultdict[str, list[int]](list)
+    for n, (word, _, options) in enumerate(rows):
+        for repo in options if word.path else ():
+            by[repo].append(n)
+    found: dict[int, tuple[bool, str, str, str, str]] = {}
+    for repo, its in by.items():
+        with suppress(HarnessError, OSError):
+            root = repos[repo]
+            tip = older_git.version(root).tip
+            bases = sorted({rows[n][0].base for n in its} - {""})
+            full = dict(zip(bases, who_has.commits_of(root, bases), strict=True)) if bases else {}  # fmt: skip
+            # harness: allow-loop-io once for each version that readers have named, seldom more than two
+            there = {rev: {*older_git.names(root, rev)} for rev in {*full.values(), tip} - {""}}  # fmt: skip
+            spots: dict[int, older_git.At] = {}
+            for n in its:
+                word = rows[n][0]
+                revs = [rev for rev in dict.fromkeys((full.get(word.base, ""), tip)) if rev]  # fmt: skip
+                hits = ((rev, older_git.named(word.path, there[rev])) for rev in revs)
+                if hit := next((hit for hit in hits if hit[1]), None):
+                    spots[n] = hit
+            read = older_git.contents(root, spots.values())
+            for n, (rev, path) in spots.items():
+                exact = rev == full.get(rows[n][0].base)
+                if n not in found or (exact and not found[n][0]):
+                    file = read.get((rev, path))
+                    place = file.where(rows[n][0].line) if file else ""
+                    found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base  # fmt: skip
+    words_: list[Word] = []
+    for n, (word, one, options) in enumerate(rows):
+        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 else "", word.path, "", word.base)  # fmt: skip
+        if one.piece is not None:
+            id_ = older.number(word.project, word.piece, word.what)
         else:
-            problem = (
-                "More than one file has that name. Give the full path."
-                if i in ambiguous
-                else "More than one repository has that place."
-                if choices
-                else "Neither the cited version nor the live line has that place."
-                if set(entry.repos) & repos.keys()
-                else "The repository is not on this machine."
-            )
-            f = entry.found
-            wrong[digest([entry.said.reader, entry.said.file, entry.said.root, f])] = (
-                _wrong(entry.said, f"{f.path}:{f.line}. {problem}")
-            )
+            id_ = older.number(repo, path, place or word.line, word.what)
+        root = repos.get(repo)
+        said = older.project(root) if root else ""
+        words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))  # fmt: skip
+    return words_
+
+
+def clock(at: float) -> str:
+    from datetime import datetime
+
+    return datetime.fromtimestamp(at, words.zone()).strftime("%d %b %H:%M")
+
+
+# ---- Out of Git ----------------------------------------------------------------------------------------------------------
+
+
+def repairs(state: Path, world: desk.World, now: float) -> Row:
+    """For each open fault whose repository is here: its repair, and whether that is live. Nothing is asked twice of one version."""
+    before: Row = older.kept(state, "mends")["mends"]
+    known: Row = before.get("repos", {})
+    by = defaultdict[str, dict[str, str]](dict)
+    for one in older.open_(state, world):
+        by[one.repo] |= {one.id: one.commit, **dict.fromkeys(one.ids.split(", ") if one.ids else (), "")}  # fmt: skip
+    of: Row = {}
+    asked: Row = {}
+    for repo, root in older.repositories(state).items():
+        last: Row = known.get(repo, {})
+        if not (faults := by.get(repo, {})) and not last:
+            continue
+        try:
+            sees, seen = _seen(state, root)
+            sign, asks = older_git.sign(root), digest([seen, *sorted(faults.items())])
+            if last.get("sign") != [*sign] or last.get("asks") != asks:
+                version = older_git.version(root)
+                version = version._replace(tip=seen or version.tip)
+                if last.get("tip") != version.tip or last.get("asks") != asks or now - last.get("at", 0) >= _READY_S:  # fmt: skip
+                    same: dict[str, str] = last.get("checked", {}) if last.get("tip") == version.tip else {}  # fmt: skip
+                    # harness: allow-loop-io a few questions for each repository with an open fault, and only if it has changed
+                    its = older_git.repairs(root, version, faults, same, now)
+                    of_ = {id_: [commit, int(there and sees)] for id_, (commit, there) in its.of.items()}  # fmt: skip
+                    last = {"sign": [*sign], "asks": asks, "tip": version.tip, "at": now, "checked": its.checked, "of": of_, "back": its.back}  # fmt: skip
+        except HarnessError, OSError, ValueError:
+            # What is broken here takes nothing from the others, and is asked again.
+            last = {**last, "sign": None}
+        asked[repo] = last
+        of |= {id_: its for id_, its in last.get("of", {}).items() if id_ in faults}  # fmt: skip
+    return {"of": of, "back": sorted({one for last in asked.values() for one in last.get("back", ())}), "repos": asked}  # fmt: skip
+
+
+def _seen(state: Path, root: Path) -> tuple[bool, str]:
+    """Whether this machine can say that something is live, and the version that it has seen running, where the project says how to see
+    one. Elsewhere what stands on the live line is live."""
+    if not (how := live.plan(root)).seen:
+        return True, ""
+    its = live.seen_running(state, root)
+    return bool(its) or live.mine(paths.resolve(), how), its[-1][0] if its else ""
+
+
+# ---- From the version before ----------------------------------------------------------------------------------------------
+
+
+def hands_over(state: Path, read: Row, now: float) -> list[Word]:
+    """Once, when a machine gets this version: what its old store holds goes out as words, by the same numbers. What stands on a ticket
+    already is found there, so nothing comes twice. The reading goes on from where the old one stopped."""
+    old = state / "older" / "older.sqlite3"
+    read["cursor"] = {"at": now - 86_400}
+    found: list[Word] = []
+    names = {repo: (root.name, older.project(root)) for repo, root in older.repositories(state).items()}  # fmt: skip
+    with migration_view.opened(old, 1) as db:
+        if db:
+            with suppress(sqlite3.Error):
+                kept = migration_view.kept(db, "older").get("older", {})
+                read["cursor"] = kept.get("cursor") or read["cursor"]
+                groups = {id_: json.loads(row) for id_, row in db.execute("SELECT id, fields FROM older_groups")}  # fmt: skip
+                for id_, row in db.execute("SELECT id, fields FROM older"):
+                    said = {name: value for name, (_, value) in json.loads(row).items()}
+                    found += _was(id_, said, groups, names, now)
+    with migration_view.opened(state / "same-day" / "points.sqlite3", 1) as db:
+        points: dict[str, Row] = migration_view.kept(db, "read").get("read", {}).get("points", {}) if db else {}  # fmt: skip
+    rows: list[tuple[Word, Finding, list[str]]] = []
+    for one in points.values():
+        said = (
+            f"## {readings.SAME_DAY}\n- {one['weight']}: {one['piece']}: {one['what']}"
+        )
+        for its in older_read.parse(said).faults if not one["gone"] else ():
+            word = Word(WAS, one["at"], weight=one["weight"], what=its.what, path=its.path, line=its.line, day=its.day, piece=one["piece"], by=one["source"], who=one["reader"], project=one["project"], told=True)  # fmt: skip
+            rows.append((word, its, [*names]))
+    return found + _placed(rows, older.repositories(state))
+
+
+def _was(id_: str, said: Row, groups: Row, names: Mapping[str, tuple[str, str]], now: float) -> list[Word]:  # fmt: skip
+    """One record of the old store. A machine that hadn't found the fault itself has only what it changed about it."""
+    found: list[Word] = []
+    at = said.get("over") or said.get("at") or now
+    if "what" in said and said.get("state") not in ("closed", "not"):
+        ticket = groups.get(said.get("group", ""), {}).get("ticket", (0, ""))[1]
+        by = f"{said.get('unit') or 'a reader'}, {clock(said['at'])}" + f" ({said['source']})" * bool(said.get("source"))  # fmt: skip
+        name, project = names.get(said["repo"], ("", ""))
+        found.append(Word(WAS, said["at"], id_, said["weight"], said["what"], said["repo"], name, said["path"], said["line"], said.get("place", ""), said.get("also", ""), said.get("day", ""), said.get("came", ""), known=said.get("repair", ""), base=said.get("base", ""), by=by, who=said["reader"], project=project, ticket=ticket, told=True))  # fmt: skip
+    if said.get("state") == "not":
+        found.append(Word(NO, at, id_, what=said.get("why", "") or "nobody has said why"))  # fmt: skip
+    elif said.get("commit"):
+        found.append(Word(MENDED, at, id_, commit=said["commit"]))
     return found
-
-
-type Spot = tuple[str, str, str]
-
-
-def _merge(
-    book: Book, found: list[Fault], repos: Mapping[str, Path], held: Row
-) -> list[str]:
-    """Only an unchanged title is the same fault, whatever its example. A reader can name a second fault of the same function
-    in a later answer, and one other word can make it another one. Two entries for one fault cost a line and name each other.
-    One entry for two faults loses one."""
-    if not found:
-        return []
-    titles = defaultdict[tuple[Spot, str], list[str]](list)
-    beside = defaultdict[Spot, list[str]](list)
-    ended = defaultdict[Spot, set[str]](set)
-
-    def add(f: Fault) -> None:
-        for path, place in [(f.path, f.place), *f.names]:
-            spot = f.repo, path, place
-            titles[spot, _title(f.what)].append(f.id)
-            beside[spot].append(f.id)
-            if f.state == CLOSED and f.commit:
-                ended[spot].add(f.commit)
-
-    for one in book.faults.values():
-        add(one)
-    closed = defaultdict[str, set[tuple[str, str]]](set)
-    for f in found:
-        if len(f.base) >= 40:
-            for commit in ended[f.repo, f.path, f.place]:
-                closed[f.repo].add((f.base, commit))
-    included = {
-        repo: older_git.contains(repos[repo], pairs) for repo, pairs in closed.items()
-    }
-
-    texts: Row = held.setdefault("texts", {})
-    taken: dict[str, None] = {}
-    for f in found:
-        mark = digest([_words(f.what), _words(f.day)])
-        old = next(
-            (
-                book.faults[key]
-                for key in titles[(f.repo, f.path, f.place), _title(f.what)]
-                if same(book.faults[key], f)
-            ),
-            None,
-        )
-        if not old and f.id in book.faults:
-            f = f._replace(id=digest([f.id, mark, f.line])[:8])
-            # Another machine has given it the same second number, so it is the same report.
-            old = book.faults.get(f.id)
-        if not old:
-            if near := next(
-                (
-                    key
-                    for key in beside[f.repo, f.path, f.place]
-                    if same(book.faults[key], f)
-                ),
-                None,
-            ):
-                f = f._replace(similar=near)
-            add(f)
-            one = f
-        else:
-            one = old
-            seen = texts.setdefault(
-                old.id, [digest([_words(old.what), _words(old.day)])]
-            )
-            if mark not in seen and not any((m, t) == f.reader for _, m, t in old.seen):
-                one = one._replace(seen=[*one.seen, *f.seen])
-                if one.state == NOT:
-                    one = one._replace(repeat=f.what)
-            if old.state == CLOSED and (f.base, old.commit) in included.get(
-                f.repo, set()
-            ):
-                held.setdefault("returned", {})[old.id] = old.commit
-                one = one._replace(
-                    state=OPEN,
-                    who=None,
-                    since=0,
-                    due=0,
-                    asked=0,
-                    told=0,
-                    over=0,
-                    why="",
-                    commit="",
-                    repeat=f.what,
-                    base=f.base,
-                )
-            if readings.ALL_WEIGHTS.index(f.weight) < readings.ALL_WEIGHTS.index(
-                old.weight
-            ):
-                one = one._replace(
-                    weight=f.weight,
-                    told=0,
-                    due=0,
-                    asked=0,
-                    state=f.state if old.state == LIES else one.state,
-                )
-            if f.repair and one.repair != f.repair:
-                one = one._replace(repair=f.repair)
-            if f.commit and one.state in (OPEN, LIES):
-                one = one._replace(state=MENDED, commit=f.commit, over=book.now)
-        book.faults[one.id] = one
-        marks = texts.setdefault(one.id, [])
-        if mark not in marks:
-            marks.append(mark)
-        taken[one.id] = None
-    return list(taken)
-
-
-def _refresh(
-    book: Book,
-    repo: str,
-    root: Path,
-    version: older_git.Version | None,
-    held: Row,
-    authors: Row,
-    items: list[Fault],
-    manual: bool,
-    data: dict[older_git.At, older_git.File],
-) -> None:
-    """Only a changed live line needs places and blame again. A new working tip can carry a Mends line."""
-    here = book.world.here
-    active = {one.id: one for one in items if one.state not in (CLOSED, NOT)}
-    people = {
-        a: person
-        for a, person in older.work(book.world).people.items()
-        if repo in person["repos"]
-    }
-    # Moving branches do not change the published file. Blame only a new place or a new live version.
-    previous = held.setdefault("live", {}).get(repo, "")
-    marks = held.setdefault("places", {})
-    mark = digest(
-        [(key, row["branch"], row["ticket"]) for key, row in sorted(people.items())]
-    )
-    # Read the sign before Git. A concurrent publication must still be seen on the next look.
-    checked = held.setdefault("checked", {})
-    if not version and not manual:
-        sign = digest(
-            [
-                older_git.sign(root),
-                mark,
-                sorted(
-                    (f.id, f.weight, f.state, f.commit, f.base) for f in active.values()
-                ),
-            ]
-        )
-        if checked.get(repo) == sign:
-            return
-        checked[repo] = sign
-    else:
-        checked.pop(repo, None)
-    version = version or older_git.version(root)
-    fresh = {
-        one.id: one
-        for one in items
-        if (
-            one.id in active
-            and (
-                one.id not in authors
-                or book.before.get(one.id, one).weight != one.weight
-            )
-        )
-        or (
-            previous != version.tip
-            and (one.id in active or one.over > book.now - MONTH)
-        )
-    }
-    if version.tip and fresh:
-        anchors = held.setdefault("anchors", {})
-        revisions = {
-            key: previous if previous and key in book.before else one.base
-            for key, one in fresh.items()
-        }
-        wanted = [(version.tip, one.path) for one in fresh.values()]
-        wanted.extend(
-            (revisions[key], one.path)
-            for key, one in fresh.items()
-            if key not in anchors
-        )
-        data.update(older_git.contents(root, (at for at in wanted if at not in data)))
-        samples: dict[str, older_git.Sample] = {}
-        for key, one in fresh.items():
-            if key in anchors:
-                samples[key] = anchors[key]
-            elif old := data.get((revisions[key], one.path)):
-                if one.line <= len(old.text):
-                    samples[key] = old.where(one.line)[1]
-        fresh = older_git.follow(root, version.tip, data, fresh, samples)
-        # The few identifying lines stay local. Never copy a possible secret or any file to a peer.
-        for key, one in fresh.items():
-            if not one.gone and (current := data.get((version.tip, one.path))):
-                samples[key] = current.where(one.line)[1]
-            anchors[key] = {
-                line: offset
-                for line, offset in samples.get(key, {}).items()
-                if older_read.safe(line)
-            }
-        held["live"][repo] = version.tip
-        book.faults.update(fresh)
-        active.update({key: one for key, one in fresh.items() if key in active})
-    needs = active if marks.get(repo) != mark else fresh
-    if needs:
-        authors.update(
-            older_git.writers(root, version, needs.values(), people, book.now)
-        )
-        marks[repo] = mark
-    if manual:
-        # During an import only an explicit Mended line needs a publication check. The minute look
-        # looks for new trailers across all open branches in one go for the entire project.
-        awaiting = {f.commit for f in active.values() if f.state == MENDED and f.commit}
-        published = older_git.publication(root, version.tip, awaiting)
-        for one in active.values():
-            if one.commit in published:
-                book.faults[one.id] = one._replace(
-                    state=CLOSED, commit=published[one.commit], over=book.now
-                )
-        return
-    returned = held.get("returned", {})
-    ends = digest(
-        [version.refs, sorted((k, f.commit) for k, f in active.items()), returned]
-    )
-    if held.setdefault("ends", {}).get(repo) != ends:
-        repairs = older_git.repairs(root, version, active.values(), returned)
-        for key, (number, live) in repairs.items():
-            one = active[key]
-            if number == returned.get(key):
-                continue
-            if one.home == here and (live or one.state != MENDED):
-                book.faults[key] = one._replace(
-                    state=CLOSED if live else MENDED, commit=number, over=book.now
-                )
-        held["ends"][repo] = ends
-
-
-def _behind(previous: Row, current: Row, told: bool) -> bool:
-    """Give the first day to backfill. Keep one warning until the backlog is under an hour."""
-    now = current["look"]
-    lag = now - current["at"]
-    return (
-        lag > 3600
-        and now - current["first"] >= 86400
-        and (told or lag >= previous["look"] - previous["at"])
-    )
-
-
-def take(
-    state: Path,
-    world: desk.World,
-    now: float,
-    manual: Said | None = None,
-    reserve: Callable[[Book, str, str, str], None] | None = None,
-) -> tuple[list[str], list[Row]]:
-    """Keep the cursor, all faults and their groups together. No database lock while asking Git or T3."""
-    with migration_view.opened(older.store(state), 0.1) as db:
-        saved: Row = (
-            migration_view.kept(db, "older", "writers", "bad", "folders", "lag_told")
-            if db
-            else {}
-        )
-    held: Row = saved.get("older", {})
-    # Replaying a file must not put a moved fault back or undo a later assignment.
-    imports: Row = held.setdefault("imports", {})
-    import_key = digest([manual.root, manual.text]) if manual else ""
-    if manual and import_key in imports:
-        return imports[import_key], []
-    messages = [manual] if manual else []
-    previous_cursor = held.get("cursor", {})
-    if manual is None:
-        new, held["cursor"] = older_read.messages(
-            world.here, held.get("cursor", {}), now
-        )
-        messages = [one for one in new if not one.first]
-    wrong: Row = {}
-    book = Book(state, world, now)
-    repos = {
-        key: Path(value)
-        for key, value in saved.get("folders", {}).items()
-        if Path(value).is_dir()
-    }
-    repos.update(older.repositories(state))
-    entries, head = _entries(book, messages, repos, wrong)
-    versions: dict[str, older_git.Version] = {}
-    files_by_repo: dict[str, dict[older_git.At, older_git.File]] = {}
-    found = _resolve(entries, repos, versions, wrong, world.here, files_by_repo)
-    authors: Row = saved.get("writers", {})
-    # A report of a renamed function can arrive at the same look that first sees the rename.
-    # Match it against the new and previous names, including recently closed groups.
-    for name, version in versions.items():
-        if version.tip and held.get("live", {}).get(name) not in (None, version.tip):
-            previous = [
-                f
-                for f in book.before.values()
-                if f.repo == name and f.home == world.here
-            ]
-            _refresh(
-                book,
-                name,
-                repos[name],
-                version,
-                held,
-                authors,
-                previous,
-                manual is not None,
-                files_by_repo[name],
-            )
-    taken = _merge(book, found, repos, held)
-    by_repo = defaultdict[str, list[Fault]](list)
-    for f in book.faults.values():
-        if f.home == world.here and f.repo in repos:
-            by_repo[f.repo].append(f)
-    for name, batch in by_repo.items():
-        root = repos[name]
-        _refresh(
-            book,
-            name,
-            root,
-            versions.get(name),
-            held,
-            authors,
-            batch,
-            manual is not None,
-            files_by_repo.get(name, {}),
-        )
-    serious = [key for key in taken if book.faults[key].weight in readings.WEIGHTS]
-    if head and taken:
-        for key in taken:
-            if book.faults[key].state == LIES:
-                book.faults[key] = book.faults[key]._replace(state=OPEN)
-        group = book.manual(taken, head)
-        if head.who and manual and not book.groups[group].manual:
-            if not reserve:
-                raise desk.No(
-                    "older_reserve", "Name the writer with the older add command."
-                )
-            try:
-                reserve(book, group, head.who, head.until)
-            except desk.No as exc:
-                wrong[digest([group, head.who])] = _wrong(manual, exc.said)
-    else:
-        book.place(k for k in serious if not book.faults[k].group)
-    book.settle()
-    changed = changes(book.before, book.faults)
-    units = changes(book.was, book.groups)
-    bad: Row = saved.get("bad", {}).copy()
-    if manual:
-        rejected: Row = held.setdefault("rejected", {})
-        source = digest([manual.root, manual.file])
-        for key in rejected.pop(source, []):
-            bad.pop(key, None)
-        if wrong:
-            rejected[source] = list(wrong)
-        elif taken:
-            imports[import_key] = taken
-    # File errors last until a corrected import. Conversation errors travel for one week.
-    bad = {
-        key: row
-        for key, row in (bad | wrong).items()
-        if row["source"] or row["at"] > now - older.WEEK
-    }
-    revised = bad != saved.get("bad", {})
-    folders = {k: str(v) for k, v in repos.items() if k in by_repo}
-    with older.writing(state) as db:
-        if revised:
-            older.changed(db, now)
-        older.put(db, changed, now)
-        older.put(db, units, now, grouping=True)
-        neighbours_list.keep(
-            db, now, older=held, writers=authors, bad=bad, folders=folders
-        )
-    if changed or units or revised or authors != older.writers(world):
-        world.older_view = None
-    if manual is None and "look" in previous_cursor:
-        told = saved.get("lag_told", False)
-        late = _behind(previous_cursor, held["cursor"], told)
-        if late != told:
-            why = "The reader of older faults is more than an hour behind and is not catching up."
-            if who_hears.matter(state, "older_read", "OUR CHECKS", why if late else ""):
-                with older.writing(state) as db:
-                    neighbours_list.keep(db, now, lag_told=late)
-    if manual and (changed or units or revised):
-        desk.spread(state, now)
-    return taken, list(wrong.values())
-
-
-def run(
-    state: Path,
-    world: desk.World,
-    now: float,
-    manual: Said | None = None,
-    reserve: Callable[[Book, str, str, str], None] | None = None,
-) -> tuple[list[str], list[Row]]:
-    folder = state / "older"
-    files.ensure_private_dir(folder, base=state)
-    with (
-        files.exclusive_lock(folder / "take.lock", timeout_s=1 if manual else 0),
-        repository.within(30),
-    ):
-        return take(state, world, now, manual, reserve)

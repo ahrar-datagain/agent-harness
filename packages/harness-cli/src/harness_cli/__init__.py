@@ -102,7 +102,7 @@ def _usage() -> str:
         f"  doctor      Environment, skills, T3 bridge, and workspace readiness audit (--workspace, --fix)\n"
         f"\n"
         f"Utilities & inspection:\n"
-        f"  older       Older faults by group and who mends them (add, group, ticket, mended, no, back, give, mender)\n"
+        f"  older       Known faults by ticket (KEY, group, no, mended, add)\n"
         f"  desk        One line for each unit on the desk of its lead, and what cannot wait (say, answer, take, close), and who reads what is ready (plan, stop), and what became of the words of the owner (open, note)\n"
         f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Put a finished walk on Colophon (publish, status), and pages, pictures and verdicts for a reader (routes, attach, record)\n"

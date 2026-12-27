@@ -792,7 +792,8 @@ class _Look:
             errors = _older(state, seen.machine, now)
             self.keep({"older_at": errors})
         try:
-            more["older"] = {**older.everywhere(state, now), "trouble": errors}
+            more["older"] = its = older.everywhere(state)
+            its["trouble"] = [*errors, *its["trouble"]]
         except (
             *neighbours.broken(),
             TypeError,
@@ -800,7 +801,7 @@ class _Look:
             ImportError,
             AttributeError,
         ):
-            broken.add("could not read the older faults")
+            broken.add("could not read the known faults")
         try:
             more["words"] = words.everywhere(state, now)
         except OSError, sqlite3.Error, HarnessError:
@@ -1137,17 +1138,14 @@ def _this_machine(db: Any, here: str, now: float) -> None:
 
 
 def _older(state: Path, here: str, now: float) -> list[str]:
-    """A missed reading, a busy desk and an unavailable board are independent failures."""
+    """What can't be read of one takes nothing from the other."""
     try:
         world = desk.world(state, here)
     except (*neighbours.broken(), TypeError, LookupError):
-        return ["could not read the desk for older faults"]
+        return ["could not read the desk for known faults"]
     trouble: list[str] = []
     for name, what in (
-        ("older", "read older faults"),
-        ("older_board", "bring older faults to the board"),
-        ("older_given", "give out older faults"),
-        ("same_day", "take in what is due the same day"),
+        ("older", "take in what readers have found"),
         ("ticket_stays", "bring what has happened to the tickets"),
         ("live", "bring out what is finished"),
     ):
@@ -1162,9 +1160,6 @@ def _older(state: Path, here: str, now: float) -> list[str]:
             ArithmeticError,
         ) as exc:
             trouble.append(f"could not {what} ({type(exc).__name__})")
-    with suppress(*neighbours.broken()):
-        half = import_module("harness_core.older").left_out(state, world)
-        trouble += [older.LEFT + one for one in half]
     return trouble
 
 

@@ -52,7 +52,7 @@ times on two machines. Each part had decided by itself whether it speaks, and no
 
 | Kind | Which | What is said |
 | --- | --- | --- |
-| How something stands | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads | Each line once, and again when it says something else. Times, ages and counts alone are nothing else |
+| How something stands | the parts in `said_once.STATES`: brief, migrations, other threads, same file, scale, commands, where a message went, lessons, the rules for whoever leads, [known faults](readings.md#known-faults) of a file | Each line once, and again when it says something else. Times, ages and counts alone are nothing else |
 | What has happened | every other part: a message, a verdict, a result, a finding | Always, as it is. Only its explanations (`said_once.once`) come once |
 | The time | `clock` | At the start of a turn, and after five minutes |
 

@@ -135,7 +135,7 @@ person, with the reason.
 | Every problem in one list, each with an honest answer, and it gets shorter by itself | 26 Dec | 3 counts them, 9 works on the largest group |
 | Whoever researches hands over the sources, not a summary of summaries | 26 Dec | 6: the packet names them |
 | How long a screen takes to answer, measured on the way | 26 Dec | 8: each way notes its seconds, old beside new |
-| Old faults in groups, one agent for each group, from the board | 26 Dec | works, stays |
+| Old faults in groups, one agent for each group, from the board | 26 Dec | works, stays: a known fault is [a line in its ticket](readings.md#known-faults) and nowhere else |
 | One vault for all machines and providers | 25 Dec | works, stays |
 | Stopped means stopped | 26 Dec | works, stays |
 
@@ -438,8 +438,9 @@ releases.
 3. **Remove a part or add one:** the lead decides, with the numbers of the trial and how sure they are. It never happens by itself. What
    guards against something rare and grave, such as keys that leave the machine, isn't proposed because it was quiet.
 
-**First in line, found by hand on 27 December:** known faults as lines in the ticket of their group, written by one program, instead of a copy on each machine (6,400 lines become about 2,500, after 11).
-The packet for handing over a lead, which no lead has ever saved on three machines (900 lines and its part of a skill).
+**The first two, found by hand on 27 December and done the same day:** a known fault is [a line in the ticket of its group](readings.md#known-faults), written by
+one program, instead of a copy on each machine (6,855 lines of code became 2,500, and each open fault was found again in a ticket).
+The packet for handing over a lead, which no lead had ever saved on three machines, is gone (900 lines and its part of a skill).
 
 What was tried and didn't help is noted, so that nobody tries it again. A version after which a number of piece 3 gets worse by more than
 chance goes back by itself.
@@ -564,6 +565,10 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 06:20.** Whether an order wants a change can't be read from its words, but from what its lead has given along: a worktree of its own, or the role. Right in
   56 of 62, and wrong in one. Follows: first look at what somebody did, then at what they wrote.
 - **27 Dec, 06:20.** Where a person's sentence led straight to changes it mostly said "yes, go ahead". What was meant stood in what the agent had said before.
+- **27 Dec, 06:05.** Of 445 known faults 92 open ones stood in no ticket, although every machine had a list and a program that compared them. Follows: what a person has to see is
+  kept where they look, and a machine keeps only what hasn't arrived there yet.
+- **27 Dec, 06:05.** Known faults were to be read by whoever opens a file. Over three real days that came to 6,100 letters for a conversation, 98 % of them about files that it never changed. Follows:
+  a word about a file comes with the first change to it, and at the opening only one line, if something grave is there.
 - **27 Dec, 05:55.** Of 38 tickets that would have said "stands still", a person had paused 31 on purpose with all others, and 2 were stopped by hand. Who had pressed Stop, when and why stood in T3 all the time, one table beside the
   state that we read. Follows: a state that
   a person sees comes with who wanted it so, and "nobody has said anything" is only said after looking there.

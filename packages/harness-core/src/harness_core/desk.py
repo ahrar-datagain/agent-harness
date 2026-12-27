@@ -325,7 +325,6 @@ class World:
         default_factory=dict[str, tuple[float, Row]]
     )
     older: dict[str, Row] = field(default_factory=dict[str, Row])
-    older_view: Any = field(default=None, repr=False, compare=False)
     # The same of what it says for the board, and what the open threads are called and when they were at work last.
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]

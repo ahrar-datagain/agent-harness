@@ -27,8 +27,8 @@ from harness_core import (
     migration_view,
     neighbours_list,
     older,
-    older_board,
     paths,
+    pieces,
     threads,
     ticket_back,
     ticket_facts,
@@ -78,6 +78,8 @@ BROKEN: Final = (HarnessError, *neighbours_list.ODD)
 """What can come of one ticket, and must stop none of the others."""
 _PLACE, _OF, _FEED, _WORDS = "\tplace", "\tof", "\tfeed", "\twords"
 PART: Final = "tickets"
+FAULTS: Final = "\tfaults"
+"""What `older_board` keeps here, and what every machine is told of it."""
 
 
 def store(state: Path) -> Path:
@@ -110,7 +112,7 @@ def left_alone(state: Path, project: str, alone: bool, now: float) -> None:
 
 def writes(state: Path, world: desk.World) -> bool:
     """Whether this machine is the one: the first of those that know which names may not go out."""
-    return older_board._writes(state, world)  # pyright: ignore[reportPrivateUsage]
+    return bool(world.here) and older.writer(state, world) == world.here
 
 
 def prepares(config: paths.HarnessPaths) -> None:
@@ -155,6 +157,8 @@ class Run:
         self.rules: dict[Path, leak.Ruleset] = {}
         self.repos = older.repositories(config.state)
         self.wrote: dict[str, str] = {}
+        self.touched: set[str] = set()
+        """The tickets that somebody else has changed since the last time."""
 
     def save(self, *names: str) -> None:
         keeps(self.state, {name: self.kept[name] for name in names}, self.now)
@@ -181,6 +185,8 @@ class Run:
                 name = f"{change['id']}"
                 issue: Row = change.get("issue") or {}
                 mine: Row = self.kept.get(str(issue.get("key")), {})
+                if not _by_us(change):
+                    self.touched.add(str(issue.get("key")))
                 if mine.get("open") and not _by_us(change):
                     # It is live and only waited for what somebody had to show, perhaps for just this.
                     mine["again"] = True
@@ -191,12 +197,15 @@ class Run:
             self.kept[_FEED] = {"next": page["next"]}
             self.save(_WORDS, _FEED)
 
-    def back(self, facts: Mapping[str, Facts]) -> None:
+    def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
+        """Who works on each ticket now."""
+        return {key: its_ for key, its in facts.items() if (its_ := [one.address for one in its.who if one.state and one.state != ticket_shows.ELSEWHERE and one.address not in self.world.done])}  # fmt: skip
+
+    def back(self, who: Mapping[str, list[Address]]) -> None:
         """One step further with what people have said, and with what they want to start."""
         words: Row = self.kept.setdefault(_WORDS, {})
         if not words:
             return
-        who = {key: [one.address for one in its.who if one.state and one.state != ticket_shows.ELSEWHERE and one.address not in self.world.done] for key, its in facts.items()}  # fmt: skip
         places = {key: self.kept.get(key, {}).get("repos", ()) for key in {one["key"] for one in words.values()}}  # fmt: skip
         if ticket_back.goes(self.state, self.world, words, who, places, self.now):
             self.save(_WORDS)
@@ -220,7 +229,17 @@ class Run:
         if pauses != self.kept.get(ticket_facts.PAUSES, {}):
             self.kept[ticket_facts.PAUSES] = pauses
             self.save(ticket_facts.PAUSES)
-        self.back(facts)
+        who = self.working(facts)
+        self.back(who)
+        if not only:
+            from harness_core import older_board
+
+            try:
+                older_board.bring(self, who)
+            except BROKEN as exc:
+                # The faults wait. What happens to the work is said all the same.
+                self.kept.setdefault(FAULTS, {})["trouble"] = reason(exc)
+                self.save(FAULTS)
         wanted = self.wanted(facts, projects)
         away = ""
         for key in [*facts, *(wanted.keys() - facts.keys())]:
@@ -241,9 +260,9 @@ class Run:
                     for name in ("tries", "next", "failed", "why", "again"):
                         mine.pop(name, None)
                 except BROKEN as exc:
-                    why = older_board._why(exc)  # pyright: ignore[reportPrivateUsage]
+                    why = reason(exc)
                     # If it isn't about this ticket, the others wait as well.
-                    away = why if older_board._away(exc) else ""  # pyright: ignore[reportPrivateUsage]
+                    away = why if unreachable(exc) else ""
             if why:
                 self.fails(mine, why)
             self.save(key)
@@ -275,16 +294,19 @@ class Run:
         """Whoever leads a project hears once which of its tickets don't take what has happened, and that is over when all has
         arrived."""
         late: dict[str, list[str]] = {}
-        for key, mine in self.kept.items():
-            if ticket_of.KEY.fullmatch(key) and mine.get("failed", self.now) <= self.now - LONGEST_S:  # fmt: skip
-                late.setdefault(key.rpartition("-")[0], []).append(key)
+        kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key)}  # fmt: skip
+        # A new ticket for faults that can't be opened stands there under the name of its project.
+        kept |= {key: mine for key, mine in self.kept.get(FAULTS, {}).get("bad", {}).items() if "failed" in mine}  # fmt: skip
+        for key, mine in kept.items():
+            if mine.get("failed", self.now) <= self.now - LONGEST_S:
+                late.setdefault(key.rpartition("-")[0] or key, []).append(key)
         told: Row = self.place.setdefault("told", {})
         for project in {*late, *told}:
             keys = sorted(late.get(project, ()))
-            why = f"For more than an hour what happens hasn't reached {', '.join(keys[:5])}{f' and {len(keys) - 5} more' * (len(keys) > 5)}: {self.kept[keys[0]].get('why', '')}" if keys else ""  # fmt: skip
+            why = f"For more than an hour what happens hasn't reached {', '.join(keys[:5])}{f' and {len(keys) - 5} more' * (len(keys) > 5)}: {kept[keys[0]].get('why', '')}" if keys else ""  # fmt: skip
             if keys == told.get(project, []):
                 continue
-            place = next((self.repos[repo] for key in keys for repo in self.kept[key].get("repos", ()) if repo in self.repos), None)  # fmt: skip
+            place = next((self.repos[repo] for key in keys for repo in kept[key].get("repos", ()) if repo in self.repos), None)  # fmt: skip
             # harness: allow-loop-io once for each project in which something has changed about that
             if who_hears.matter(self.state, f"{PART}:{project}", f"TICKETS {project}", why[: desk.LETTERS], folder=place):  # fmt: skip
                 told[project] = keys
@@ -352,7 +374,7 @@ class Run:
         want = wanted or ticket_shows.shows(its._replace(left=open_), self.now)
         self.points(key, mine, want, there, ticks)
         self.worker(key, mine, want, there)
-        step = _target(there.row, want.stage, not open_)
+        step = target(there.row, want.stage, not open_)
         ends = bool(step) and step["to_category"] == "done"
         if step and not ends:
             self.moves(key, mine, want, there, step)
@@ -525,7 +547,7 @@ class Run:
         if step["to_category"] == "done":
             setup: Row = colophon_tickets.call(["project", "export", key.rpartition("-")[0]])  # fmt: skip
             said = [f"--comment={self.clean(mine, want.comment)}"]
-            if kind := older_board.comment_kind(setup, step["id"]):
+            if kind := comment_kind(setup, step["id"]):
                 said += ["--kind", kind]
         self.sends(key, mine, {"moves": step["to"]}, ["issue", "move", key, step["name"], *said, "--json"], there)  # fmt: skip
         mine.pop("sending", None)
@@ -579,7 +601,7 @@ def _page(key: str, link: str) -> Row | None:
     try:
         found: Row = colophon_tickets.call(["context", "targets", key, "--url", link])
     except TicketCallError as exc:
-        if older_board._away(exc):  # pyright: ignore[reportPrivateUsage]
+        if unreachable(exc):
             raise
         return None
     return next(iter(found.get("targets") or ()), None)
@@ -636,7 +658,7 @@ def outcomes(items: Sequence[Row], its: Facts, ours: Collection[str] = ()) -> tu
     return ticks, open_
 
 
-def _target(row: Row, stage: str, closes: bool) -> Row | None:
+def target(row: Row, stage: str, closes: bool) -> Row | None:
     """The step in its project's own list that says how far it is. None if it is there already, or if that list has no such step."""
     steps: list[Row] = [one for one in row["transitions"] if not one.get("person_only") and {*one.get("checks", ())} <= {"comment_required"}]  # fmt: skip
     here = f"{row['status']}".lower()
@@ -660,3 +682,28 @@ def _target(row: Row, stage: str, closes: bool) -> Row | None:
         going = [one for one in steps if one["to_category"] == "in_progress" and not like((*_REVIEW, *_LANDED), one)]  # fmt: skip
         return next(iter(going), None)
     return None
+
+
+def comment_kind(setup: Row, step: str) -> str:
+    """The kind of comment that a project asks for with this step of its workflow. Empty if it asks for none."""
+    flows: list[Row] = setup["workflows"]
+    rules: list[Row] = [rule for flow in flows for one in flow["transitions"] if one["id"] == step for rule in one.get("conditions", ())]  # fmt: skip
+    kinds: list[str] = [rule["comment_required"]["kind"] for rule in rules if "kind" in (rule.get("comment_required") or ())]  # fmt: skip
+    return kinds[0] if kinds else ""
+
+
+def unreachable(exc: Exception) -> bool:
+    """Whether it isn't about this ticket: the program is missing, nobody is signed in, or Colophon can't be reached."""
+    if isinstance(exc, TicketCallError):
+        return exc.reason.lower().startswith(("could not reach", "your session", "not signed in"))  # fmt: skip
+    return isinstance(exc, HarnessError) and exc.code.startswith("colophon_")
+
+
+def reason(exc: Exception) -> str:
+    if isinstance(exc, TicketCallError):
+        return exc.reason or exc.code
+    if isinstance(exc, pieces.No):
+        return exc.said
+    if isinstance(exc, HarnessError):
+        return {"colophon_not_installed": "this machine has no ticket program that it may run.", "colophon_timeout": "Colophon hasn't answered in time."}.get(exc.code, f"{exc.code}.")  # fmt: skip
+    return f"Colophon's answer isn't as expected ({type(exc).__name__})."

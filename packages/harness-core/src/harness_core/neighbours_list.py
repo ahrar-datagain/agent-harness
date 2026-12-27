@@ -27,7 +27,7 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-DOOR: Final = 15
+DOOR: Final = 16
 """Which form `plain` knows. Raise it with every field that is new in there, however deep.
 
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
@@ -751,143 +751,11 @@ def _tickets(said: Any) -> Row:
 UNKNOWN: Final = "Not in a form that is known here: "
 
 
-def _due(said: Row) -> Row:
-    """One point that is due the same day."""
-    return {
-        **{name: _texts(most)(said[name]) for name, most in (("piece", 60), ("weight", 10), ("what", 600), ("source", 200), ("project", 100))},
-        **{name: _time(said[name]) for name in ("at", "gone", "live")},
-        **{name: [*map(_id, said[name] or ())] for name in ("reader", "by", "was")},
-        "who": [*map(_id_or_none, said["who"])],
-        "home": _id(said["home"]),
-    }  # fmt: skip
-
-
 def _older(said: Row) -> Row:
     from harness_core import older
 
-    odd: dict[str, None] = {}
-
-    def good[T](part: Row, kind: str, one: Callable[..., T], name: str = "") -> list[T]:
-        """Each by itself: one in another form takes none of the others with it, and it is named."""
-        found: list[T] = []
-        rows: Any = part.get(kind) or ()
-        if not isinstance(rows, (dict, list, tuple)):
-            odd[f"{UNKNOWN}all of {kind}"] = None
-            return found
-        for row in cast(Any, rows.items() if isinstance(rows, dict) else rows):
-            try:
-                found.append(one(*row))
-            except ODD:
-                parts = cast(Sequence[Any], row if isinstance(row, (list, tuple)) else ())  # fmt: skip
-                first = name or next(iter(parts), "") or f"one of {kind}"
-                odd[UNKNOWN + threads.one_line(first, 40)] = None
-        return found
-
-    def texts(kind: str, most: int) -> dict[str, str]:
-        def one(key: str, text: str) -> tuple[str, str]:
-            return _id_or_none(key), _texts(most)(text)
-
-        return dict(good(board, kind, one))
-
-    def named(key: str, tickets: Any) -> tuple[str, list[str]]:
-        return _id(key), _ids(tickets)
-
-    def reading(key: str, row: Row) -> tuple[str, Row]:
-        return _id(key), {
-            "reader": [_id(x) for x in row["reader"]],
-            "at": _time(row["at"]),
-            "why": _texts(500)(row["why"]),
-            "source": _texts(200)(row["source"]),
-        }
-
-    def mender(who: str, lead: str, repo: str, at: float) -> list[Any]:
-        return [_addresses(who), _addresses(lead), _id(repo), _time(at)]
-
-    def point(key: str, row: Row) -> tuple[str, Row]:
-        return _id(key), _due(row)
-
-    def ended(who: str, at: float) -> list[Any]:
-        return [_addresses(who), _time(at)]
-
-    def event(key: str, at: float, kind: str) -> list[Any]:
-        return [_id(key), _time(at), _texts(20)(kind)]
-
-    def kept(kind: str, fields: tuple[str, ...]) -> dict[str, Row]:
-        def one(key: str, row: Row) -> tuple[str, Row]:
-            return _id(key), change(row, keys=fields)
-
-        return dict(good(said, kind, one))
-
-    def change(row: Row, *, keys: tuple[str, ...]) -> Row:
-        names: Row = {}
-        for name, (when, value) in row.items():
-            if name not in keys or name == "id":
-                continue
-            if name in ("who", "read", "reader", "lead"):
-                if name == "reader" and value is None:
-                    raise ValueError("no reader")
-                if value is not None:
-                    machine, thread = value
-                    value = [_id(machine), _id(thread)]
-            elif name == "passed":
-                value = [[_id(m), _id(t)] for m, t in value]
-            elif name == "seen":
-                value = [[_time(at), _id(m), _id(t)] for at, m, t in value]
-            elif name == "names":
-                value = [[_texts(400)(p), _texts(80)(f)] for p, f in value]
-            elif name in (
-                "at",
-                "since",
-                "due",
-                "over",
-                "asked",
-                "told",
-                "reopened",
-                "unheard",
-            ):
-                value = _time(value)
-            elif name == "line":
-                value = _number(value)
-            elif name in ("gone", "rest", "manual"):
-                value = bool(value)
-            elif name in ("home", "repo", "base"):
-                value = _id(value)
-            else:
-                value = _texts(1200)(value)
-            names[name] = [_time(when), value]
-        return names
-
     with suppress(*ODD):
-        there, edition, trouble = (
-            said.get(key) for key in ("board", "edition", "trouble")
-        )
-        board = cast(Row, there) if isinstance(there, dict) else {}
-        if edition and not (isinstance(edition, str) and _ID.fullmatch(edition)):
-            # It only says that something is new, and an odd one says it as well.
-            edition = digest(edition)
-        trouble = cast(list[Any], trouble) if isinstance(trouble, list) else []
-        found: Row = {
-            "board": {
-                "list": board.get("list") is True,
-                "said": texts("said", 1200),
-                "projects": texts("projects", 40),
-                "opened": texts("opened", 40),
-                "left": dict(good(board, "left", named)),
-            }
-            if board
-            else {},
-            "edition": edition or "",
-            "trouble": [_texts(200)(one) for one in trouble],
-            "bad": dict(good(said, "bad", reading)),
-            "faults": kept("faults", older.Fault._fields),
-            "groups": kept("groups", older.Group._fields),
-            "events": good(said, "events", event, "a day"),
-            "stopped": good(said, "stopped", ended, "the end of a mender"),
-            "menders": good(said, "menders", mender, "a mender"),
-            "same": dict(good(said, "same", point)),
-        }
-        found["trouble"] = [*dict.fromkeys([*found["trouble"], *odd])]
-        return found
+        return older.plain(said, _id, _texts, _time)
     return {}
 
 

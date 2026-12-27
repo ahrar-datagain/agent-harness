@@ -23,7 +23,7 @@ type Text = tuple[str, str]
 """Which part says it, and what."""
 
 STATES: Final = frozenset(
-    "begins commands compact leads lessons migrations others rules sent scale".split()
+    "begins commands compact faults leads lessons migrations others rules sent scale".split()
 ) | {"same file"}
 """The parts of the listener that say how something stands. Whatever isn't named here counts as an event, because to repeat
 something costs a few words, and to swallow a message costs the message."""

@@ -34,6 +34,10 @@ from harness_core import (
     calm_git,
     colophon_tickets,
     desk,
+    neighbours_list,
+    older,
+    older_read,
+    older_take,
     paths,
     ticket_of,
     ticket_shows,
@@ -589,3 +593,91 @@ def test_a_thread_has_a_ticket_only_if_its_order_gives_it_one(tmp_path: Path) ->
         *("Go on.\nIt is like GARDEN-5.", "Read UTF-8 in ticket SHA-256."),
     ):
         assert not given(text, keys), text
+
+
+# ---- Known faults -------------------------------------------------------------------------------------------------------
+
+
+class Tickets:
+    """Some tickets in Colophon. It takes no change to an old version, and never the ID of a removed line again."""
+
+    def __init__(self) -> None:
+        self.all, self.writes, self.away = dict[str, dict[str, Any]](), 0, False
+
+    def call(self, args: list[str], *, stdin: str = "", **_: Any) -> Any:
+        what, of = " ".join(args[:2]), dict(zip(args, args[1:], strict=False))
+        if self.away:
+            raise colophon_tickets.TicketCallError("colophon_call_failed", "It doesn't answer.")  # fmt: skip
+        if what in ("issue create", "work update"):
+            key = f"GARDEN-{len(self.all) + 1}" if what == "issue create" else args[2]
+            at = self.all.setdefault(key, {"key": key, "version": 0, "items": {}, "summary": "Faults", "status": "todo", "status_category": "todo", "labels": ["older-faults"], "client_ref": of.get("--client-ref"), "transitions": []})  # fmt: skip
+            assert int(of.get("--if-version", 0)) == at["version"]
+            self.writes, at["version"] = self.writes + 1, at["version"] + 1
+            for item in json.loads(stdin or "[]"):
+                at["items"][item["id"]] = {"note": None, "state": "open", **at["items"].get(item["id"], {}), **item}  # fmt: skip
+            return {**at, "issue_version": at["version"]}
+        if what == "issue list":
+            return [*self.all.values()]
+        at = self.all.get(args[2] if len(args) > 2 else "", {})
+        its = [dict(item) for item in at.get("items", {}).values()]
+        return {**at, "issue_version": at.get("version"), "items": its, "todos": [], "next": None, "person": {}, "context": {}, "history": [], "artifacts": []}  # fmt: skip
+
+    def lines(self) -> list[tuple[str, bool]]:
+        return [(item["title"], item["state"] == "done") for at in self.all.values() for item in at["items"].values() if item["kind"] == "todo"]  # fmt: skip
+
+
+def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(
+    one: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one.here()
+    found, state, now = Tickets(), paths.resolve().state, time.time()
+    first = one.git("rev-list", "--max-parents=0", "HEAD")
+    monkeypatch.setattr(colophon_tickets, "call", found.call)
+    monkeypatch.setattr(colophon_tickets, "list_projects", lambda: [{"key": "GARDEN"}])
+    monkeypatch.setattr(ticket_writer, "writes", partial(_says, True))
+    monkeypatch.setattr("harness_core.older_board._Board.kind", partial(_says, ("bug", False, "")))  # fmt: skip
+    monkeypatch.setattr(older, "repositories", partial(_says, {first: one.root}))
+    monkeypatch.setattr(older, "project", partial(_says, "GARDEN"))
+    monkeypatch.setattr(older, "has_list", lambda: True)
+    world = desk.World("here", now)
+    monkeypatch.setattr(desk, "world", partial(_says, world))
+
+    def commit(text: str, body: str) -> str:
+        (one.root / "sum.py").write_text(f"def total(rows):\n{body}")
+        one.git("add", "sum.py")
+        one.git("commit", "-q", "-m", text)
+        return one.git("rev-parse", "HEAD")
+
+    def looks(minutes: int) -> list[tuple[str, bool]]:
+        at = now + minutes * 60
+        older.keeps(state, at, mends=older_take.repairs(state, world, at))
+        ticket_writer.bring(paths.resolve(), at, pages=[])
+        return found.lines()
+
+    base = commit("Begin", "    seen = len(rows)\n    return sum(rows)\n")
+    one.git("update-ref", "refs/remotes/origin/main", base)
+    # Two readers report it in the same minute, on two machines, and Colophon doesn't answer.
+    for machine, what in (("a", "a cancelled order still counts in the total"), ("b", "the total still counts an order that was cancelled")):  # fmt: skip
+        text = f"## OLDER\n\n### HIGH: {what}\nWhere: `sum.py:3` in {base}\nWhen: on the day of a second order\n"  # fmt: skip
+        words, wrong = older_take.take(state, world, [older_read.Said((machine, "t"), now, "", text, str(one.root), "report")], now)  # fmt: skip
+        assert len(words) == 1 and not wrong
+        out = {neighbours_list.digest(older.short(word)): json.loads(json.dumps(older.short(word))) for word in words}  # fmt: skip
+        world.older[machine] = {"out": out, "mends": {}, "board": {}, "trouble": []}
+    found.away = True
+    assert not looks(1)
+    found.away = False
+    [(title, done)] = looks(20)
+    assert "HIGH" in title and not done and "Also numbered: " in str(found.all)
+    # Nothing new, nothing written, also after its own store is lost.
+    writes = found.writes
+    looks(30)
+    ticket_writer.store(state).unlink()
+    assert len(looks(40)) == 1 and found.writes == writes
+    # A repair on a branch ticks nothing. Once it is live it does, and then nothing more is written.
+    [id_] = older.open_(state, world)
+    fix = commit(f"Leave out what is cancelled\n\nMends: {id_.id}", "    seen = len(rows)\n    return sum(row for row in rows if row > 0)\n")  # fmt: skip
+    assert [done for _, done in looks(50)] == [False]
+    one.git("update-ref", "refs/remotes/origin/main", fix)
+    assert [done for _, done in looks(120)] == [True]
+    writes = found.writes
+    assert len(looks(130)) == 1 and found.writes == writes

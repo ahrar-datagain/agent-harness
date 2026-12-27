@@ -23,6 +23,12 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "the walk on Colophon with `harness ui publish FOLDER`.",
     ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: the reader's verdict on a change goes in "
     "with `harness consult --record-verdict`.",
+    ("older", "give"): "`harness older give` is gone: whoever works on a ticket has its faults. Start one agent for the ticket, "
+    "and `harness older KEY` shows its lines.",
+    ("older", "back"): "`harness older back` is gone: tell your lead that you don't take them. If they belong elsewhere: "
+    "`harness older group ID --to KEY`.",
+    ("older", "mender"): "`harness older mender` is gone: whoever works on a ticket has its faults.",
+    ("older", "ticket"): "`harness older ticket` is gone: `harness older group ID --to KEY` puts a fault into a ticket.",
     ("ui", "specs"): "`harness ui specs` is gone: `harness ui routes --specs` names the design pages of what a change "
     "touches.",
 }  # fmt: skip

@@ -759,7 +759,7 @@ FORMED: Final = "Write each finding so that `harness work add` can file it."  # 
 SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`, or `- GONE: <number>: <the same words>` once it is repaired"  # fmt: skip
-"""How a point stands there. `same_day` makes a line of the ticket of it, and ticks it."""
+"""How a point stands there. `older_board` makes a line of the ticket of it, and ticks it."""
 
 # The heading and the ``` keep these lines apart from the findings, which `harness work add` reads out of the same answer.
 BLOCK: Final = """\
@@ -1247,7 +1247,7 @@ def _cut(state: Path, one: Reading) -> str:
     if one.state != FIX or one.round != ROUNDS - 1:
         return ""
     with suppress(HarnessError, OSError):
-        if root := older.folder(state, one.repo):
+        if root := older.repositories(state).get(one.repo):
             said = live.cut(root, one.base, one.tip, one.found)
             return threads.one_line(said, desk.LETTERS) if said else ""
     return ""
@@ -1308,9 +1308,9 @@ def _leaves(its: Known, one: Reading) -> str:
         return ""
     said = f" Its answer also has what holds nothing up: {aside}."
     if "due today" in aside:
-        said += " Save what is due today in a file now. `harness work add FILE` shows the tickets that fit, and with `--to` each finding is filed. What is due today you repair today."
+        said += " What is due today you repair today. It stands in the ticket of your piece within a minute or two."
     if "older" in aside:
-        said += " The harness assigns older faults automatically. See `harness older`."
+        said += " What was there before goes into its ticket by itself."
     return said
 
 

@@ -208,13 +208,17 @@ def _message(one: Row) -> str:
 
 
 def to(state: Path, world: desk.World, who: Sequence[Address], one: Row, now: float) -> list[str]:  # fmt: skip
-    """Hand it to these threads. Returns the numbers under which it is on its way. The same word has the same number again, so it isn't
-    sent a second time if the program ended before it could note the first."""
-    text = _message(one)
+    """Hand a word of a person to these threads."""
+    return hands(state, world, who, f"{part(one)} {one['text']}", _message(one), now)
+
+
+def hands(state: Path, world: desk.World, who: Sequence[Address], what: str, text: str, now: float) -> list[str]:  # fmt: skip
+    """Hand this to these threads, wherever they are. Returns the numbers under which it is on its way. The same `what` has the same
+    number again, so it isn't sent a second time if the program ended before it could note the first."""
     ids: list[str] = []
     rows: list[kept_messages.Kept] = []
     for address_ in who:
-        ids.append(neighbours_list.digest([part(one), one["text"], *address_])[:6])
+        ids.append(neighbours_list.digest([what, *address_])[:6])
         machine, thread = threads.follow(world.moves, address_)
         rows.append(kept_messages.Kept(ids[-1], "", machine, thread, kept_messages._digest(text), text, now, now, 0, kept_messages.OPEN, "", kept_messages.LATE))  # fmt: skip # pyright: ignore[reportPrivateUsage]
     if rows:

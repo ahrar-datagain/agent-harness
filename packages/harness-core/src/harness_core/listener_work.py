@@ -255,6 +255,14 @@ def _others(ask: Ask) -> str:
     return _joined(neighbours.at_event(call, ask.state) for call in asks)
 
 
+def _faults(ask: Ask) -> str:
+    """The known faults in the files that this step has changed or opened."""
+    from harness_core import older_told
+
+    used, changed = (json.dumps([call.get("tool_input") for call in its]) for its in (calls(ask), edits(ask)))  # fmt: skip
+    return older_told.at_file(ask.state, Path(str(ask.payload.get("cwd") or "/")), used, changed)  # fmt: skip
+
+
 def _point(ask: Ask) -> str | Row:
     """The last commit, for the time after a summary, and that this is a good moment for one if the context is long."""
     from harness_core import compact
@@ -479,6 +487,7 @@ _CHANGES: Final = (
     ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
+    ("faults", _faults),
     ("scale", _slow),
 )
 _TURN: Final = (
