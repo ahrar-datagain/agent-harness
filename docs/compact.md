@@ -68,8 +68,9 @@ Now all of it together, made for five of the same threads, has between 700 and 2
 writes all that was said before the move as a person's words, also what agents had written. What an agent sends over a link is no such case.
 T3 marks it as an agent's by itself, from the key of that link. Nor while the helper works, waits, asks something, has a command in the background or a helper of
 its own at work. Then the message goes as it was. It is only ever added to: nothing is held back and nothing is sent twice. If T3
-doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, it hears in the same breath that its own report of
-this round isn't needed any more, so the writer reads the answer once. The next round of the same reader is a task of its own at T3.
+doesn't take a reader's findings in time, nothing is sent and T3 brings them as always. If it does, T3's own report can still come after
+them as a short turn. T3 isn't told to leave it out: as long as it shows the reader at work, the next order goes into the same round, and then the
+answer to that one would never come.
 
 **The two may sit on two machines.** Right before the message goes out, the lead's machine asks the helper's one over SSH, in the way of
 [`harness handed`](handed-out.md). That one decides, makes the whole message and writes the row, because only there somebody sees how the

@@ -148,12 +148,6 @@ _AT_WORK: Final = f"""
      WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting')
        AND coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}, '') <> ?2 LIMIT 1
 """
-# Each round of the same child is a task of its own.
-_TASK: Final = f"""
-    SELECT c.subagent_id FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
-     WHERE c.thread_id = ?1 AND c.status IN ('pending', 'starting', 'running', 'waiting')
-       AND coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}) = ?2 ORDER BY c.started_at DESC LIMIT 1
-"""
 _FIRST: Final = f"""
     SELECT m.updated_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.updated_at, m.message_id LIMIT 1
@@ -1208,8 +1202,6 @@ class _Read(NamedTuple):
     piece: Piece
     line: Row
     answer: str
-    task: str
-    """What T3 calls this round of the reader, in the thread of the writer."""
 
 
 class _Order(NamedTuple):
@@ -1267,8 +1259,7 @@ def _open_reading(state: Path, db: sqlite3.Connection, mark: str, writer: str, r
 
     piece = _at_hand(state, db, who)
     line = _handed(state, db, who, piece.since, world)
-    (task,) = db.execute(_TASK, (writer, reader)).fetchone() or ("",)
-    return None if line is None else _Read(who, piece, line, answer, task)
+    return None if line is None else _Read(who, piece, line, answer)
 
 
 def at_end(config: paths.HarnessPaths, provider: str, payload: Row, me: str, now: float, decides: float, holds: Callable[[], bool]) -> bool:  # fmt: skip
@@ -1323,7 +1314,7 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
                     with one:
                         if not late and time.monotonic() < until:
                             try:
-                                give(who.thread, text, its.task)
+                                give(who.thread, text)
                                 sent = True
                             except move_t3.Lost:
                                 lost = True
@@ -1336,7 +1327,8 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
     try:
         came = (
             f"The reader has read your piece {piece.name} and says FIX. Look at each place first, because it may be repaired already. "
-            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}.\n\n{its.answer}"
+            f"Repair what is still there, see that it works, and hand it in again. The reader's thread is {_whose(reader)}. If "
+            f"the same answer comes again later, it is this one.\n\n{its.answer}"
         )
         here = threads.machine()
         lead = _lead_of(config.state, desk.glimpse(config.state, here), who.thread)

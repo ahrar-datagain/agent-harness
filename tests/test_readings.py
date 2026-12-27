@@ -647,7 +647,6 @@ def test_an_order_with_a_packet_is_kept_as_it_was_written_and_comes_once(helper:
 def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeypatch: pytest.MonkeyPatch, takes: bool) -> None:  # fmt: skip
     """If T3 doesn't take ours in time, nothing of it is left behind, and T3 brings the answer itself."""
     tip, id_, sent = "a" * 40, "ab12cd34", list[tuple[str, str]]()
-    helper.sql(f"INSERT INTO {P}subagents VALUES('round 2', 'mcp:helper', 'mcp:reader', 'app_owned', 'running', '2026', '{{}}')")  # fmt: skip
     helper.sql(f"UPDATE {P}threads SET title = '{TICKET} words' WHERE thread_id = 'mcp:helper'")  # fmt: skip
     about = {"lineage": {"parentThreadId": "mcp:helper", "relationshipToParent": "subagent"}}  # fmt: skip
     helper.sql(f"INSERT INTO {P}threads VALUES('mcp:reader', 'project', 'reads', ?, '2026', NULL, NULL)", json.dumps(about))  # fmt: skip
@@ -656,10 +655,10 @@ def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeyp
         db.execute("INSERT INTO readings(id, thread, unit, lead, repo, base, tip, round, target, own, at, state) VALUES(?, 'mcp:helper', 'WORDS', 'one	mcp:lead', 'r', 'b', ?, 1, '{}', 'codex/x', 1, 'open')", (id_, tip))  # fmt: skip
 
     @contextmanager
-    def begins_anew() -> Generator[Callable[[str, str, str], None]]:
+    def begins_anew() -> Generator[Callable[[str, str], None]]:
         if not takes:
             raise move_t3.Changed("T3 cannot be asked")
-        yield lambda _, text, task: sent.append((task, text))
+        yield lambda thread, text: sent.append((thread, text))
 
     monkeypatch.setattr(move_t3, "begins_anew", begins_anew)
 
@@ -671,7 +670,7 @@ def test_findings_come_in_a_new_conversation_or_as_ever(helper: Machine, monkeyp
     assert not ends(verdict(id_, "GO", tip)) and not sent
     found = "HIGH orders.py:12 · the sum is wrong · every order"
     assert ends(verdict(id_, "FIX", tip, found)) is takes
-    assert [task for task, _ in sent] == ["round 2"] * takes
+    assert [thread for thread, _ in sent] == ["mcp:helper"] * takes
     assert all(found in text for _, text in sent)
     told(helper, "And the colours?", {"createdBy": "user", "creationSource": "web"})
     assert not ends(verdict(id_, "FIX", tip, found)) and len(sent) == takes
