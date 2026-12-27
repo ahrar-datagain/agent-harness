@@ -50,7 +50,9 @@ def remembers(world: desk.World, of: Row) -> Row:
     for machine, (shift, said) in world.tickets.items():
         for id_, one in said.get("threads", {}).items():
             title = world.titles.get((machine, id_), ("", 0))[0]
-            if one["helps"] or (goes_on.reads(title) and (machine, id_) not in builds):
+            if one["helps"] or (
+                goes_on.reads(title) and world.now((machine, id_)) not in builds
+            ):
                 # Whoever helps or reads is no reason to say who builds it. FRESH READER had handed in a commit, and no reader does that.
                 continue
             its: Row = of.setdefault(neighbours_list.join((machine, id_)), {"on": []})
@@ -266,14 +268,18 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) 
     if said == desk.LIVE and not before[0]:
         before = mark.first, ""
     repos = world.repos.get(threads.follow(world.moves, handed.sender), ()) or memory.get("repos", ())  # fmt: skip
+    no = said in (desk.LANDED, desk.BACK)
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
-            if not (one := runs.of(repo)) or (said and mark.seen > max(running.looked(one), mark.over)):  # fmt: skip
+            if not (one := runs.of(repo)) or (said and mark.seen != mark.over and mark.seen > running.looked(one)):  # fmt: skip
                 # Until 27 December 2026 a mark had the time of the hand-in, whoever had seen it.
                 continue
-            if seen := running.since(one, handed.tip, before):
+            seen = running.since(one, handed.tip, before)
+            if seen and seen[0]:
                 return seen[0], seen[1][:9]
-    return (0.0, "") if said in (desk.LANDED, desk.BACK) else before
+            # It can stand in a second repository as well, and run there.
+            no = no or bool(seen)
+    return (0.0, "") if no else before
 
 
 def places(world: desk.World, facts: Facts) -> Collection[str]:

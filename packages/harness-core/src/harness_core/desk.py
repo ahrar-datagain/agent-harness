@@ -91,6 +91,7 @@ LANDED: Final = "is on the main line"
 BACK: Final = "was taken back"
 """What the mark of a hand-in says that nobody had to take off the desk: that it runs, that it doesn't run yet where the project says how to
 see what does (`running`), and that it had come and is gone again."""
+RUNS: Final = (LIVE, LANDED, BACK)
 TAKEN_S: Final = 86_400
 """A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
@@ -153,11 +154,11 @@ CREATE TABLE IF NOT EXISTS desk_past(
 ) STRICT;
 """
 """`desk_marks` is what a lead of this machine has done with a line or a question. `seen` and `over` are the time of the
-state that was read or taken, by the clock of whoever wrote it, so a newer state counts as new. `first` is when it was read
-first, by the clock here. Who has read it stands in a row of its own (`read_by`). `desk_heirs` is who leads now in the place of whom.
-`desk_led` is who gave each thread its work, and nobody if a person did: once it has moved, T3 keeps nothing of it. `desk_due` is when somebody
-has to look again. `desk_began` is when a lead has read something of it for the first time. `desk_past` has every state
-that was said, so that a thread finds its lead again."""
+state that was read or taken, by the clock of whoever wrote it, so a newer state counts as new. Only where a mark says what runs
+(`RUNS`) `seen` is when that was looked at. `first` is when it was read first, by the clock here. Who has read it stands in a row of
+its own (`read_by`). `desk_heirs` is who leads now in the place of whom. `desk_led` is who gave each thread its work, and nobody if a
+person did: once it has moved, T3 keeps nothing of it. `desk_due` is when somebody has to look again. `desk_began` is when a lead has
+read something of it for the first time. `desk_past` has every state that was said, so that a thread finds its lead again."""
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _MESSAGES: Final = "orchestration_v2_projection_messages"
@@ -542,7 +543,7 @@ def _own(state: Path, now: float, wait: float = 1) -> Row:
         # it was answered, not when it was first read. 'over' identifies the writer's version and can be much older.
         for row in db.execute("SELECT * FROM desk_marks"):
             what, seen, over = row["what"], row["seen"], row["over"]
-            taken = over and over == seen and (len(what) == _KEY_SIZE or row["said"])
+            taken = over and (over == seen or row["said"] in RUNS) and (len(what) == _KEY_SIZE or row["said"])  # fmt: skip
             found["marks"][what] = [
                 seen,
                 over,
@@ -1140,13 +1141,16 @@ type _Row = tuple[str, float, float, str, float]
 
 
 def _put(db: sqlite3.Connection, rows: Collection[_Row]) -> None:
+    """Whoever reads what is over already changes nothing. `seen` says there who has looked last at what runs, and no reader has."""
     db.execute(
         """INSERT INTO desk_marks
            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 4
            FROM json_each(?) WHERE true ON CONFLICT(what) DO UPDATE SET
            first = CASE WHEN seen < excluded.seen THEN excluded.first ELSE first END,
            said = CASE WHEN excluded.over > 0 THEN excluded.said ELSE said END,
-           seen = max(seen, excluded.seen), over = max(over, excluded.over), at = excluded.at""",
+           seen = CASE WHEN excluded.over > 0 THEN excluded.seen ELSE max(seen, excluded.seen) END,
+           over = max(over, excluded.over), at = excluded.at
+           WHERE excluded.over > 0 OR excluded.seen > over""",
         (json.dumps(list(rows)),),
     )
     old = max(row[4] for row in rows) - PAST_S - OVER_S
@@ -1217,7 +1221,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
     for x in found.lines:
         its, mark = found.mark(_itself(x)), found.mark(x.key)
-        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in (LIVE, LANDED, BACK)):  # fmt: skip
+        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in RUNS):  # fmt: skip
             waits[its.said][x.short] = x
     now_: Row = {}
     for git, about in repos.items():

@@ -441,7 +441,7 @@ class _Board:
         anybody but this program. None if it has to wait, because nobody can say yet whether its reader has seen the repair."""
         adds = {name: value for name in ("also", "day", "came", "known", "piece") if (value := getattr(one, name)) and not getattr(old, name)}  # fmt: skip
         if not old.path or (not old.repo and older.one_file(old, one) and (one.repo or len(one.path) > len(old.path))):  # fmt: skip
-            adds |= {name: getattr(one, name) for name in ("repo", "path", "line", "place")}  # fmt: skip
+            adds |= {name: value for name in ("repo", "path", "line", "place") if (value := getattr(one, name))}  # fmt: skip
         if one.id != old.id and one.id not in old.ids and len(old.ids) < 100:
             adds["ids"] = f"{old.ids}, {one.id}".strip(", ")
         new = old._replace(**adds)
@@ -719,9 +719,10 @@ class _Board:
             all_ = self.who.get(key) or self.who.get(came) or ()
             many, last, now_ = Counter[Address](), dict[Address, float](), self.run.world.now  # fmt: skip
             for _, word in rows:
-                for who, at in changes.get((word.repo, word.path), {}).items():
-                    many[now_(who)] += 1
-                    last[now_(who)] = max(last.get(now_(who), 0), *at.values(), 0)
+                its = [(now_(who), max(at.values(), default=0)) for who, at in changes.get((word.repo, word.path), {}).items()]  # fmt: skip
+                # Whoever has moved stands there twice.
+                many.update({who for who, _ in its})
+                last |= {who: max(last.get(who, 0), at) for who, at in sorted(its, key=lambda one: one[1])}  # fmt: skip
             mine = [who for who in all_ if 2 * many[now_(who)] >= len(rows)]
             mine.sort(key=lambda who: (many[now_(who)], last[now_(who)]))
             for who in mine[-1:] or all_:

@@ -669,6 +669,13 @@ The newest first. One or two lines each: what happened, and what follows for the
   belongs to one agent, a word counts from when it was said. Follows: a repair is ordered by the rule and not by the point, and its writer names every place where that rule has to hold.
 - **27 Dec, 13:30.** T3 puts a thread to rest by itself whenever a turn of it ends, if it was begun from another machine, and our own words for that were "somebody has
   settled it". Follows: what T3 does by itself and what somebody has done look the same in its list. Who it was stands in the name of the order.
+- **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also
+  if the one needs the other.
+- **27 Dec, 12:06.** Three of nine machines had a program of ours that was three versions old, and no look had said so: the list for all machines asked only whether it is there. Follows: what has to be the same
+  everywhere stands in that list with its number in the path. Then an old one counts as missing, and each machine fetches the new one by itself.
+- **27 Dec, 14:15.** The next reader found the rule of 12:15 broken once more, inside the very function that was written for it: a ticket with work in two repositories asked the first one, which had never had
+  the commit, and that one gave back what was kept as if it had looked. Every test had only one repository, and most real tickets have two or three. Follows: count the real rows first, and a test has at least
+  as many of each thing as most of them.
 - **27 Dec, 12:50.** Two orders to T3 belonged together, and the one that can't be taken back went first: with the line cut in between, nobody would ever have heard how that task ends. Follows: of two
   such orders the one that can't be taken back goes last, and what is compared before is what somebody has read, not what stood there when the command began.
 - **27 Dec, 12:28.** A piece that only takes something out changed, beside it, which folder counts as one project, and all grave points of its reader lay there. Follows: taking out and changing a rule are two pieces, also

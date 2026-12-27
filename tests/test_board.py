@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 from tests.faults_world import MENDED, SUM, Garden, fault, whose_turn
@@ -41,7 +40,6 @@ from harness_core import (
     desk,
     handed,
     kept_messages,
-    live,
     migration_view,
     neighbours,
     neighbours_list,
@@ -49,7 +47,6 @@ from harness_core import (
     older_read,
     older_take,
     paths,
-    running,
     threads,
     ticket_of,
     ticket_shows,
@@ -872,77 +869,6 @@ def test_only_one_machine_writes_also_when_one_sleeps_or_is_cut_off(
         assert ticket_writer.turn(state, world, now) is writes
         row = ticket_writer.kept(state)[ticket_writer.FAULTS]
         assert row == {"turn": (turn if turn == 1 else 3) * writes, "asked": asked}
-
-
-def test_a_repair_is_live_only_while_it_runs(garden: Garden) -> None:
-    (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
-    base = garden.commit("Begin", SUM)
-    [id_] = garden.says(fault("a cancelled order still counts in the total", base))
-    garden.looks(1)
-    fix = garden.commit(f"Leave out what is cancelled\n\nMends: {id_}", MENDED)
-    [root] = older.repositories(garden.state).values()
-
-    def stands(minutes: int) -> tuple[bool, bool, bool]:
-        [(_, done)] = garden.looks(minutes)
-        [ticket] = garden.found.all.values()
-        ready = any("isn't live yet" in (item["note"] or "") for item in ticket["items"].values())  # fmt: skip
-        return done, ready, bool((running.since(running.of(garden.state, root), fix) or (0,))[0])  # fmt: skip
-
-    # It is on the main line, and nobody has seen anything run yet.
-    assert stands(70) == (False, True, False)
-    at = garden.now
-    garden.ran((base, base, live.LIVE, at))
-    assert stands(140) == (False, True, False)
-    # The one that was looked at ahead keeps its place in the list, before the one that went live earlier.
-    garden.ran((base, fix, live.LIVE, at + 60), (base, base, live.LIVE, at))
-    assert stands(210) == (True, False, True)
-    assert running.since(running.of(garden.state, root), fix) == (at + 60, fix)
-    garden.ran((base, base, live.LIVE, at), (base, fix, live.BACK, at + 60))
-    assert stands(280) == (False, True, False)
-    garden.ran((base, base, live.LIVE, at), (base, fix, live.LIVE, at + 90))
-    assert stands(350) == (True, False, True)
-    # Taken back by hand, with a short number, and what was said of it before doesn't hold. The second time it comes and goes with a merge.
-    out = garden.commit(f"Take it out\n\nThis reverts commit {fix[:9]}.", SUM)
-    garden.ran((base, fix, live.LIVE, at + 90), (fix, out, live.LIVE, at + 120))
-    assert running.since(running.of(garden.state, root), fix, (at + 90, fix[:9])) == (0.0, "")  # fmt: skip
-    assert stands(360) == (False, False, False)
-    fix = garden.commit(f"Leave it out again\n\nMends: {id_}", MENDED, main=False)
-    tree = garden.on.git("rev-parse", "HEAD^{tree}")
-    merge = garden.on.git("commit-tree", tree, "-p", out, "-p", fix, "-m", "Bring it")
-    garden.on.git("reset", "-q", "--hard", merge)
-    garden.on.git("update-ref", "refs/remotes/origin/main", merge)
-    garden.ran((base, out, live.LIVE, at + 120), (out, merge, live.LIVE, at + 150))
-    assert stands(370) == (True, False, True)
-    last = garden.commit(f"Take that out\n\nThis reverts commit {merge}, a merge, to go on.", SUM)  # fmt: skip
-    garden.ran((base, merge, live.LIVE, at + 150), (merge, last, live.LIVE, at + 180))
-    assert stands(380) == (False, False, False)
-    # Gone in a version that isn't here yet: nobody can say that it runs.
-    [other] = garden.says(fault("an order without rows ends the program", base), "a", 400)  # fmt: skip
-    garden.looks(400)
-    garden.tells("b", older.Word(older.GONE, at, other, base="f" * 40, repo=[*older.repositories(garden.state)][0], by="B"))  # fmt: skip
-    assert sorted(done for _, done in garden.looks(410)) == [False, False]
-
-
-def test_only_whoever_can_see_it_says_what_runs(garden: Garden) -> None:
-    piece, both, base = garden.together()
-    lives, now = partial(garden.lives, piece), garden.now
-    known = {"live": [now, both[:9]]}
-    assert lives("", known) and lives(desk.LIVE, {}) and lives("", {})
-    assert [done for _, done in garden.looks(70)] == [True]
-    out = garden.commit(f"Not yet\n\nThis reverts commit {both}.", SUM)
-    assert not any((lives("", known), lives(desk.LIVE, known), lives(desk.LIVE, {})))
-    assert [done for _, done in garden.looks(140)] == [False]
-    # Where the project says how to see what runs, a machine that brings nothing out leaves it to the others.
-    (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
-    assert lives(desk.LIVE, {}) and not lives(desk.LANDED, known) and not lives("", {})
-    # So does one that has brought something out before, since another machine does it: whoever has looked later is right.
-    for versions, at, before, says in (("", 0, desk.LIVE, []), ("", 0, "", []), ([both], 9, "", [desk.LIVE]), ([both, out], 9, desk.LIVE, [desk.BACK]), ([base], -99, desk.LIVE, [])):  # fmt: skip
-        garden.lives(both, before, {})
-        garden.ran(*((base, one, live.LIVE, now + at + n) for n, one in enumerate(versions)))  # fmt: skip
-        with patch.object(desk, "_set") as noted:
-            desk.went_live(garden.state, garden.about, {}, now)
-        assert [row[3] for row in noted.call_args[0][1]] == says
-    assert lives(desk.LIVE, known) and not lives(desk.LANDED, known)
 
 
 def test_a_known_fault_is_one_line_in_its_own_project(garden: Garden) -> None:

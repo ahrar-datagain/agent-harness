@@ -4,7 +4,8 @@ Where a project says how to see what runs (`seen` in [live]), only a version cou
 the main line doesn't run yet there, and nobody has to guess it. Elsewhere it is live as soon as it stands on the live line.
 
 The answer is yes, no, or that it can't be seen from here. Only whoever can see it says yes or no. The third answer changes nothing that
-somebody else has said, and what was said before only fills that gap."""
+somebody else has said, and what was said before only fills that gap. A repository that never had the work can't see it either, whatever was
+said before. A ticket often has work in several, and then one of them says yes and the others say nothing."""
 
 import time
 from bisect import bisect_left
@@ -79,8 +80,10 @@ class All:
 
 def looked(runs: Runs, line: str = "") -> float:
     """When what is known here was seen: what runs, or else the live line, which is as new as its last commit. If two machines say different
-    things, the one that has looked later is right. 0 if this one sees nothing."""
-    return runs.at if runs.sees else _committed(runs.repo, runs.line or line)
+    things, the one that has looked later is right. 0 if this one sees nothing, also if all it has ever brought out went back."""
+    if runs.sees:
+        return runs.at if runs.tip else 0.0
+    return _committed(runs.repo, runs.line or line)
 
 
 @lru_cache(maxsize=256)
@@ -91,28 +94,31 @@ def _committed(repo: Path, version: str) -> float:
 
 def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:  # fmt: skip
     """Since when this commit runs and as which version, (0, "") if it doesn't, and None if nobody can say it here: this machine brings
-    nothing out, or doesn't find the work in what it has. That is no "no", because a line can be older here than elsewhere, and the lines of
-    a piece change with later work.
+    nothing out, or doesn't find the work in what it has. That is no "no", because the work can belong to another repository, a line can be
+    older here than elsewhere, and the lines of a piece change with later work.
 
     `before` is what was said of it the last time, here or on another machine. It says when, because old versions and the log of Git are
     forgotten. Whether it still runs is looked up, and what was taken back or has gone back doesn't, whoever has said it before."""
     if not runs.tip:
         return None
     versions = runs.versions or ((runs.tip, 0.0),)
-    if before[0]:
-        if taken_back(runs.repo, commit, runs.tip, before[1]):
-            return 0.0, ""
-        if not runs.sees or (before[1] and any(at and name.startswith(before[1]) for name, at in versions)):  # fmt: skip
-            # Whatever came after it has it too, and nobody has to ask Git.
-            return before
+    when, was = before if before[0] else (0.0, "")
+    if when and taken_back(runs.repo, commit, runs.tip, was):
+        return 0.0, ""
+    if was and any(at and name.startswith(was) for name, at in versions):
+        # Whatever came after it has it too, and nobody has to ask Git.
+        return before
     # Where the lines have changed since, the version that had it then is found.
-    for one in (commit, before[1] if before[0] else ""):
-        first = _first(runs.repo, versions, one) if one else None
+    its = [one for one in (commit, was) if one]
+    for one in its:
+        first = _first(runs.repo, versions, one)
         if first:
             return versions[first][1], versions[first][0]
         if first == 0:
-            return before if before[0] else _since(runs.repo, runs.ref, versions[0][0], commit)  # fmt: skip
-    if before[0] and (before[1] or _here(runs.repo, commit, runs.line)):
+            here = (when, was) if was else _since(runs.repo, runs.ref, versions[0][0], commit)  # fmt: skip
+            return when or here[0], here[1]
+    # It is on the live line, and what runs doesn't have it any more.
+    if when and any(_here(runs.repo, one, runs.line) for one in its):
         return 0.0, ""
     return None
 

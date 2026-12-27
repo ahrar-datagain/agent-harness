@@ -72,7 +72,7 @@ class Garden:
 
     def __init__(self, on: Machine, patch: pytest.MonkeyPatch) -> None:
         on.here()
-        self.on, self.found, self.now = on, Tickets(), time.time()
+        self.on, self.found, self.now, self.patch = on, Tickets(), time.time(), patch
         self.state, self.world = paths.resolve().state, desk.World("here", self.now)
         first = on.git("rev-list", "--max-parents=0", "HEAD")
         patch.setattr(colophon_tickets, "call", self.found.call)
@@ -133,7 +133,7 @@ class Garden:
     def lives(self, tip: str, said: str, known: dict[str, Any]) -> bool:
         """Whether a ticket whose agent has handed this in says "Live". `said` is its mark on the desk, seen 20 seconds ago,
         and `known` what was known last."""
-        [repo] = older.repositories(self.state)
+        repo = [*older.repositories(self.state)][-1]
         line = desk.Line(("here", "w"), "SUM", ("here", "l"), True, "", "", "", tip, "", self.now - 50, self.now - 50)  # fmt: skip
         own = desk._itself(line)  # pyright: ignore[reportPrivateUsage]
         self.about = {str(self.on.root): {"id": repo, "lines": ["1"]}}
@@ -142,10 +142,19 @@ class Garden:
         memory = {"handed": ticket_facts.noted(line), "repos": [repo], **known}
         return bool(ticket_facts._live(running.All(self.state), self.world, line, memory)[0])  # pyright: ignore[reportPrivateUsage]  # fmt: skip
 
-    def ran(self, *versions: tuple[str, str, str, float]) -> None:
+    def beside(self) -> Path:
+        """Another repository, with nothing of this one in it. It comes first where both are asked."""
+        other = self.on.root.parent / "beside"
+        for args in (("init", "-q", "-b", "main", str(other)), ("-C", str(other), "commit", "-q", "--allow-empty", "-m", "Begin"), ("-C", str(other), "update-ref", "refs/remotes/origin/main", "HEAD")):  # fmt: skip
+            self.on.git(*args)
+        both = {"other": other, **older.repositories(self.state)}
+        self.patch.setattr(older, "repositories", partial(says, both))
+        return other
+
+    def ran(self, *versions: tuple[str, str, str, float], repo: Path | None = None) -> None:  # fmt: skip
         """What was seen running of it, so far: the one before, the version, what became of it and when."""
         all_ = [asdict(live.Run(new[:6], old, new, at, state=state, seen_at=at)) for old, new, state, at in versions]  # fmt: skip
-        file = live._store(paths.resolve(), self.on.root)  # pyright: ignore[reportPrivateUsage]
+        file = live._store(paths.resolve(), repo or self.on.root)  # pyright: ignore[reportPrivateUsage]
         file.write_text(json.dumps({"runs": all_}))
 
 
