@@ -306,7 +306,7 @@ def says(config: paths.HarnessPaths, what: str, key: str, text: str) -> str:
 
 def _to_writer(config: paths.HarnessPaths, world: desk.World, said: Row) -> str:
     """The one program that writes the tickets hears it, on this machine or another one."""
-    name = older.writer(config.state, world)
+    name = older.turn(config.state, world)[0] or ""
     place = "" if name == world.here else kept_messages.places(config.state).get(name)
     if not name or place is None:
         raise handed.No("starts_no_writer", "Nobody writes the tickets that this machine knows of, or there is no way from here to that machine.")  # fmt: skip
