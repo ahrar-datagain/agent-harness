@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,6 +25,7 @@ import harness_core
 from harness_cli import readings as command
 from harness_core import (
     desk,
+    files,
     halves,
     live,
     move_t3,
@@ -628,6 +629,13 @@ def test_a_new_version_of_the_harness_itself_is_brought_out_by_one_program(
     done = subprocess.run(call, cwd=its.on.root, capture_output=True, text=True, timeout=60)  # fmt: skip
     assert not done.returncode and its.runs() == [new, new], done
     assert [one.state for one in live.runs(its.on.config, its.on.root)] == [live.LIVE]
+    # Whoever looks while one is at work leaves what got ready meanwhile to the look after it.
+    began.clear()
+    [lock] = its.on.config.state.glob("live/*/one.lock")
+    for busy in (True, False):
+        with files.exclusive_lock(lock) if busy else nullcontext():
+            live.due(its.on.config, its.on.root, desk.world(its.on.config.state, its.on.id), time.time())  # fmt: skip
+        assert bool(began) != busy
 
 
 def test_a_place_that_was_away_gets_what_is_live_as_soon_as_it_answers(
@@ -659,6 +667,33 @@ def test_a_place_that_was_away_gets_what_is_live_as_soon_as_it_answers(
     (its.site / "worse").unlink()
     north.write_text(bad)
     assert its.go(by_hand=False).missed == [] and north.read_text().strip() == new
+
+
+def test_a_version_at_which_nobody_could_look_stays_and_is_tried_again(
+    shop: Callable[[str], Shop], lead: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its ways need a program that lies among the person's own, where no service looks by itself."""
+    its = shop("nobody")
+    settings, own = its.on.root / ".harness.toml", its.on.home / ".local/bin/look-at-it"
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("#!/bin/sh\necho fine > $OUT/said.txt\n")
+    own.chmod(0o755)
+    text = settings.read_text().replace("[live]\n", '[live]\nread = "landed"\n')
+    first = its.commit("Ways", **{".harness.toml": f'{text}[ways]\nprice = "look-at-it"\n'})  # fmt: skip
+    assert its.go(by_hand=False).state == live.LIVE and its.runs() == [first, first]
+    away = own.rename(own.with_name("gone"))
+    new = its.commit("Faster", **{"app.py": "fast = 1\n"})
+    one = its.go(by_hand=False)
+    assert (one.state, one.unsure, its.runs()) == (live.NOT_OUT, True, [first, first])
+    [said] = re.findall(r"Nobody could go .*?desk answer (\w+)", lead.run())
+    ended = one.ended
+    assert its.go(by_hand=False).ended == ended, "not before ten minutes are over"
+    monkeypatch.setattr(live, "AWAY_S", 0)
+    two = its.go(by_hand=False)
+    assert two.id == one.id and two.ended > ended and two.state == live.NOT_OUT
+    assert [said] == re.findall(r"Nobody could go .*?desk answer (\w+)", lead.run()), "it is said once"  # fmt: skip
+    away.rename(own)
+    assert its.go(by_hand=False).state == live.LIVE and its.runs() == [new, new]
 
 
 def test_nothing_goes_back_over_data_and_silence_is_no_success(

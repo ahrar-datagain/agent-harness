@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -17,7 +18,17 @@ from tests.copies_repo import skip_copy_sync
 
 import harness_cli
 from harness_cli import gone
-from harness_core import ask, paths, ways_compare
+from harness_core import (
+    anywhere,
+    ask,
+    content,
+    machines,
+    paths,
+    run_service,
+    trip,
+    ways_compare,
+)
+from harness_core.run_service import Outcome
 
 HELP: Final = "usage"
 # What is typed one after the other, how it ends, and words that have to stand in the answer.
@@ -240,15 +251,52 @@ def test_a_ticket_is_printed_as_its_own_program_prints_it(
     assert "Shelf" not in capfd.readouterr().out
 
 
+def _commit(said: str) -> None:
+    subprocess.run(["git", "add", "--", ".harness.toml", "src"], check=True)
+    subprocess.run(["git", "commit", "-qm", said], check=True)
+
+
+@pytest.fixture
+def two_more(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two other machines that have room. What travels is laid out as a trip does it, and has nothing but what a trip gives it."""
+    those = {name: trip.Machine((), "", "", name) for name in ("two", "three")}
+
+    def travel(machine: trip.Machine, *, repo: Path, tree: str, argv: list[str], back: Path, take: Callable[[], bool], **_: object) -> trip.Arrival:  # fmt: skip
+        assert take()
+        own = tmp_path / machine.folder / tree
+        for name in ("home", "tmp", "out"):
+            (own / name).mkdir(parents=True)
+        with content.pack(repo, tree) as pack:
+            assert pack.stdout
+            content.unpack(pack.stdout, own / "src", tree)
+        env = {"HOME": own / "home", "TMPDIR": own / "tmp", "HARNESS_OUT": own / "out", "UV_PYTHON": sys.executable, "USER": machine.folder}  # fmt: skip
+        done = subprocess.run(argv, cwd=own / "src", env={"PATH": os.environ["PATH"], **env}, check=False)  # fmt: skip
+        (own / "out").rename(back)
+        return trip.Arrival(Outcome("finished", done.returncode), brought=True)
+
+    def everyone(*_: object) -> dict[str, trip.Machine]:
+        return {machines.HERE: trip.Machine((), "", "", "here"), **those}
+
+    def look(asked: dict[str, trip.Machine], *_: object) -> dict[str, anywhere.Seen]:
+        free = {name: anywhere.Seen("", 9, idle=1) for name in those if name in asked}
+        return free | {machines.HERE: anywhere.Seen("cores_taken")}
+
+    # These tests can hold a place themselves, and then nothing goes on to another machine.
+    monkeypatch.setattr(run_service, "outside", lambda: None)
+    monkeypatch.setattr(machines, "unasked", everyone)
+    monkeypatch.setattr(anywhere, "look", look)
+    monkeypatch.setattr(trip, "together", dict)
+    monkeypatch.setattr(trip, "travel", travel)
+
+
+@pytest.mark.parametrize("where", ["here", "elsewhere"])
 def test_no_way_that_differs_passes_without_a_word(
-    shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
-) -> None:
-    """One difference is asked for, one only by the word of the model, and one way fails. Times are no difference."""
-
-    def commit(said: str) -> None:
-        subprocess.run(["git", "add", "--", ".harness.toml", "src"], check=True)
-        subprocess.run(["git", "commit", "-qm", said], check=True)
-
+    where: str, request: pytest.FixtureRequest, shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:  # fmt: skip
+    """One difference is asked for, one only by the word of the model, and one way fails. Times are no difference. On other machines it
+    comes out in the same way, and both of them have to say so."""
+    if away := where != "here":
+        request.getfixturevalue("two_more")
     ways = {
         "prices": "date +%N > $OUT/now.txt; grep return src/shop.py > $OUT/prices.txt",
         "taxes": "cp src/taxes.txt $OUT; echo at $(date +%N) of $PWD >> $OUT/taxes.txt",
@@ -258,11 +306,11 @@ def test_no_way_that_differs_passes_without_a_word(
     lines = "".join(f"{name} = {json.dumps(said)}\n" for name, said in ways.items())
     (shop / ".harness.toml").write_text(f"[ways]\n{lines}")
     (shop / "src/taxes.txt").write_text("19 %\n")
-    commit("the ways")
+    _commit("the ways")
     (shop / "src/shop.py").write_text("def price() -> int:\n    return 2\n")
     (shop / "src/taxes.txt").write_text("7 %\n")
     (shop / "src/broken").touch()
-    commit("A thing costs 2 from now on")
+    _commit("A thing costs 2 from now on")
 
     def model(_system: str, text: str, **_limits: object) -> ask.Reply:
         rows = re.findall(r"^(\d+)\. (\w+):", text, re.M)
@@ -273,7 +321,7 @@ def test_no_way_that_differs_passes_without_a_word(
     monkeypatch.setattr(ask, "ask", model)
     assert harness_cli.main(["ways", "run", "--old", "HEAD~1"]) == 1
     out, err = capfd.readouterr()
-    assert not err
+    assert (" s, on two and three, " in out, bool(err)) == (away, away), err
     assert "prices: different, as asked · “costs 2 from now on”" in out
     assert "taxes: DIFFERENT, NOBODY ASKED FOR IT" in out and "19 %" in out
     assert "opens: FAILS NOW, DIDN'T BEFORE" in out and "home: same" in out
@@ -281,6 +329,43 @@ def test_no_way_that_differs_passes_without_a_word(
     assert "taxes: DIFFERENT" in capfd.readouterr().out
     left = (paths.resolve().state / "ways/now").iterdir()
     assert not [one for one in left if one.is_dir()]
+
+
+@pytest.mark.usefixtures("two_more")
+def test_what_is_wrong_on_one_machine_alone_stops_nothing_and_is_said(
+    shop: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The first machine lacks a program, somebody keeps it busy, and the new version doesn't get along with it."""
+
+    def nobody(*_: object, **_limits: object) -> ask.Reply:
+        return ask.Reply(None, "no model", 0, 0, 0)
+
+    monkeypatch.setattr(ask, "ask", nobody)
+    ways = {
+        "lacks": "test x$USER != xtwo && cp src/taxes.txt $OUT",
+        "busy": "if [ x$USER = xtwo ]; then cp src/taxes.txt $OUT; fi",
+        "breaks": "test x$USER != xtwo || test ! -e src/new",
+    }
+    lines = "".join(f"{name} = {json.dumps(said)}\n" for name, said in ways.items())
+    (shop / ".harness.toml").write_text(f"[ways]\n{lines}")
+    (shop / "src/taxes.txt").write_text("19 %\n")
+    _commit("the ways")
+    (shop / "src/new").touch()
+    _commit("Something else")
+    (shop / "src/taxes.txt").write_text("7 %\n")
+    _commit("Another thing")
+    assert (
+        harness_cli.main(["ways", "run", "--old", "HEAD~2", "lacks", "breaks", "busy"])
+        == 1
+    )
+    out, _ = capfd.readouterr()
+    assert (
+        "breaks: same" in out and "fails now, didn't before on two, and not on" in out
+    )
+    assert "busy: same" in out and "nobody asked for it on two, and not on" in out
+    assert "lacks: DIFFERENT, NOBODY ASKED FOR IT" in out, (
+        "what the first one can't see"
+    )
 
 
 @pytest.mark.parametrize(

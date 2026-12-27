@@ -36,6 +36,9 @@ class Lines(list[str]):
     """The lines of a text. Another list has members."""
 
 
+NO_PROGRAM: Final = "a PDF, and this machine has no pdftotext to read it"
+
+
 class Blob(NamedTuple):
     """What can't be read as text. `why` says so to a person, `mark` tells one from another."""
 
@@ -265,5 +268,4 @@ def _pdf(data: bytes, plain: Plain) -> Any:
             mark.update(zlib.decompress(part[1]))
         except zlib.error:
             mark.update(part[1])
-    why = "a PDF, and this machine has no pdftotext to read it"
-    return Blob(why, mark.hexdigest())
+    return Blob(NO_PROGRAM, mark.hexdigest())

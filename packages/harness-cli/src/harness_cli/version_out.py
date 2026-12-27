@@ -42,9 +42,9 @@ _LOAD: Final = "import sys;b=sys.stdin.buffer;c=b.read(int(b.readline()));exec(c
 _THERE: Final = Path(version_there.__file__).read_bytes()
 """Read together with this program, because `put` exchanges the files of both."""
 KEPT: Final = 5
+"""So many versions with their package and their logs stay here."""
 BRANCHES: Final = "version/"
 """Each version has one of its own at the remote, only for as long as its pull request needs it."""
-"""So many versions with their package and their logs stay here."""
 
 
 class Stopped(Exception):

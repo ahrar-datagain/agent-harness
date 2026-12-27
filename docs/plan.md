@@ -571,11 +571,18 @@ The newest first. One or two lines each: what happened, and what follows for the
 
 - **27 Dec, 06:45.** 4,079 tests were green on another machine, and not one had seen the change: what isn't committed doesn't travel, and the first line of the run says so.
   Follows: commit first, then the full run, and look whether the new tests are in its list.
+- **27 Dec, 06:45.** Two versions of the harness went out although not one of its ways could be gone: a service has no `~/.local/bin` in its path, and by hand it had always worked. It stood in a note at the end. Follows: "nobody could look"
+  is an answer of its own, neither good nor bad, and it stops a version. And what runs by itself is tried once as it begins by itself, not from a shell.
 - **27 Dec, 06:35.** An alarm for a larger start rang at once, and it was wrong twice: one day had more of the project with the longer rules, and on another
   T3 had handed over old conversations as orders. Follows: a number is compared only within one project, and a new alarm runs on the days
   that are recorded before it goes on.
 - **27 Dec, 06:35.** The look that takes 3 seconds on two machines took 25 on the one with the largest store, because it asked once for each
   conversation. Follows: such a part is tried where most data lies, not only where nobody is disturbed.
+- **27 Dec, 06:35.** The first version that went out by itself stood still for eight minutes: the main ways had asked only one machine for room, and three others were idle. Now they go where there is room, and what
+  compares them goes along, so only the answer comes back: 42 seconds instead of four to ten minutes, with the same verdict for six pairs. Follows: whatever a version needs is asked for on all machines at once.
+- **27 Dec, 06:30.** One machine alone called things wrong that weren't: one was too busy, one had no database. Follows: what fails on another machine counts when a second one says the same. That holds for every check that
+  can go anywhere, and it costs a minute only when something is wrong.
+- **27 Dec, 06:25.** A look noted what was new as seen, and then found that somebody was at work and began nothing. So the next version would have waited ten minutes. Follows: a look that couldn't act doesn't count.
 - **27 Dec, 06:20.** An order as a whole finds fewer of its places than its title alone, 22 against 29 %. Both asked apart and then put together find 33.
   Follows: a long text is never one question to a search.
 - **27 Dec, 06:20.** Whether an order wants a change can't be read from its words, but from what its lead has given along: a worktree of its own, or the role. Right in

@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from fnmatch import fnmatchcase
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -66,9 +67,9 @@ LATE_S: Final = 600
 LOOKS: Final = (0, 60, 180, 300)
 """So many seconds after a version is seen running it is looked at."""
 LATER_S: Final = (1800, 3600, 7200)
-AWAY_S: Final = 600
-"""So often a place that was away is asked whether it answers again."""
 """And so long afterwards it is looked at once more, as long as it is the one that is live. Some things only show in use."""
+AWAY_S: Final = 600
+"""So often a place that was away is asked whether it answers again, and a version is tried again that nobody could look at."""
 SURE_S: Final = 10
 """After so long a bad sign is looked at once more. Only what is bad twice counts."""
 KEPT: Final = 100
@@ -128,6 +129,11 @@ class Run:
     new: str
     at: float
     state: str = FIRST
+    # Nobody could look at it. That is no fault of its own, so it is tried again without a new commit.
+    unsure: bool = False
+    # What it does or waits for within this state, in words, and since when.
+    does: str = ""
+    since: float = 0
     why: str = ""
     by: str = ""
     title: str = ""
@@ -429,10 +435,10 @@ def _barred(config: paths.HarnessPaths, root: Path, commit: str, since: Mapping[
     return None
 
 
-def _tried(all_: Sequence[Run], commit: str) -> bool:
-    """Whether it was the last one and didn't get out. It has been said why, and the same commit would say it again."""
+def _tried(all_: Sequence[Run], commit: str) -> Run | None:
+    """The last one, if it was this commit and didn't get out. It has been said why, and the same commit would say it again."""
     last = next((x for x in reversed(all_) if x.state != ASKS), None)
-    return bool(last and last.new == commit and last.state == NOT_OUT)
+    return last if last and last.new == commit and last.state == NOT_OUT else None
 
 
 def _needs_nobody(how: Plan, one: _Commit) -> bool:
@@ -624,7 +630,7 @@ class Go:
                 while one := self.one():
                     done.append(one)
                     if one.state != LIVE or stays.touched():
-                        # If this program itself is what went out, the new one goes on.
+                        # If this program itself is what went out, the new one goes on with the look of the next minute (`due`).
                         break
                     # Whoever has called it has said yes to what was there then, and not to what came later.
                     self.by_hand = False
@@ -646,8 +652,17 @@ class Go:
                 self._says(one, f"{one.why} Look whether all is well there. `harness live go` tries again.")  # fmt: skip
 
     def _keeps(self, one: Run, state: str = "") -> None:
-        one.state = state or one.state
+        if state not in ("", one.state) or not one.since:
+            one.state, one.does, one.since = state or one.state, "", time.time()
         _keep(self.config, self.root, one)
+
+    def _does(self, one: Run, what: str) -> None:
+        """What stands in brackets is why, and that may change while it still waits for the same."""
+        if what.partition(" (")[0] != one.does.partition(" (")[0]:
+            one.since = time.time()
+        if what != one.does:
+            one.does = what
+            self._keeps(one)
 
     def _end(self, one: Run, state: str) -> None:
         one.ended = time.time()
@@ -686,21 +701,25 @@ class Go:
             self._end(asked, NOT_OUT)
             self._quiet(asked)
             asked = None
-        if not self.by_hand and _tried(runs(self.config, self.root), found.commit):
+        tried = _tried(runs(self.config, self.root), found.commit)
+        if tried and not self.by_hand and not (tried.unsure and now - tried.ended >= AWAY_S):  # fmt: skip
             return None
+        # The same one again, so that a night without an answer is one line and not fifty.
+        again = tried if tried and tried.unsure else None
         title = calm_git.look(self.root, "log", "-1", "--format=%s", found.commit).decode(errors="replace").strip()  # fmt: skip
-        one = asked or Run(token_hex(3), old.commit, found.commit, now, by=self.by, title=threads.one_line(title, 100), commits=len(_between(self.root, old.commit, found.commit)))  # fmt: skip
+        one = asked or again or Run(token_hex(3), old.commit, found.commit, now, by=self.by, title=threads.one_line(title, 100), commits=len(_between(self.root, old.commit, found.commit)))  # fmt: skip
         one.old, one.places, one.away = old.commit, old.places, old.away
         if one.state == ASKS:
             if not one.yes:
                 return None
             self._quiet(one)
         else:
-            self._keeps(one)
+            one.at, one.ended, one.why, one.unsure, one.notes = now, 0, "", False, []
+            self._keeps(one, FIRST)
             if wrong := first(self.root, self.how, one.old, one.new, self._log(one)):
                 return self._stays(one, wrong)
             if wrong := self._ways(one):
-                return self._stays(one, wrong)
+                return self._stays(one, wrong, said=bool(again) and one.unsure)
             if self.how.yes != NOBODY and not (self.by_hand and self.how.yes == LEAD):
                 self._asks(one)
                 return None
@@ -731,30 +750,39 @@ class Go:
 
     # --- before anything is sent
 
-    def _stays(self, one: Run, wrong: Sequence[str]) -> Run:
-        """Nothing was sent. Whoever wrote it and the lead hear why."""
+    def _stays(self, one: Run, wrong: Sequence[str], *, said: bool = False) -> Run:
+        """Nothing was sent. Whoever wrote it and the lead hear why, once."""
         one.why = " ".join(wrong)
         self._end(one, NOT_OUT)
-        self._says(one, f"Not sent, and nothing has changed for anybody: {one.why}")
+        if not said:
+            self._says(one, f"Not sent, and nothing has changed for anybody: {one.why}")
         return one
 
     def _ways(self, one: Run) -> list[str]:
         """The main ways on both versions, where the project names some. They compare two commits and never touch what is live."""
-        from harness_core import ways
+        from harness_core import ways, ways_go
 
         if not workspace_policy.load_section(self.root, "ways"):
             return []
         try:
-            result = ways.run(self.root, one.old, one.new)
+            result = ways.run(self.root, one.old, one.new, purpose="release", tell=partial(self._does, one))  # fmt: skip
         except HarnessError as exc:
-            one.notes.append(f"Nobody could go the main ways: {exc.code}")
-            return []
+            return self._unseen(one, exc.code)
+        if result.nobody:
+            return self._unseen(one, result.ways[0].said)
         for way in result.ways:
-            if way.state in (ways.UNASKED, ways.NOT_GONE):
+            if way.alone:
+                one.notes.append(f"The way `{way.name}`: {threads.one_line(way.alone, 200)}")  # fmt: skip
+            if way.state in (ways_go.UNASKED, ways_go.NOT_GONE):
                 one.notes.append(f"The way `{way.name}`, {way.state}: {threads.one_line(way.said, 160)}")  # fmt: skip
         if result.why:
             one.notes.append(f"The main ways were not compared: {result.why}")
-        return [f"`{way.name}` fails now and didn't before: {threads.one_line(way.said, 160)}" for way in result.ways if way.state == ways.FAILS]  # fmt: skip
+        return [f"`{way.name}` fails now and didn't before: {threads.one_line(way.said, 160)}" for way in result.ways if way.state == ways_go.FAILS]  # fmt: skip
+
+    def _unseen(self, one: Run, why: str) -> list[str]:
+        """A version that nobody has seen at work isn't a good one, and not a bad one either."""
+        one.unsure = True
+        return [f"Nobody could go one of its main ways, so nobody has seen it work: {threads.one_line(why, 160)}. It is tried again every {AWAY_S // 60} minutes, and said only once."]  # fmt: skip
 
     def _asks(self, one: Run) -> None:
         """Once. Whoever leads the project passes it on where the person has to say it, in words that they understand. The answer counts
@@ -1025,8 +1053,17 @@ def due(config: paths.HarnessPaths, root: Path, world: desk.World, now: float) -
     # Whatever is open and not asked is being done now, or broke off. Whoever begins finds out which.
     stuck = [one for one in open_ if one.state != ASKS and now - one.at > LATE_S]
     later = any(one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in runs(config, root)[-1:])  # fmt: skip
-    asks_s = AWAY_S if _owed(how, runs(config, root)) else 3600
+    unsure = any(one.state == NOT_OUT and one.unsure for one in runs(config, root)[-1:])
+    asks_s = AWAY_S if unsure or _owed(how, runs(config, root)) else 3600
     if before.get("signs") == signs and not stuck and not later and now - before.get("at", 0) < asks_s:  # fmt: skip
+        return
+    try:
+        with files.exclusive_lock(last.with_name("one.lock"), timeout_s=0):
+            pass
+    except HarnessError as exc:
+        if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
+            raise
+        # Whoever is at work may end without taking what is new. So this look doesn't count, and the next one asks again.
         return
     files.atomic_write(last, json.dumps({"signs": signs, "at": now}).encode())
     begin(root)
@@ -1152,6 +1189,9 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     found = ready(config, root, how, old, now)
     going = next((one for one in reversed(all_) if one.state in OPEN), None)
     back = next((one for one in reversed(all_) if one.state in (BACK, NO_WAY, NOT_OUT)), None)  # fmt: skip
+    # What is on its way already isn't ready once more. Only what came after it is.
+    goes = _between(root, old, going.new) if going and old else {}
+    more = [one for one in found.commits if one not in goes]
     where = [f"{name} has {at[:9]}" for name, at in its.places.items() if at != old]
     where += [f"{name} is away" for name in its.away]
     live = f"{old[:9]} {threads.one_line(title, 70)}" if old else f"nobody can see it: {trouble}"  # fmt: skip
@@ -1159,15 +1199,16 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         f"Live:       {live}"
         + (f", since {who_read.clock(since.seen_at)}" if since else "")
         + (f" ({', '.join(where)})" if where else ""),
-        f"Ready:      {found.commit[:9]}, {len(found.commits)} on the main line"
+        f"Ready:      {found.commit[:9]}, {len(more)} on the main line"
+        + (" after what is on its way" if going else "")
         + (
-            ". It didn't get out, so it goes again with the next commit, or by `harness live go`"
-            if _tried(all_, found.commit)
+            f". It didn't get out, so it goes again {f'every {AWAY_S // 60} minutes' if tried.unsure else 'with the next commit'}, or by `harness live go`"
+            if (tried := _tried(all_, found.commit))
             else ""
         )
-        if found.commit
-        else f"Ready:      nothing. {found.behind} on the main line and not live",
-        f"On its way: {going.key} {going.new[:9]} {going.title}, {going.state} since {who_read.clock(going.at)}"
+        if found.commit and more
+        else f"Ready:      nothing{' more' if going else ''}. {found.behind} on the main line and not live",
+        f"On its way: {going.key} {going.new[:9]} {going.title}, {going.does or going.state} since {who_read.clock(going.since or going.at)}"
         if going
         else "On its way: nothing",
         f"Not live:   {back.key} {back.new[:9]}, {back.state} {who_read.clock(back.ended)}: {threads.one_line(back.why, 160)}"

@@ -51,22 +51,7 @@ from harness_core.run_service import (  # fmt: skip
     way_out,
 )
 
-_WHY = {
-    "in_line": "others are before this one",
-    "paused": "another project holds the pause file of this machine",
-    "cores_taken": "the cores for runs are taken",
-    "memory_taken": "the memory for runs is taken",
-    "disk_taken": "the disk space for runs is taken",
-    "cores_in_use": "too few cores are idle",
-    "memory_in_use": "too little memory is free",
-    "disk_in_use": "too little disk space is free",
-    "load_limit": "the load limit of this machine is reached",
-    "disk_wait_limit": "too much waiting for the disk in the last minute",
-    "idle_limit": "too few cores were idle over the last minute",
-    "minute_unknown": "the last minute is not measured yet",
-    "settings_invalid": "host.toml is not valid at this moment",
-    "run_unknown": "nobody can say what one of the runs takes. `harness machines` says which, and what ends it",
-}
+_WHY = room.WHY
 _ENDED = {
     "measuring": "what is idle was not measured in that time",
     "tests": "not every test has exactly one result",

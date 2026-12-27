@@ -35,10 +35,13 @@ wait for it, and `seen` still says whether it has arrived.
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
    `aside` need none. Where only a lead lands work, and only what they have read, `read = "landed"` says so; a reader's no
    stops it there too. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
-   goes with the next one, all together.
+   goes with the next one, all together, and that one begins within a minute after the end of the first.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.
-3. **[The main ways](ways.md)** of the old and the new version, side by side. A way that fails now and didn't before stops it before anybody meets it.
+3. **[The main ways](ways.md)** of the old and the new version, side by side on [whichever machine has room](ways.md#where-they-go), before everything else that
+   waits there. A way that fails now and didn't before, on two machines, stops it before anybody meets it. `harness live` says where they are gone, or what they wait for and since when.
+   **If nobody could go a single one of them,** nobody has looked at this version, so it doesn't go out. That is said once, and it is tried again every ten minutes, without a new commit.
+   If only one of several can't be gone, the version goes out and the lead reads which one.
 4. **`put`, then `seen`.** "Out" is only what `seen` says. If it isn't running after ten minutes, the writer and the lead hear it, with the last line
    of what failed.
 5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
@@ -77,6 +80,8 @@ line  = "main"
 limit = "40m"
 aside = ["docs/", "tests/", "packages/*/tests/", "AGENTS.md", "README.md", "CONTRIBUTING.md", "limits.toml", ".harness.toml", "ways/"]
 ```
+
+**A new name in this table lands one version after the code that knows it.** The version that is live reads the table first, refuses a name that it doesn't know, and then nothing goes out any more.
 
 `harness release put` checks the commit, opens a pull request for it, moves the published `main` forward to it, and sends one package to all machines of `host.toml` at the same time.
 

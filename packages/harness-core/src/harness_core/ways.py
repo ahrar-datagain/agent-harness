@@ -8,20 +8,16 @@ it, together with what was asked for, and says whether somebody wanted that. The
 Each version lies in a clean folder of its own and gets an empty home, so nothing here reaches a checkout, a live system or what
 another run has left. All of it is gone afterwards."""
 
-import json
 import os
 import re
 import shutil
 import subprocess
-import sys
-import tarfile
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
-from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -34,72 +30,46 @@ from harness_core import (
     files,
     inbox,
     paths,
-    processes,
+    ways_away,
+    ways_go,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
-from harness_core.room import Room
-from harness_core.run_service import GIB, Ask, Size, Step, Stop, Work
-from harness_core.ways_compare import EMPTY, Difference, Files, compare
-from harness_core.ways_read import LARGEST, Blob
+from harness_core.run_service import Purpose, Stop
+from harness_core.ways_compare import EMPTY, Difference
+from harness_core.ways_go import (
+    ASKED,
+    BUILD,
+    FAILED,
+    FAILS,
+    NOT_GONE,
+    SAME,
+    START,
+    UNASKED,
+    WIDE,
+    WORKS,
+    Place,
+    Plan,
+    Task,
+    Way,
+)
 
-START, BUILD, ROOM = "start", "build", "room"
+BAD: Final = frozenset({UNASKED, FAILS})
+ROOM: Final = "room"
 MOST: Final = 10
 KEPT_S: Final = 90 * 86_400
 
-SAME, ASKED, UNASKED = "same", "different, as asked", "different, nobody asked for it"
-FAILS, FAILED, WORKS = "fails now, didn't before", "failed before too", "works now, failed before"  # fmt: skip
-NEW, NOT_GONE = "new, nothing to compare it with yet", "could not be gone"
-BAD: Final = frozenset({UNASKED, FAILS})
-
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
-_COMMIT: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
 _TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,9}-\d+\b")
-_WORKER: Final = Path(__file__).with_name("_ways_worker.py")
-
-_SLOWER, _SLOWER_S = 1.5, 1.0
-"""More than half as long again, and more than a second longer."""
-
-_GIVEN: Final = re.compile(r"PATH|LANG|LANGUAGE|LC_\w+|TZ|USER|LOGNAME|SHELL|SSL_CERT_\w+|\w+_(?:proxy|PROXY)")  # fmt: skip
-"""All that a run gets of this environment. The rest could be a key, or lead to a live system."""
-_KEPT: Final = {
-    "UV_CACHE_DIR": ".cache/uv",
-    "UV_PYTHON_INSTALL_DIR": ".local/share/uv/python",
-    "PIP_CACHE_DIR": ".cache/pip",
-    "npm_config_cache": ".npm",
-    "npm_config_store_dir": ".local/share/pnpm/store",
-    "COREPACK_HOME": ".cache/node/corepack",
-    "PLAYWRIGHT_BROWSERS_PATH": ".cache/ms-playwright",
-    "GOMODCACHE": "go/pkg/mod",
-    "CARGO_HOME": ".cargo",
-    "RUSTUP_HOME": ".rustup",
-}
-"""What was downloaded once and is the same for everybody. With an empty home each run would fetch it again."""
-
-
-class Plan(NamedTuple):
-    """What a version says about its ways."""
-
-    ways: dict[str, str]
-    start: str = ""
-    build: str = ""
-    cores: int = 2
-    memory_gb: float = 4
-    limit_s: int = 600
-
-
-@dataclass
-class Way:
-    name: str
-    state: str
-    # The shortest that says it: the wish, the difference or the last words of what failed.
-    said: str = ""
-    differences: list[Difference] = field(default_factory=list[Difference])
-    # What a person should know besides: what came only once, what can't be compared.
-    notes: list[str] = field(default_factory=list[str])
-    seconds: tuple[float, float] = (0, 0)
+NO_MORE: Final = "is no way any more in the new version"
+ELSEWHERE: Final = 3
+"""So many other machines are asked before this one, which may have what they lack: two that agree, and one that can't say anything."""
+PATIENCE_S: Final = 900
+"""So long they stand in line at the other machines. After that they go here."""
+AGAIN_S: Final = 600
+"""For a second look nobody waits longer than this. Without it the first one counts."""
 
 
 @dataclass
@@ -112,6 +82,15 @@ class Result:
     why: str = ""
     seconds: float = 0
     tokens: int = 0
+    # The other machine that went the ways, or why none did although there are some.
+    on: str = ""
+    here: str = ""
+
+    @property
+    def nobody(self) -> bool:
+        """Not one way could be gone, on any machine that was asked. So nobody has looked at this version."""
+        its = [one for one in self.ways if NO_MORE not in one.notes]
+        return bool(its) and all(one.state in (FAILED, NOT_GONE) for one in its)
 
     @property
     def good(self) -> bool:
@@ -237,14 +216,10 @@ def _tickets(root: Path, text: str) -> str:
 
 
 def _export(root: Path, commit: str, to: Path) -> None:
-    """The files of a commit, outside of every checkout."""
-    to.mkdir(mode=0o700)
     packed = to.with_suffix(".tar")
     env = calm_git.environment(root)
     repository.git(root, "archive", "--format=tar", f"--output={packed}", commit, env=env)  # fmt: skip
-    with tarfile.open(packed) as archive:
-        archive.extractall(to, filter="tar")
-    packed.unlink()
+    ways_go.unpack(packed, to)
 
 
 def _remove(folder: Path) -> None:
@@ -289,176 +264,6 @@ class _Folder:
             rest.unlink(missing_ok=True)
 
 
-def _environment() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if _GIVEN.fullmatch(k)}
-    home = Path.home()
-    kept = {k: os.environ.get(k) or str(home / v) for k, v in _KEPT.items()}
-    return env | {k: v for k, v in kept.items() if Path(v).is_dir()}
-
-
-# --- going the ways --------------------------------------------------------------------------------------------------
-
-
-@dataclass
-class _Trip:
-    """All ways once, on one copy of one version."""
-
-    folder: Path
-    source: Path
-    commit: str
-    why: str = ""
-    port: int = 0
-    ways: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
-
-    def plain(self, text: str) -> str:
-        """What the harness itself has made different: the folders, the port and the commit."""
-        for path, name in self.names():
-            text = text.replace(path, name)
-        if self.port:
-            text = re.sub(rf"(?<!\d){self.port}(?!\d)", "$PORT", text)
-        return _COMMIT.sub(lambda x: "$COMMIT" if self.commit.startswith(x[0]) else x[0], text)  # fmt: skip
-
-    def names(self) -> list[tuple[str, str]]:
-        own = str(self.folder)
-        return [
-            (f"http://127.0.0.1:{self.port}", "$AT"),
-            *(
-                (f"{own}/{name.lower()}", f"${name}")
-                for name in ("HOME", "DATA", "TMPDIR")
-            ),  # fmt: skip
-            *(
-                (f"{own}/own/{way}/{name.lower()}", f"${name}")
-                for way in self.ways
-                for name in ("HOME", "DATA", "TMPDIR")
-            ),  # fmt: skip
-            *((f"{own}/out/{way}", "$OUT") for way in self.ways),
-            (own, "$RUN"),
-            # Some programs make one name out of a whole path.
-            (re.sub(r"[^A-Za-z0-9]", "-", own), "$RUN"),
-            (str(self.source), "$SOURCE"),
-        ]
-
-    def out(self, way: str) -> Files:
-        root = self.folder / "out" / way
-        return {
-            str(file.relative_to(root)): _data(file)
-            for file in sorted(root.rglob("*"))
-            if file.is_symlink() or not file.is_dir()
-        }
-
-    def end(self, way: str) -> str:
-        """The last words of a way that failed."""
-        done = self.ways.get(way)
-        if not done:
-            return self.why
-        how = f"it took longer than {done['seconds']:.0f} s" if done["late"] else f"it ended with {done['code']}"  # fmt: skip
-        return f"{how}: {self.last(way)}".removesuffix(": ")
-
-    def last(self, log: str) -> str:
-        with suppress(OSError):
-            with (self.folder / "log" / log).open("rb") as file:
-                file.seek(max(0, file.seek(0, os.SEEK_END) - 4000))
-                text = self.plain(file.read().decode(errors="replace"))
-            lines = [line.strip() for line in text.splitlines() if line.strip()]
-            return " / ".join(lines[-3:])[-300:]
-        return ""
-
-
-def _data(file: Path) -> bytes | Blob:
-    if file.is_symlink():
-        return f"link to {os.readlink(file)}".encode()
-    if not file.is_file():
-        return Blob("neither a file nor a folder", "")
-    size = file.stat().st_size
-    if size > LARGEST:
-        with file.open("rb") as raw:
-            mark = sha256()
-            while part := raw.read(1 << 20):
-                mark.update(part)
-        return Blob(f"too large to be read ({size:,} bytes)", mark.hexdigest())
-    return file.read_bytes()
-
-
-_ALONE: Final = frozenset({"room_no_manager", "room_not_set", "room_run_inside_a_run", "room_group_unknown"})  # fmt: skip
-"""Here nobody gives out places, or whoever started this holds one already."""
-
-
-@dataclass
-class _Work:
-    config: paths.HarnessPaths
-    env: dict[str, str]
-    stop: Stop
-
-    def place(self, argv: list[str], folder: Path, own: Path, wants: Plan, limit: float) -> str:  # fmt: skip
-        """Run it where there is room, with a home in `own`, and why it has no end of its own if so."""
-        places = {"HOME": own / "home", "TMPDIR": own / "tmp"}
-        for one in places.values():
-            one.mkdir(parents=True)
-        env = self.env | {name: str(one) for name, one in places.items()}
-        step = Step("command", argv, folder, env)
-        try:
-            room = Room(self.config)
-            most = room.limits.size
-            size = Size(min(wants.cores, most.cores), min(int(wants.memory_gb * GIB), most.memory), min(GIB, most.disk))  # fmt: skip
-            done = room.run(Ask(Work(step, limit), folder, size, "hand-in", 3600, "ways"), stop=self.stop)  # fmt: skip
-        except HarnessError as error:
-            if error.code not in _ALONE:
-                raise
-            return self._alone(argv, folder, env, limit)
-        if done.outcome == "finished":
-            return "" if done.exit_code == 0 else f"it ended with {done.exit_code}"
-        return f"{done.outcome} {done.reason}".strip().replace("_", " ")
-
-    def _alone(self, argv: list[str], folder: Path, env: dict[str, str], limit: float) -> str:  # fmt: skip
-        with subprocess.Popen(argv, cwd=folder, env=env, stdin=subprocess.DEVNULL, start_new_session=True) as child:  # fmt: skip
-            until = time.monotonic() + limit
-            try:
-                while child.poll() is None:
-                    if self.stop.wait(0.1):
-                        return "cancelled"
-                    if time.monotonic() > until:
-                        return "timed out"
-            finally:
-                processes.finish_group(child)
-        return "" if child.returncode == 0 else f"it ended with {child.returncode}"
-
-    def build(self, source: Path, wants: Plan) -> str:
-        if not wants.build:
-            return ""
-        own = source.with_name(f"{source.name}-build")
-        log = own / "log"
-        call = f"({wants.build}\n) >{log} 2>&1"
-        why = self.place(["/bin/sh", "-c", call], source, own, wants, wants.limit_s)
-        if why:
-            said = log.read_text(errors="replace").splitlines() if log.is_file() else []
-            why = f"{why}: {' / '.join(one.strip() for one in said[-3:])[-300:]}"
-        return why
-
-    def go(self, trip: _Trip, wants: Plan, names: Sequence[str]) -> _Trip:
-        trip.folder.mkdir()
-        ways = [[name, wants.ways[name]] for name in names]
-        job = {
-            "folder": str(trip.folder),
-            "source": str(trip.source),
-            "start": wants.start,
-            "ways": ways,
-            "limit": wants.limit_s,
-            "beside": wants.cores,
-        }
-        (trip.folder / "job.json").write_text(json.dumps(job))
-        limit = (len(ways) + 1) * wants.limit_s + 60
-        why = self.place([sys.executable, "-I", str(_WORKER), str(trip.folder / "job.json")], trip.folder, trip.folder / "worker", wants, limit)  # fmt: skip
-        try:
-            done = json.loads((trip.folder / "done.json").read_text())
-        except OSError:
-            trip.why = why or "it left nothing"
-            return trip
-        trip.why, trip.port, trip.ways = done["why"], done.get("port", 0), done["ways"]
-        if trip.why:
-            trip.why = f"{trip.why}: {trip.last(START)}".removesuffix(": ")
-        return trip
-
-
 # --- all of it -------------------------------------------------------------------------------------------------------
 
 
@@ -471,11 +276,16 @@ def run(
     only: Sequence[str] = (),
     keep: Path | None = None,
     stop: Stop | None = None,
+    purpose: Purpose = "hand-in",
+    tell: Callable[[str], None] = lambda _text: None,
 ) -> Result:
     """Whether what people do with this program is the same in `new` as in `old`, or whoever asked for `wish` wanted it otherwise.
 
     Without `old` it is what is live, and without `wish` the tickets that the commits name. `keep` is a new folder for what came
-    out, for whoever wants to look."""
+    out, for whoever wants to look. `tell` hears what it waits for and where it goes.
+
+    They go on another machine if one has room, and otherwise here. What fails or is different there without a wish counts only when
+    a second machine says the same (`_settled`)."""
     began, config = time.monotonic(), paths.resolve()
     here, how = (_commit(root, old), "") if old else live(root)
     there = _commit(root, new)
@@ -485,165 +295,142 @@ def run(
     if here == there:
         result.why = "Both are the same commit, so there is nothing to compare."
         return result
-    with _Folder(config) as folder:
-        work = _Work(config, _environment(), stop or Stop())
-        plans = {name: _version(root, commit, folder / name) for name, commit in (("old", here), ("new", there))}  # fmt: skip
-        both = _both(folder, plans, (here, there), only, result, work)
-        if keep and both:
-            _keep(both, keep)
-        wants = _asked(root, here, there, wish)
-        result.tokens = _judge(result.ways, wants)
+    plans = {"old": _version(root, here), "new": _version(root, there)}
+    before, after = plans["old"].ways, plans["new"].ways
+    names = [name for name in after if not only or name in only]
+    if unknown := set(only) - set(after):
+        result.why = f"The new version has no way called {', '.join(sorted(unknown))}."
+    elif not names:
+        result.why = "The new version names no ways."
+    else:
+        task = Task(plans, (here, there), names)
+        looks = _Looks(config, root, wish, result, stop or Stop(), purpose, tell)
+        looks.go(task, keep)
+        if looks.stop.is_set():
+            result.ways, result.why = [], "Somebody ended it."
+        elif not only:
+            result.ways += [Way(name, SAME, "", notes=[NO_MORE]) for name in before if name not in after]  # fmt: skip
     result.seconds = round(time.monotonic() - began, 1)
     _note(config, root, result)
     return result
 
 
-def _version(root: Path, commit: str, to: Path) -> Plan:
-    _export(root, commit, to)
-    try:
-        table = tomllib.loads((to / ".harness.toml").read_text())
-    except OSError, ValueError:
-        table = {}
+class _Looks:
+    """One machine after another goes the ways, each time only those of which nobody knows yet what to think."""
+
+    def __init__(self, config: paths.HarnessPaths, root: Path, wish: str, result: Result, stop: Stop, purpose: Purpose, tell: Callable[[str], None]) -> None:  # fmt: skip
+        self.config, self.root, self.wish, self.result = config, root, wish, result
+        self.stop, self.tell = stop, tell
+        self.purpose: Purpose = purpose
+        self.told = ""
+        # What was asked for. Nobody looks it up before something is different.
+        self.wants: Wish | None = None
+
+    def go(self, task: Task, keep: Path | None) -> None:
+        found = {name: list[tuple[str, Way]]() for name in task.names}
+        been = list[str]()
+        open_ = [*found]
+        for turn in range(ELSEWHERE + 1):
+            on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, turn == ELSEWHERE)  # fmt: skip
+            if self.stop.is_set():
+                return
+            ways = [way for way in ways if way.name in open_]
+            self._think(ways, found)
+            for way in ways:
+                found[way.name].append((on, way))
+            open_ = [name for name in open_ if _settled(found[name]) is None]
+            if not on or not open_:
+                break
+            been.append(on)
+            self._say(f"go once more, because of `{open_[0]}` on {on}")
+        self.result.on = " and ".join(dict.fromkeys(on for its in found.values() for on, _ in its if on))  # fmt: skip
+        self.result.ways = [_settled(its) or _last(its) for its in found.values()]
+
+    def _say(self, text: str) -> None:
+        if text != self.told:
+            self.told = text
+            self.tell(f"the main ways {text}")
+
+    def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
+        """Which other machine has gone them, or none if it was this one, and how each came out."""
+        with _Folder(self.config) as folder:
+            if not here:
+                away = ways_away.go(self.root, task, folder, been=been, wait=AGAIN_S if been else PATIENCE_S, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
+                if away.on or self.stop.is_set():
+                    return away.on, away.ways
+                self.result.here = self.result.here or away.why
+            place = Place(
+                env=ways_go.environment(Path.home()),
+                stop=self.stop,
+                wide=WIDE if (os.cpu_count() or 1) >= 6 else 1,
+                config=self.config,
+                purpose=self.purpose,
+                wait=AGAIN_S if been else 3600,
+                waits=lambda why: self._say(
+                    f"wait for room here ({why})" if why else "are gone here"
+                ),  # fmt: skip
+            )
+            for name, commit in zip(task.plans, task.commits, strict=True):
+                _export(self.root, commit, folder / name)
+            gone = ways_go.go(folder, task, place)
+            if keep and gone.trips:
+                ways_go.keep(gone.trips, keep)
+            return "", gone.ways
+
+    def _think(self, ways: Sequence[Way], found: Mapping[str, Sequence[tuple[str, Way]]]) -> None:  # fmt: skip
+        """Whether somebody wanted what is different. Of what nobody wanted on one machine it isn't asked again on the next."""
+        known = {name: way.said for name, its in found.items() for _, way in its if way.state == UNASKED}  # fmt: skip
+        for way in ways:
+            if way.differences and way.name in known:
+                way.state, way.said = UNASKED, known[way.name]
+        if new := [way for way in ways if way.differences and way.name not in known]:
+            self.wants = self.wants or _asked(self.root, self.result.old, self.result.new, self.wish)  # fmt: skip
+            self.result.tokens += _judge(new, self.wants)
+
+
+def _part(task: Task, names: Sequence[str]) -> Task:
+    """Only these ways. Where a program has to run they go one after another, and one can rest on what another has done."""
+    if any(one.start for one in task.plans.values()):
+        return task
+    return Task(task.plans, task.commits, [*names])
+
+
+def _settled(looks: Sequence[tuple[str, Way]]) -> Way | None:
+    """What counts of all that the machines have said of a way. None as long as one more has to be asked.
+
+    A program that is broken is broken everywhere. So where nothing is wrong on one machine, the others lack something, or somebody else
+    keeps them busy. And what is wrong counts when two of them say the same, on which the old version could be gone."""
+    if fine := next((way for _, way in looks if not way.stuck and way.state != UNASKED), None):  # fmt: skip
+        for on, way in looks:
+            if way is not fine and way.state not in (SAME, ASKED):
+                said = f"{way.state} on {on}, and not on another machine: {way.said}"
+                fine.alone = said if way.state == FAILS else fine.alone
+                fine.notes += [said] if said not in fine.notes else []
+        return fine
+    for state in (FAILS, UNASKED, WORKS):
+        same = [way for _, way in looks if way.state == state]
+        if len(same) > 1:
+            return same[0]
+    return None
+
+
+def _last(looks: Sequence[tuple[str, Way]]) -> Way:
+    """Nobody has settled it. Then this machine counts, which is asked last, if it had room for that."""
+    mine = looks[-1][1]
+    return mine if mine.state != NOT_GONE else looks[0][1]
+
+
+def _version(root: Path, commit: str) -> Plan:
+    table: dict[str, Any] = {}
+    with suppress(ValueError):
+        if calm_git.look(root, "ls-tree", "--name-only", commit, "--", ".harness.toml"):
+            table = tomllib.loads(calm_git.look(root, "show", f"{commit}:.harness.toml").decode())  # fmt: skip
     if "ways" not in table:
         # The settings can also stand in the folder around several repositories, which has no versions.
         around, file = workspace_policy.section_with_source(root, "ways")
         if file and not (file.parent / ".git").exists():
             return plan(around)
     return plan(table.get("ways", {}))
-
-
-type _Trips = tuple[list[_Trip], list[_Trip]]
-
-
-def _both(
-    folder: Path,
-    plans: Mapping[str, Plan],
-    commits: tuple[str, str],
-    only: Sequence[str],
-    result: Result,
-    work: _Work,
-) -> _Trips | None:
-    before, after = plans["old"], plans["new"]
-    names = [name for name in after.ways if not only or name in only]
-    if unknown := set(only) - set(after.ways):
-        result.why = f"The new version has no way called {', '.join(sorted(unknown))}."
-        return None
-    if not names:
-        result.why = "The new version names no ways."
-        return None
-    wide = 3 if (os.cpu_count() or 1) >= 6 else 1
-    with ThreadPoolExecutor(wide) as those:
-        folders = [folder / one for one in plans]
-        built = dict(zip(plans, those.map(work.build, folders, plans.values()), strict=True))  # fmt: skip
-        if any(built.values()):
-            which = "new" if built["new"] else "old"
-            state = FAILS if which == "new" and not built["old"] else NOT_GONE
-            said = f"the {which} version can't be built, {built[which]}"
-            result.ways += [Way(name, state, said) for name in names]
-            return None
-        count = iter(range(1, 9))
-
-        def trips(asked: Mapping[str, int], what: Sequence[str]) -> _Trips:
-            """What has a copy of its own goes all ways: a later one can rest on what an earlier one has done."""
-            todo = [
-                (which, _Trip(folder / str(next(count)), folder / which, commit))
-                for which, commit in zip(plans, commits, strict=True)
-                for _ in range(asked[which])
-            ]
-
-            def go(one: tuple[str, _Trip]) -> tuple[str, _Trip]:
-                wants = plans[one[0]]
-                ways = [x for x in wants.ways if x in what or (wants.start and x in names)]  # fmt: skip
-                return one[0], work.go(one[1], wants, ways)
-
-            done = list(those.map(go, todo))
-            return [t for w, t in done if w == "old"], [t for w, t in done if w == "new"]  # fmt: skip
-
-        olds, news = trips({"old": 2, "new": 1}, names)
-        ways = [_look(name, before, after, olds, news, folder) for name in names]
-        again = [way.name for way in ways if way.differences or way.state == FAILS]
-        if again and not work.stop.is_set():
-            # What isn't there a second time was chance.
-            more = trips({"old": 1, "new": 1}, again)
-            olds, news = [*olds, *more[0]], [*news, *more[1]]
-            ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]  # fmt: skip
-    if work.stop.is_set():
-        result.why = "Somebody ended it."
-        return None
-    result.ways += ways
-    result.ways += [Way(name, SAME, "", notes=["is no way any more in the new version"]) for name in before.ways if name not in after.ways and not only]  # fmt: skip
-    return olds, news
-
-
-def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_Trip], folder: Path) -> Way:  # fmt: skip
-    """How one way came out."""
-
-    def well(trips: list[_Trip]) -> list[_Trip]:
-        return [one for one in trips if one.ways.get(name, {}).get("code") == 0]
-
-    olds = [one for one in olds if name in one.ways or one.why]
-    news = [one for one in news if name in one.ways or one.why]
-    broken = [one for one in news if one not in well(news)]
-    if name not in before.ways:
-        return Way(name, FAILS, broken[0].end(name)) if broken else Way(name, NEW)
-    good, fine = well(olds), well(news)
-    if not fine:
-        if len(good) < len(olds):
-            return Way(name, FAILED, broken[0].end(name))
-        return Way(name, FAILS, broken[0].end(name))
-    if not good:
-        return Way(name, WORKS)
-    way = Way(name, SAME)
-    if broken:
-        way.notes.append(f"failed once and then not again, {broken[0].end(name)}")
-    if len(good) < 2:
-        way.notes.append("failed once on the old version, so noise is not known")
-    seen = compare(
-        [one.out(name) for one in good],
-        [one.out(name) for one in fine],
-        [one.plain for one in (*good, *fine)],
-    )
-    way.differences = list(seen.differences)
-    took = max(one.ways[name]["seconds"] for one in good), min(one.ways[name]["seconds"] for one in fine)  # fmt: skip
-    way.seconds = took
-    if took[1] > _SLOWER * took[0] and took[1] - took[0] > _SLOWER_S:
-        way.differences.append(Difference("the time it takes", "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))  # fmt: skip
-    if not seen.files and not any(one.out(name) for one in fine):
-        way.notes.append("leaves nothing in $OUT, so only its end was compared")
-    way.notes += [f"nobody can say what is different in {one}" for one in seen.unread]
-    if seen.ids:
-        more = f", and {len(seen.ids) - 1} more ids" if len(seen.ids) > 1 else ""
-        way.notes.append(f"only an id is another one: {seen.ids[0].line()}{more}")
-    way.notes += [f"{one} is something else each time, so little of it was compared" for one in seen.restless]  # fmt: skip
-    if len(fine) > 1:
-        way.notes += [f"once, and not a second time: {one.line()}" for one in seen.once[:2]]  # fmt: skip
-    if way.differences and _other(before.ways[name], after.ways[name], folder):
-        way.notes.append("the way itself is another one in the new version")
-    return way
-
-
-def _other(before: str, after: str, folder: Path) -> bool:
-    """Whether the command or a file that it names has changed."""
-    if before != after:
-        return True
-    for word in after.split():
-        if "ways" not in Path(word).parts:
-            # The program itself may change, that is what this is for.
-            continue
-        a, b = folder / "old" / word, folder / "new" / word
-        with suppress(OSError):
-            if a.is_file() and b.is_file() and a.read_bytes() != b.read_bytes():
-                return True
-    return False
-
-
-def _keep(both: _Trips, to: Path) -> None:
-    to.mkdir(parents=True)
-    for which, trips in zip(("old", "new"), both, strict=True):
-        for i, trip in enumerate(trips, 1):
-            for part in ("out", "log"):
-                if (trip.folder / part).is_dir():
-                    shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True)  # fmt: skip
 
 
 # --- was it meant? ---------------------------------------------------------------------------------------------------
@@ -780,6 +567,8 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
         "seconds": result.seconds,
         "tokens": result.tokens,
         "why": result.why,
+        "on": result.on,
+        "here": result.here,
         "ways": {
             way.name: {
                 "state": way.state,

@@ -4,13 +4,14 @@ new version, and says for each in one line what is different and whether anybody
 import argparse
 import json
 import signal
+import sys
 import textwrap
 import time
 from collections.abc import Sequence
 from pathlib import Path
 from types import FrameType
 
-from harness_core import calm_git, paths, ways, ways_first
+from harness_core import calm_git, handed, paths, ways, ways_first
 from harness_core.errors import HarnessError
 from harness_core.run_service import Stop
 
@@ -53,12 +54,21 @@ def run(argv: Sequence[str]) -> int:
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, cancel)
-    done = ways.run(root, args.old, args.new, args.wish, only=args.names, keep=args.keep, stop=stop)  # fmt: skip
+
+    def tell(text: str) -> None:
+        handed.room(text if " wait " in text else "")
+        print(f"[ways] {text}", file=sys.stderr, flush=True)
+
+    try:
+        done = ways.run(root, args.old, args.new, args.wish, only=args.names, keep=args.keep, stop=stop, tell=tell)  # fmt: skip
+    finally:
+        handed.room("", over=True)
     if args.json:
         print(json.dumps(ways.shown(done), ensure_ascii=False, indent=1))
         return 0 if done.good else 1
     how = f" ({done.live})" if done.live else ""
-    print(f"Old {done.old[:9]}{how}, new {done.new[:9]}. {done.seconds:.0f} s, {done.tokens:,} tokens.")  # fmt: skip
+    where = f", on {done.on}" if done.on else f", here ({done.here})" if done.here else ""  # fmt: skip
+    print(f"Old {done.old[:9]}{how}, new {done.new[:9]}. {done.seconds:.0f} s{where}, {done.tokens:,} tokens.")  # fmt: skip
     if done.why:
         print(done.why)
     for way in done.ways:

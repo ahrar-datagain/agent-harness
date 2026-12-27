@@ -47,20 +47,36 @@ What it finds depends on the ways: whatever they don't touch, nobody compares. F
 moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in
 [the plan](plan.md#8-the-main-ways-keep-working-old-beside-new).
 
-**What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was about a
-minute. A question to the model takes about 2,000 tokens. If nothing is different, it costs none.
+**What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was 35 to 45
+seconds from the call to the verdict, about ten of them for the journey, and about 100 seconds if something is wrong, because a second machine has to say
+so too. A question to the model takes about 2,000 tokens. If nothing is different, it costs none.
+
+## Where they go
+
+**On whichever machine has room now,** both versions on the same one, [as every run that may go anywhere](room.md#wherever-there-is-room). A version that is to
+[go live](live.md) goes before everything else that waits there. The ways travel only by what stands in the two commits, together with the part of the harness that goes and compares them. So the
+machine there needs no checkout, no harness and nothing of what came out before, and only the answer comes back.
+
+- **What fails or is different counts only when a second machine says the same.** One machine alone may lack a program or a database, or somebody
+  else keeps it busy. If nothing is wrong on the second one, that counts, and the line below the way says what the first one had.
+- **If no two of three others agree, they go here,** for example because the old version can't be gone on any of them. They also go here where the settings name no other machine for this project, if none
+  gets room within 15 minutes, or if a version can't travel, such as one with a submodule. The first line of the answer names the machines, or why it was this one.
+- **A way that fails on one machine and not on the other stops nothing,** and the lead reads it with the version.
+- **The programs of a way** are looked for in `~/.local/bin` of that machine and in its usual places. No service and no journey has the path of anybody's shell.
+- **A program that only this machine has** costs up to three journeys each time, about ten seconds each. Better is to have it on two of the others as well.
 
 ## What happens in a run
 
 1. Both commits are laid out in the harness's own folder, outside every checkout, and built. Nothing reaches the live system, and
    nothing of the caller's settings, keys or home gets there.
-2. Every way goes twice on the old version and once on the new one, side by side if the machine [has room](room.md).
+2. Every way goes twice on the old version and once on the new one, side by side as far as [there is room](#where-they-go).
 3. **What differs between the two old runs doesn't count,** at exactly that place: a time in a line, a field in an answer, a line that is
    there only sometimes. Text, JSON and CSV are compared by line, field and word, spreadsheets, documents and PDF by their text.
 4. **What is left has to come a second time.** Only then is a third old and a second new run needed.
 5. A model gets these differences with the words of the wish and the commits. "Meant" counts only with a copy of the words it rests
    on, and the program looks whether they are there. If nothing is different, nobody is asked.
-6. Whatever was started is ended, and every folder goes.
+6. What is wrong is gone [once more on a second machine](#where-they-go), and only then it counts.
+7. Whatever was started is ended, and every folder goes.
 
 | A line says | |
 | --- | --- |
