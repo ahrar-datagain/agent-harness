@@ -601,6 +601,18 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 11:10.** One machine nearly stood still, and the largest single program on it was one of ours: to keep 2 GB of a store in memory it read and took apart 186,000 messages every two minutes. To touch
+  the same pages costs a sixth. Follows: whatever runs all the time says what it costs in the hour, and it does only the part that is needed for its purpose.
+- **27 Dec, 11:05.** Our own call for the tickets of one project had listed those of every project for weeks. The other program took an option that it doesn't have without a word. Follows: a command that gets a word it
+  has no use for stops with an error before it reads or writes anything. And whoever builds on an answer looks once whether it is the answer to their question.
+- **27 Dec, 10:50.** A new limit for full machines would have turned away 54 of the 232 real starts of the last day. After it was tried on them it was 12, and each is told why. Follows: before a limit becomes a wall,
+  a whole real day is played through it.
+- **27 Dec, 10:47.** Two branches had raised a shared number to the same next value, and Git put that together without a clash. Follows: what several branches add to is a list with one line for each of them,
+  never a number. Then two new lines clash, or both stay.
+- **27 Dec, 10:35.** A thread that was waiting for its reader heard nothing that came in the meantime, and "it has ended its turn" was said of threads that had only handed something out. Follows: waiting for somebody is
+  a state of its own, beside working and being finished.
+- **27 Dec, 09:40.** A default that pointed into the home folder was worked out when the file was loaded, so a trial with a home of its own still wrote into the real one. Follows: where something lies is asked at the
+  moment of use, and a trial is watched once for what it writes outside of its own folder.
 - **27 Dec, 10:45.** A better order of the places won 6 of 163 real orders. On 100 that nobody had looked at before it won none. Follows: some orders are kept apart before the
   first trial, and only what they say goes into the hand-in.
 - **27 Dec, 10:40.** Old orders were measured with the title that their thread has today. It was often written anew when the work was known, so it gave the answer away. Follows: what is
