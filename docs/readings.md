@@ -55,7 +55,7 @@ on whichever machine, and begins one there. Its writer needn't be awake.
 | It ended without a verdict | after 2 minutes, because its writer is mostly asking it again by then |
 | Its machine is gone: no answer, and not heard of for 10 minutes | then |
 | The reader that was named is of the provider that has written it | another one gets the call right away |
-| Nobody has room | at the time that the hand-in names, and it is tried again every 5 minutes at the latest |
+| Nobody has room | at the time that the hand-in names, and it is tried again every 5 minutes at the latest. A lead who rests is woken for it after an hour |
 | Somebody has stopped it, or has stopped its unit | never by itself |
 | **It is at work, and its text comes late** | **never.** Its own machine is asked whether its turn has begun |
 
@@ -258,6 +258,7 @@ ticked for the same commit once more.
 | A new commit while the reader is at the last one | It waits. After the verdict the writer hears that a newer one is ready |
 | The reader ends in an error or gives no verdict | It counts as not read, the writer hears why, and another one begins. After two in a row the lead decides |
 | The reader is stopped by a person or an agent | It counts as not read, and nobody begins in its place |
+| Its lead says `stop` or `--nobody`, or puts the piece out, while a reader reads or is about to begin | It ends within a minute, and nobody begins. The writer hears it |
 | The reader's account is empty | Another one begins that has surely written none of it. A provider whose own filter has stopped a reader of this piece is left out, unless the lead has named it. If T3 lets the first one go on before anybody has begun, its verdict counts. If nobody has begun for an hour, it lies on the lead's desk as stuck |
 | Two begin at the same moment, or the answer to a start is lost | The same order goes out again and begins no second one. A reader that begins after somebody else was asked is told that it is over |
 | The machine of the writer is off | Nobody begins until it is back. Its hand-ins lie there |

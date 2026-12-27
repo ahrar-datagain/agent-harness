@@ -43,6 +43,8 @@ STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
 """So often a piece may come back with FIX. Then its lead decides."""
 GIVEN_UP: Final = "it was given up"
+NEEDLESS: Final = "nobody has to read it any more"
+"""Its lead has said so, or has dealt with the piece."""
 STOPPED: Final = "it was stopped"
 """Somebody has done it on purpose, so nobody begins in its place by itself."""
 TAKEN: Final = "another reader has it now"
@@ -56,6 +58,8 @@ MOST: Final = 1000
 SOON_S: Final = 2 * 86_400
 """Of the last two days all readings are looked at and told to the others, of the time before the last one of each unit. A busy
 machine has some hundred a day."""
+COMES_S: Final = 3600
+"""So long a lead who rests isn't woken for a piece whose reader begins by itself."""
 EMPTY_S: Final = 1800
 """So long an account counts as empty if nobody says until when it is."""
 FREE_S: Final = 3600
@@ -721,7 +725,9 @@ def tried(last: Reading | None) -> int:
     if not last or last.state != VOID:
         return 0
     # An empty account, or somebody who has stopped it, says nothing about whether it can be read.
-    nothing = last.why in (GIVEN_UP, FULL, STOPPED) or last.why.startswith(TAKEN)
+    nothing = last.why in (GIVEN_UP, FULL, STOPPED, NEEDLESS) or last.why.startswith(
+        TAKEN
+    )
     return last.attempt - nothing
 
 
@@ -1217,6 +1223,8 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         return f"its reader was not started yet, {since(now - one.when)}"
     if one.state == GO:
         return f"read: GO by {_short(one.model)}{one.beside()}"
+    if one.state == VOID and one.why == NEEDLESS:
+        return NEEDLESS
     if one.state == VOID and one.until:
         return f"not read: {one.why} until {clock(one.until)}"
     if one.state == VOID:
@@ -1226,6 +1234,16 @@ def note(its: Known, line: desk.Line, now: float) -> str:
 
 def broken() -> tuple[type[Exception], ...]:
     return sqlite3.Error, OSError, ValueError, LookupError, TypeError, HarnessError
+
+
+def _comes(its: Known, line: desk.Line, now: float) -> bool:
+    """Whether a reader begins with this by itself. If none has for an hour, its lead is woken all the same."""
+    lead = its.world.now(line.lead)
+    plan = its.plan(lead, line.unit)
+    waits = its.waits.get(line.tip, "")
+    if not waits or waits.startswith("nobody "):
+        return False
+    return bool(plan and plan.target and not its.stopped(lead, line.unit) and now - line.when < COMES_S)  # fmt: skip
 
 
 def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float, *, waking: bool = False) -> dict[str, str]:  # fmt: skip
@@ -1238,7 +1256,12 @@ def on_desk(state: Path, world: World, lines: Collection[desk.Line], now: float,
         return {
             line.key: note(its, line, now)
             for line in ready
-            if not waking or not (one := its.of(line.tip)) or one.state == GO
+            if not waking
+            or (
+                one.state == GO
+                if (one := its.of(line.tip))
+                else not _comes(its, line, now)
+            )  # fmt: skip
         }
     except broken() as exc:
         said = f"whether it was read can't be seen right now ({type(exc).__name__})"
@@ -1368,6 +1391,8 @@ def _next(its: Known, one: Reading) -> str:
     again = "`harness desk say --ready` with the four sentences once more"
     if one.state == VOID and one.why.startswith(TAKEN):
         return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
+    if one.state == VOID and one.why == NEEDLESS:
+        return f"{one.unit}, {commit}: {one.why}, so its reader was ended. There is nothing for you to do."
     if one.state == VOID and one.why == STOPPED:
         return f"{one.unit}, {commit}, counts as not read: {one.why}. Nobody begins in its place by itself. Say {again} for the next call."
     if one.state == VOID and one.why in (NOTHING, NAMELESS):

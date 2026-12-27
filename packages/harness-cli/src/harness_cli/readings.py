@@ -250,21 +250,32 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[
     if not own or names is None or mine in {world.now(old) for old in world.moved}:
         return set(), set()
     names |= own
-    said = parity.read(repo, "log", "--format=%x00%at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
-    unsigned: list[tuple[str, float]] = []
+    said = parity.read(repo, "log", "--format=%x00%H %at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
+    unsigned: dict[str, float] = {}
     for one in said.decode(errors="replace").split("\0")[1:]:
-        at, _, under = one.partition(" ")
+        oid, at, under = one.split(" ", 2)
         signed = {_SIGNED[x] for x in re.findall(r"@(?:[\w-]+\.)*([\w-]+\.com)>", under) if x in _SIGNED}  # fmt: skip
         names |= signed
-        unsigned += [] if signed else [(mine[1], float(at))]
-    # One that this very thread made while it was on Codex is Codex's. Of any other nobody can say which of the two it is.
-    perhaps = set[str]()
-    for made in t3_runs.models_at(unsigned).values():
-        if made and made.instance == "codex":
-            names.add(made.instance)
-        else:
-            perhaps |= _UNSIGNED
-    return names, perhaps - names
+        if not signed:
+            unsigned[oid] = float(at)
+    # One that this very thread made while it was on Codex is Codex's. One that was first made in its own folder is of this thread or of a
+    # helper, and all of these are in `names`. Of any other nobody can say which of the two it is.
+    at_ = {when for (_, when), made in t3_runs.models_at([(mine[1], at) for at in unsigned.values()]).items() if made and made.instance == "codex"}  # fmt: skip
+    if at_:
+        names.add("codex")
+    left = [oid for oid, at in unsigned.items() if at not in at_]
+    perhaps = _UNSIGNED if left and not _made_here(repo, mine[1], left) else frozenset[str]()  # fmt: skip
+    return names, {*perhaps} - names
+
+
+def _made_here(repo: Path, thread: str, oids: Sequence[str]) -> bool:
+    """Whether each of these commits was first made in this folder, and only this thread works here. A rebase or an amend keeps who has
+    made it and when, and what was picked from elsewhere has no such line in Git's log."""
+    if not _alone(thread, repo):
+        return False
+    first = [oid for _, oid, _, why in parity.ref_moves(repo, "HEAD") if why.startswith("commit")]  # fmt: skip
+    keys = {one.key for one in own_changes.left(repo, first).values()}
+    return all(one.key in keys for one in own_changes.left(repo, oids).values())
 
 
 def _changed(repo: Path, start: str, tip: str) -> list[str]:
@@ -425,16 +436,21 @@ def ready(
             return {"why": step.why}, [step.why]
         fresh_readers.waits_for(state, hand, fresh_readers.NO_ROOM, now, step.why)
         return {"why": "no_room", "until": step.until, "call": None}, [f"It waits: {step.why}. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
+
+    def lets_go() -> None:
+        if step.place:
+            places.release(config, step.place.reservation)
+
     there = step.target.get("environmentId", mine[0]) != mine[0]
     called = neighbours.name_here(state) if there else ""
     if own:
         fresh_readers.waits_for(state, hand, fresh_readers.OWN, now)
     if there and not called:
+        lets_go()
         return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
     id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, now)
     if not free:
-        if step.place:
-            places.release(config, step.place.reservation)
+        lets_go()
         return {"id": id_, "why": "taken"}, ["Somebody else has just asked for a reader of this commit. One is enough."]  # fmt: skip
     try:
         files.ensure_private_dir(readings.calls(state), base=state)
@@ -442,6 +458,7 @@ def ready(
         call = readings.call(id_, unit, step, text, mine[0])
         files.atomic_write(_saved(state, id_), json.dumps(call).encode(), durable=False)
     except BaseException:
+        lets_go()
         readings.leave(state, id_)
         raise
     desk.spread(state, now)
@@ -450,7 +467,7 @@ def ready(
     if asked and not step.before and any(step.target.get(key) != asked.get(key) for key in ("providerInstanceId", "model")):  # fmt: skip
         why = own or f"{_who(asked)} has no room right now"
         out.insert(0, f"{why}. So {_who(step.target)} reads it, whose provider has written none of it.")  # fmt: skip
-    if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):
+    if edits := sum(state_ != "??" for _, state_ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
     return {"id": id_, "round": step.round, "call": call}, out
 

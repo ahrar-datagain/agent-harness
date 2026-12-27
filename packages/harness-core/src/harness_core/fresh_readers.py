@@ -158,7 +158,7 @@ def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by
         )
         db.execute(
             """INSERT INTO reading_hands(thread, tip, unit, lead, at, about) VALUES(?, ?, ?, ?, ?, ?)
-               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead, about = excluded.about, over = 0""",
+               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead, about = excluded.about, over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
         db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
@@ -248,11 +248,12 @@ _BY: Final = {
     _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
 }
-# The turns of a reader, the oldest first, and whether the order for this reading has begun each. One that T3 has begun by itself once
-# the account had room again belongs to the order before it.
+# The turns of a reader, the oldest first, and whether the order for this reading has begun each. One that T3 has begun by itself, once
+# the account had room again or after a restart of T3, belongs to the order before it.
 _TURNS: Final = f"""
     SELECT r.status, json_extract(r.payload_json, '$.startedAt', '$.completedAt'),
-           CASE WHEN json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') IS NULL
+           CASE WHEN coalesce(json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
+                              json_extract(r.payload_json, '$.restartContinuationOfRunId')) IS NULL
                 THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) > 0 END
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
@@ -518,6 +519,10 @@ class _Go:
         heard_: list[str] = []
         for one in [one for one in self.its.readings if one.id in open_ and one.reader[1].startswith(readings.OURS)]:  # fmt: skip
             to, text = self.its.world.now(one.writer), readings.heard(self.its, one)
+            if to[0] != self.here:
+                # They have moved, and the machine where they are now brings it to them.
+                heard_.append(one.id)
+                continue
             # harness: allow-loop-io the verdicts that nobody has read yet, mostly one. The same key wakes nobody twice
             if who_hears.wake(self.state, self.its.world, to, {f"reading:{one.id}": text}, self.now):  # fmt: skip
                 heard_.append(one.id)
@@ -537,16 +542,26 @@ class _Go:
             if self.its.stopped(self.its.world.now(hand.lead), hand.unit):
                 self.halts(hand, one, readings.STOPPED)
                 return
+            if (plan := self.nobody(hand)) and plan.when > one.when:
+                self.halts(hand, one, readings.NEEDLESS)
+                return
             code, _, due = self.at_work(one, hand)
             if not code:
                 self.rests(hand, "", due)
                 return
             if not self.still(hand):
-                self.halts(hand, one, readings.GIVEN_UP)
+                self.halts(hand, one, readings.NEEDLESS)
                 return
         if done or hand.over or not self.still(hand):
             self.over(hand, one)
             return
+        if hand.next and (why := self.unwanted(hand)) is not None:
+            if why:
+                # Nobody knows it for sure right now. Whoever was asked is neither begun nor given the piece until somebody does.
+                self.rests(hand, why, self.now + 30)
+                return
+            self.lets_go(hand)
+            hand = self.tells_ends(_notes(self.state, hand, next={}, ends=[*hand.ends, _its(hand.next)]))  # fmt: skip
         for _ in range(AT_ONCE):
             if hand.next:
                 hand, again = self.begins(hand)
@@ -561,6 +576,20 @@ class _Go:
                 return
             hand = taken
         _notes(self.state, hand, due=self.now + SHORT_S)
+
+    def nobody(self, hand: Hand) -> readings.Plan | None:
+        """The word of its lead that nobody has to read it, or that the reader of another unit does."""
+        plan = self.its.plan(self.its.world.now(hand.lead), hand.unit)
+        return plan if plan and (plan.joined or not plan.target) else None
+
+    def unwanted(self, hand: Hand) -> str | None:
+        """Whether no reader may begin with this now. Why, if nobody knows it for sure, and empty if somebody has said so."""
+        lead = self.its.world.now(hand.lead)
+        if self.its.stopped(lead, hand.unit) or self.nobody(hand):
+            return ""
+        if self.its.world.trouble or silent(self.state, lead, self.here, self.now):
+            return "no reader begins, because nobody knows right now whether it was stopped"
+        return None
 
     def still(self, hand: Hand) -> bool:
         """Whether this commit still lies on the desk as ready. Its lead may have taken it, and it may be live."""
@@ -623,10 +652,8 @@ class _Go:
         plan = its.plan(lead, hand.unit)
         if plan:
             self.closes(hand)
-        if its.stopped(lead, hand.unit) or (plan and (plan.joined or not plan.target)):
-            return "", "", now + UNSENT_S
-        if its.world.trouble or silent(self.state, lead, self.here, now):
-            return "", "no reader begins, because nobody knows right now whether it was stopped", now + UNSENT_S  # fmt: skip
+        if (why := self.unwanted(hand)) is not None:
+            return "", why, now + UNSENT_S
         if nobody_may(hand):
             return "", "nobody reads it: the review policy of its repository has no reader of another provider than its writer", now + STUCK_S  # fmt: skip
         if plan and (why := unsure(hand, plan.target)):
@@ -726,7 +753,7 @@ class _Go:
         old = self.its.of(hand.tip)
         step = readings.chosen(self.its, (self.here, hand.thread), hand.lead, hand.unit, piece, by, asks(self.config, self.its, hand, self.now), anew=True)  # fmt: skip
         if step.why or not step.place:
-            return self.holds(hand, step.why, step.until, [*causes, *([NO_ROOM] if step.waits and NO_ROOM not in causes else [])])  # fmt: skip
+            return self.holds(hand, step.why, step.until, [*causes, *([NO_ROOM] if step.waits and NO_ROOM not in causes else [])], says=step.waits)  # fmt: skip
         place = step.place
         called = neighbours.name_here(self.state) if place.machine != self.here else ""
         if place.machine != self.here and not called:
@@ -753,12 +780,13 @@ class _Go:
             return hand._replace(next={})
         return hand._replace(next=about, causes=causes)
 
-    def holds(self, hand: Hand, why: str, until: float, causes: list[str]) -> Hand:
-        """Nobody can begin now. Its lead reads why and until when, and it is tried again by itself."""
+    def holds(self, hand: Hand, why: str, until: float, causes: list[str], says: bool = True) -> Hand:  # fmt: skip
+        """Nobody can begin now. Its lead reads why and until when, and it is tried again by itself. After an hour it `says` so, unless its
+        lead has heard already that they have to decide."""
         due = max(self.now + 30, min(until or float("inf"), self.now + AGAIN_S))
         said = f"No reader has begun for an hour: {why}"[: desk.LETTERS]
         asks_ = (x for x in self.its.world.asks if x.sender == (self.here, hand.thread) and x.unit == hand.unit)  # fmt: skip
-        if self.now - hand.at > STUCK_S and not any(x.text.startswith(readings.STOOD[2]) and x.when > hand.at for x in asks_):  # fmt: skip
+        if says and self.now - hand.at > STUCK_S and not any(x.text.startswith(readings.STOOD[2]) and x.when > hand.at for x in asks_):  # fmt: skip
             desk.say(self.state, (self.here, hand.thread), self.its.world.now(hand.lead), hand.unit, self.now, asks={desk.STUCK: (said, "it is tried again by itself")})  # fmt: skip
         return _notes(self.state, hand, why=why, due=due, causes=causes)
 
@@ -842,6 +870,10 @@ class _Go:
             was: tuple[str, str, str, float] | None = db.execute(ask, (hand.tip,)).fetchone()  # fmt: skip
             if was and was[1] != OPEN:
                 return
+            ask = "SELECT id, reader FROM readings WHERE tip = ? AND state = 'void' AND instr(reader, ?) > 0"
+            for id_, reader in db.execute(ask, (hand.tip, f"\t{readings.OURS}")):
+                # What has ended without a verdict lies open in T3 until somebody else has it.
+                ends_.append([*neighbours.address(reader), readings.mark(id_)])
             if was:
                 said = f"{readings.TAKEN}, {target['model']}{where} since {readings.clock(began)}, because {cause}"  # fmt: skip
                 db.execute("UPDATE readings SET state = 'void', why = ?, ended = ?, told = 0 WHERE id = ?", (said, self.now, was[0]))  # fmt: skip
@@ -901,7 +933,10 @@ def _judged(stand: Row, one: Reading, hand: Hand) -> Verdict | None:
     by, model = one.model.partition("/")[::2]
     child = readings.Child(one.id, stand["status"], "", one.reader, by, model, "", stand["began"], stand["answer"])  # fmt: skip
     ran = [(x[0], x[1]) if x else None for x in stand["ran"]]
-    return readings.judged(child, one.tip, (hand.about["by"][0], hand.about["by"][1]), ran, "")  # fmt: skip
+    said = readings.judged(child, one.tip, (hand.about["by"][0], hand.about["by"][1]), ran, "")  # fmt: skip
+    if said and said.state != VOID and (both := readings.hands(ran) & {*hand.about["wrote"]}):  # fmt: skip
+        return Verdict(VOID, [], f"{', '.join(sorted(both))} has read it and has written a part of it")  # fmt: skip
+    return said
 
 
 # ---- How long they wait -------------------------------------------------------------------------------------------------
@@ -950,7 +985,10 @@ def all_waits(state: Path, since: float) -> list[Wait]:
         causes = [EMPTY] if readings.FULL in json.loads(whys) else []
         found[tip[:SHORT]] = last._replace(at=min(at, last.at), began=began or last.began, causes=causes)  # fmt: skip
     for one in _hands(state, "at > ?", since):
-        found[one.tip[:SHORT]] = Wait(one.unit, one.tip, one.at, one.began, one.over, one.causes, one.why)  # fmt: skip
+        # That a reader has begun is noted here only with the next look.
+        last = found.get(one.tip[:SHORT])
+        began = one.began or (last.began if last else 0.0)
+        found[one.tip[:SHORT]] = Wait(one.unit, one.tip, one.at, began, one.over, one.causes, one.why)  # fmt: skip
     return sorted(found.values(), key=lambda one: one.at)
 
 
