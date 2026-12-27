@@ -1,26 +1,31 @@
 """The part of `harness desk` that brings a finished piece to its reader: the plan of the lead, the stop, and the one call that
-"ready" is answered with."""
+"ready" is answered with. And `harness readings`: how long the hand-ins of all machines waited for somebody to look, and why."""
 
 import argparse
 import json
 import os
 import re
+import time
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
 from harness_core import (
-    catalog,
     consult,
     desk,
     files,
-    goes_on,
+    fresh_readers,
+    handed,
+    kept_messages,
     neighbours,
     own_changes,
     parity,
+    paths,
+    places,
     promised,
     readings,
     t3_runs,
@@ -33,7 +38,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import Repository
 from harness_core.leak.review import WorkspaceScan
 from harness_core.neighbours import Row
-from harness_core.readings import Piece, Reading, Step
+from harness_core.readings import Piece, Reading
 from harness_core.threads import Address
 
 type Said = tuple[Row, list[str]]
@@ -48,7 +53,7 @@ def add(sub: Any) -> Mapping[str, Any]:
         "plan", allow_abbrev=False, help="as a lead: who reads what is ready"
     )
     how = plan.add_mutually_exclusive_group()
-    how.add_argument("--reader", default="", metavar="TARGET", help="as JSON, the target that T3's delegate_task takes")  # fmt: skip
+    how.add_argument("--reader", default="", metavar="TARGET", help="any, for whoever has room and has written none of it. Or as JSON, the target that T3's delegate_task takes")  # fmt: skip
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")  # fmt: skip
     how.add_argument("--nobody", action="store_true", help="nobody has to read it")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")  # fmt: skip
@@ -119,7 +124,7 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
         desk.spread(state, now)
         if target:
             out.append(f"{_who(target)} reads {named}. Whoever says `--ready` gets the call for it.")  # fmt: skip
-            if not target.get("options"):
+            if not target.get("options") and target != readings.ANY:
                 out.append("It has no effort option, so T3 takes its default, which is low.")  # fmt: skip
         elif joined:
             out.append(f"{named}: read together with {joined}. Whoever says `--ready` for {joined} gets the one call.")  # fmt: skip
@@ -135,33 +140,22 @@ def _plan(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
             out.append(f"{one.unit or 'All others'}: {how}")
     rows = [one._asdict() for one in plans]
     return {"ok": True, "plans": rows}, out or [
-        "You have named no reader, so nothing that is ready is read by itself: harness desk plan --reader TARGET"
+        "You have named no reader, so nothing that is ready is read by itself: harness desk plan --reader any"
     ]
 
 
 def _waiting(its: readings.Known, lead: Address, units: Collection[str]) -> list[str]:  # fmt: skip
-    """What was ready before somebody was named to read it. Whoever works hears of it by itself."""
-    out: list[str] = []
-    for line in its.world.of(lead)[0]:
-        plan = its.plan(lead, line.unit)
-        if not line.ready or not line.tip or its.of(line.tip) or not plan or not plan.target:  # fmt: skip
-            continue
-        if units and line.unit not in units:
-            continue
-        to = its.world.now(line.sender)
-        if held := desk.held(its.world, to):
-            out.append(f"{line.unit} is ready already. Its writer {held}")
-        elif desk.state_of(its.world, to) in desk.WORKS:
-            out.append(f"{line.unit} is ready already. Its writer hears of the reader between two steps.")  # fmt: skip
-        else:
-            wakes = desk.message(its.world, to, f"A reader is named for {line.unit}. Hand it in once more with `harness desk say --ready` and the four sentences to get the call.")  # fmt: skip
-            out.append(f"{line.unit} is ready already, and its writer rests. This wakes them: {wakes}")  # fmt: skip
-    return out
+    """What was ready before somebody was named to read it. Its reader begins by itself, whether its writer works or rests."""
+    ready = [x for x in its.world.of(lead)[0] if x.ready and x.tip and not its.of(x.tip)]  # fmt: skip
+    ready = [x for x in ready if not units or x.unit in units]
+    return [f"{x.unit} is ready already. Its reader begins by itself within a minute or two." for x in ready if (plan := its.plan(lead, x.unit)) and plan.target]  # fmt: skip
 
 
 def _who(target: Row) -> str:
     if not target:
         return ""
+    if target == readings.ANY:
+        return "whoever has room"
     options = " ".join(str(value) for value in target.get("options", {}).values())
     return f"{target['providerInstanceId']}/{target['model']} {options}".strip()
 
@@ -187,6 +181,9 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
     if runs and whose:
         out.append("A reader that runs is ended in T3, by the thread that is called `reading` and its ID, or by its writer:")  # fmt: skip
     for one in runs:
+        if one.reader[1].startswith(readings.OURS):
+            out.append(f"{one.unit}: its reader, reading {one.id}, ends by itself in a minute.")  # fmt: skip
+            continue
         to = its.world.now(one.writer)
         said = f"{one.unit}: its reader, reading {one.id}, has run for {neighbours.since(now - one.when)}. Among agents only its writer can end it"  # fmt: skip
         if held := desk.held(its.world, to):
@@ -209,7 +206,7 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
             desk.answer(state, its.world, lead, ask.id, said, now)
             to = its.world.now(ask.sender)
             if desk.state_of(its.world, to) not in desk.WORKS:
-                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. Hand it in once more with `harness desk say --ready` and the four sentences.')  # fmt: skip
+                wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready`.')  # fmt: skip
                 out.append(f"{ask.unit} rests. This wakes them: {wakes}")
     return out
 
@@ -232,31 +229,12 @@ def _author(thread: str, now: float) -> tuple[str, str]:
     return consult.detect_author_provider(), consult.detect_author_model()
 
 
-def _silent(state: Path, lead: Address, here: str, now: float) -> str:
-    """A stop of a lead whose machine nobody hears would be missed. So it doesn't count as "not stopped"."""
-    if lead[0] == here:
-        return ""
-    with neighbours.opened(state) as db:
-        ask = "SELECT name, heard FROM machines WHERE id = ?"
-        row = db.execute(ask, (lead[0],)).fetchone() if db else None
-    if row and now - row[1] < neighbours.SILENT_S:
-        return ""
-    long = f"for {neighbours.since(now - row[1])}" if row else "yet"
-    return f"Nobody here has heard from your lead's machine {long}, so nobody knows whether it was stopped. No reader begins."  # fmt: skip
-
-
-def _refused(repo: Path, policy: consult.ReviewPolicy, target: Row, names: Sequence[str]) -> str:  # fmt: skip
-    """Why this repository does not let the reader of the plan read these files. Empty if it does. It goes by the line of a
-    model, so it needs no T3 that knows the reader: that one may be on another machine. The version is the lead's choice."""
-    by, model = target["providerInstanceId"], target["model"]
-    may = [one for one in policy.allowed_models if one.providerInstanceId == by]
-    may = [one for one in may if one.model == model or one.line.lower() in ("default", catalog.model_line(model))]  # fmt: skip
-    if not may:
-        return f"the plan names {_who(target)}, and the review policy of this repository doesn't have it. `[[review.allowed_models]]` in its .harness.toml says whom it has."
-    # Of two entries that fit the stricter one counts.
-    if not all(map(consult.paths_allowed(repo, policy, names), may)):
-        return f"the review policy of this repository keeps some of these files from {_who(target)}."
-    return ""
+def _may(repo: Path, policy: consult.ReviewPolicy, names: Sequence[str]) -> list[list[object]]:  # fmt: skip
+    """What this repository says of each reader and these files, for `fresh_readers.allows`. It goes by the line of a model, so it needs
+    no T3 that knows the reader: that one may be on another machine. The version is the lead's choice."""
+    allowed = policy.allowed_models
+    fits = map(consult.paths_allowed(repo, policy, names), allowed)
+    return [[x.providerInstanceId, x.model, x.line.lower(), ok] for x, ok in zip(allowed, fits, strict=True)]  # fmt: skip
 
 
 _SIGNED: Final = {"anthropic.com": "claudeAgent", "openai.com": "codex", "google.com": "antigravity"}  # fmt: skip
@@ -264,13 +242,13 @@ _UNSIGNED: Final = frozenset(("codex", "antigravity"))
 """Codex mostly signs nothing, and Gemini never does."""
 
 
-def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[str]:
-    """The providers that have written this piece. Empty if that can't be said for sure: all that have ever worked in this thread
-    count, all its helpers, and each name under a commit."""
+def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> tuple[set[str], set[str]]:  # fmt: skip
+    """The providers that have surely written this piece, and those that perhaps have. Both are empty if nobody can say it: all that have
+    ever worked in this thread count, all its helpers, and each name under a commit."""
     own, names = readings.hands(t3_runs.models_since(mine[1], 0)), readings.helped(mine)
     # What it did on another machine nobody can read here.
     if not own or names is None or mine in {world.now(old) for old in world.moved}:
-        return set()
+        return set(), set()
     names |= own
     said = parity.read(repo, "log", "--format=%x00%at %(trailers:key=Co-Authored-By,valueonly)", f"{piece.base}..{piece.tip}")  # fmt: skip
     unsigned: list[tuple[str, float]] = []
@@ -280,19 +258,13 @@ def _wrote(repo: Path, piece: Piece, mine: Address, world: desk.World) -> set[st
         names |= signed
         unsigned += [] if signed else [(mine[1], float(at))]
     # One that this very thread made while it was on Codex is Codex's. Of any other nobody can say which of the two it is.
+    perhaps = set[str]()
     for made in t3_runs.models_at(unsigned).values():
-        names |= {made.instance} if made and made.instance == "codex" else _UNSIGNED
-    return names
-
-
-def _instead(repo: Path, piece: Piece, mine: Address, world: desk.World, target: Row, barred: Collection[str]) -> Row:  # fmt: skip
-    """Who reads it if the account of the reader that the lead has named is empty. Nobody if anything of it can't be read."""
-    with suppress(*readings.broken()), workspace_policy.command_scope():
-        new = goes_on.reads_instead(target, _wrote(repo, piece, mine, world), barred, mine[0])  # fmt: skip
-        names = _changed(repo, piece.base, piece.tip)
-        if new and not _refused(repo, consult.load_policy(repo), new, names):
-            return new
-    return {}
+        if made and made.instance == "codex":
+            names.add(made.instance)
+        else:
+            perhaps |= _UNSIGNED
+    return names, perhaps - names
 
 
 def _changed(repo: Path, start: str, tip: str) -> list[str]:
@@ -320,36 +292,40 @@ def looked(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
     return {}, []
 
 
-def _around(repo: Path, piece: Piece, step: Step) -> Piece:
-    """The same piece with what the reader should look at besides. Before that it is made sure that nothing secret goes out,
-    and that this repository allows this reader.
+def _around(repo: Path, piece: Piece, last: Reading | None) -> tuple[Piece, list[list[object]]]:  # fmt: skip
+    """The same piece with what the reader should look at besides, and who may read it. Before that it is made sure that nothing secret
+    goes out. `last` is the last verdict on it, after which only what is new is read. Whoever takes over gets all of it, so who may read
+    and what may go out is asked of the whole piece.
 
     The brief of `harness consult` shows the change, because its reader may not have it. This one has the commit and asks Git
     for it. So only what lies around the files goes along."""
-    last = readings.since_when(piece, step)
-    start = last.tip if last and last.tip in piece.older else piece.base
+    new = last and last.tip in piece.older and not readings.anew(last)
+    start = last.tip if new and last else piece.base
     names = _changed(repo, start, piece.tip)
+    whole = _changed(repo, piece.base, piece.tip) if new else names
     there = [name for name in names if (repo / name).exists()]
     scan = WorkspaceScan()
     with workspace_policy.command_scope():
         policy = consult.load_policy(repo)
-        if why := _refused(repo, policy, step.target, names):
-            raise desk.No("reading_not_allowed", f"No reader begins: {why}")
         rules = scan.for_agents(repo)
         # By this repository's own rules, as the command below says it: fonts and pictures are no secret in a product.
-        if hits := scan.range_hits(Repository.at(repo), f"{start}..{piece.tip}"):
+        if hits := scan.range_hits(Repository.at(repo), f"{piece.base}..{piece.tip}"):
             places = ", ".join(dict.fromkeys(f"{hit.path}:{hit.line}" for hit in hits[:5]))  # fmt: skip
-            raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {start[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
+            raise desk.No("reading_leak", f"No reader begins, because something in it may not leave this machine: {places}. `harness leak scan --range {piece.base[:12]}..{piece.tip[:12]}` says what.")  # fmt: skip
         found = consult.gather_review_context(repo, there, ruleset=rules, max_doc_chars=0)  # fmt: skip
+        may = _may(repo, policy, whole)
     risky = consult.match_high_risk_paths(names, policy)
     around = (
-        (f"{len(names)} files changed", names),
+        (
+            f"{len(names)} files changed{' since the last reading' if new else ''}",
+            names,
+        ),  # fmt: skip
         ("Of these the most critical", risky),
         ("Read first how the repository is built", [found["primary_architecture_doc"]]),
         ("Files that name what was changed", found["callers"]),
         ("Tests that belong to it", found["mapped_tests"]),
     )
-    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around))
+    return piece._replace(around=tuple((what, _few(names_)) for what, names_ in around)), may  # fmt: skip
 
 
 def _few(names: Sequence[str]) -> tuple[str, ...]:
@@ -419,28 +395,46 @@ def ready(
     by = _author(mine[1], now)
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
-    def instead(target: Row, barred: set[str]) -> Row:
-        return _instead(repo, piece, mine, its.world, target, barred)
-
-    step = readings.next_step(its, mine, lead, unit, piece, by, now, instead)
-    readings.waits(state, mine, unit, line["tip"] if step.unnamed else "", now)
-    if step.stuck and not any(x.text == step.why and its.world.open(x) for x in its.world.said_by(mine)[1]):  # fmt: skip
-        desk.say(state, mine, lead, unit, now, asks={desk.STUCK: (step.why, "")})
-        desk.spread(state, now)
-    if step.why:
+    step = readings.next_step(its, mine, lead, unit, piece)
+    if step.why and not step.unnamed:
         about = {"id": step.reading.id, "state": step.reading.state} if step.reading else {}  # fmt: skip
         return about or {"why": step.why}, [step.why]
-    if silent := _silent(state, lead, mine[0], now):
+    if silent := fresh_readers.silent(state, lead, mine[0], now):
         return {"why": "silent"}, [silent]
     if step.reading:
         return _again(state, step.reading)
+    piece, may = _around(repo, piece, readings.last_verdict(its, mine, lead, unit, piece))  # fmt: skip
+    hand = fresh_readers.keeps(state, mine, lead, unit, piece, by, _wrote(repo, piece, mine, its.world), may, now)  # fmt: skip
+    if fresh_readers.nobody_may(hand):
+        why = "its review policy has no reader of another provider than the writer for these files. `[[review.allowed_models]]` in its .harness.toml says whom it has"  # fmt: skip
+        return {"why": "reading_not_allowed"}, [f"No reader begins: {why}."]
+    plan = its.plan(lead, unit)
+    if plan and (why := fresh_readers.unsure(hand, plan.target)):
+        return {"why": "unsure"}, [f"No reader begins: {why}."]
+    if hand.next:
+        return {"why": "begins"}, ["A reader for it is just being started by itself. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
+    if step.unnamed:
+        return {"why": "unnamed"}, [f"{step.why} If nobody whom they ask by hand is at it in ten minutes, they are asked whether it needs a reader. If it does, one begins by itself, and its verdict comes to you."]  # fmt: skip
+    config = paths.resolve()
+    asked = plan.target if plan and plan.target != readings.ANY else {}
+    own = readings.another(*by, asked) if asked else ""
+    place = fresh_readers.asks(config, its, hand, now)
+    step = readings.chosen(its, mine, lead, unit, piece, by, place)
+    if step.why:
+        if not step.waits:
+            return {"why": step.why}, [step.why]
+        fresh_readers.waits_for(state, hand, fresh_readers.NO_ROOM, now, step.why)
+        return {"why": "no_room", "until": step.until, "call": None}, [f"It waits: {step.why}. Its verdict comes to you, and there is nothing to send."]  # fmt: skip
     there = step.target.get("environmentId", mine[0]) != mine[0]
     called = neighbours.name_here(state) if there else ""
+    if own:
+        fresh_readers.waits_for(state, hand, fresh_readers.OWN, now)
     if there and not called:
         return {"why": "way"}, ["The reader is on another machine, and none of them has said how it reaches this one. So no reader begins. `harness machines` shows who knows whom."]  # fmt: skip
-    piece = _around(repo, piece, step)
     id_, free = readings.reserve(state, mine, lead, unit, piece, step, by, now)
     if not free:
+        if step.place:
+            places.release(config, step.place.reservation)
         return {"id": id_, "why": "taken"}, ["Somebody else has just asked for a reader of this commit. One is enough."]  # fmt: skip
     try:
         files.ensure_private_dir(readings.calls(state), base=state)
@@ -452,10 +446,10 @@ def ready(
         raise
     desk.spread(state, now)
     out = [f"Now it needs its reader, round {step.round} of {readings.ROUNDS}. Send this call as it is: {_shown(call)}"]  # fmt: skip
-    out.append("The verdict comes to you, and nobody has to pass it on.")
-    plan = its.plan(lead, unit)
-    if plan and not step.before and step.target != plan.target:
-        out.insert(0, f"The account of {_who(plan.target)} is empty. So {_who(step.target)} reads it, whose provider has written none of it.")  # fmt: skip
+    out.append("The verdict comes to you, and nobody has to pass it on. If it doesn't begin, another reader does by itself.")  # fmt: skip
+    if asked and not step.before and any(step.target.get(key) != asked.get(key) for key in ("providerInstanceId", "model")):  # fmt: skip
+        why = own or f"{_who(asked)} has no room right now"
+        out.insert(0, f"{why}. So {_who(step.target)} reads it, whose provider has written none of it.")  # fmt: skip
     if edits := sum(state_ != "??" for state_, _ in parity.dirty_entries(repo)):
         out.insert(0, f"{edits} changed files here are not in this commit, so the reader won't see them.")  # fmt: skip
     return {"id": id_, "round": step.round, "call": call}, out
@@ -471,3 +465,64 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
         found, out = {"why": name}, [f"The call for its reader can't be made right now ({name}). Your line lies on the desk all the same."]  # fmt: skip
     return {"reading": found}, out
+
+
+# ---- How long they wait -------------------------------------------------------------------------------------------------
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="harness readings", allow_abbrev=False, description="How long the hand-ins of all machines waited until a reader looked at them, what they waited for, and which wait now.")  # fmt: skip
+    parser.add_argument("--days", type=int, default=7, metavar="N", help="these days against the same number before them")  # fmt: skip
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if args.days < 1:
+        parser.error("--days begins at 1")
+    config, now = paths.resolve(), time.time()
+    since = now - args.days * 86_400
+    waits, missing = _everywhere(config, 2 * since - now, now)
+    parts = [[one for one in waits if one.at > since], [one for one in waits if one.at <= since]]  # fmt: skip
+    this, before = (fresh_readers.counted(part, now) for part in parts)
+    open_ = [one for one in parts[0] if not one.began and not one.over]
+    out = [_counts(f"The last {args.days} days", this), _counts("As many days before", before)]  # fmt: skip
+    if this["causes"]:
+        out.append("What they waited for: " + ", ".join(f"{fresh_readers.CAUSES.get(code, code)} ({n})" for code, n in this["causes"].items()) + ".")  # fmt: skip
+    out += ["No reader is known of:"] if open_ else []
+    out += [f"  {one.unit}, {one.tip[:12]}, for {neighbours.since(now - one.at)}{f': {one.why}' if one.why else ''}" for one in open_]  # fmt: skip
+    out += ["Not in it:", *(f"  {one}" for one in missing)] if missing else []
+    if args.json:
+        out = [json.dumps({"ok": True, "days": args.days, "now": this, "before": before, "open": [one._asdict() for one in open_], "missing": missing})]  # fmt: skip
+    print("\n".join(out))
+    return 0
+
+
+def _everywhere(config: paths.HarnessPaths, since: float, now: float) -> tuple[list[fresh_readers.Wait], list[str]]:  # fmt: skip
+    """The hand-ins of all machines, asked at the same time, and what is missing."""
+    ask: Row = {"do": "reader-waits", "since": since}
+    # Whoever hasn't been heard for so long doesn't answer now either, and would hold up all others.
+    with neighbours.opened(config.state) as db:
+        heard = dict(db.execute("SELECT id, heard FROM machines")) if db else {}
+    names = {id_: name for id_, name in kept_messages.places(config.state).items()}
+    quiet = [name for id_, name in names.items() if now - heard.get(id_, 0) > neighbours.SILENT_S]  # fmt: skip
+    missing = [f"{name}: not heard for a while" for name in quiet]
+
+    def one(name: str) -> Row | str:
+        try:
+            return handed.there(config, name, ask)
+        except HarnessError as exc:
+            said = getattr(exc, "said", "") or exc.code
+            return f"{name}: " + ("its harness is older and doesn't know this yet" if "(KeyError)" in said else threads.one_line(said, 120))  # fmt: skip
+
+    with ThreadPoolExecutor(8) as pool:
+        said = [*pool.map(one, ["", *(name for name in names.values() if name not in quiet)])]  # fmt: skip
+    missing += [x for x in said if isinstance(x, str)]
+    rows = [fresh_readers.Wait(*row) for x in said if not isinstance(x, str) for row in x["waits"]]  # fmt: skip
+    return sorted(rows, key=lambda one: one.at), missing
+
+
+def _counts(when: str, of: Row) -> str:
+    if not of["hand_ins"]:
+        return f"{when}: no hand-in is known."
+    hours = f", {of['over_an_hour']} waited over an hour" if of["over_an_hour"] else ""
+    away = f" {of['put_away']} were put away or replaced without a reader." if of["put_away"] else ""  # fmt: skip
+    left = f" Of {of['unread']} no reader is known." if of["unread"] else ""
+    return f"{when}: {of['hand_ins']} hand-ins, and a reader looked at {of['read']}. Half of them waited {of['half_min']} min at most, nine of ten {of['nine_of_ten_min']} min{hours}.{away}{left}"  # fmt: skip

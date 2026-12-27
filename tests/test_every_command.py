@@ -109,6 +109,7 @@ STEPS: Final[dict[str, list[_Step]]] = {
     ],
     "t3-sync": [("--check", 0, "T3")],
     "onboard": [("--help", 0, HELP)],
+    "readings": [("--days 1", 0, "")],
     "rules": [("", 0, "Nobody keeps general rules here."), ("why price", 1, "")],
     "history": [("status", 1, "history_zone_unset")],
     "commits": [("status", 1, "No machine is the place")],

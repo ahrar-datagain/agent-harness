@@ -665,6 +665,10 @@ The newest first. One or two lines each: what happened, and what follows for the
   already. Follows: before a line goes into a start, ask who can act on it. If it isn't whoever begins, it goes to that desk once and not into the start.
 - **27 Dec, 10:40.** The new rule for who leads named ten writers more, because Claude's own small helpers have threads in T3 as well. And of two cases that seemed to prove the fault only one did. Follows: a new
   rule runs over all real threads before it goes in, and whoever is new in it is looked at by name.
+- **27 Dec, 10:42.** The new question who has room left out four of our six machines, because they had said "no agents of others". Their own writers would have got no reader at all, and every test was green: each had a machine that takes
+  everybody. Follows: before a new way takes the place of an old one, ask it once with the real settings of every machine.
+- **27 Dec, 10:36.** Whoever has named no reader was to get one by itself. Of 40 real hand-ins like that only 6 needed one. Follows: before a rule begins something by itself, hold it against 40 real cases. If they can't be told apart, ask
+  once.
 - **27 Dec, 10:32.** A piece was taken in while its reader was still at work, and ten minutes later the reader had found that it could begin a helper anew in the middle of its work. It was taken back before it
   went live. Follows: what can end, wake or restart somebody else's work waits for its reader. What can't may go first.
 - **27 Dec, 10:12.** Everything on one machine was slow for a day, and what agents wrote came up to 40 minutes late. The one program that all of it goes through was at a full processor, and two thirds of its

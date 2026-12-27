@@ -375,7 +375,8 @@ def begins_anew() -> Generator[Callable[[str, str], None]]:
 
 
 class New(NamedTuple):
-    """A thread to begin, with a worktree of its own."""
+    """A thread to begin, with a worktree of its own. Without a `base` it has none and begins in the folder of its project, for whoever
+    only reads."""
 
     # Both are ours, and the same ones each time: by them T3 knows an order that it has had already.
     order: str
@@ -401,7 +402,7 @@ def launch(new: New) -> bool:
     about: dict[str, object] = {
         **{"commandId": new.order, "threadId": new.thread, "projectId": new.project, "title": new.title},
         **{"creationSource": "mcp", "modelSelection": new.model, "runtimeMode": "full-access", "interactionMode": "default"},
-        "workspaceStrategy": {"type": "worktree", "baseRef": new.base, "startFromOrigin": new.fetch, "branch": new.branch},
+        "workspaceStrategy": {"type": "worktree", "baseRef": new.base, "startFromOrigin": new.fetch, "branch": new.branch} if new.base else {"type": "root"},
         "initialMessage": {"messageId": f"{new.order}:first", "text": new.text, "attachments": []},
     }  # fmt: skip
     with _signed_in() as asked:

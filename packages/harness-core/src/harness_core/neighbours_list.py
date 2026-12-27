@@ -32,6 +32,7 @@ NEW: Final = (
     "how each machine counts its days, and since when it notes what the sorting takes",
     _PIECES,
     "the usage windows for each offered model, the review targets and the number of reader places",
+    "why no reader is at a hand-in, and when one begins",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -489,11 +490,16 @@ def _readings(said: Any) -> Row:
         its = {"who": _id_or_none(row["who"]), "unit": _texts(160)(row["unit"])}
         return {**its, "stops": int(bool(row["stops"])), "at": _time(row["at"])}
 
+    def wait(row: Row) -> Row:
+        return {"tip": _id(row["tip"]), "why": _texts(400)(row["why"])}
+
     with suppress(*ODD):
         return {
             "readings": _those(said["readings"], one),
             "plans": _those(said["plans"], plan),
             "stops": _those(said["stops"], stop),
+            # A machine with an older harness says nothing of hand-ins without a reader.
+            "waits": _those(said.get("waits", []), wait),
         }
     return {}
 

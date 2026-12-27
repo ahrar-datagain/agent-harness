@@ -38,7 +38,9 @@ from harness_core import (
     neighbours_list,
     packet,
     pieces,
+    places,
     readings,
+    threads,
     trip,
 )
 
@@ -70,6 +72,7 @@ model = "gpt-6.3-astra"
 providerInstanceId = "antigravity"
 model = "gemini-4-neon"
 """
+ASTRA = {"providerInstanceId": "codex", "model": "gpt-6.3-astra", "options": {"reasoningEffort": "xhigh"}}  # fmt: skip
 NEON = {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "xhigh"}}  # fmt: skip
 
 
@@ -194,8 +197,37 @@ def lead(one: Machine, queue: Queue, capsys: pytest.CaptureFixture[str]) -> Desk
     return Desk(one, "alpha", capsys)
 
 
+class Room:
+    """Who has room, as `places` says it: whom the lead has named, then Gemini, then Codex. `full` are the ones that have none."""
+
+    def __init__(self) -> None:
+        self.full: set[str] = set()
+        self.until = 0.0
+
+    def reader(self, _config: object, _repo: str, *, prefer: Any, wrote: Any, may: Any, avoid: Any, now: float, project: str) -> places.Place:  # fmt: skip
+        for who_ in filter(None, (prefer, NEON, ASTRA)):
+            machine, who = str(who_.get("environmentId", threads.machine())), str(who_["providerInstanceId"])  # fmt: skip
+            target = {key: who_[key] for key in ("providerInstanceId", "model", "options") if key in who_}  # fmt: skip
+            if who not in {*wrote, *self.full} and (machine, who) not in avoid and may(target):  # fmt: skip
+                return places.Place(machine, "project", target, 0, "", "kept")
+        return places.Place("", "", {}, self.until, "nobody has room")
+
+
 @pytest.fixture
-def writer(one: Machine, queue: Queue, lead: Desk, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Writer:  # fmt: skip
+def room(monkeypatch: pytest.MonkeyPatch) -> Room:
+    its = Room()
+    monkeypatch.setattr(places, "reader", its.reader)
+
+    def nothing(*_: object, **__: object) -> str:
+        return ""
+
+    monkeypatch.setattr(places, "still", nothing)
+    monkeypatch.setattr(places, "release", nothing)
+    return its
+
+
+@pytest.fixture
+def writer(one: Machine, queue: Queue, lead: Desk, room: Room, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> Writer:  # fmt: skip
     (one.root / ".harness.toml").write_text(POLICY)
     one.git("add", ".harness.toml")
     one.git("commit", "-qm", "policy")
@@ -311,19 +343,23 @@ def test_what_is_no_clear_verdict_counts_as_not_read(
     named.ends(named.starts(reading), text, status)
     said = named.hears()
     assert "counts as not read" in said and why in said
+    assert "begins by itself" in said
     assert read(named.on, tip) is None
     assert "not read, its reader gave no verdict" in lead.run()
 
 
-def test_a_reader_of_the_writers_provider_counts_for_nothing(
-    lead: Desk, named: Writer
-) -> None:
+def test_a_reader_of_the_writers_provider_counts_for_nothing(lead: Desk, named: Writer, monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    def wrote(*_: object) -> tuple[set[str], set[str]]:
+        return {"claudeAgent"}, set()
+
+    monkeypatch.setattr(command, "_wrote", wrote)
     own = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6"}
     lead.run("plan", "--reader", json.dumps(own), "--unit", "ORDERS")
     tip = named.commits()
-    reading = named.ready()
-    assert "call" not in reading and "another provider than the writer" in reading["why"]  # fmt: skip
+    said = named.hand_in("Loads at once")
+    assert "another provider than the writer" in said and "So antigravity/gemini-4-neon" in said  # fmt: skip
     lead.run("plan", "--reader", json.dumps(NEON), "--unit", "ORDERS")
+    tip = named.commits()
     reading = named.ready()
     # The plan was right, and T3 says that another model has read.
     child = named.starts(reading, ran="claude-opus-5-6")

@@ -298,7 +298,7 @@ like a secret, or if something of it still runs in the background, the line only
 says of what kind it is and in which message or command it stands, never the text. What waits in its queue is searched again at
 every look and once more right before the start, because somebody can write to it until then. The number of a ticket is none. If a way opens later, that is news once more, and not again if it
 comes and goes. For readings that
-the harness has started itself, [the writer gets the call for another reader](readings.md#the-days-it-has-to-hold).
+the harness has started itself, [another one begins by itself](readings.md#if-the-reader-cant-read).
 
 **What waits in the queue of a thread goes along to its new provider,** whoever has let the thread go on. With [some of them](waiting-messages.md#what-the-thread-reads)
 T3 keeps the old provider, and would take the thread back with it. So the thread's own machine gives those the new one, as T3

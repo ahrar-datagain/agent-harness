@@ -4,8 +4,9 @@ A commit counts as read only if a reader of another provider has finished and ha
 Nobody reports a verdict. T3 keeps the last answer of every child beside the thread that began it, also of one on another
 machine, and it is read there.
 
-Nothing here starts an agent. A lead names a reader once. Whoever says "ready" then gets one finished call and sends it. Only
-a new commit leads to another one, and after three times FIX the lead decides.
+A lead names a reader once. Whoever says "ready" then gets one finished call and sends it. Only a new commit leads to another
+one, and after three times FIX the lead decides. If that reader doesn't begin or ends without a verdict,
+`fresh_readers` begins another one by itself, and it asks a lead who has named nobody.
 
 Each machine keeps what its own threads have said, and the exchange of `neighbours` brings it to the others, like the desk."""
 
@@ -22,13 +23,16 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import desk, migration_view, neighbours, t3_runs, threads
 from harness_core.desk import No, World
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core.places import Place
 
 OPEN: Final = "open"
 GO: Final = "go"
@@ -39,6 +43,12 @@ STATES: Final = (OPEN, GO, FIX, VOID)
 ROUNDS: Final = 3
 """So often a piece may come back with FIX. Then its lead decides."""
 GIVEN_UP: Final = "it was given up"
+STOPPED: Final = "it was stopped"
+"""Somebody has done it on purpose, so nobody begins in its place by itself."""
+TAKEN: Final = "another reader has it now"
+"""So `why` begins of a reader in whose place another one has begun. What it says from then on counts for nothing."""
+OURS: Final = "harness:reading:"
+"""How the number of each thread begins that `fresh_readers` has begun. T3 knows it as nobody's child."""
 TRIES: Final = 2
 """So many readers of a piece may end one after the other without a verdict, whatever its commit is by then. Then its lead
 decides. A reader that refuses would refuse each new commit, and each refusal wakes the writer."""
@@ -46,8 +56,8 @@ MOST: Final = 1000
 SOON_S: Final = 2 * 86_400
 """Of the last two days all readings are looked at and told to the others, of the time before the last one of each unit. A busy
 machine has some hundred a day."""
-LATE_S: Final = 300
-"""After so long the writer hears that a call was never sent."""
+EMPTY_S: Final = 1800
+"""So long an account counts as empty if nobody says until when it is."""
 FREE_S: Final = 3600
 """After so long another thread may have a commit whose reader was never started."""
 KEPT_S: Final = 90 * 86_400
@@ -79,6 +89,13 @@ CREATE TABLE IF NOT EXISTS readings(
 CREATE TABLE IF NOT EXISTS reading_heard(
   thread TEXT NOT NULL, id TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, id)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reading_hands(
+  thread TEXT NOT NULL, tip TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, at REAL NOT NULL, about TEXT NOT NULL,
+  began REAL NOT NULL DEFAULT 0, over REAL NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, next TEXT NOT NULL DEFAULT '',
+  avoid TEXT NOT NULL DEFAULT '[]', ends TEXT NOT NULL DEFAULT '[]', causes TEXT NOT NULL DEFAULT '[]', why TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(thread, tip)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_hands_open ON reading_hands(over, due);
 CREATE INDEX IF NOT EXISTS readings_unit ON readings(thread, unit, at);
 CREATE INDEX IF NOT EXISTS readings_at ON readings(at);
 CREATE UNIQUE INDEX IF NOT EXISTS readings_once ON readings(tip) WHERE state <> 'void';
@@ -89,10 +106,9 @@ of them. `readings.own` is the model of the writer, `began` is when T3 first kne
 `attempt` counts the readers since the last verdict, and `until` is when an empty account has room again.
 `repo` is the first commit of the repository, which is the same on all machines.
 `told` is 1 once the verdict is on the desk of the lead, and 2 once the writer has read it. `halted` is 1 once the writer
-knows that this reader is to end, and `late` once it knows that the call was never sent. `reading_heard` is what a writer
-has read of readings on a machine that it has left, and with `UNNAMED` before it, for which unit and commit it waits until a
-reader is named. Of one commit there is one reading that is open or has a verdict,
-whoever asks."""
+knows that this reader is to end. `late` is of no use any more. `reading_heard` is what a writer has read of readings on a machine
+that it has left. Of one commit there is one reading that is open or has a verdict,
+whoever asks. `reading_hands` belongs to `fresh_readers`."""
 
 _CHILDREN: Final = "orchestration_v2_projection_subagents"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -126,7 +142,6 @@ _MENDS: Final = re.compile(
     r"\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?)\b", re.IGNORECASE
 )
 """In the first part of a title it says that this one writes, also if it is called a review."""
-UNNAMED: Final = "unnamed "
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
 
 
@@ -224,6 +239,8 @@ class Known:
     tips: dict[str, Reading] = field(default_factory=dict[str, Reading])
     plans: list[Plan] = field(default_factory=list[Plan])
     stops: list[Stop] = field(default_factory=list[Stop])
+    # By commit, why no reader is at a hand-in and when one begins.
+    waits: dict[str, str] = field(default_factory=dict[str, str])
 
     def of(self, tip: str) -> Reading | None:
         """The reading of this commit that counts, or else the last one that ended without a verdict."""
@@ -276,15 +293,15 @@ class Known:
         return sorted(its, key=lambda one: one.when)
 
     def taken_over(self) -> dict[Address, str]:
-        """Readers whose account was empty, and after whom another one has begun on the same piece. Each with the mark of the order
-        that it has not finished."""
+        """Readers after whom another one has begun on the same piece, because their account was empty or they hadn't begun. Each with
+        the mark of the order that it has not finished."""
         now, last = self.world.now, dict[Address, Reading]()
         for one in sorted((one for one in self.readings if one.began and one.reader[1]), key=lambda one: one.began):  # fmt: skip
             last[now(one.reader)] = one
         return {
             who: mark(one.id)
             for who, one in last.items()
-            if one.state == VOID and one.why == FULL
+            if one.state == VOID and (one.why == FULL or one.why.startswith(TAKEN))
             for after in [self.piece(one.writer, now(one.lead), one.unit, one.repo, ())]
             if any(
                 x.began > one.began and x.reader[1] and now(x.reader) != who
@@ -311,7 +328,7 @@ def writing(state: Path, wait: float = 5) -> Any:
 
 def everywhere(state: Path, now: float, tips: Collection[str] = ()) -> Row:
     """What this machine tells the others, and what is known here also of these commits."""
-    found: Row = {"readings": [], "plans": [], "stops": []}
+    found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
     with migration_view.opened(store(state)) as db:
         if db is None:
             return found
@@ -332,6 +349,10 @@ def everywhere(state: Path, now: float, tips: Collection[str] = ()) -> Row:
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):  # fmt: skip
             found["stops"].append(dict(row))
+        # A store that an older harness has made gets its new tables with the next write.
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
+            ask = "SELECT tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
+            found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
     return found
 
 
@@ -348,6 +369,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     for row in said.get("stops", ()):
         who, when = (machine, row["who"]), row["at"] + shift
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
+    known.waits |= {row["tip"]: row["why"] for row in said.get("waits", ())}
 
 
 def known(state: Path, world: World, now: float, tips: Collection[str] = ()) -> Known:
@@ -392,8 +414,14 @@ def stop_of(state: Path, lead: Address, unit: str, now: float) -> Stop | None:
 # ---- What a lead says ---------------------------------------------------------------------------------------------------
 
 
+ANY: Final[Row] = {"providerInstanceId": "any", "model": "any"}
+"""The target of a lead who leaves it to `places` who reads. An older harness finds nobody of that name, and says so."""
+
+
 def target(raw: str) -> Row:
     """What `delegate_task` takes as its target, as a lead types it. Nothing else goes into a call that others send."""
+    if raw == "any":
+        return {**ANY}
     allowed = {"environmentId", "projectId", "providerInstanceId", "model", "options"}
     with suppress(ValueError):
         said: object = json.loads(raw)
@@ -480,6 +508,8 @@ class Step(NamedTuple):
     why: str
     reading: Reading | None = None
     target: Row = {}
+    # Where the reader has room, and what is kept for it there.
+    place: Place | None = None
     # The reader that goes on with the piece, and what it read last.
     before: Reading | None = None
     # The last verdict on the piece, whoever has given it.
@@ -490,26 +520,26 @@ class Step(NamedTuple):
     gives_up: tuple[str, ...] = ()
     round: int = 1
     attempt: int = 1
-    # No reader is known to be named. That can still come from the machine of the lead.
+    # Nobody is known to be named. `fresh_readers` asks their lead, once.
     unnamed: bool = False
-    # It gets no further by itself, and only its lead can change that.
-    stuck: bool = False
+    # Nobody has room now, and until when, if that is known. It goes on by itself.
+    waits: bool = False
+    until: float = 0
 
 
 def unnamed(its: Known, lead: Address) -> str:
-    """Why nobody reads it if no plan is known here. What the machine of the lead has not said is no answer of the lead."""
-    comes = "As soon as one is known here, you read it between two steps."
+    """Why no reader is known. What the machine of the lead has not said is no answer of the lead."""
     if lead == desk.NOBODY:
-        return f"Nobody leads this project right now, so nobody has named a reader. {comes}"  # fmt: skip
+        return "Nobody leads this project right now, so nobody has named a reader."
     if lead[0] == its.world.here:
-        return f"Your lead has not named a reader yet, so nobody reads it by itself. {comes}"  # fmt: skip
+        return "Your lead has not named a reader."
     name, at = its.world.told.get(lead[0], ("", 0.0))
     machine = threads.one_line(name, 60) or "the machine of your lead"
     # A machine or a way with an older version leaves this out.
     if "plans" not in its.world.readings.get(lead[0], (0, {}))[1]:
-        since = f" What is known of it is from {_clock(at)}." if at else ""
-        return f"{machine} has said nothing here about who reads, so it isn't known whether your lead has named somebody.{since} {comes} If nothing comes within ten minutes, {machine} may have an older harness: ask your lead then."  # fmt: skip
-    return f"When {machine} last said something new, at {_clock(at)}, your lead had named no reader. {comes}"  # fmt: skip
+        since = f" What is known of it is from {clock(at)}." if at else ""
+        return f"{machine} has said nothing here about who reads, so it isn't known whether your lead has named somebody.{since}"  # fmt: skip
+    return f"When {machine} last said something new, at {clock(at)}, your lead had named no reader."  # fmt: skip
 
 
 WRONG: Final = "not what the owner asked for"
@@ -560,9 +590,8 @@ def another(author: str, model: str, target_: Row) -> str:
     return f"{who} can't be shown to be of another provider than the writer, {author}/{model or 'model not known'}"
 
 
-def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], at: float, instead: Callable[[Row, set[str]], Row] | None = None) -> Step:  # fmt: skip
-    """Whether a reader may have this commit now, and which one. It only reads. `instead` says who reads if the account of the
-    one that the lead has named is empty, without these providers, and nothing if it isn't sure that they have written none of it."""
+def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece) -> Step:  # fmt: skip
+    """Whether this commit needs a reader now. It only reads. Without a `why` and a reading it does, and `chosen` says which one."""
     now = its.world.now
     if stop := its.stopped(now(lead), unit):
         whose = "Your lead has" if stop.who[1] else "Somebody at a shell has"
@@ -574,54 +603,88 @@ def next_step(its: Known, mine: Address, lead: Address, unit: str, piece: Piece,
     if its.world.trouble:
         return Step("What the other machines say can't be read right now, so nobody knows whether it was stopped. No reader begins. Say it once more in a minute.")  # fmt: skip
     plan = its.plan(now(lead), unit)
-    if not plan:
-        return Step(unnamed(its, now(lead)), unnamed=True)
-    if plan.joined:
+    if plan and plan.joined:
         return Step(f"It is read together with {plan.joined}, by the one reader for both. There is nothing for you to start.")  # fmt: skip
-    if not plan.target:
+    if plan and not plan.target:
         return Step("Your lead has said that nobody has to read it.")
-    if why := another(*by, plan.target):
-        return Step(f"No reader begins: {why}. Your lead names another one with `harness desk plan`.")  # fmt: skip
-    since_ = its.renewed(now(lead), unit)
-    before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
-    fresh = [one for one in before if one.when > since_]
-    open_ = [one for one in before if one.state == OPEN]
-    if unsent and last and last.when > plan.when:
+    if unsent and last and (not plan or last.when > plan.when):
         return Step("", last)
+    before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
+    open_ = (one for one in before if one.state == OPEN)
     if runs := next((one for one in open_ if one.began or one.writer != mine), None):
         return Step(f"Its reader is still at {runs.tip[:12]}, and a piece has one at a time. Say it once more when that verdict is there: then only the difference is read.")  # fmt: skip
-    ended = next((one for one in reversed(fresh) if one.state != OPEN), None)
-    if (tries := tried(ended)) >= TRIES:
-        return Step(f"{TRIES} readers one after the other have ended without a verdict. Your lead decides: `harness desk go-on` gives it new ones.")  # fmt: skip
-    if (round_ := rounds(ended)) >= ROUNDS:
-        return Step(f"It has come back {ROUNDS} times with FIX, so your lead decides first. `harness desk go-on` gives it new rounds.")  # fmt: skip
-    unknown = ended and ended.why == FULL and not ended.until and ended.when > plan.when
-    empty = _unknown(plan.target) if unknown else _empty(its, plan.target, at)
-    # Whom its lead has named may try again, and nobody else whose filter has stopped a reader of this piece.
-    barred = _barred(before, its.world.here) - {plan.target["providerInstanceId"]}
-    target_ = plan.target
-    if empty and not (target_ := instead(plan.target, barred) if instead else {}):
-        return Step(empty, stuck=bool(unknown))
+    if why := _decided(its, now(lead), unit, before):
+        return Step(why)
+    return Step("" if plan else unnamed(its, now(lead)), unnamed=not plan)
+
+
+def _decided(its: Known, lead: Address, unit: str, before: Sequence[Reading]) -> str:
+    """Why only its lead can let another reader begin."""
+    ended = _ended(its, lead, unit, before)
+    if tried(ended) >= TRIES:
+        return f"{TRIES} readers one after the other have ended without a verdict. Your lead decides: `harness desk go-on` gives it new ones."  # fmt: skip
+    if rounds(ended) >= ROUNDS:
+        return f"It has come back {ROUNDS} times with FIX, so your lead decides first. `harness desk go-on` gives it new rounds."  # fmt: skip
+    return ""
+
+
+def _ended(its: Known, lead: Address, unit: str, before: Sequence[Reading]) -> Reading | None:  # fmt: skip
+    since_ = its.renewed(lead, unit)
+    return next((one for one in reversed(before) if one.when > since_ and one.state != OPEN), None)  # fmt: skip
+
+
+def last_verdict(its: Known, mine: Address, lead: Address, unit: str, piece: Piece) -> Reading | None:  # fmt: skip
+    before = its.piece(mine, its.world.now(lead), unit, piece.repo, piece.older)
+    return next((one for one in reversed(before) if one.state in (GO, FIX)), None)
+
+
+def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
+    """Which reader may have this commit now. `place` says who has room: the preferred target if there is one, and never one of these
+    providers. With `anew` it is one in the place of another, so nobody goes on with it who had it before."""
+    here, now = its.world.here, its.world.now
+    before = its.piece(mine, now(lead), unit, piece.repo, piece.older)
+    if why := _decided(its, now(lead), unit, before):
+        return Step(why)
+    plan, last = its.plan(now(lead), unit), its.of(piece.tip)
+    # A reader whose own provider has written it is none, whoever has named it.
+    named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
     # Whoever has read a part of it goes on, unless the lead has named another reader since. T3 brings the answer only to the
     # thread that has begun the reader, so after a move, or for another writer, a new one takes over.
-    had = [one for one in before if one.writer == mine and one.reader[1]]
-    had = [one for one in had if one.when > plan.when and (one.state != VOID or one.why in (NOTHING, NAMELESS))]  # fmt: skip
-    # Whoever goes on is of the provider that is chosen now. One that was only there in its place may be empty by now itself.
-    had = [one for one in had if one.model.partition("/")[0] == target_["providerInstanceId"]]  # fmt: skip
-    goes_on = had[-1] if had and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
+    had = [one for one in before if one.writer == mine and one.reader[1] and not one.reader[1].startswith(OURS)]  # fmt: skip
+    had = [one for one in had if (not plan or one.when > plan.when) and (one.state != VOID or one.why in (NOTHING, NAMELESS))]  # fmt: skip
+    old = had[-1] if had and not anew and (not verdicts or had[-1].when >= verdicts[-1].when) else None  # fmt: skip
+    if old and named.get("providerInstanceId") == old.model.partition("/")[0]:
+        named = {**named, "environmentId": old.reader[0]}
+    # Whom its lead has named may try again, and nobody else whose filter has stopped a reader of this piece. Whoever has just failed
+    # at this very commit fails at it again.
+    failed = {one.model.partition("/")[0] for one in before if anew and one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
+    barred = _barred(before, here) - {str(named.get("providerInstanceId", ""))} | failed
+    got = place(named, barred)
+    if not got.machine:
+        return Step(_no_room(got), waits=True, until=got.until)
+    there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}  # fmt: skip
+    # Whoever goes on is of the provider that is chosen now, on its own machine.
+    same = old and (old.reader[0], old.model.partition("/")[0]) == (got.machine, got.target["providerInstanceId"])  # fmt: skip
+    ended = _ended(its, now(lead), unit, before)
     return Step(
-        *("", None, target_, goes_on),
+        *("", None, {**got.target, **there}, got, old if same else None),
         last=verdicts[-1] if verdicts else None,
-        drops=tuple(one.id for one in open_),
+        drops=tuple(one.id for one in before if one.state == OPEN and not one.began),
         gives_up=tuple(
             one.id
             for one in [*before, *([last] if last else [])]
             if one.why == GIVEN_UP
         ),  # fmt: skip
-        round=round_ + 1,
-        attempt=tries + 1,
+        round=rounds(ended) + 1,
+        attempt=tried(ended) + 1,
     )
+
+
+def _no_room(got: Place) -> str:
+    """For whoever waits for a reader, and in the same words for their lead."""
+    until = f"there is room at {clock(got.until)}, and then one begins by itself" if got.until else "nobody knows when there is room, and it is tried again every few minutes"  # fmt: skip
+    return f"no reader has room right now ({threads.one_line(got.why, 160).rstrip('.')}): {until}"
 
 
 def _barred(before: Collection[Reading], here: str) -> set[str]:
@@ -637,23 +700,18 @@ def _barred(before: Collection[Reading], here: str) -> set[str]:
         return {*goes_on.NAMES}
 
 
-def _empty(its: Known, target_: Row, at: float) -> str:
-    """Until when this reader's account is empty, if that is known."""
-    by, place = target_["providerInstanceId"], target_.get("environmentId", its.world.here)  # fmt: skip
-    full = [one for one in its.readings if one.until > at and one.reader[0] == place]
-    full = [one for one in full if one.model.partition("/")[0] == by]
-    if not full:
-        return ""
-    until = max(one.until for one in full)
-    return f"The account of the reader {by} is empty. There is room again in {since(until - at)}, on {_clock(until)}. No reader begins before, because no other provider has room, has surely written none of it and lets it through its filter. Say it once more then, or your lead names another reader."
+def empty(its: Known, at: float) -> set[tuple[str, str]]:
+    """The machines and providers whose account a reader has just found empty. One whose end nobody knows counts for a while: the same
+    piece had gone to the same empty account eight times in a row."""
+    full = (one for one in its.readings if one.state == VOID and one.why == FULL)
+    return {
+        (one.reader[0], one.model.partition("/")[0])
+        for one in full
+        if one.until > at or (not one.until and at - one.when < EMPTY_S)
+    }
 
 
-def _unknown(target_: Row) -> str:
-    who = f"{target_['providerInstanceId']}/{target_['model']}"
-    return f"{STOOD[2]} is empty, {who}. Nobody knows when there is room again, and no other provider that may read it has room. `harness desk plan` names another reader, `harness desk go-on` tries this one again."[: desk.LETTERS]  # fmt: skip
-
-
-def _clock(at: float) -> str:
+def clock(at: float) -> str:
     return datetime.fromtimestamp(at).astimezone().strftime("%m/%d %H:%M %Z")
 
 
@@ -663,7 +721,8 @@ def tried(last: Reading | None) -> int:
     if not last or last.state != VOID:
         return 0
     # An empty account, or somebody who has stopped it, says nothing about whether it can be read.
-    return last.attempt - (last.why in (GIVEN_UP, FULL, _FAILED["cancelled"]))
+    nothing = last.why in (GIVEN_UP, FULL, STOPPED) or last.why.startswith(TAKEN)
+    return last.attempt - nothing
 
 
 def rounds(last: Reading | None) -> int:
@@ -688,7 +747,8 @@ def reserve(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, 
             "DELETE FROM readings WHERE began = 0 AND id IN (SELECT value FROM json_each(?))",
             (json.dumps(step.drops),),
         )
-        ask = "SELECT id FROM readings WHERE tip = ? AND state <> 'void'"
+        ask = """SELECT id FROM readings WHERE tip = ?1 AND state <> 'void'
+                 UNION ALL SELECT json_extract(next, '$.id') FROM reading_hands WHERE tip = ?1 AND next <> ''"""
         if row := db.execute(ask, (piece.tip,)).fetchone():
             return str(row[0]), False
         id_ = token_hex(4)
@@ -703,17 +763,6 @@ def reserve(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, 
         )
         db.execute("DELETE FROM readings WHERE at < ?", (now - KEPT_S,))
     return id_, True
-
-
-def waits(state: Path, mine: Address, unit: str, tip: str, now: float, wait: float = 5) -> None:  # fmt: skip
-    """This writer has said "ready", and no reader is known yet. Without a commit it does not wait any more."""
-    with writing(state, wait) as db:
-        db.execute(
-            "DELETE FROM reading_heard WHERE thread = ? AND substr(id, 1, ?) = ?",
-            (mine[1], len(mark := f"{UNNAMED}{unit}\t"), mark),
-        )
-        if tip:
-            db.execute("INSERT INTO reading_heard VALUES(?, ?, ?)", (mine[1], mark + tip, now))  # fmt: skip
 
 
 def leave(state: Path, id_: str) -> None:
@@ -878,6 +927,11 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     return "\n".join(out)
 
 
+def title(id_: str, unit: str, step: Step) -> str:
+    effort = " ".join(str(x) for x in step.target.get("options", {}).values())
+    return f"reading {id_} · {unit}, round {step.round} · {step.target['model']} {effort}".strip()  # fmt: skip
+
+
 def call(id_: str, unit: str, step: Step, text: str, here: str) -> Row:
     """The one call that the writer sends, as T3's tool takes it."""
     if step.before:
@@ -885,14 +939,11 @@ def call(id_: str, unit: str, step: Step, text: str, here: str) -> Row:
         there = {"environmentId": machine} if machine != here else {}
         said = {"threadId": thread, "mode": "auto", "clientRequestId": f"reading-{id_}"}
         return {"tool": "t3_thread_send", "arguments": {**there, **said, "message": text}}  # fmt: skip
-    model, options = step.target["model"], step.target.get("options", {})
-    effort = " ".join(str(value) for value in options.values())
-    title = f"reading {id_} · {unit}, round {step.round} · {model} {effort}".strip()
     return {
         "tool": "delegate_task",
         "arguments": {
             **{"clientRequestId": f"reading-{id_}", "role": "review", "mode": "async"},
-            **{"title": title, "target": step.target, "task": text},
+            **{"title": title(id_, unit, step), "target": step.target, "task": text},
         },
     }
 
@@ -904,19 +955,25 @@ NAMELESS: Final = "its FIX names nothing that stops the piece"
 """Nobody can repair what has no name, so that is no verdict."""
 FULL: Final = "its account is empty"
 _LIMIT: Final = re.compile(r"\b(?:quota|(?:rate|usage) limit)\b", re.IGNORECASE)
+_BY_SOMEBODY: Final = re.compile(r"^Stopped (?:by|with)\b", re.M)
+"""So T3 says that a person or an agent has ended a child. A turn that a restart of T3 has cut off doesn't have it."""
 type Model = tuple[str, str]
 STOOD: Final = (
     "It didn't converge",
     f"{TRIES} readers one after",
-    "The account of its reader",
+    "No reader has begun",
 )
 """How the word to a lead begins that a piece gets no further. Whoever lets it go on has answered that."""
 _FAILED: Final = {
     "failed": "it ended with an error",
-    "cancelled": "it was stopped",
+    "cancelled": STOPPED,
     "interrupted": "it was interrupted",
     "rolled_back": "it was taken back",
 }
+
+
+BROKE: Final = tuple(why for how, why in _FAILED.items() if how != "cancelled")
+"""How `why` begins of a reader that something has ended, and nobody on purpose."""
 
 
 class Verdict(NamedTuple):
@@ -985,7 +1042,7 @@ class Child(NamedTuple):
     answer: str
 
 
-def _seconds(said: object) -> float:
+def seconds(said: object) -> float:
     with suppress(TypeError, ValueError):
         return datetime.fromisoformat(str(said)).timestamp()
     return 0.0
@@ -1003,7 +1060,7 @@ def children(mine: Address) -> list[Child]:
         task_, provider, model, ran, local, machine, thread, began, _ = json.loads(about)  # fmt: skip
         address = (machine, thread) if machine and thread else (mine[0], local or "")
         by = str(provider or ""), str(model or ""), str(ran or "")
-        found.append(Child(mark[1], status, str(task_), address, *by, _seconds(began), answer or ""))  # fmt: skip
+        found.append(Child(mark[1], status, str(task_), address, *by, seconds(began), answer or ""))  # fmt: skip
     return found
 
 
@@ -1043,6 +1100,8 @@ def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | No
         elif child.status == "failed" and _LIMIT.search(said):
             # Of another machine T3 only passes on the words of the provider, and never until when.
             return Verdict(VOID, [], FULL)
+        if child.status == "interrupted" and _BY_SOMEBODY.search(child.answer):
+            return Verdict(VOID, [], STOPPED)
         # The provider's own words help more than ours, for example that it refuses to read this.
         known_ = said and child.status == "failed" and not credential_text.find(said)
         return Verdict(VOID, [], f"{why}: {said}" if known_ else why)
@@ -1068,9 +1127,11 @@ def _worked(child: Child, here: str, since_: float) -> list[Model | None]:
 
 def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tuple[str, str]]:  # fmt: skip
     """Write down what T3 knows of the open readings of this thread. Returns those that began or ended just now, with their
-    state."""
+    state.
+
+    T3 lets a reader go on once its account has room again. As long as nobody has begun in its place, its word counts then."""
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT id, tip, own, began, at FROM readings WHERE thread = ? AND state = 'open'"
+        ask = f"SELECT id, tip, own, began, at, state FROM readings WHERE thread = ? AND {STILL}"
         waits = {row[0]: row[1:] for row in db.execute(ask, (mine[1],))} if db else {}
     if not waits:
         return []
@@ -1079,12 +1140,12 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
         if child.id not in waits:
             continue
         # harness: allow-loop-io the open readings of one thread, mostly one
-        tip, own, began, at = waits[child.id]
+        tip, own, began, at, was = waits[child.id]
         author, _, model = own.partition("/")
         by_ = _worked(child, mine[0], at) if child.status == "completed" else []
         said = judged(child, tip, (author, model), by_, mine[0])
         state_, found, why, until = said or (OPEN, [], "", 0.0)
-        if said or not began:
+        if state_ != was or (said and was == OPEN) or not began:
             last = by_[-1] if by_ else None
             by = "\t".join(child.address) if child.address[1] else "", "/".join(last or (child.provider, child.model))  # fmt: skip
             ended = now if said else 0
@@ -1095,11 +1156,17 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
         return []
     with writing(state, wait) as db:
         db.executemany(
-            """UPDATE readings SET state = ?, began = ?, ended = ?, reader = ?, model = ?, task = ?, found = ?, why = ?, until = ?
-                WHERE id = ? AND state = 'open'""",
+            f"""UPDATE readings SET told = CASE WHEN state = 'void' THEN 0 ELSE told END,
+                       state = ?, began = ?, ended = ?, reader = ?, model = ?, task = ?, found = ?, why = ?, until = ?
+                WHERE id = ? AND {STILL}""",
             changed,
         )
     return [(row[-1], row[0]) for row in changed]
+
+
+STILL: Final = f"(state = 'open' OR (state = 'void' AND why = '{FULL}' AND ended > unixepoch() - 7 * 86400 AND NOT EXISTS (SELECT 1 FROM readings x WHERE x.at > readings.at AND (x.tip = readings.tip OR (x.thread = readings.thread AND x.unit = readings.unit)))))"
+"""The readings whose own reader can still give them a verdict: nobody has read anything newer of the piece. No account stays empty for
+longer than a week."""
 
 
 # ---- What is shown ------------------------------------------------------------------------------------------------------
@@ -1127,7 +1194,10 @@ def note(its: Known, line: desk.Line, now: float) -> str:
     if not line.ready or not line.tip:
         return ""
     lead = its.world.now(line.lead)
-    if not (one := its.of(line.tip)):
+    one = its.of(line.tip)
+    if (waits := its.waits.get(line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
+        return waits
+    if not one:
         if its.stopped(lead, line.unit):
             return "no reader, because it is stopped"
         plan = its.plan(lead, line.unit)
@@ -1141,13 +1211,14 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         # A lead that has named nobody reads once at the end of its desk how to do it, and not on every line.
         return "nobody reads it yet" if plan else ""
     if one.state == OPEN and one.began:
-        return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}"
+        instead = f", {one.why}" if one.why else ""
+        return f"being read by {_short(one.model)} for {since(now - one.when)}, round {one.round} of {ROUNDS}{instead}"
     if one.state == OPEN:
         return f"its reader was not started yet, {since(now - one.when)}"
     if one.state == GO:
         return f"read: GO by {_short(one.model)}{one.beside()}"
     if one.state == VOID and one.until:
-        return f"not read: {one.why} until {_clock(one.until)}"
+        return f"not read: {one.why} until {clock(one.until)}"
     if one.state == VOID:
         return f"not read, its reader gave no verdict: {one.why}"
     return f"read: FIX by {_short(one.model)}, {one.counted() or 'nothing named'}{one.beside()}, round {one.round} of {ROUNDS}"
@@ -1180,7 +1251,7 @@ def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.L
         with suppress(*broken()):
             its = known(state, world, now)
             if not any(world.now(plan.lead) == mine for plan in its.plans):
-                return "You have named no reader, so nobody reads what is ready by itself: `harness desk plan --reader TARGET`."
+                return "You have named no reader, so nobody reads what is ready by itself: `harness desk plan --reader any`, or `--nobody` if none of it needs one."
     return ""
 
 
@@ -1235,7 +1306,7 @@ def look_all(state: Path, now: float) -> None:
     if not (here := threads.machine()):
         return
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT DISTINCT thread FROM readings WHERE state = 'open' OR told = 0"
+        ask = f"SELECT DISTINCT thread FROM readings WHERE told = 0 OR {STILL}"
         waits = [row[0] for row in db.execute(ask)] if db else []
     for thread in waits:
         # harness: allow-loop-io the threads that wait for a reader right now, of which there is a handful
@@ -1271,9 +1342,14 @@ def given_up(its: Known, one: Reading) -> str:
     return f"{said} {names}{way}"
 
 
-def _heard(its: Known, one: Reading) -> str:
+def heard(its: Known, one: Reading) -> str:
     """What the writer reads of a verdict, with what comes next."""
-    return _next(its, one) + _leaves(its, one)
+    said = _next(its, one) + _leaves(its, one)
+    if one.state in (GO, FIX) and one.reader[1].startswith(OURS):
+        # T3 brings its writer only what their own child has answered.
+        there = f"environmentId={json.dumps(one.reader[0])}, " if one.reader[0] != its.world.here else ""  # fmt: skip
+        said += f" Its whole answer: `t3_thread_read({there}threadId={json.dumps(one.reader[1])})`."
+    return said
 
 
 def _next(its: Known, one: Reading) -> str:
@@ -1290,17 +1366,22 @@ def _next(its: Known, one: Reading) -> str:
     if one.state == GO:
         return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk.{'' if one.why else ' There is nothing to send.'}"
     again = "`harness desk say --ready` with the four sentences once more"
-    if one.state == VOID and one.until:
-        return f"{one.unit}, {commit}, counts as not read: {one.why}, with room again on {_clock(one.until)}. Say {again}: if another provider has room and has surely written none of it, you get the call for that one."
+    if one.state == VOID and one.why.startswith(TAKEN):
+        return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
+    if one.state == VOID and one.why == STOPPED:
+        return f"{one.unit}, {commit}, counts as not read: {one.why}. Nobody begins in its place by itself. Say {again} for the next call."
+    if one.state == VOID and one.why in (NOTHING, NAMELESS):
+        return f"{one.unit}, {commit}, counts as not read: {one.why}. Say {again}, and the same reader is asked for it. If you don't, another one begins by itself in two minutes."
     if one.state == VOID:
-        return f"{one.unit}, {commit}, counts as not read: {one.why}. Say {again} for the next call."
-    # The whole answer comes with T3's own message. This has to fit into one step.
+        return f"{one.unit}, {commit}, counts as not read: {one.why}. Another reader begins by itself within two minutes, and there is nothing for you to do."
+    # The whole answer comes with T3's own message, and of one of ours it is read where it stands. This has to fit into one step.
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
+    ours = one.reader[1].startswith(OURS)
     return (
         f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Repair it, commit, and"
-        f" say {again}. The same reader then gets only the difference. If you disagree with a"
-        " finding, ask your lead with `--word`."
+        f" say {again}. {'The next reader gets these points and what is new' if ours else 'The same reader then gets only the difference'}. If you"
+        " disagree with a finding, ask your lead with `--word`."
     )
 
 
@@ -1324,84 +1405,51 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     its = known(state, world, now)
     with migration_view.opened(store(state)) as db:
         ask = "SELECT id FROM reading_heard WHERE thread = ?"
-        heard = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
+        had = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
     came = [x for x in its.readings if x.writer[0] != mine[0] and world.now(x.writer) == mine]  # fmt: skip
-    came = [x for x in came if x.state != OPEN and x.id not in heard and now - x.when < desk.KEPT_S]  # fmt: skip
+    came = [x for x in came if x.state != OPEN and x.id not in had and now - x.when < desk.KEPT_S]  # fmt: skip
     # One at a turn, the newest first. Mostly there is one.
     one = max(came, key=lambda x: x.when, default=None)
-    if not one or len(said := _heard(its, one)) >= room:
+    if not one or len(said := heard(its, one)) >= room:
         return ""
     with writing(state, desk.HOOK_S) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard VALUES(?, ?, ?)", (mine[1], one.id, now))  # fmt: skip
     return said
 
 
-def _named(state: Path, mine: Address, now: float, room: int) -> str:
-    """That a reader is known since this writer has said "ready", once."""
-    its = known(state, desk.world(state, mine[0]), now)
-    with migration_view.opened(store(state)) as db:
-        ask = "SELECT id FROM reading_heard WHERE thread = ? AND id >= ? AND id < ?"
-        rows = db.execute(ask, (mine[1], UNNAMED, UNNAMED[:-1] + "!")).fetchall() if db else []  # fmt: skip
-    for unit, tip in (row[0].removeprefix(UNNAMED).split("\t") for row in rows):
-        ours = (x for x in its.world.lines if (x.sender, x.unit) == (mine, unit))
-        line = next(ours, None)
-        gone = not line or not line.ready or line.tip != tip or its.of(tip)
-        plan = None if gone or not line else its.plan(its.world.now(line.lead), unit)
-        if not gone and not plan:
-            continue
-        said = ""
-        if plan and plan.target:
-            by = f"{plan.target['providerInstanceId']}/{plan.target['model']}"
-            said = f"Your lead has named a reader for {unit}: {by}. Hand in {tip[:12]} once more with `harness desk say --ready` and the four sentences to get the call."
-            if len(said) >= room:
-                return ""
-        # harness: allow-loop-io the units of one thread that wait for a reader, mostly one
-        waits(state, mine, unit, "", now, desk.HOOK_S)
-        if said:
-            return said
-    return ""
-
-
 def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    """What a writer reads between two steps: its verdicts, each once, that a reader is to end, and that one is named.
+    """What a writer reads between two steps: its verdicts, each once, and that a reader is to end.
 
     It is for a hook, so it waits for no store longer than `desk.HOOK_S`. What can't be noted then is not said either, and the
     next step has it."""
     with migration_view.opened(store(state)) as db:
-        ask = """SELECT (SELECT count(*) FROM readings WHERE thread = ?1 AND (state = 'open' OR told < 2)),
-                        (SELECT count(*) FROM reading_heard WHERE thread = ?1 AND id >= ?2 AND id < ?3)"""
-        about = thread, UNNAMED, UNNAMED[:-1] + "!"
-        open_, unnamed_ = db.execute(ask, about).fetchone() if db else (0, 0)
+        ask = "SELECT count(*) FROM readings WHERE thread = ? AND (state = 'open' OR told < 2)"
+        open_ = db.execute(ask, (thread,)).fetchone()[0] if db else 0
     if not (here := threads.machine()):
         return ""
-    if unnamed_ and (said := _named(state, (here, thread), now, room)):
-        return said
     if not open_:
         return _from_before(state, (here, thread), now, room) if begins else ""
     look(state, (here, thread), now, wait=desk.HOOK_S)
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT id, state, began, halted, late, at, task FROM readings WHERE thread = ? AND (state = 'open' OR told < 2)"
+        ask = "SELECT id, state, began, halted, task FROM readings WHERE thread = ? AND (state = 'open' OR told < 2)"
         rows = db.execute(ask, (thread,)).fetchall() if db else []
     if not rows:
         return ""
     its = known(state, desk.world(state, here), now)
     by_id = {one.id: one for one in its.readings}
     texts: list[tuple[str, str, str]] = []
-    for id_, state_, began, halted, late, at, task_ in rows:
+    for id_, state_, began, halted, task_ in rows:
         if not (one := by_id.get(id_)):
             continue
         if state_ != OPEN:
             of = (x for x in its.world.lines if (x.sender, x.unit) == (one.writer, one.unit))  # fmt: skip
-            line, said = next(of, None), _heard(its, one)
+            line, said = next(of, None), heard(its, one)
             if line and line.ready and line.tip and line.tip != one.tip:
                 said += f' You have said "ready" for {line.tip[:12]} since. Say it once more, and that one is read next.'
             texts.append(("told = 2", id_, said))
-        elif began and not halted and its.stopped(its.world.now(one.lead), one.unit):
+        elif began and not halted and task_ and its.stopped(its.world.now(one.lead), one.unit):  # fmt: skip
             said = f"The reading of {one.unit} was stopped. End its reader now: `task_cancel(taskId={json.dumps(task_)})`. Its verdict, if one still comes, starts nothing."
             texts.append(("halted = 1", id_, said))
-        elif not began and not late and now - at >= LATE_S:
-            said = f"The call for the reader of {one.unit} was never sent, {since(now - at)} ago. Hand it in once more with `harness desk say --ready` and the four sentences to get the same call."
-            texts.append(("late = 1", id_, said))
     out: list[str] = []
     done: dict[str, list[str]] = {}
     for column, id_, said in texts:
@@ -1414,6 +1462,6 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         with writing(state, desk.HOOK_S) as db:
             for column, ids in done.items():
                 ask = f"UPDATE readings SET {column} WHERE id IN (SELECT value FROM json_each(?))"
-                # harness: allow-loop-io three columns at most
+                # harness: allow-loop-io two columns at most
                 db.execute(ask, (json.dumps(ids),))
     return "\n".join(out)

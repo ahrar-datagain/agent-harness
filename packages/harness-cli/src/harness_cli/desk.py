@@ -54,7 +54,7 @@ As a lead:
   harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
   harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours, and its project
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
-  harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
+  harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. Whoever says "ready" gets the call
   harness desk board                what people see of all pieces, and its page on Colophon
   harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
 

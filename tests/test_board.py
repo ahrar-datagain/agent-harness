@@ -23,6 +23,7 @@ from tests.test_neighbours import one as one
 from tests.test_readings import HIGH, Writer, verdict
 from tests.test_readings import lead as lead
 from tests.test_readings import named as named
+from tests.test_readings import room as room
 from tests.test_readings import writer as writer
 from tests.test_waiting import ME, Queue
 from tests.test_waiting import queue as queue

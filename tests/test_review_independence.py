@@ -3,16 +3,43 @@
 import hashlib
 import json
 import shlex
+import sqlite3
 import subprocess
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.test_desk import Desk
+from tests.test_desk import later as later
+from tests.test_neighbours import Machine, stamp
+from tests.test_neighbours import another as another
+from tests.test_neighbours import ends as ends
+from tests.test_neighbours import one as one
+from tests.test_readings import HIGH, P, Writer, read, verdict
+from tests.test_readings import lead as lead
+from tests.test_readings import named as named
+from tests.test_readings import room as room
+from tests.test_readings import writer as writer
+from tests.test_waiting import queue as queue
 
 import harness_cli
-from harness_core import consult, paths, radar, receipts, work
+from harness_cli import readings as command
+from harness_core import (
+    consult,
+    fresh_readers,
+    goes_on,
+    move_t3,
+    paths,
+    radar,
+    readings,
+    receipts,
+    work,
+)
 from harness_core.errors import HarnessError
 
 WRITER = radar.Actor("writer", "antigravity", True)
@@ -394,3 +421,118 @@ def test_stored_issuer_alias_cannot_consume_assignment(
 
 
 # One independence check for every kind of verdict (review round 1: B-04, B-07, B-14, B-18).
+
+
+# ---- Of two readers one counts (`fresh_readers`) ------------------------------------------------------------------------
+
+
+class Readers:
+    """T3 on this machine, as far as `fresh_readers` asks it to begin and to end somebody."""
+
+    def __init__(self, on: Machine) -> None:
+        self.on, self.begun, self.ended = on, list[move_t3.New](), list[str]()
+        # How the turn of whoever begins next stands.
+        self.status, self.refuses, self.ahead = "running", False, 0.0
+        on.sql(f"CREATE TABLE {P}turn_items(thread_id TEXT, run_id TEXT, type TEXT, status TEXT, payload_json TEXT)")  # fmt: skip
+        on.sql(f"CREATE INDEX {P}turn_items_thread_type_idx ON {P}turn_items(thread_id, type, status)")  # fmt: skip
+        on.sql(f"ALTER TABLE {P}messages ADD COLUMN created_at TEXT")
+        on.sql(f"CREATE INDEX {P}messages_thread_created_idx ON {P}messages(thread_id, created_at, message_id)")  # fmt: skip
+
+    def launch(self, new: move_t3.New) -> bool:
+        if self.refuses:
+            raise move_t3.Refused("orchestration.launchThread", "no room")
+        self.begun.append(new)
+        at = stamp(time.time())
+        self.on.sql(f"INSERT INTO {P}threads VALUES(?, 'project', ?, '{{}}')", new.thread, new.title)  # fmt: skip
+        self.says(new.thread, "user", new.text)
+        run = {
+            **{"userMessageId": f"{new.thread}:user", "activeAttemptId": new.thread},
+            **{"startedAt": None if self.status == "queued" else at},
+            "modelSelection": {"instanceId": new.model["instanceId"], "model": new.model["model"]},
+        }  # fmt: skip
+        self.on.sql(f"INSERT INTO {P}runs VALUES(?, ?, 1, ?, ?, NULL, ?)", f"run:{new.thread}", new.thread, self.status, at, json.dumps(run))  # fmt: skip
+        self.on.sql(f"INSERT INTO {P}provider_turns VALUES(?, ?, 1, ?, ?)", f"turn:{new.thread}", new.thread, new.thread, json.dumps({"model": new.model["model"]}))  # fmt: skip
+        return True
+
+    def says(self, thread: str, role: str, text: str) -> None:
+        at = stamp(time.time())
+        self.on.sql(f"INSERT INTO {P}messages(message_id, thread_id, role, updated_at, created_at, payload_json) VALUES(?, ?, ?, ?, ?, ?)", f"{thread}:{role}", thread, role, at, at, json.dumps({"text": text}))  # fmt: skip
+
+    def answers(self, word: str, tip: str, *open_: str) -> None:
+        new = self.begun[-1]
+        self.says(new.thread, "assistant", verdict(readings.marked(new.text), word, tip, *open_))  # fmt: skip
+        self.on.sql(f"UPDATE {P}runs SET status = 'completed', completed_at = ? WHERE thread_id = ?", stamp(time.time() + 1), new.thread)  # fmt: skip
+
+    def t3(self, *args: str, text: str = "", seconds: float = 0) -> str:
+        self.ended.append(args[-1])
+        return ""
+
+    def goes(self, times: int = 1) -> None:
+        self.on.here()
+        for _ in range(times):
+            # Each time what was put off for a moment is due again.
+            self.ahead += 31
+            fresh_readers.look(self.on.config, time.time() + self.ahead)
+
+
+@pytest.fixture
+def t3(writer: Writer, monkeypatch: pytest.MonkeyPatch) -> Readers:
+    its = Readers(writer.on)
+
+    def stops(thread: str, _why: str) -> None:
+        its.ended.append(thread)
+
+    def wrote(*_: object) -> tuple[set[str], set[str]]:
+        return {"claudeAgent"}, set()
+
+    def filtered(_: object) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(command, "_wrote", wrote)
+    monkeypatch.setattr(goes_on, "filtered", filtered)
+    monkeypatch.setattr(move_t3, "launch", its.launch)
+    monkeypatch.setattr(move_t3, "stop", stops)
+    monkeypatch.setattr(move_t3, "t3", its.t3)
+    return its
+
+
+def rows(on: Machine, tip: str) -> list[tuple[str, str]]:
+    """What is kept of the readings of one commit, the oldest first."""
+    with closing(sqlite3.connect(readings.store(on.config.state))) as db:
+        ask = "SELECT id, state FROM readings WHERE tip = ? ORDER BY at, began"
+        return db.execute(ask, (tip,)).fetchall()
+
+
+@pytest.mark.usefixtures("isolated_agent_environment")
+def test_the_first_reader_keeps_it_until_another_one_has_begun(lead: Desk, named: Writer, t3: Readers, later: Callable[[float], None]) -> None:  # fmt: skip
+    tip = named.commits()
+    reading = named.ready()
+    t3.goes()
+    assert not t3.begun, "its call was given out a moment ago"
+    later(fresh_readers.UNSENT_S + 1)
+    t3.status = "queued"
+    t3.goes()
+    assert len(t3.begun) == 1 and rows(named.on, tip) == [(reading["id"], "open")]
+    # The writer sends the call after all, and that reader is faster.
+    named.ends(named.starts(reading), verdict(reading["id"], "GO", tip))
+    assert "is read: GO by gemini-4-neon" in named.hears()
+    t3.goes()
+    assert rows(named.on, tip) == [(reading["id"], "go")]
+    assert t3.begun[0].thread in t3.ended, "the other one is told that it is over"
+
+
+@pytest.mark.usefixtures("isolated_agent_environment")
+def test_after_another_one_has_begun_only_its_word_counts(lead: Desk, named: Writer, t3: Readers, later: Callable[[float], None]) -> None:  # fmt: skip
+    tip = named.commits()
+    reading = named.ready()
+    later(fresh_readers.UNSENT_S + 1)
+    t3.goes(2)
+    assert "another reader has it now" in named.hears()
+    named.ends(named.starts(reading), verdict(reading["id"], "GO", tip))
+    named.hears()
+    t3.goes()
+    assert [state for _, state in rows(named.on, tip)] == ["void", "open"]
+    assert not (found := read(named.on, tip)) or not found.ok
+    t3.answers("FIX", tip, HIGH)
+    t3.goes()
+    assert "FIX by" in named.hears() and [x for _, x in rows(named.on, tip)] == ["void", "fix"]  # fmt: skip

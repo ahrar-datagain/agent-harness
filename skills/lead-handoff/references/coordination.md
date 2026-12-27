@@ -47,7 +47,7 @@ the [host rules](hosts/t3-code.md).
 | --- | --- |
 | Answer a question or lift a don't | `harness desk answer ID "..."` |
 | A line is dealt with | `harness desk take UNIT` |
-| Who reads what is ready | `harness desk plan --reader TARGET` |
+| Who reads what is ready | `harness desk plan --reader any`, for whoever has room, or a TARGET |
 
 - Only a question, being stuck or a don't also needs a message. The desk
   prints it ready to send. Everything else is read at the next break.

@@ -28,6 +28,7 @@ from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
+from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -968,13 +969,11 @@ def _message(state: Path, ask: Row) -> Row:
     return kept_messages.take(state, ask)
 
 
-def _starts(what: str) -> Callable[[Path, Row], Row]:
-    """What a ticket that starts an agent by itself needs done on another machine."""
+def _of(module: str, what: str) -> Callable[[Path, Row], Row]:
+    """What another part needs done on this machine for one that asks."""
 
     def does(state: Path, ask: Row) -> Row:
-        from harness_core import ticket_starts
-
-        return getattr(ticket_starts, what)(state, ask)
+        return getattr(import_module(f"harness_core.{module}"), what)(state, ask)
 
     return does
 
@@ -986,9 +985,13 @@ DOES: Final[Mapping[str, Callable[[Path, Row], Row]]] = {
     "stop": lambda state, ask: stop(state, checked(ask["id"])),
     "show": lambda state, ask: show(state, checked(ask["id"]), int(ask["lines"])),
     "message": _message,
-    "ticket": _starts("heard"),
-    "ticket-thread": _starts("begins"),
-    "ticket-thread-stop": _starts("ends"),
+    "ticket": _of("ticket_starts", "heard"),
+    "ticket-thread": _of("ticket_starts", "begins"),
+    "ticket-thread-stop": _of("ticket_starts", "ends"),
+    "reader-begins": _of("fresh_readers", "begins"),
+    "reader-stands": _of("fresh_readers", "stands"),
+    "reader-ends": _of("fresh_readers", "ends"),
+    "reader-waits": _of("fresh_readers", "tells"),
 }
 
 
@@ -1074,6 +1077,8 @@ def serve(argv: Sequence[str] = ()) -> int:
         if ask["do"] in in_time.DOES:
             in_time.answer(paths.resolve().state, ask, line)
             return 0
+        if ask["do"] not in DOES:
+            raise No("handed_older", "Its harness is older and doesn't know this yet.")
         said = DOES[ask["do"]](paths.resolve().state, ask)
     except No as exc:
         said = {"ok": False, "code": exc.code, "said": exc.said, "unknown": isinstance(exc, Unknown)}  # fmt: skip
