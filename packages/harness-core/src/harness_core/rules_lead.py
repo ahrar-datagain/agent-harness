@@ -12,7 +12,17 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
 
-from harness_core import desk, host, paths, places, rules_source, t3_runs, words
+from harness_core import (
+    desk,
+    host,
+    paths,
+    places,
+    rules_source,
+    t3_runs,
+    threads,
+    who_hears,
+    words,
+)
 
 BEGINS: Final = (places.DELEGATE, places.LAUNCH, "create_threads")
 """With these calls a thread begins to lead, whatever became of the call."""
@@ -57,5 +67,16 @@ def leading(state: Path, at: Mapping[str, float]) -> set[str]:
 
 def text(config: paths.HarnessPaths, thread: str, begins: bool = False) -> str:
     """The rules for whoever leads, if this thread does. Nothing where there are none. `begins` if it is just beginning a helper."""
+    if not begins and not leads(config.state, thread, time.time()):
+        return ""
     raw = host.read(rules_source.leads_file(config))
-    return raw.decode().strip() if raw and (begins or leads(config.state, thread, time.time())) else ""  # fmt: skip
+    return "\n".join(filter(None, (raw.decode().strip() if raw else "", _whole(config.state, thread))))  # fmt: skip
+
+
+def _whole(state: Path, thread: str) -> str:
+    """The question for whoever leads others in a project of which nobody has said yet who leads all of it."""
+    here = threads.machine()
+    world = desk.glimpse(state, here) if here else None
+    if not world or not who_hears.unsaid(world, (here, thread)):
+        return ""
+    return f"Nobody has said yet who leads all of this project, so what is about the whole of it goes to whoever leads the harness. If that is you, and not only a part of it: `{desk.LEADS}`, once."

@@ -47,6 +47,11 @@ PART: Final = "part"
 PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and the settings of T3"}  # fmt: skip
 """What of the harness itself can have a lead of its own. `take_over` keeps who that is, as if the part were a thread before
 them. So it reaches every machine, and goes along with a move and a hand-over."""
+HARNESS: Final[Address] = (PART, "b5d46474bfecf005c02371c2482df0486f8a4d52")
+"""The harness is a project like any other: a part of that name for each of its repositories, by its first commit, because that is the
+only name that every machine has for it."""
+LEADS: Final = "harness desk take-over project"
+"""With this whoever leads a whole project says so, once."""
 _THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 NOTICED: Final = "harness:noticed:"
@@ -812,9 +817,8 @@ def _led_by(world: World) -> None:
             lead = who_hears.leads(world, ask.sender) or NOBODY
             note = ""
             if who_hears.not_known(world, ask.sender):
-                you = who_hears.YOU_LEAD in who_hears.news(world, ask).why
-                there = ", and you lead there" if you else ""
-                note = f" (nobody knows who gave it its work{there})"
+                why = who_hears.of(world, ask.sender).why.partition(". ")[0]
+                note = f" ({why[0].lower()}{why[1:]})"
             ask = ask._replace(lead=lead, text=ask.text + note)
         kept.append(ask)
     world.asks = kept
@@ -1263,13 +1267,44 @@ class _Shown:
                 spread(state, now)
 
 
+def is_project(who: Address) -> bool:
+    return who[0] == PART and who[1] not in PARTS
+
+
+def project_there(mine: Address, now: float) -> tuple[str, set[str]]:
+    """The project of this thread, or of the folder in which somebody calls it, by its name in T3 and its repositories. What it only
+    has a link to belongs to another one."""
+    from harness_core import own_changes
+
+    look = threads.look(now)
+    one = next((one for one in look.threads if one.id == mine[1]), None) if look else None  # fmt: skip
+    root = Path(one.root) if one and one.root else Path.cwd()
+    # harness: allow-loop-io the repositories of one project, asked once for a command
+    repos = {own_changes.identity(repo) for repo, _ in own_changes.checkouts(root)} - {""}  # fmt: skip
+    if not repos:
+        raise No("desk_no_repository", f"{root} has no repository with a commit, so no other machine would know which project that is.")  # fmt: skip
+    return one.project if one else root.name, repos
+
+
+def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now: float) -> set[Address]:  # fmt: skip
+    """From now on this thread leads all of this: a project, or a part of the harness. Returns who did until now. Their own desk stays
+    theirs, and only what is about the whole goes along."""
+    its = [(PART, one) for one in parts]
+    had = {who for one in its if (who := world_.now(one)) != one}
+    if had == {mine} and all(world_.now(one) == mine for one in its):
+        raise No("desk_yours", "You lead that already.")
+    with writing(state) as db:
+        db.executemany("INSERT OR REPLACE INTO desk_heirs VALUES(?, ?, ?)", [("\t".join(one), "\t".join(mine), now) for one in its])  # fmt: skip
+    return had - {mine}
+
+
 def take_over(state: Path, world_: World, mine: Address, old: Address, now: float) -> bool:  # fmt: skip
     """From now on this thread leads in the place of another one. All that lies on its desk is here then, and what agents
     say to it comes here. False, if nobody here can say whether there is such a thread: on another machine it may be settled
     already, and its writers still work."""
     if (old := world_.now(old)) == mine:
         raise No("desk_yours", "That is your own desk already.")
-    known = old[0] == PART or old in world_.states or any(world_.of(old))
+    known = old in world_.states or any(world_.of(old))
     if old[0] == mine[0] and not known and not (known := bool(about(old)[0])):
         raise No("desk_no_such_thread", f"No thread {old[1]} is known here. Check its ID, and name its machine with --at.")  # fmt: skip
     if not known and old[0] not in world_.machines:
@@ -1366,7 +1401,10 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}. A message only fails too, until there is room or another account takes over.{_all_the_same(ask.text, ask)}"
     if ask.kind == STOPPED:
         return f"{ask.unit} IS STUCK, {ago} ago: {ask.text}. A message wakes it: {way}"
+    from harness_core import who_hears
+
     until = f" · until then: {ask.meanwhile}" if ask.meanwhile else ""
+    until += f" · {why}" if (why := who_hears.instead(world_, ask)) else ""
     way = f' -> `harness desk answer {ask.id} "..."`' if answers else ""
     return f"{ask.unit} {KINDS[ask.kind]}, {since(now - ask.when)} ago: {ask.text}{until}{way}"
 
@@ -1792,15 +1830,17 @@ def brings(
     return "\n".join([head, *details])
 
 
+GONE: Final = {
+    "settled": "is settled",
+    "cancelled": "was stopped by hand",
+    "done": "has done its task",
+    "failed": "stopped with an error",
+}
+
+
 def why_not(passed: Collection[tuple[Address, str]]) -> str:
     """Why those who led first don't hear of it."""
-    reasons = {
-        "settled": "is settled",
-        "cancelled": "was stopped by hand",
-        "done": "has done its task",
-        "failed": "stopped with an error",
-    }
-    said = [reasons[why] for _, why in passed if why in reasons]
+    said = [GONE[why] for _, why in passed if why in GONE]
     return f"Your lead {said[0]}" if said else "You lead in the place of your own lead"
 
 

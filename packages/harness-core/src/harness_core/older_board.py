@@ -38,7 +38,6 @@ from harness_core.neighbours_list import digest
 from harness_core.older import (
     BACK,
     FOUND,
-    GRAVE,
     GROUP,
     LIVE,
     MENDED,
@@ -116,7 +115,7 @@ class _Board:
     def __init__(self, run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:  # fmt: skip
         self.run, self.state, self.now, self.who = run, run.state, run.now, who
         self.row: Row = run.kept.setdefault(FAULTS, {})
-        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "left", "open", "who"):  # fmt: skip
+        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "alone", "open", "who"):  # fmt: skip
             self.row.setdefault(name, {})
         self.parts = older.parts(run.state, run.world)
         self.projects: list[str] = run.place.get("projects", [])
@@ -138,9 +137,10 @@ class _Board:
         self.anew()
         self.ends()
         self.tells()
-        self.nobody()
         self.row.pop("trouble", None)
         self.notes()
+        self.nobody()
+        self.saves()
 
     # ---- What stands there -----------------------------------------------------------------------------------------------
 
@@ -626,21 +626,20 @@ class _Board:
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip
 
     def nobody(self) -> None:
-        """Whoever leads a project hears which tickets have a grave fault and nobody who works on them. That they get fewer is said once an
-        hour at most."""
+        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. That they get fewer is said once an hour at
+        most."""
         late = defaultdict[str, dict[str, str]](dict)
-        for one in self.there.values():
-            grave = Counter(old.weight for old in one.open() if old.weight in GRAVE and old.how != READY)  # fmt: skip
-            if grave and one.row["group"] and not one.shut and not self.who.get(one.key):  # fmt: skip
-                late[one.project][one.key] = ", ".join(f"{grave[weight]} {weight}" for weight in GRAVE if grave[weight])  # fmt: skip
-        told: Row = self.row["left"]
+        open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
+        for key, grave in older.alone(open_, self.row["who"].keys()).items():
+            late[self.there[key].project][key] = older.many(grave)
+        told: Row = self.row["alone"]
         for project in {*late, *told}:
             its = late.get(project, {})
             keys, said = told.get(project, ([], False))
             if its.keys() == {*keys} and (said or not self.hour) or (its and its.keys() < {*keys} and not self.hour):  # fmt: skip
                 continue
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
-            why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults. One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
+            why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
             folder = next((self.run.repos[repo] for repo, name in self.row["names"].values() if name == project and repo in self.run.repos), None)  # fmt: skip
             # harness: allow-loop-io once for each project in which there is a new one
             told[project] = [first, who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder)]  # fmt: skip
@@ -663,7 +662,6 @@ class _Board:
             # Elsewhere the one who keeps the tickets in step with the work writes this.
             if key.rpartition("-")[0] in alone and self.row["tickets"][key]["group"]:
                 self.holds(key, (who[0], who[1]))
-        self.saves()
 
     def holds(self, key: str, who: Address) -> None:
         talk = self.run.talk(who)

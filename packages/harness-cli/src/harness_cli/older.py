@@ -4,7 +4,7 @@ import argparse
 import json
 import os
 import time
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,11 +29,6 @@ from . import pieces
 type Answer = tuple[Row, list[str]]
 
 
-def _many(its: Sequence[Open]) -> str:
-    many = Counter(one.weight for one in its)
-    return ", ".join(f"{many[weight]} {weight}" for weight in WEIGHTS if many[weight])
-
-
 def _list(state: Path, world: desk.World) -> Answer:
     its = older.open_(state, world)
     parts = [*older.parts(state, world).values()]
@@ -41,17 +36,23 @@ def _list(state: Path, world: desk.World) -> Answer:
     by: defaultdict[str, list[Open]] = defaultdict(list)
     for one in sorted(its, key=lambda one: WEIGHTS.index(one.weight)):
         by[one.ticket].append(one)
+    alone, wait = older.alone(its, who.keys()), sum(bool(one.commit) for one in its)
     out = [f"{len(its)} open, {sum(one.weight == 'CRITICAL' for one in its)} critical"]
+    if its:
+        out[0] += f", {wait} of them only wait for their repair to go live. Nobody works on {len(alone)} ticket{'s' * (len(alone) != 1)} with a grave one"  # fmt: skip
     for key in sorted(by.keys() - {""}, key=lambda key: (WEIGHTS.index(by[key][0].weight), key)):  # fmt: skip
         title = world.titles.get(threads.follow(world.moves, (who[key][0], who[key][1])), ("a thread",))[0] if key in who else ""  # fmt: skip
-        has = f"{threads.one_line(title, 60)} works on it" if title else "nobody works on it"  # fmt: skip
-        out.append(f"{key}: {_many(by[key])}, {has}. First: {by[key][0].what}")
+        has = f"{threads.one_line(title, 60)} works on it" if title else "nobody works on it" if key in alone else "nothing grave left to repair"  # fmt: skip
+        ready = sum(bool(one.commit) for one in by[key])
+        waits = " (repaired, not live yet)" if ready == len(by[key]) else f" ({ready} repaired, not live yet)" * bool(ready)  # fmt: skip
+        first = alone.get(key, by[key])[0].what
+        out.append(f"{key}: {older.many(by[key])}{waits}, {has}. First: {first}")
     if by[""]:
         out += ["Not on a ticket yet, or their project has none:", *map(older_told.line, by[""])]  # fmt: skip
     if by.keys() - {""}:
         out.append("The lines of one: `harness older KEY`, and everything about them stands on the ticket.")  # fmt: skip
     trouble = sorted({one for part in parts for one in part.get("trouble", ())})
-    return {"faults": [one._asdict() for one in its], "who": who, "trouble": trouble}, [*out, *trouble]  # fmt: skip
+    return {"faults": [one._asdict() for one in its], "who": who, "alone": [*alone], "trouble": trouble}, [*out, *trouble]  # fmt: skip
 
 
 def _show(state: Path, world: desk.World, what: str) -> Answer:

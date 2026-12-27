@@ -16,6 +16,8 @@ NOW, HOUR = 10_000.0, 3600
 X, L, N, P, K, B = (("m1", name) for name in "XLNPKB")
 FAR = "m2", "L"
 """A lead on another machine."""
+R1, R2 = (desk.PART, "r1"), (desk.PART, "r2")
+"""A project with two repositories. Who leads it is a row like that of a take-over."""
 
 
 def world(**more: Any) -> World:
@@ -68,24 +70,17 @@ def test_a1_a_direct_note_to_another_project_only_addresses_that_note(takeover: 
     assert found.of(N)[0] == [note]
     assert who_hears.of(found, X).whom == L
     assert who_hears.default_lead(found, X, N, L) == L
-    assert who_hears.leads_part(Path(), "", world=found) == L
     assert who_hears.leads(found, L) == (N if takeover else P)
 
 
-def test_a1_an_earlier_warning_does_not_choose_the_next_recipient() -> None:
-    projects = {X: "agent-harness", L: "agent-harness", N: "other", K: "other"}
-    found = world(
-        states=dict.fromkeys(projects, "running"),
-        projects=projects,
-        led={X: L, L: N},
-        heirs=[(150, P, N), (100, (desk.PART, "machines"), K)],
-        asks=[ask(("m1", "harness"), N)._replace(over=200)],
-    )
-    assert who_hears.leads_part(Path(), "", world=found) == L
-    assert who_hears.leads_part(Path(), "machines", world=found) == K
-    assert who_hears.leads_part(Path(), "", world=found) == L
-    only_elsewhere = world(projects=projects, states=found.states, led={X: N})
-    assert who_hears.leads_part(Path(), "", world=only_elsewhere) is None
+def test_a1_whoever_leads_a_whole_project_is_led_by_nobody_they_write_to() -> None:
+    more: dict[str, Any] = {"states": dict.fromkeys((X, L), "running")}
+    note = [line(X, L, 200, "Note")]
+    assert who_hears.leads(world(lines=note, **more), X) == L
+    whole = world(lines=note, heirs=[(100, R1, X)], **more)
+    assert who_hears.leads(whole, X) is None and not who_hears.not_known(whole, X)
+    given = world(lines=note, heirs=[(100, R1, X)], led={X: N}, **more)
+    assert who_hears.leads(given, X) == N
 
 
 def test_a3_if_a_person_began_it_nobody_leads_it_but_the_owner() -> None:
@@ -97,7 +92,7 @@ def test_a3_if_a_person_began_it_nobody_leads_it_but_the_owner() -> None:
 def test_a4_not_known_is_not_the_same_as_nobody() -> None:
     # Somebody leads where it works. That one hears it only if nobody knows who gave it its work.
     more: dict[str, Any] = {
-        **{"repos": {X: ["r1"], L: ["r1"]}, "heirs": [(50.0, P, L)]},
+        **{"repos": {X: ["r1"]}, "heirs": [(50.0, R1, L)]},
         "states": {X: "running", L: "running"},
     }
     unknown, nobody = world(**more), world(led={X: NOBODY}, **more)
@@ -365,20 +360,19 @@ def test_c12_if_nobody_leads_it_the_owner_hears_it_at_once() -> None:
 
 @pytest.mark.parametrize(("state", "how"), [("running", STEP), ("completed", WAKE)])
 def test_c13_if_nobody_knows_its_lead_whoever_leads_where_it_works_hears_it(state: str, how: str) -> None:  # fmt: skip
-    more = {"repos": {X: ["r1"], N: ["r1"]}, "heirs": [(50.0, P, N)]}
+    more = {"repos": {X: ["r1"]}, "heirs": [(50.0, R1, N)]}
     found = who_hears.of(world(states={X: "failed", N: state}, **more), X)
     assert heard(found) == (N, how)
-    assert found.why.startswith("Nobody knows who gave this thread its work")
+    assert found.why.startswith("Nobody knows who gave it its work, and you lead there")
 
 
-def test_c13_only_whoever_leads_there_is_told_that_they_do() -> None:
-    more: dict[str, Any] = {"repos": {X: ["r1"], N: ["r1"]}, "heirs": [(50.0, P, N)]}
-    states = {X: "failed", N: "failed", B: "running"}
-    found = world(states=states, led={N: B}, **more)
+def test_c13_otherwise_whoever_leads_the_harness_hears_it_with_the_reason() -> None:
+    more: dict[str, Any] = {"repos": {X: ["r1"]}, "heirs": [(50.0, R1, N), (60.0, desk.HARNESS, B)]}  # fmt: skip
+    found = world(states={X: "failed", N: "failed", B: "running"}, **more)
     first, late = who_hears.of(found, X), who_hears.of(found, X, waited=HOUR)
-    assert first.whom == N and "you lead here" in first.why
-    assert late.whom == B and "Nobody knows" in late.why
-    assert "you lead here" not in late.why
+    assert first.whom == N and who_hears.YOU_LEAD in first.why
+    assert late.whom == B and "whoever leads" in late.why
+    assert who_hears.YOU_LEAD not in late.why
 
 
 def test_c14_if_nobody_leads_there_either_the_owner_hears_that_it_is_not_known() -> None:  # fmt: skip
@@ -472,66 +466,71 @@ def test_c18_a_way_up_that_is_a_circle_ends_at_the_owner() -> None:
     assert [who for who, _ in found.passed] == [L, K]
 
 
-# ---- D: who leads where it works ----------------------------------------------------------------------------------------
+# ---- D: who leads a whole project ----------------------------------------------------------------------------------------
 
 
-def where(**more: Any) -> World:
-    """Nobody knows who gave X its work. N and L work in the same repository, L on another machine."""
+def whole(*heirs: tuple[float, Address, Address], **more: Any) -> World:
+    """Something that is about the project itself. K leads the harness, and most of the open lines there lie with P."""
     about: dict[str, Any] = {
-        "repos": {X: ["r1", "r2"], N: ["r1"], FAR: ["r2"], K: ["r3"]},
-        "states": dict.fromkeys((X, N, FAR, K), "running"),
+        "states": dict.fromkeys((X, N, FAR, K, P), "running"),
+        "projects": {P: "Shop"},
+        "repos": {P: ["r1", "r2"], X: ["r1"]},
+        "lines": [line(X, P, unit=f"U{n}") for n in range(33)],
     }
-    return world(**about | more)
+    return world(**about | {"heirs": [(1.0, desk.HARNESS, K), *heirs]} | more)
 
 
-def test_d1_whoever_took_over_a_desk_there_last() -> None:
-    heirs = [(200.0, ("m2", "old"), FAR), (100.0, P, N), (300.0, B, K)]
-    assert who_hears.of(where(heirs=heirs), X).whom == FAR
+def goes(found: World, *repos: str, about: str = "") -> tuple[Address | None, str]:
+    """Who reads a line about these repositories, and what is said beside it."""
+    said = ask(("m1", "faults"), who_hears.belongs(found, repos, about))
+    hears = found.hears(said)
+    assert hears.whom is None or found.on(said, hears.whom)
+    # Whoever is gone finds it there if they come back. Nobody is woken but the one who hears it.
+    assert not any(found.on(said, one) for one in (N, FAR, K, P) if one != hears.whom and one not in dict(hears.passed))  # fmt: skip
+    return hears.whom, who_hears.instead(found, said)
 
 
-def test_d2_otherwise_whoever_has_the_most_open_units_there() -> None:
-    senders = [("m1", f"S{n}") for n in range(6)]
-    repos = {X: ["r1"], N: ["r1"], FAR: ["r1"], **{one: ["r1"] for one in senders}}
-    lines = [line(one, FAR, 100 + n, f"U{n}") for n, one in enumerate(senders[:2])]
-    lines += [line(senders[2], N, 200, "U2")]
-    assert who_hears.of(where(repos=repos, lines=lines), X).whom == FAR
-    # What was taken is no open unit any more.
-    taken = [line(one, N, 300 + n, f"T{n}") for n, one in enumerate(senders[3:])]
-    marks = {one.key: Mark(one.at, one.at, "", 0) for one in taken}
-    found = where(repos=repos, lines=lines + taken, marks=marks)
-    assert who_hears.of(found, X).whom == FAR
-    # As many as the other one, and the last line went to N.
-    lines += [line(senders[3], N, 400, "U3")]
-    assert who_hears.of(where(repos=repos, lines=lines), X).whom == N
+def test_d1_whoever_has_said_it_and_not_whoever_has_the_most_on_their_desk() -> None:
+    said = (200.0, R1, FAR), (200.0, R2, FAR)
+    assert goes(whole(*said), "r1", "r2") == goes(whole(*said), "r2") == (FAR, "")
+    # The last word counts, also of only one of the repositories.
+    assert goes(whole(*said, (300.0, R2, N)), "r1", "r2") == (N, "")
 
 
-@pytest.mark.parametrize("why", ["settled", "stopped by hand", "itself"])
-def test_d3_whoever_can_not_hear_it_does_not_count_there(why: str) -> None:
-    states = {X: "failed", FAR: "running"}
-    if why == "stopped by hand":
-        states[N] = "interrupted"
-    last = X if why == "itself" else N
-    heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, last)]
-    assert heard(who_hears.of(where(heirs=heirs, states=states), X)) == (FAR, STEP)
+def test_d2_it_goes_along_with_a_hand_over_and_a_move() -> None:
+    said = (200.0, R1, L)
+    assert goes(whole(said, (300.0, L, N)), "r1") == (N, "")
+    assert goes(whole(said, moves={L: FAR}), "r1") == (FAR, "")
+    # What was said before anybody led it lies with whoever says it later.
+    before = ask(("m1", "faults"), R1, at=100)
+    assert whole().hears(before).whom == K and whole(said).now(R1) == L
+    assert whole((200.0, R1, N)).hears(before).whom == N
 
 
-def test_d4_with_nothing_on_any_desk_it_is_whoever_leads_most_of_those_there() -> None:
-    """26 Dec: all of it was read, so nobody led there, and what the harness has to say of itself reached nobody."""
-    there = [("m2", f"S{n}") for n in range(4)]
-    projects = dict.fromkeys((X, *there[:3]), "Shop") | {there[3]: "Other"}
-    states = dict.fromkeys((X, *there, L, N, FAR), "running")
-    led = {there[0]: L, there[1]: FAR, there[2]: FAR, there[3]: N, ("m2", "gone"): L}
-    found = world(projects=projects, states=states, led=led)
-    assert who_hears.of(found, X).whom == FAR
-    elsewhere = world(projects=projects, states=states, led={there[3]: N})
-    assert who_hears.of(elsewhere, X).whom is None
+@pytest.mark.parametrize("why", ["nobody", "settled", "stopped by hand", "done"])
+def test_d3_otherwise_whoever_leads_the_harness_reads_why(why: str) -> None:
+    states = dict.fromkeys((X, K, P), "running")
+    states |= {"stopped by hand": {N: "interrupted"}, "done": {N: "completed"}}.get(why, {})  # fmt: skip
+    said = () if why == "nobody" else ((200.0, R1, N),)
+    found = whole(*said, states=states, done={N} if why == "done" else set[Address]())
+    whom, text = goes(found, "r1")
+    assert whom == K and "leads Shop" in text and desk.LEADS in text
 
 
-def test_d_if_it_works_in_no_repository_its_project_counts() -> None:
-    heirs = [(100.0, ("m2", "old"), FAR), (200.0, P, N)]
-    projects = {X: "Shop", FAR: "Shop", N: "Other"}
-    found = where(repos={}, projects=projects, heirs=heirs)
-    assert who_hears.of(found, X).whom == FAR
+def test_d4_a_part_of_the_harness_and_the_harness_itself() -> None:
+    machines = (150.0, (desk.PART, "machines"), N)
+    assert goes(whole(), about="machines") == goes(whole()) == (K, "")
+    assert goes(whole(machines), about="machines") == (N, "")
+    assert goes(whole(machines), "r1", about="machines") == (N, "")
+    assert goes(whole(machines, (200.0, R1, FAR)), "r1", about="machines") == (FAR, "")
+    assert who_hears.leads_part(Path(), "machines", world=whole(machines)) == N
+    assert who_hears.leads_part(Path(), "", world=whole(machines)) == K
+
+
+def test_d5_if_nobody_leads_the_harness_either_it_is_for_the_owner() -> None:
+    found = world(states={P: "running"}, lines=[line(X, P)], repos={P: ["r1"]})
+    assert goes(found, "r1")[0] is None is goes(found)[0]
+    assert who_hears.leads_part(Path(), "", world=found) is None
 
 
 # ---- E: how it hears something itself -----------------------------------------------------------------------------------
@@ -563,53 +562,6 @@ def test_e2_stopped_by_hand_and_done_are_named(stopped: str) -> None:
     done = who_hears.reach(world(states={X: "completed"}, done={X}), X)
     assert heard(by_hand) == heard(done) == (X, UNKNOWN)
     assert by_hand.why and done.why and by_hand.why != done.why
-
-
-def test_d1_a_desk_with_nothing_of_this_place_on_it_comes_last() -> None:
-    """Somebody took over a small desk last week, and somebody else leads twelve units here."""
-    more: dict[str, Any] = {
-        "repos": {one: ["r1"] for one in (X, K, N)},
-        "states": dict.fromkeys((X, K, N, L), "running"),
-        "heirs": [(50.0, P, N)],
-    }
-    busy = world(lines=[line(K, L)], **more)
-    assert who_hears.of(busy, X).whom == L, "also if they work somewhere else themselves"  # fmt: skip
-    assert who_hears.of(world(**more), X).whom == N
-    both = world(lines=[line(K, L), line(B, L), line(K, P, unit="STOCK")], **more)
-    assert who_hears.of(both, X).whom == N, "one unit is enough"
-
-
-def test_d2_what_somebody_leads_elsewhere_does_not_count_here() -> None:
-    lines = [line(B, N, unit="A"), line(B, N, unit="B"), line(P, N), line(K, L, 50)]
-    found = world(
-        lines=lines,
-        repos={X: ["r1"], K: ["r1"], P: ["r1"], B: ["r2"], N: ["r1"]},
-        states=dict.fromkeys((X, K, P, B, N, L), "running"),
-    )
-    assert who_hears.of(found, X).whom == N, "one each, and theirs came last"
-    lines[2] = line(P, N)._replace(when=10)
-    assert who_hears.of(world(lines=lines, repos=found.repos, states=found.states), X).whom == L  # fmt: skip
-
-
-def test_d3_the_next_one_there_hears_it_and_not_whoever_led_the_one_who_is_gone() -> None:  # fmt: skip
-    found = world(
-        led={N: B},
-        repos={X: ["r1"], K: ["r1"], P: ["r1"]},
-        states=dict.fromkeys((X, K, P, B, L), "running"),
-        lines=[line(K, N, 200), line(P, L)],
-    )
-    assert heard(who_hears.of(found, X)) == (L, STEP)
-    assert not who_hears.of(found, X).passed
-
-
-def test_d2_a_unit_whose_writer_is_settled_counts_where_its_lead_works() -> None:
-    """A child of T3 that said it is ready is gone from the list at once."""
-    states = dict.fromkeys((X, N, P), "running")
-    repos = {X: ["r1"], N: ["r1"], P: ["r2"]}
-    found = world(repos=repos, states=states, lines=[line(K, N, 50), line(B, P, 90)])
-    assert who_hears.of(found, X).whom == N
-    nobody = world(repos=repos, states=states, lines=[line(X, NOBODY)])
-    assert who_hears.of(nobody, X).whom is None
 
 
 # ---- F: when the owner's phone rings ------------------------------------------------------------------------------------

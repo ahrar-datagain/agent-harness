@@ -41,7 +41,8 @@ As a lead:
   harness desk answer ID "..."      answers a question, or lifts a don't
   harness desk take UNIT ...        this line is dealt with. The next one of that unit comes back by itself
   harness desk let-go-on ID ... --with PROVIDER    stopped threads go on with it, from their own machine and at its pace
-  harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours
+  harness desk take-over project    you lead all of this project: what is about the whole of it comes to you, once said
+  harness desk take-over THREAD     you lead in the place of that thread now: its desk is yours, and its project
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader TARGET [--unit UNIT]   who reads what is ready. Whoever says "ready" gets the finished call
   harness desk board                what people see of all pieces, and its page on Colophon
@@ -257,15 +258,26 @@ def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
-    part = opts.thread in desk.PARTS
-    old = desk.PART if part else opts.at or mine[0], opts.thread
-    old = desk.address(*old)
-    known = desk.take_over(state, desk.world(state, mine[0]), mine, old, now)
+    world, had, known = desk.world(state, mine[0]), set[Address](), True
+    old = desk.address(opts.at or mine[0], opts.thread)
+    if opts.thread == "project":
+        name, repos = desk.project_there(mine, now)
+        had = desk.leads(state, world, mine, repos, now)
+        head = f"You lead all of {name} now. What is about the project as a whole comes to you, and to nobody else."
+    elif opts.thread in desk.PARTS:
+        had = desk.leads(state, world, mine, [opts.thread], now)
+        head = f"What the harness itself has to say of {desk.PARTS[opts.thread]} comes to you now."
+    else:
+        known = desk.take_over(state, world, mine, old, now)
+        head = (
+            f"You lead in the place of {old[1]} now. What its agents say comes to you."
+        )
     desk.spread(state, now)
     found, out = _shown(opts, state, mine, now)
-    head = f"You lead in the place of {old[1]} now. What its agents say comes to you."
-    if part:
-        head = f"What the harness itself has to say of {desk.PARTS[old[1]]} comes to you now."
+    for one in had:
+        at = f" --at {one[0]}" if one[0] != mine[0] else ""
+        title = world.titles.get(one, ("",))[0] or one[1]
+        head += f' Until now that was "{threads.one_line(title, 60)}". Their desk stays theirs, unless you say `harness desk take-over {one[1]}{at}`.'
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
     return found, [head, *out]
@@ -360,8 +372,11 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         read = mark.said or "dealt with" if mark.over >= line.at else read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     out += filter(None, [world.trouble, *world.blind])
+    out = out or ["Nothing lies on your desk, and nothing of yours is open."]
+    out += filter(None, [whole := who_hears.says(world, mine)])
     found = {
         "ok": True,
+        "leads": whole,
         "asks": [ask._asdict() for ask in asks],
         "live": [line._asdict() for line in gone],
         "lines": [
@@ -373,7 +388,7 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
             "lines": [line._asdict() for line in my_lines],
         },
     }
-    return found, out or ["Nothing lies on your desk, and nothing of yours is open."]
+    return found, out
 
 
 def _world(state: Path, mine: Address) -> desk.World:
@@ -398,7 +413,8 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
         "asks": [ask._asdict() for ask in asks],
         "lines": [line._asdict() for line in lines],
     }
-    return found, out or ["Each thread that said something has a lead who hears it."]
+    out = out or ["Each thread that said something has a lead who hears it."]
+    return found | {"leads": (led := who_hears.all_led(world))}, [*out, *led]
 
 
 def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:

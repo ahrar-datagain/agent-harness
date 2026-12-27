@@ -8,7 +8,8 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -455,6 +456,21 @@ def over(state: Path, world: desk.World, mends: Row, now: float) -> set[str]:
         return now - word.at > (_DAY if found else 7 * _DAY) and (not found or word.id in gone)  # fmt: skip
 
     return {key for key, word in own.items() if key in had or old(word)}
+
+
+def alone(its: Iterable[Open], who: Collection[str]) -> dict[str, list[Open]]:
+    """The grave faults that nobody repairs, by ticket: nobody works on it (`who` has the others), and the fault doesn't only wait for its
+    repair to go live. "Nobody works on it" means this wherever it is said."""
+    found: dict[str, list[Open]] = {}
+    for one in its:
+        if one.ticket and one.ticket not in who and one.weight in GRAVE and not one.commit:  # fmt: skip
+            found.setdefault(one.ticket, []).append(one)
+    return found
+
+
+def many(its: Iterable[Open]) -> str:
+    each = Counter(one.weight for one in its)
+    return ", ".join(f"{each[weight]} {weight}" for weight in WEIGHTS if each[weight])
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
