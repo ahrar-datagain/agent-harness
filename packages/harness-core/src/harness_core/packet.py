@@ -268,6 +268,14 @@ def order_of(message: str) -> str:
     return _PACKET.split(its, maxsplit=1)[0]
 
 
+def orders_of(message: str) -> set[str]:
+    """As `order_of`, and also what a version before takes for it: whoever sends it again from a machine that isn't updated yet has kept
+    that. An order with the body of a packet in it ends there at the first heading."""
+    if not message.startswith(_ANEW):
+        return {message}
+    return {order_of(message), _PACKET.split(message.partition("\n\n")[2], maxsplit=1)[0]}  # fmt: skip
+
+
 def new_piece(message: str) -> tuple[str, str]:
     """What a message that gives a new piece calls it, and the order from there on, without the packet that stands around it."""
     message = order_of(message)

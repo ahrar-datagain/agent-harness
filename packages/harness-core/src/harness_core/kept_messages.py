@@ -685,12 +685,17 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
 
 
 def direct(here: str, thread: str, start: float) -> list[tuple[float, str, Address]]:
-    """What came to a thread of this machine since then, when and from whom, as they have written it: without a packet of ours."""
+    """What came to a thread of this machine since then, when and from whom, as they have written it: without a packet of ours. Twice if a
+    version before reads other words from it (`packet.orders_of`)."""
     columns = {_MESSAGES: ("message_id", "thread_id", "role", "updated_at", "payload_json")}  # fmt: skip
     index = {_MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")}
     with _t3(columns, index) as db:
         rows = db.execute(_CAME, (thread, _stamp(start))).fetchall()
-    return [(_seconds(at), packet.order_of(str(text or "")), (str(machine or here), str(who))) for at, text, machine, who in rows]  # fmt: skip
+    return [
+        (_seconds(at), order, (str(machine or here), str(who)))
+        for at, text, machine, who in rows
+        for order in packet.orders_of(str(text or ""))
+    ]
 
 
 def _both(row: _One) -> list[Address]:

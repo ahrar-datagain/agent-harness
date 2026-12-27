@@ -627,7 +627,10 @@ def test_a_message_goes_as_it_was_if_the_other_machine_does_not_answer(helper: M
 
 
 def test_an_order_with_a_packet_is_kept_as_it_was_written_and_comes_once(helper: Machine) -> None:  # fmt: skip
-    order, (machine, lead) = f"Your next unit: {TICKET}. The rest of it.", away(helper, delegated=True)  # fmt: skip
+    machine, lead = away(helper, delegated=True)
+    # A machine that isn't updated yet keeps only what stands above the first heading.
+    before = f"Your next unit: {TICKET}. The rest of it."
+    order = f"{before}\n\n---\n\n## The checkout\nclean\n\nLeave the old ones alone."
     said = from_elsewhere(helper, order, (machine, lead))
     given = {"environmentId": "environment-c", "threadId": "mcp:helper", "message": said, "freshContext": True}  # fmt: skip
     failed = {"toolName": "mcp__t3-code__t3_thread_send", "input": given, "output": "did not run there"}  # fmt: skip
@@ -636,11 +639,11 @@ def test_an_order_with_a_packet_is_kept_as_it_was_written_and_comes_once(helper:
     call = a_call(("i", "mcp:lead", "failed", json.dumps(failed)), "here", 0)  # fmt: skip
     assert call and (call.text, call.cannot) == (order, "")
     # It has arrived after all, with the packet around it.
-    row = a_row({"id": "5c689b", "thread": "mcp:helper", "text": order, "wrote": time.time() - 900, "sender": [machine, lead], "who": [machine, lead], "title": "", "on": ""}, 0)  # fmt: skip
-    assert new(helper.id, "mcp:helper", [row])[2] == {}
+    rows = [a_row({"id": id_, "thread": "mcp:helper", "text": text, "wrote": time.time() - 900, "sender": [machine, lead], "who": [machine, lead], "title": "", "on": ""}, 0) for id_, text in (("5c689b", order), ("5c689c", before))]  # fmt: skip
+    assert new(helper.id, "mcp:helper", rows)[2] == {}
     linked = {"createdBy": "agent", "creationSource": "mcp", "linkedSender": {"environmentId": machine, "threadId": lead}}  # fmt: skip
     told(helper, said, linked)
-    assert new(helper.id, "mcp:helper", [row])[2] == {"5c689b": ["arrived", ""]}  # fmt: skip
+    assert new(helper.id, "mcp:helper", rows)[2] == dict.fromkeys(("5c689b", "5c689c"), ["arrived", ""])  # fmt: skip
 
 
 @pytest.mark.parametrize("takes", [True, False])
