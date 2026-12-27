@@ -89,6 +89,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Who reads the end of a turn in the person's place, and what an agent hears then: [docs/reader.md](docs/reader.md)
 - What is handed out and how its end comes back: [docs/handed-out.md](docs/handed-out.md)
 - How finished work goes live by itself, and back if it is worse: [docs/live.md](docs/live.md)
+- How our own Colophon goes live after a merge, and what waits for a person there: [docs/colophon-live.md](docs/colophon-live.md)
 - What the owner has said, and what became of it: [docs/owner-words.md](docs/owner-words.md)
 - The board for people, its page and what may stand there: [docs/board.md](docs/board.md)
 - Passwords, keys and facts that a person gives once: [docs/vault.md](docs/vault.md)
