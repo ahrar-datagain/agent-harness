@@ -257,8 +257,8 @@ def _line(said: Row | None) -> desk.Line | None:
 
 
 def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) -> tuple[float, str]:  # fmt: skip
-    """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, whoever has seen it
-    has said it on the desk, and what was known last only counts if nobody has said anything."""
+    """Since when a hand-in runs and as which version. `running` says so wherever that can be seen here. Where it can't, or was seen later
+    elsewhere, whoever has seen it has said it on the desk. What was known last only counts if nobody has said anything."""
     last: Row = memory.get("handed") or {}
     before: tuple[float, str] = (*memory["live"],) if memory.get("live") and last.get("tip") == handed.tip else (0.0, "")  # fmt: skip
     mark = world.mark(handed.key)
@@ -268,7 +268,10 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row) 
     repos = world.repos.get(threads.follow(world.moves, handed.sender), ()) or memory.get("repos", ())  # fmt: skip
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
-            if (one := runs.of(repo)) and (seen := running.since(one, handed.tip, before)):  # fmt: skip
+            if not (one := runs.of(repo)) or (said and mark.seen > max(running.looked(one), mark.over)):  # fmt: skip
+                # Until 27 December 2026 a mark had the time of the hand-in, whoever had seen it.
+                continue
+            if seen := running.since(one, handed.tip, before):
                 return seen[0], seen[1][:9]
     return (0.0, "") if said in (desk.LANDED, desk.BACK) else before
 

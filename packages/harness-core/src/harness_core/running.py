@@ -34,6 +34,8 @@ class Runs(NamedTuple):
     doesn't say how to see that, and on a machine that brings nothing out."""
     back: tuple[str, ...] = ()
     """The versions that went back and that nobody has mended since."""
+    at: float = 0
+    """When this machine has last seen what runs. A machine from which something was brought out only once knows no more than that."""
 
     @property
     def tip(self) -> str:
@@ -54,7 +56,8 @@ def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Run
     there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)  # fmt: skip
     versions = ((there[0].old, 0.0), *((one.new, one.seen_at) for one in there)) if there else ()  # fmt: skip
     last = there[-1].seen_at if there else 0
-    return runs._replace(sees=True, versions=versions, back=tuple(one.new for one in all_ if one.state == live.BACK and one.seen_at > last))  # fmt: skip
+    at = max((max(one.seen_at, one.ended) for one in all_ if one.seen_at), default=0.0)
+    return runs._replace(sees=True, at=at, versions=versions, back=tuple(one.new for one in all_ if one.state == live.BACK and one.seen_at > last))  # fmt: skip
 
 
 class All:
@@ -72,6 +75,18 @@ class All:
         if repo not in self.known and repo in self.places:
             self.known[repo] = of(self.state, self.places[repo])
         return self.known.get(repo)
+
+
+def looked(runs: Runs, line: str = "") -> float:
+    """When what is known here was seen: what runs, or else the live line, which is as new as its last commit. If two machines say different
+    things, the one that has looked later is right. 0 if this one sees nothing."""
+    return runs.at if runs.sees else _committed(runs.repo, runs.line or line)
+
+
+@lru_cache(maxsize=256)
+def _committed(repo: Path, version: str) -> float:
+    said = parity.read(repo, "log", "-1", "--no-show-signature", "--format=%ct", version, "--", missing=True) if version else b""  # fmt: skip
+    return float(said or 0)
 
 
 def since(runs: Runs, commit: str, before: tuple[float, str] = (0.0, "")) -> tuple[float, str] | None:  # fmt: skip

@@ -1238,16 +1238,14 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         there = on if version == live else _on(repo, on, version, now)
         there = {oid for oid in there if not running.taken_back(repo, oid, version)}
         back = {oid for oid in on - there if running.taken_back(repo, oid, live)}
-        rows: list[_Row] = []
+        rows, when = list[_Row](), running.looked(runs, live)
         for x, oid in full.items():
             mark = found.mark(x.key)
             before = mark.said if mark.over >= x.at else ""
             said = LIVE if sees and oid in there else BACK if oid in back else LANDED if oid in on else ""  # fmt: skip
-            if not sees and before == LIVE:
-                continue
-            if said and said != before and (before or said != BACK):
-                # Whoever can't see it says it with the time of the hand-in. So whoever can has looked later, whichever is heard first.
-                rows.append((x.key, now if sees else x.at, x.at, said, now))
+            # Of two machines the one that has looked later is right, whichever is heard first. One that can't see what runs has never looked.
+            if said and said != before and (when >= mark.seen if before else said != BACK):  # fmt: skip
+                rows.append((x.key, when, x.at, said, now))
         # What can still go live, or back, is asked about again.
         _set(state, rows)
     return now_

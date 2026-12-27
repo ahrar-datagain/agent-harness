@@ -241,7 +241,8 @@ how grave it is, the note keeps that. If they write it before the new name, that
 
 `running.py` is the one place that says whether a commit runs. The tick of a line, "Live" on a ticket, the mark on the desk and `harness older` all ask it.
 **It has three answers: yes, no, and "it can't be seen from here".** The third one writes nothing and overrules nobody. Then what another machine has seen
-counts, and after that what was known last. A yes or a no from whoever can look goes before both.
+counts, and after that what was known last. A yes or a no from whoever can look goes before both. If two machines have looked, the later look is right: one from which something was
+brought out only once knows no more than that.
 
 | The project | A commit is live |
 | --- | --- |

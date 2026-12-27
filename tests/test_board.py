@@ -945,12 +945,14 @@ def test_only_whoever_can_see_it_says_what_runs(garden: Garden) -> None:
     # Where the project says how to see what runs, a machine that brings nothing out leaves it to the others.
     (garden.on.root / ".harness.toml").write_text('[live]\nseen = "cat version"\n')
     assert lives(desk.LIVE, {}) and not lives(desk.LANDED, known) and not lives("", {})
-    for versions, before, says in (("", desk.LIVE, []), ("", "", []), ([both], "", [desk.LIVE]), ([both, out], desk.LIVE, [desk.BACK])):  # fmt: skip
+    # So does one that has brought something out before, since another machine does it: whoever has looked later is right.
+    for versions, at, before, says in (("", 0, desk.LIVE, []), ("", 0, "", []), ([both], 9, "", [desk.LIVE]), ([both, out], 9, desk.LIVE, [desk.BACK]), ([base], -99, desk.LIVE, [])):  # fmt: skip
         garden.lives(both, before, {})
-        garden.ran(*((base, one, live.LIVE, now + n) for n, one in enumerate(versions)))
+        garden.ran(*((base, one, live.LIVE, now + at + n) for n, one in enumerate(versions)))  # fmt: skip
         with patch.object(desk, "_set") as noted:
             desk.went_live(garden.state, garden.about, {}, now)
         assert [row[3] for row in noted.call_args[0][1]] == says
+    assert lives(desk.LIVE, known) and not lives(desk.LANDED, known)
 
 
 def test_a_known_fault_is_one_line_and_gets_its_tick_only_when_its_repair_is_live(
