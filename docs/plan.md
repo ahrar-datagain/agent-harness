@@ -23,7 +23,7 @@ harness since a week without geniune progress". They were right. This is what th
 | 316 changes a day reached the main line on 26 December, 17 on the 28th. 61,600 new lines lay in 15 branches, one of them repaired for days | The way out comes first |
 | Readers and writers spent days on invented cases of a project's page. The real page had shown the same old map for a day and a half, and nobody had looked | Look at the real thing first |
 | 3,982 known faults were found by agents who read code. Nine mistakes were caught by a program | A mistake becomes a check |
-| About 100 of our own faults have one cause: what couldn't be read was taken for "there is none" | Change the interface, not a hundred places |
+| 74 of our own faults are about something that couldn't be read. In 40 it was taken for "there is none", in 34 it stopped or hid everything beside it | Change the interface, not each place |
 | 51,400 lines on 14 December, 207,500 on the 29th | What nobody uses goes |
 | 35 of the 42 open notices on the lead's desk no longer held | What a program says, it also takes back |
 
@@ -58,7 +58,7 @@ A part stays only if all five have an answer. A new one isn't merged without the
 | --- | --- | --- |
 | **Only with a link.** A comment may stand if it has a link, speaks to a tool, or is one short line above a definition or at the top of a file, where the map reads it. Everything else is red, old ones too when somebody changes that place | No more long explanations in the code, and maps that read well | Nobody can commit a new one, and the old ones are out |
 | **Mistakes become checks.** Three rules from our own faults, and one call with which whoever mends a fault tries a rule on the version before and after | The same mistake isn't made twice | New rules come with repairs, without anybody asking |
-| **Unread is not empty.** A read that fails answers with a type of its own, so the type checker stops at every caller that forgets it | Nothing vanishes from a page or a desk because a machine was busy | The faults of each converted reader are gone |
+| **Unread is not empty.** A read from several places says what it got and what it didn't get, in a type of its own, so the type checker stops at every caller that forgets one of the two | Nothing vanishes and nothing stands still because one machine was busy | The faults of each converted reader are gone |
 | **A yes puts it live.** What an independent reader has passed joins the main line and goes out by itself | No finished work waits for somebody to carry it | The minutes from the yes to live, and no change goes out after a no |
 | **The page of a change.** One page for each ticket: the wish, before and now, the main ways, the time it took | A person can judge a change in a minute, on a phone too | The person has approved the look, and each release fills it |
 | **Pages of today.** A project's page shows the newest map, or says since when it stands still | The page can be believed | The pages move, and one that stands still for an hour says so |
