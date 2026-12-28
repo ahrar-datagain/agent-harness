@@ -761,7 +761,9 @@ def render(m: Row, place: str, me: Collection[str], whole: bool = False) -> str:
 
 
 def _open(r: Row) -> str:
-    changed = time.strftime("%d %b %H:%M", time.localtime(r["written"])).lstrip("0")
+    from harness_core import words
+
+    changed = words.told_at(r["written"])
     unknown = "nobody can read what" if r["problem"] else "nothing"
     parts = [
         f"{r['number']}{' (placeholder)' * r['placeholder']} {r['name']}".rstrip(),

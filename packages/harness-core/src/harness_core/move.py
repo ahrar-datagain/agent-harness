@@ -1031,7 +1031,7 @@ def _searched(record: Record, folder: Path) -> list[str]:
 
 
 def _when(at: str) -> str:
-    return datetime.fromisoformat(at).astimezone().strftime("%d %b at %H:%M")
+    return words.told_at(datetime.fromisoformat(at).timestamp(), "%d %b at %H:%M")
 
 
 def _secrets(text: str) -> dict[str, int]:

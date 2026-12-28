@@ -22,6 +22,7 @@ from harness_core import (
     listener_cpu,
     listener_service,
     paths,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.guard import settings
@@ -283,7 +284,7 @@ def _show(config: paths.HarnessPaths) -> int:
     at = listener.address(config.state)
     its = listener.answers(at) if at else None
     if its:
-        since = time.strftime("%d %b %H:%M", time.localtime(its["since"]))
+        since = words.told_at(its["since"])
         print(f"The listener answers. This release runs since {since}.")
     else:
         print("The listener does not answer. Agents go on without it: harness skills install brings it back.")  # fmt: skip

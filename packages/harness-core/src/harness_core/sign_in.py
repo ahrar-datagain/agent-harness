@@ -782,7 +782,9 @@ _SAYS: Final[dict[str, str]] = {
 
 
 def _clock(at: float) -> str:
-    return time.strftime("%H:%M", time.localtime(at))
+    from harness_core import words
+
+    return words.told_at(at, "%H:%M")
 
 
 def _can_be_added(to: str) -> bool:
