@@ -727,18 +727,25 @@ def reach(world: World, x: Address, *, returning: bool = False) -> Hears:
     if why == _HELD or why == CANCELLED and who in world.queue_held:
         return Hears(who, UNKNOWN, _HELD, [])
     if how == STEP and who in world.queue_held and who not in world.moving:
-        # It can hear in this turn, but a new assignment would stay in the queue.
         why = _HELD
     if how:
         return Hears(who, how, why, [])
     if why == CANCELLED and world.began.get(who) == 0 and world.states.get(who, world.rested.get(who)) == "cancelled":  # fmt: skip
         return Hears(who, UNKNOWN, "Its first turn was cancelled before it began", [])
-    why = {
-        SETTLED: "It isn't among the open threads of its machine",
-        CANCELLED: "Its last turn was stopped by hand, and it reads this once somebody lets it go on",
-        DONE: "It has done its task, and a message would start a new one",
-    }[why]
-    return Hears(who, UNKNOWN, why, [])
+    return Hears(who, UNKNOWN, _SHUT[why], [])
+
+
+_SHUT: Final = {
+    SETTLED: "It isn't among the open threads of its machine",
+    CANCELLED: "Its last turn was stopped by hand, and it reads this once somebody lets it go on",
+    DONE: "It has done its task, and a message would start a new one",
+}
+
+
+def shut(world: World, x: Address) -> str:
+    """Why nobody writes to this thread now: somebody has closed or stopped it, or its task is done. In doubt nothing."""
+    how, why = _stands(world, _now(world, x))
+    return "" if how else _SHUT[why]
 
 
 def takes_work(world: World, x: Address) -> bool:

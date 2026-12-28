@@ -593,7 +593,7 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
     held = desk.held(world, to)
     rest = f"The rest goes to them in a message: {desk.message(world, to, '...')}"
     if held:
-        rest = "The rest goes to them once they go on: they wait for a person."
+        rest = f"The rest waits as well: {ask.unit} {held}"
     text = desk.clean(opts.text, "the answer", more=rest)
     desk.answer(state, world, mine, opts.id, text, now)
     desk.spread(state, now)

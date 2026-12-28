@@ -1326,8 +1326,11 @@ def held(world_: World, who: Address) -> str:
     """Why nobody writes to a thread now, as the rest of a sentence about it. Empty if somebody can. All that is said here
     lies on a desk already, and T3 would refuse a message, or begin a turn that keeps the thread here or passes over the
     question."""
-    if state_of(world_, who) != threads.WAITS:
-        return ""
+    from harness_core import who_hears
+
+    if (state := state_of(world_, who)) != threads.WAITS:
+        why = "" if state in WORKS else who_hears.shut(world_, who)
+        return why and f"gets no message now. {why}. So send nothing."
     when = "waits for a person right now"
     if who[0] != world_.here:
         when = "waited for a person when this machine last heard of them"
@@ -2128,8 +2131,8 @@ def named(ask: Ask, now: float) -> str:
 def message(world_: World, to: Address, text: str) -> str:
     """The call that brings a line to a thread, or that there is none now. ``auto`` also wakes one that rests, which ``steer``
     refuses. Whoever writes a sentence around it asks `held` first."""
-    if held(world_, to):
-        return "nothing now, because it waits for a person and reads what lies here once it goes on"  # fmt: skip
+    if why := held(world_, to):
+        return f"nothing now, because it {why}"
     there = f'environmentId="{to[0]}", ' if to[0] != world_.here else ""
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 

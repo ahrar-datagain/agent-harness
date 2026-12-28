@@ -123,7 +123,8 @@ Between two steps you read by yourself what is new:
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
 `harness desk`. What doesn't fit comes at the next step. A turn begins with ten lines at most, the gravest first, and the number of the
-others. If you answer with an ordinary message, whoever asked is reminded once to close it.
+others. `harness desk answer` prints the call that wakes an agent only if a message may wake it: not if somebody has closed or stopped it,
+and not if it waits for a person. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
 **The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
 them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
