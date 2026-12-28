@@ -939,7 +939,10 @@ def build_consult_packet(
 ) -> dict[str, Any]:
     """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload.
 
-    The change it shows begins after the commit `since`, or else where the branch began."""
+    The change it shows begins after the commit `since`, or else where the branch began.
+
+    `scan_lines` is what the leak check reads: the brief, with only the paths masked that the harness itself put in,
+    which would otherwise count as `path.home`. The brief as it goes out is read a second time for all else."""
     ws = workspace.resolve()
     policy = load_policy(ws)
     named = work_id.strip()
@@ -1282,7 +1285,13 @@ def build_consult_packet(
                         cast(list[dict[str, Any]], cap.get("screenshots", [])),
                         key=lambda s: kind_order.get(str(s.get("kind", "")), 9),
                     )
+                    old = next(
+                        (str(s["path"]) for s in c_shots if s.get("kind") == "before"),
+                        str(cap.get("before", "")),
+                    )
                     for s in c_shots:
+                        if s.get("kind") == "before":
+                            continue
                         sp = str(s.get("path", "")).strip()
                         if (
                             sp
@@ -1298,6 +1307,11 @@ def build_consult_packet(
                                     "viewport": str(s.get("viewport", "")),
                                     "path": sp,
                                 }
+                                | (
+                                    {"before": old}
+                                    if old and s.get("kind") == "fold"
+                                    else {}
+                                )
                             )
         for raw_sp in screenshot_paths:
             p = Path(raw_sp).expanduser()
@@ -1350,9 +1364,21 @@ def build_consult_packet(
                         tag = f"{se['route']} · {tag}"
                     if se["viewport"]:
                         tag = f"{tag} ({se['viewport']})"
+                    old = se.get("before", "")
+                    pair = (
+                        ""
+                        if not old
+                        else ". This page is new: there was NOTHING BEFORE the change"
+                        if old == ui_proof.NOTHING
+                        else ". That is AFTER the change. BEFORE it: `{}`"
+                    )
                     _add_line(
-                        f"  - `{tag}`: `{se['path']}`",
-                        scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`",
+                        f"  - `{tag}`: `{se['path']}`{pair.format(old)}",
+                        scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`{pair.format('<VISUAL_PROOF_PNG>')}",
+                    )
+                if any("before" in se for se in shot_entries):
+                    _add_line(
+                        "- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only."
                     )
                 if len(shot_entries) > 16:
                     extra_n = len(shot_entries) - 16

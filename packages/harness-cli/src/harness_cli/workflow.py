@@ -1794,6 +1794,13 @@ def run_ui(argv: Sequence[str]) -> int:
         help="PNG of that route. All pictures of one change go into one call: only the newest call counts.",
     )
     att_p.add_argument(
+        "--before",
+        action="append",
+        default=[],
+        metavar="PNG",
+        help="What that page looked like before the change. Once for each --image, in the same order. For a page that didn't exist: --before nothing.",
+    )
+    att_p.add_argument(
         "--spec-image",
         type=Path,
         default=None,
@@ -1950,11 +1957,18 @@ def run_ui(argv: Sequence[str]) -> int:
         author = consult.detect_author_provider()
         if len(opts.route) != len(opts.image):
             cli.error("Name one --route for each --image, in the same order.")
+        if opts.before and len(opts.before) != len(opts.image):
+            cli.error(
+                "Name one --before for each --image, in the same order. For a page that didn't exist: --before nothing."
+            )
         res = ui_proof.attach_visual_proof(
             config,
             ws,
             actor,
             pictures=list(zip(opts.route, opts.image, strict=True)),
+            before=[
+                None if old == ui_proof.NOTHING else Path(old) for old in opts.before
+            ],
             spec_image_path=opts.spec_image,
             compare_image_path=opts.compare_image,
             base_url=opts.base_url,
