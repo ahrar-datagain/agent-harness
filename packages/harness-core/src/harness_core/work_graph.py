@@ -273,12 +273,7 @@ class Look:
         self.bare: set[str] = set()
         # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
-        self.unconfirmed: set[tuple[Address, str]] = set()
-        # A graph opened in one folder may show only part of a writer's project.
-        self.project_repos: defaultdict[str, set[str]] = defaultdict(set)
-        for address, title in world.projects.items():
-            if title:
-                self.project_repos[title].update(world.repos.get(address, ()))
+        self.unconfirmed: dict[tuple[Address, str], str] = {}
         self.read_in: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
         for reading in self.reads.readings:
             self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
@@ -697,37 +692,44 @@ class Look:
         plan = self.reads.plan(lead, unit)
         if plan and (not plan.target or plan.joined):
             return None
-        repos = self.world.repos.get(writer) or self.repos
-        repo = next(iter(repos)) if len(repos) == 1 else ""
         commits: Sequence[str] = ()
         if hand.tip in self.own:
             repo, _, commits = self.own[hand.tip]
-        elif hand.tip in self.missing:
-            # A thread can hand in from outside its checkout, even when the checkout has only one repository.
+        else:
+            # Even a single checkout says nothing about where the writer actually handed in.
             key = writer, hand.tip
             reports = self.reads.repositories.get(key, ())
-            previous = self.read_in[lead, unit]
-            if reports:
+            repo = ""
+            if len(reports) == 1:
                 name, chief, when, first = next(iter(reports))
-                exact = (name, chief, when) == (unit, lead, hand.when)
-                repo = first if len(reports) == 1 and exact else ""
-            elif repo:
-                # A narrow view can hide a second repository, even one used by an earlier writer.
-                project = self.project_repos[
-                    self.world.projects.get(writer, self.project)
-                ]
-                if any(
-                    not group <= {repo} for group in (self.repos, project, previous)
-                ):
-                    repo = ""
+                if (name, chief, when) == (unit, lead, hand.when):
+                    repo = first
             if not repo:
-                if any(
-                    readings.still_reading(
-                        self.reads, writer, lead, unit, first, hand.tip, (), hand.when
+                # An older reading can establish a possible hold, never the repository of the new commit.
+                pending = {
+                    found.state
+                    for first in self.read_in[lead, unit]
+                    if (
+                        found := readings.still_reading(
+                            self.reads,
+                            writer,
+                            lead,
+                            unit,
+                            first,
+                            hand.tip,
+                            (),
+                            hand.when,
+                        )
                     )
-                    for first in previous
-                ):
-                    self.unconfirmed.add(key)
+                }
+                if pending:
+                    self.unconfirmed[key] = (
+                        "an earlier repair may still be due"
+                        if pending == {readings.FIX}
+                        else "an earlier reading may still be in progress"
+                        if pending == {readings.OPEN}
+                        else "an earlier reading or repair may still apply"
+                    )
                 return None
         # A previous fix under this writer's name does not prove ancestry across repositories.
         older = set(commits)
@@ -752,6 +754,7 @@ class Look:
         # A reading has the time at which it began. Its verdict came later.
         said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
+            self.unconfirmed.pop((who.address, hand.tip), None)
             line = self.lines.get((who.address, unit))
             told = self.world.mark(line.key).first if line else 0.0
             one.since = self.came.get(hand.tip, Came(told or hand.began)).line
@@ -820,29 +823,29 @@ class Look:
                     does = "names its reader, and nobody else can" if decides else "names another reader, if this takes too long"  # fmt: skip
                     self._hold(one, READER, hand.began, whom, does)
         one = self._asked(one, self.asks.get(who.address, ()), only=unit)
-        if (who.address, hand.tip) in self.unconfirmed:
-            # The public view can show just the next step. Naming another reader could lift a real hold.
-            doubt = "the repository of this hand-in is unconfirmed, so an earlier reading or repair may still apply"
+        if possible := self.unconfirmed.get((who.address, hand.tip)):
+            # A viewer may see only the next step. Naming another reader could lift a real hold.
+            role, contact = ("The writer", who.address) if open_ else ("The lead", whom)
+            doubt = f"the hand-in repository is unconfirmed, so {possible}"
+            step = f"{doubt}. {role} can confirm which repository it came from."
             if one.held and one.held.cause == READER:
-                one.next = (
-                    "checks the unconfirmed repository for a pending reading or repair"
-                )
-                one.by, one.why = self.called(whom), doubt
+                one.next, one.why = step, doubt
+                one.by = one.name if open_ else self.called(whom)
                 self._hold(
                     one,
                     READER,
                     one.held.since,
-                    whom,
-                    "checks which repository the writer handed in from",
+                    contact,
+                    "confirms the repository of this hand-in",
                 )
             else:
                 # A separate question or stop still comes first.
                 if one.held and one.held.cause == STOPPED:
                     one.next, one.by = "readers are stopped", self.called(whom)
                     one.held = one.held._replace(
-                        does="checks which repository the writer handed in from"
+                        does="checks the repository before deciding how to proceed"
                     )
-                one.next = f"{one.next} · {doubt}"
+                one.next = f"{one.next} · {step}"
                 one.why = f"{one.why} · {doubt}" if one.why else doubt
                 if one.held:
                     one.held = one.held._replace(says=f"{one.held.says} · {doubt}")
