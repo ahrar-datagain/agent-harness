@@ -26,6 +26,7 @@ from harness_core import (
     neighbours_meet,
     noticed,
     paths,
+    project_views,
     radar,
     t3_runs,
     threads,
@@ -183,6 +184,12 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         if Path(root).is_dir():
             for kind, text in radar.troubles(config, Path(root)).items():
                 yield Line(_id(f"project.{id_}.{kind}"), "", f"On {at}, {Path(root).name}: {text}"[: desk.LETTERS], Path(root))  # fmt: skip
+    try:
+        for key, root, text in project_views.still(config.state, time.time()):
+            yield Line(f"views.still.{key}", "", _fits(text, f"On {at}, `harness desk graph --send` sends it now or says why not."), root)  # fmt: skip
+    except (HarnessError, sqlite3.Error, OSError, ValueError, LookupError) as exc:
+        why = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
+        yield Line("views.still", "", f"On {at} nobody can say whether the pages of the projects stand still ({why}).")  # fmt: skip
 
 
 def _fits(text: str, step: str) -> str:
