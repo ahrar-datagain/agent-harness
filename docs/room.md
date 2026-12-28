@@ -129,6 +129,9 @@ and `table[].activity.requested` carry those counts. Older reports combined
 starts and running agents. When only the thread states show the split,
 the provider is `unknown`. If one of the host's current logins lacks a
 count, that total stays unknown. A measured zero still counts as zero.
+When a known T3 login answers directly without a current shared report
+for this boot, `harness machines` warns and leaves both totals unknown.
+An expired report alone does not keep a retired login in the sum.
 Turn state alone says nothing about CPU usage.
 Only completed Claude commands in the last hour contribute CPU seconds
 to the list of the three busiest threads. Heavy runs show elapsed time,

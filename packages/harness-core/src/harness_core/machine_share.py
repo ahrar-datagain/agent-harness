@@ -265,6 +265,8 @@ def snapshots(
         if label in latest and rank <= latest[label]:
             continue
         latest[label] = rank
+        if private and machine == here:
+            view["here"] = True
         if at:
             activity = dict(offer.get("activity", {}))
             if machine in legacy:
@@ -279,8 +281,6 @@ def snapshots(
                 from harness_core import machine_activity
 
                 activity["providers"] = machine_activity.providers(offer, now)
-                if machine == here:
-                    view["here"] = True
             view["activity"] = activity
         elif machine in world.unread or neighbours_list.THREADS in machine_table.fields(
             refused.get(machine)
@@ -328,17 +328,29 @@ def details(
     for label, view in shared.items():
         if view.get("report_unreadable") and warnings is not None:
             warnings.append(f"Could not read the shared report from {label}.")
-        identity = view["host"].get("id")
-        if (
-            not identity
-            or ("t3" not in view and "activity" not in view)
-            or not machine_table.current_at(view["host"], now)
-        ):
+        if "t3" not in view and "activity" not in view:
             continue
-        # A direct answer supersedes only the manager it came from.
         direct_view = views.get(machines.HERE if view.get("here") else label, {})
         host = direct_view.get("host", {})
-        same = host.get("id") == identity and machine_table.current_at(host, now)
+        direct_id = host.get("id") if machine_table.current_at(host, now) else None
+        sample = view["host"]
+        identity = sample.get("id") if machine_table.current_at(sample, now) else None
+        if (
+            direct_id
+            and direct_id != identity
+            and direct_view.get("obstacle") != "observation_only"
+        ):
+            # This login answered on this boot. Its missing counts must
+            # participate in the same completeness check as a partial report.
+            known.setdefault(direct_id, {})[label] = {}
+            if warnings is not None and not view.get("report_unreadable"):
+                warnings.append(
+                    f"{label} answered directly, but its shared counts are unavailable."
+                )
+        if not identity:
+            continue
+        # A direct answer supersedes only the manager it came from.
+        same = direct_id == identity
         if not same:
             siblings.setdefault(identity, []).append(view)
         if view.get("activity"):
