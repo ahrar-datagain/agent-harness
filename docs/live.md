@@ -50,12 +50,16 @@ wait for it, and `seen` still says whether it has arrived.
 5. **`look`** at once and after 1, 3 and 5 minutes, then after half an hour, one and two hours. Something counts only if it wasn't there before `put` and
    is still there ten seconds later.
 6. **If it is worse, `back` runs by itself,** `seen` says whether that has worked, the lead gets one line and the writer gets the piece back. If only one
-   place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back.
+   place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back. If it couldn't go back and is
+   still live, nothing else goes out on top of it until then.
 
 **The next version is looked at while the last one is watched.** Points 2 and 3 then compare it with the one that is watched, in a program of its own that never
 sends anything. If something is wrong with it, its writer hears that at once. It goes out as soon as the last one has ended well, and what goes back takes it along: it
 counts only as what follows that one. What gets ready after it is looked at too, while there is time, and otherwise while the next one is watched. So a version that is
 ready goes out without waiting for one that came later.
+
+**What somebody sends or takes back by hand meanwhile stays.** If neither this version nor the one before it is live, right before `put` or before `back`, nothing
+is sent and nothing taken back. The run ends as "not out", and the lead reads what is live.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

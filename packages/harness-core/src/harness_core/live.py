@@ -435,8 +435,9 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     if commit and commit != tip and not _GIVEN.search(how.put):
         waits["`put` doesn't say $COMMIT, so it takes all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
         commit = ""
-    if not by_hand and (last := _barred(config, root, commit or tip, since)):
-        waits = {f"{last.new[:9]} went back, and it is in what comes next. That goes on with a commit that says `Mends: {last.key}` or takes it back, or by hand.": None} | waits  # fmt: skip
+    if not by_hand and (last := _barred(config, root, old, commit or tip, since)):
+        what = "is worse and still live" if last.new == old else "went back, and it is in what comes next"  # fmt: skip
+        waits = {f"{last.new[:9]} {what}. That goes on with a commit that says `Mends: {last.key}` or takes it back, or by hand.": None} | waits  # fmt: skip
         commit = ""
     if commit == tip and all(_aside(how, file) for x in _under(commit, since) for file in since[x].files):  # fmt: skip
         waits["Nobody would notice anything of it, so it goes along with the next version."] = None  # fmt: skip
@@ -456,9 +457,13 @@ def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
     return found
 
 
-def _barred(config: paths.HarnessPaths, root: Path, commit: str, since: Mapping[str, _Commit]) -> Run | None:  # fmt: skip
-    """The last version that went back, if this one still has all of it. What was put back would come again with the next one."""
+def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since: Mapping[str, _Commit]) -> Run | None:  # fmt: skip
+    """The last version that went back, if this one still has all of it. What was put back would come again with the next one. Or the one
+    that is worse and still live, if nothing in this one repairs it."""
     for last in reversed(runs(config, root)):
+        if last.new == old and last.state == NO_WAY:
+            new = {x: since[x] for x in _under(commit, since)}
+            return None if _mended(last, new, between(root, last.old, last.new)) else last  # fmt: skip
         if last.new in since and last.state in (BACK, NO_WAY):
             inside, its = _under(commit, since), _under(last.new, since)
             return last if last.new in inside and not _mended(last, {x: since[x] for x in inside - its}, its) else None  # fmt: skip
@@ -969,8 +974,18 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
+    def _by_others(self, one: Run) -> str:
+        """What somebody has put out or taken back by hand meanwhile, so that neither this version nor the one before it runs. It stays."""
+        now = self._now_live(one)
+        if not now or {one.old, one.new} & {*now.places.values()}:
+            return ""
+        return f"{now.commit[:9]} is live now. Somebody has sent it by hand, so it stays. `harness live go` sends this one all the same."  # fmt: skip
+
     def _goes(self, one: Run, *, told: bool = False) -> None:
         """`told`: that nobody could look at it has been said already."""
+        if others := self._by_others(one):
+            self._stays(one, [others])
+            return
         before = _looks(self.root, self.how, one, self._log(one))
         self._keeps(one, GOES)
         began = self.clock()
@@ -1087,13 +1102,18 @@ class Go:
         one.why = " ".join(why)
         # What was to follow has all of it, so it goes with it.
         self._drops()
+        if others := self._by_others(one):
+            self._end(one, NOT_OUT)
+            self._says(one, f"Nothing was taken back: {others} Seen before: {one.why}")
+            return
+        bars = f"Nothing more goes out by itself until a commit says `Mends: {one.key}` or takes it back."  # fmt: skip
         if data := self._data(one):
             self._end(one, NO_WAY)
-            self._says(one, f"WORSE, and it changes stored data ({data[0]}), so it doesn't go back by itself. Decide now: {one.why}")  # fmt: skip
+            self._says(one, f"WORSE, and it changes stored data ({data[0]}), so it doesn't go back by itself. Decide now. {bars} Seen: {one.why}")  # fmt: skip
             return
         if not self.how.back:
             self._end(one, NO_WAY)
-            self._says(one, f"WORSE, and the project names no way back: {one.why}")
+            self._says(one, f"WORSE, and the project names no way back. {bars} Seen: {one.why}")  # fmt: skip
             return
         began = self.clock()
         said = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
@@ -1109,7 +1129,7 @@ class Go:
         if back:
             self._says(one, f"Went back by itself in {took}, {one.old[:9]} runs again. Seen: {one.why} It goes out again with a commit that says `Mends: {one.key}`.")  # fmt: skip
         else:
-            self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} Seen: {one.why}")  # fmt: skip
+            self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} {bars} Seen: {one.why}")  # fmt: skip
 
     # --- a place that was away
 
