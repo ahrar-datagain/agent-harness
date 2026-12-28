@@ -10,7 +10,7 @@ while giving the reviewer full read-only codebase & architecture context:
   `ARCHITECTURE.md`, `CLAUDE.md`, `docs/*.md`), active work-item/ticket intent,
   recent commits, downstream callers, and mapped test files (leak-screened).
 - Tracks `reviewer_provider` vs `author_provider` in verification/review receipts
-  and telemetry so `harness land-check` and `harness stats` surface cross-provider coverage.
+  so `harness land-check` surfaces cross-provider coverage.
 """
 
 from __future__ import annotations

@@ -42,9 +42,6 @@ _UTILITY_COMMANDS = {
     "reach": ("harness_cli.reach", "run"),
     "bench": ("harness_cli.bench", "run"),
     "numbers": ("harness_cli.numbers", "run"),
-    "routes": ("harness_cli.workflow", "run_routes"),
-    "stats": ("harness_cli.workflow", "run_stats"),
-    "eval": ("harness_cli.workflow", "run_eval"),
     "vault": ("harness_cli.vault", "run"),
     "creds": ("harness_cli.creds", "run"),
     "leak": ("harness_cli.leak", "run"),
@@ -124,9 +121,6 @@ def _usage() -> str:
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"
         f"  numbers     Whether each project gets better, in four numbers of all machines, and which version made one worse (why, did)\n"
-        f"  routes      Zero-boot pure AST route & prefix map (FastAPI, Next.js, Express/Hono; supports --ref)\n"
-        f"  stats       Telemetry scoreboard (per-rule AST self-heal, p50/p95 verify, receipts, watchdog, work)\n"
-        f"  eval        Calibrate sensor/rubric evals and capture real git fixes (--from-git-fix [--commit])\n"
         f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"

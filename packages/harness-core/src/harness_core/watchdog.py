@@ -424,31 +424,3 @@ def stale_worktrees(workspace: Path) -> list[dict[str, Any]]:
     from harness_core import parity
 
     return parity.stale(parity.leftovers_snapshot(paths.resolve(), workspace))
-
-
-def workspace_bloat(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    unclaimed_dirty: int | None = None,
-    scratch_count: int | None = None,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Summarize workspace & session bloat for `harness brief` and `harness stats`."""
-    ws = workspace.resolve()
-    from harness_core import parity
-
-    stale_wt = parity.stale(parity.leftovers_snapshot(config, ws, now=now))
-    stuck = active_stuck_threads(config, ws, now=now)
-    if scratch_count is None:
-        scratch_count = len(
-            radar.cached_scratch_warnings(config, now=float(now) if now else None)
-        )
-    return {
-        "stale_worktrees": stale_wt,
-        "stale_worktree_count": len(stale_wt),
-        "stuck_threads": stuck,
-        "stuck_thread_count": len(stuck),
-        "scratch_warnings": scratch_count,
-        "unclaimed_dirty": unclaimed_dirty if unclaimed_dirty is not None else 0,
-    }

@@ -40,6 +40,11 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("older", "ticket"): "`harness older ticket` is gone: `harness older group ID --to KEY` puts a fault into a ticket.",
     ("ui", "specs"): "`harness ui specs` is gone: `harness ui routes --specs` names the design pages of what a change "
     "touches.",
+    ("stats",): "`harness stats` is gone: `harness numbers` says whether a project gets better, and `harness listener` what our own "
+    "checks cost.",
+    ("eval",): "`harness eval` is gone: `harness older add FILE` keeps a fault that is known, and `harness sensors` finds what breaks a rule.",
+    ("routes",): "`harness routes` is gone: `harness where \"WORDS\"` finds the place of an address or a page, and `harness land-check PATHS` "
+    "names calls to an address that is gone.",
 }  # fmt: skip
 FIRST: Final = frozenset(words[0] for words in _GONE)
 # The options that can stand before the second word and take the next one with them.
