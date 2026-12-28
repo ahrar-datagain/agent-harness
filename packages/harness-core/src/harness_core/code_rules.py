@@ -34,7 +34,7 @@ class Change(NamedTuple):
     lines: frozenset[int]
     """New or other than before."""
     at: frozenset[int]
-    """These, and the line behind each place where something is gone."""
+    """These, and the lines beside each place where something is gone."""
 
 
 def _ask(
@@ -79,16 +79,18 @@ def scan(repo: Path, files: Sequence[str]) -> dict[str, list[Hit]]:
 
 
 def change(before: str | None, after: str) -> Change:
-    now = after.split("\n")
+    """Other line ends are no change: a checkout can have others than the commit."""
+    now = after.replace("\r\n", "\n").split("\n")
     if before is None:
         every = frozenset(range(1, len(now) + 1))
         return Change(every, every)
     lines: set[int] = set()
     gone: set[int] = set()
-    match = difflib.SequenceMatcher(None, before.split("\n"), now)
-    for tag, _, _, first, end in match.get_opcodes():
+    was = before.replace("\r\n", "\n").split("\n")
+    match = difflib.SequenceMatcher(None, was, now)
+    for tag, old, _, first, end in match.get_opcodes():
         if tag == "delete":
-            gone.add(first + 1)
+            gone.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
         elif tag != "equal":
             lines.update(range(first + 1, end + 1))
     return Change(frozenset(lines), frozenset(lines | gone))

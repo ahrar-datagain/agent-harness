@@ -7,9 +7,9 @@
 ---
 {id: part.comment, language: typescript, rule: {kind: comment}}
 ---
-{id: part.comment, language: tsx, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*/\*([^*]|\*+[^*/])*\*+/\s*\}$'}]}}
+{id: part.comment, language: tsx, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}
 ---
-{id: part.comment, language: javascript, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*/\*([^*]|\*+[^*/])*\*+/\s*\}$'}]}}
+{id: part.comment, language: javascript, rule: {any: [{kind: comment}, {kind: jsx_expression, regex: '^\{\s*((//[^\n]*\n|/\*([^*]|\*+[^*/])*\*+/)\s*)+\}$'}]}}
 ---
 {id: part.function, language: python, rule: {kind: function_definition}}
 ---
