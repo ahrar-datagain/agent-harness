@@ -231,19 +231,22 @@ class Look:
                 files.add(name)
         self.untracked(files, dirs)
 
+    def others(self, dirs: list[str]) -> set[str]:
+        """Expand just the replaced directories, including ignored names."""
+        if not dirs:
+            return set()
+        names = self.git(
+            "ls-files",
+            "--others",
+            "-z",
+            "--",
+            *(d if self.literal else ":(literal)" + d for d in dirs),
+            top=True,
+        )
+        return set(_names(names))
+
     def untracked(self, files: set[str], dirs: list[str]) -> None:
-        if dirs:
-            # Git abbreviates completely removed directories. Expand just those,
-            # including ignored names, using NULs even for names with newlines.
-            names = self.git(
-                "ls-files",
-                "--others",
-                "-z",
-                "--",
-                *(d if self.literal else ":(literal)" + d for d in dirs),
-                top=True,
-            )
-            files.update(_names(names))
+        files.update(self.others(dirs))
         ignored = self.ignored(files)
         for name in sorted(files):
             if not self.file(name):
@@ -335,7 +338,57 @@ class Look:
                 raise shell.Unreadable
         return rev
 
-    def tracked(self, op: operation.Operation) -> None:
+    def may_autostash(self) -> bool:
+        enabled = (
+            self.git(
+                "config", "--type=bool", "--get", "merge.autoStash", missing=True
+            ).strip()
+            == b"true"
+        )
+        if self.branch.startswith(b"refs/heads/"):
+            branch = self.branch.removeprefix(b"refs/heads/").decode()
+            defaults = self.git(
+                "config", "--get", f"branch.{branch}.mergeOptions", missing=True
+            )
+            # Git reads branch options after merge.autoStash. With unfamiliar
+            # options a word like --no-autostash could be an argument to -m.
+            for word in shlex.split(defaults.decode()):
+                if word in ("--autostash", "--no-autostash"):
+                    enabled = word == "--autostash"
+                elif word not in (
+                    "--ff",
+                    "--no-ff",
+                    "--ff-only",
+                    "--quiet",
+                    "-q",
+                    "--no-edit",
+                    "--no-stat",
+                    "--no-overwrite-ignore",
+                ):
+                    return True
+        return enabled
+
+    def replaces_ignored(self, incoming: set[str]) -> bool:
+        dirs = [
+            name
+            for name in incoming
+            if (self.root / name).is_dir(follow_symlinks=False)
+        ]
+        # check-ignore matches patterns even for names that don't exist.
+        # A non-directory ancestor can itself be an obstruction. Let that
+        # error, like any other incomplete observation, produce advice.
+        for name in self.ignored(incoming.difference(dirs)):
+            try:
+                (self.root / name).lstat()
+            except FileNotFoundError:
+                continue
+            return True
+        # One ordinary untracked child stops the merge. Ignored files alone
+        # do not, even when the directory itself matches no ignore pattern.
+        children = self.others(dirs)
+        return bool(children) and self.ignored(children) == children
+
+    def tracked(self, op: operation.Operation, *, protect_ignored: bool) -> str:
         paths = op.paths
         if not paths:
             self.folder = self.root
@@ -351,6 +404,17 @@ class Look:
         ):
             raise shell.Unreadable
         rev = self.target(op)
+        # A known --ff-only merge creates no autostash if already up to
+        # date or divergent. After a fetch the target is still unknown.
+        if op.verb == "merge" and (
+            rev == self.head
+            or self.git("merge-base", self.head, rev, missing=True).strip()
+            != self.head.encode()
+        ):
+            return ""
+        auto_stash = (op.verb == "merge" or protect_ignored) and self.may_autostash()
+        if protect_ignored and not auto_stash:
+            return ""
         index: Copies = {}
         for row in _names(
             self.git("ls-files", "--full-name", "-v", "--stage", "-z", "--", *paths)
@@ -381,7 +445,7 @@ class Look:
         # Git about worktree differences, which could otherwise invoke a filter.
         selected = index.keys() | target.keys()
         if not selected:
-            return
+            return ""
         if self.git("config", "--get", "core.autocrlf", missing=True).strip() not in (
             b"",
             b"false",
@@ -420,6 +484,21 @@ class Look:
                 raise shell.Unreadable
             changed.intersection_update(target)
         if op.ordinary_switch:
+            # Git can reapply only the working copy, even when an ignored
+            # obstruction stops the merge after the autostash was made.
+            if auto_stash and any(
+                (staged := index.get(name))
+                and staged != head.get(name)
+                and (op.verb == "pull" or staged != target.get(name))
+                and staged != self.file(name, text=name in text)
+                for name in changed
+            ):
+                return (
+                    "Autostash from merge.autoStash or branch merge options can discard staged content that differs from the working copy. "
+                    "Inspect git diff --cached and git diff separately before merging."
+                )
+            if protect_ignored:
+                return ""
             # Ordinary branch switching protects local edits, with the exception
             # of ignored obstructions. Whether the merge succeeds is uncertain.
             if op.verb == "pull" and any(
@@ -429,9 +508,16 @@ class Look:
             ):
                 # A changed timestamp alone need not mean a local edit.
                 raise shell.Unreadable
-            if self.ignored(changed - index.keys()):
+            incoming = changed - index.keys()
+            if op.verb == "merge":
+                if self.replaces_ignored(incoming):
+                    return (
+                        "An incoming file can replace an ignored file or a directory of ignored files. "
+                        "Inspect git clean -ndX and use git merge --ff-only --no-overwrite-ignore."
+                    )
+            elif self.ignored(incoming):
                 raise shell.Unreadable
-            return
+            return ""
         # Looking attributes up in another tree visits its directories.
         # Only files whose bytes could change need the target's attributes.
         if changed and op.disk and op.source:
@@ -487,7 +573,7 @@ class Look:
         if staged_changes:
             # Unstaging cannot discard bytes still in HEAD. The original
             # path may be outside the selection or have been reused.
-            if op.disk:
+            if op.disk and op.verb != "restore":
                 saved = {head[name] for name in head.keys() - index.keys()}
             elif paths:
                 raw = self.git(
@@ -506,6 +592,7 @@ class Look:
                 if index[name] not in saved:
                     self.losses["staged"].append(name)
         self.untracked(obstructing, dirs)
+        return ""
 
     def attributes(self, names: bytes, rev: str = "") -> set[str]:
         raw = self.git(
@@ -681,35 +768,45 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
                 if any(operation.possible(text, at) for at, text in rest)
                 else ""
             )
-            if "--no-overwrite-ignore" in args and operation.fast_forward(args):
-                return Verdict(later)
             look = Look(here, literal, until)
             if not look.shared():
                 return Verdict(CHANGED if first else later)
             # The fetch may change the incoming revision. Check the merge
             # directory as for a pull, never against a stale tracking ref.
             op = operation.parse(["pull"] if fetched else args, look.revision)
-            if op.verb == "pull" and look.git(
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "--no-empty-directory",
-                "-z",
-                top=True,
+            protect_ignored = (
+                fetched or op.verb == "merge"
+            ) and "--no-overwrite-ignore" in args
+            advice = ""
+            # --directory can hide the only ignored file alongside an
+            # ordinary untracked sibling. An incoming path can hit just it.
+            if (
+                op.verb == "pull"
+                and not protect_ignored
+                and look.git(
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "-z",
+                    top=True,
+                )
             ):
-                return Verdict(
+                advice = (
                     "Incoming paths are unknown and Git can overwrite ignored files here. "
                     "Fetch separately and inspect the changes. For a fast-forward, "
                     "use git merge --ff-only --no-overwrite-ignore with the fetched ref."
                 )
-            if op.verb == "add":
+            elif op.verb == "add":
                 return Verdict(later or look.advice(op))
-            if op.verb == "clean":
+            elif op.verb == "clean":
                 look.clean(op)
             else:
-                look.tracked(op)
+                advice = look.tracked(op, protect_ignored=protect_ignored)
+            if advice:
+                if later:
+                    advice += " Another Git operation follows. " + later
+                return Verdict(advice)
             if not look.losses:
                 return Verdict(CHANGED if first else later)
             snapshot = (here, op, look.facts.digest())
