@@ -59,7 +59,8 @@ counts only as what follows that one. What gets ready after it is looked at too,
 ready goes out without waiting for one that came later.
 
 **What somebody sends or takes back by hand meanwhile stays.** If neither this version nor the one before it is live, right before `put` or before `back`, nothing
-is sent and nothing taken back. The run ends as "not out", and the lead reads what is live.
+is sent and nothing taken back. The run ends as "not out", and the lead reads what is live. A place that was away gets nothing
+either if the others have another version by then.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

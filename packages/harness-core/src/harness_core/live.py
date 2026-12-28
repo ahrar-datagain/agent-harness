@@ -1134,14 +1134,17 @@ class Go:
     # --- a place that was away
 
     def _come_back(self, now: Seen) -> None:
-        """Each place that was away and answers now gets what is live. One that was away while a version went back gives it back as well."""
+        """Each place that was away and answers now gets what is live. One that was away while a version went back gives it back as well. If
+        somebody has sent another version to the others by hand meanwhile, it is theirs to say what this place gets."""
         for one, place in _owed(self.how, runs(self.config, self.root)):
             if place not in now.places:
                 continue
             forward = one.state == LIVE
             command, want = (self.how.put, one.new) if forward else (self.how.back, one.old)  # fmt: skip
             one = next(x for x in runs(self.config, self.root) if x.id == one.id)
-            if forward and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
+            others = {at for name, at in now.places.items() if name not in one.missed}
+            by_hand = bool(others) and want not in others
+            if forward and not by_hand and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
                 before = _looks(self.root, self.how, one, self._log(one))
                 # harness: allow-loop-io once for each place that was away
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
