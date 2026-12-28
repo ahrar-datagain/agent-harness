@@ -30,7 +30,7 @@ from .denylist import Denylist, Salt, SealedDenylist
 from .git import scan_git, scan_identity
 from .model import BlobRef, Hit, LeakError, ScanResult
 from .rules import ENGINE_VERSION, Ruleset
-from .scan import scan_archive, scan_fields, scan_json_text, scan_text, scan_tree
+from .scan import scan_archive, scan_text, scan_tree
 
 __all__ = [
     "ALL_CLASSES",
@@ -54,10 +54,8 @@ __all__ = [
     "SealedDenylist",
     "fix_hint",
     "scan_archive",
-    "scan_fields",
     "scan_git",
     "scan_identity",
-    "scan_json_text",
     "scan_text",
     "scan_tree",
 ]

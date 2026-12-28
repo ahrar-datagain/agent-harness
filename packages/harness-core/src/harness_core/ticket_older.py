@@ -1,4 +1,4 @@
-"""Bounded newline-delimited transport for the existing authenticated workspace CLI."""
+"""The comments of a ticket that no longer stand on its first page, read page by page through the `colophon` command."""
 
 import hashlib
 import json
@@ -11,15 +11,32 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Never, cast
 
 from harness_core import paths
-from harness_tickets.cli import unique
-from harness_tickets.contract import PAGE_BYTES, Document, Problem, invalid_number
+
+Document = dict[str, Any]
+
+# A page of 200 comments with 256 KiB of text each measured 52,447,226 bytes. Twice that leaves room for what stands around them.
+PAGE_BYTES = 2 * 52_447_226
 
 # Both the hosted MCP endpoint and its local stdio forwarder reject JSON
 # frames over 10 MiB. Check the encoded envelope, including quoting, first.
 FRAME_BYTES = 10 * 1024 * 1024
+
+
+class Problem(ValueError):
+    pass
+
+
+def invalid_number(_: str) -> Never:
+    raise Problem("invalid_response")
+
+
+def unique(pairs: list[tuple[str, Any]]) -> Document:
+    if len(found := dict(pairs)) != len(pairs):
+        raise Problem("invalid_response")
+    return found
 
 
 def encode(data: object) -> bytes:
@@ -130,14 +147,10 @@ class Client:
         raise Problem("unreachable")
 
     def call(self, tool: str, **args: object) -> Document:
-        result = self.rpc("tools/call", {"name": tool, "arguments": args})
-        if tool == "get_site" and result.get("isError") is True:
-            # The deployed site tool has no structured not-found code. Only
-            # its exact response for this generated slug establishes absence.
-            missing = f"no site with slug '{args['slug']}' in this workspace — call list_sites to see what is here"
-            if result.get("content") == [{"type": "text", "text": missing}]:
-                raise Problem("site_missing")
-        return self.decode(result)
+        return self.decode(self.rpc("tools/call", {"name": tool, "arguments": args}))
+
+    def comments(self, ticket: str, cursor: str) -> Document:
+        return self.call("list_issue_comments", key=ticket, limit=100, cursor=cursor)
 
     @staticmethod
     def decode(result: Document) -> Document:

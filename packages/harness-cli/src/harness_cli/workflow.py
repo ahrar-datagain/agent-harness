@@ -700,22 +700,22 @@ def _ticket_to_show(
 def _older_comments(
     status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
 ) -> Iterator[dict[str, Any]]:
-    from harness_guardd import mcp, ticket_reader
-    from harness_tickets.contract import Problem
+    from harness_core import ticket_older
 
     try:
         policy = dict(
-            tenant=status.workspace_subdomain, **mcp.selected(Path(status.binary))
+            tenant=status.workspace_subdomain,
+            **ticket_older.selected(Path(status.binary)),
         )
-        with mcp.process(paths.resolve(), policy) as child:
-            reader = ticket_reader.StdioReader(child, time.monotonic() + 12)
-            if reader.who()["workspace"]["id"] != status.workspace_id:
+        with ticket_older.process(paths.resolve(), policy) as child:
+            reader = ticket_older.Client(child, time.monotonic() + 12)
+            if reader.call("whoami")["workspace"]["id"] != status.workspace_id:
                 raise HarnessError("colophon_workspace_mismatch")
             while cursor:
-                page = reader.page("comments", ticket, cursor)
+                page = reader.comments(ticket, cursor)
                 yield from page["comments"]
                 cursor = page["next"]
-    except Problem, KeyError, ValueError, OSError, TypeError:
+    except KeyError, ValueError, OSError, TypeError:
         raise HarnessError("work_ticket_check_history") from None
 
 

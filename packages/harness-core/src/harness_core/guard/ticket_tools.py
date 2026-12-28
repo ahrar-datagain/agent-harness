@@ -162,23 +162,6 @@ READ_PROGRAMS = frozenset(
         "pgrep",
     }
 )
-TICKET_READS = frozenset(
-    {
-        "refresh",
-        "current",
-        "doctor",
-        "probe",
-        "projects",
-        "project",
-        "list",
-        "mine",
-        "view",
-        "history",
-        "comments",
-        "links",
-        "transitions",
-    }
-)
 GIT_READS = frozenset(
     {
         "status",
@@ -212,35 +195,15 @@ def read_program(words: list[str]) -> bool:
         return read_command(args[1])
     if name == "uv" and args[:2] == ["run", "--no-sync"] and len(args) > 2:
         return read_program(args[2:])
-    if name == "harness" and args[:1] == ["records"]:
-        return len(args) > 1 and args[1] in (
-            "status",
-            "list",
-            "resume",
-            "asset",
-            "files",
-        )
     if name == "harness":
-        # A caller-supplied executable isn't a read exception.
-        if args[:2] in (
-            ["tk", "brief"],
-            ["tk", "deadlines"],
-            ["tk", "artifacts"],
-            ["tk", "inbox"],
-            ["tk", "coverage"],
-            ["tk", "investigation"],
-        ):
-            return not any(x.startswith("--mcp-client") for x in args[2:])
         return (
             len(args) >= 2
             and (
-                (args[0] == "tk" and args[1] in TICKET_READS)
-                or (args[0] == "creds" and args[1] in ("has", "list", "status"))
+                (args[0] == "creds" and args[1] in ("has", "list", "status"))
                 or (args[0] == "vault" and args[1] in ("list", "read", "uses"))
                 or args[:2] == ["hooks", "status"]
-                or args[:3] == ["hooks", "ticket", "status"]
             )
-            or args in (["status"], ["vault"])
+            or args == ["vault"]
         )
     if program not in (
         name,

@@ -45,6 +45,9 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     ("eval",): "`harness eval` is gone: `harness older add FILE` keeps a fault that is known, and `harness sensors` finds what breaks a rule.",
     ("routes",): "`harness routes` is gone: `harness where \"WORDS\"` finds the place of an address or a page, and `harness land-check PATHS` "
     "names calls to an address that is gone.",
+    ("tk",): "`harness tk` is gone: `harness work show TICKET` shows a ticket with all that belongs to it, `harness work add FILE` puts "
+    "what was found where it belongs, and `colophon issue` creates and changes one.",
+    ("project",): "`harness project` is gone with `harness tk`: a project is set up in Colophon, and `harness work show TICKET` shows a ticket.",
 }  # fmt: skip
 FIRST: Final = frozenset(words[0] for words in _GONE)
 # The options that can stand before the second word and take the next one with them.

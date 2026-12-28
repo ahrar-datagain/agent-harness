@@ -39,7 +39,6 @@ __all__ = [
     "filename_stamp",
     "format_line",
     "line",
-    "local_date",
     "parse_utc_stamp",
     "read_ns",
     "system_zone",
@@ -251,11 +250,6 @@ def parse_utc_stamp(text: str) -> int:
         calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) * _NS
         + millis * 1_000_000
     )
-
-
-def local_date(epoch_ns: int, tz: dt.tzinfo) -> dt.date:
-    """The calendar date of an instant in a zone (the journal's day file)."""
-    return dt.datetime.fromtimestamp(epoch_ns // _NS, tz).date()
 
 
 def format_line(epoch_s: int, tz: dt.tzinfo) -> str:

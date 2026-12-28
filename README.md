@@ -414,8 +414,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | --- | --- | --- |
 | Check workspace policy, reviewer selection and the settings for pictures of a page. | `harness doctor --workspace .` | [Workspace policy](docs/workspace-policy.md) |
 | Say a general rule once, and every agent on every machine works by it. | `harness rules say "…"` | [General rules](docs/shared-rules.md) |
-| See deadlines, pick up a ticket and review the exact output a teammate used. | `uv run harness tk brief --help` | [Deadlines and handoffs](docs/ticket-context.md) |
-| Find missing ticket criteria and evidence. | `uv run harness tk coverage --help` | [Ticket coverage](docs/ticket-context.md#review-a-queue) |
 | Check and restore approved project inbox and pre-tool hooks across agent profiles. | `uv run harness hooks status` | [Workspace hooks](docs/workspace-hooks.md) |
 | Run heavy commands without asking other agents for a turn. | `harness machines` | [Room for heavy commands](docs/room.md) |
 | Take a T3 thread or a project to another machine. | `harness move` | [Move to another machine](docs/move.md) |
@@ -425,7 +423,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
 | Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Kept on one machine](docs/vault.md#on-one-machine-for-90-days) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
-| Create tickets or find private text copies saved during an outage. | `uv run harness tk projects --local` | [Tickets and offline files](docs/tickets.md) |
 
 ## Contribute
 

@@ -64,8 +64,6 @@ _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 
 _COMPAT_COMMANDS = {
     "verify-changed": ("harness_cli.radar", "run_verify_changed"),
-    "tk": ("harness_tickets.cli", "run"),
-    "project": ("harness_cli.project", "run"),
     "release": ("harness_cli.version_out", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "compact": ("harness_cli.compact", "run"),
@@ -176,24 +174,6 @@ def _dispatch(argv: Sequence[str]) -> int:
         )
         return 0 if help_requested else 2
     module, function = _COMMANDS[argv[0]]
-    if argv[0] == "tk" and len(argv) > 1 and argv[1] in ("refresh", "current"):
-        module, function = "harness_guardd.ticket_read", "command"
-    if (
-        argv[0] == "tk"
-        and len(argv) > 1
-        and argv[1]
-        in (
-            "brief",
-            "handoff",
-            "deadlines",
-            "artifacts",
-            "inbox",
-            "progress",
-            "coverage",
-            "investigation",
-        )
-    ):
-        module, function = "harness_guardd.ticket_share", "command"
     try:
         command = import_module(module)
     except ModuleNotFoundError as exc:
