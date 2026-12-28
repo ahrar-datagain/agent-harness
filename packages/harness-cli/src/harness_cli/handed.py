@@ -34,7 +34,7 @@ _ABOUT = """\
   harness handed run --on MACHINE -- COMMAND ...   it goes on there when you are gone, and its end comes to you
   harness handed run --name check -- 'a && b'      here. One text in quotes is run by bash as it is
   harness handed                                   pending work, unread results and a short recap
-  harness handed --recent                          include details of jobs that ended in the last day
+  harness handed --recent                          include details of jobs and helper turns from the last day
   harness handed --json                            all retained results, including those already read
   harness handed show NAME                         the end of what it has printed, also from the other machine
   harness handed stop NAME                         ends it
@@ -262,10 +262,49 @@ def _list(
     ]
     if out:
         out = [f"Still out ({len(out)}):", *out]
-    began = [turn for turn in world.turns if world.tells(turn, mine)]
+    began = [
+        turn
+        for turn in world.turns
+        if world.tells(turn, mine) or world.has_read(turn.id, mine)
+    ]
+    detailed: list[handed.Turn] = []
     if began:
-        out.append(f"Threads that you began ({len(began)}):")
-        out += [handed_turns.stands(turn, world, now) for turn in sorted(began, key=lambda turn: turn.wrote)]  # fmt: skip
+        pending = [turn for turn in began if not turn.held and not turn.ended]
+        results = [turn for turn in began if turn.held or turn.ended]
+        results.sort(
+            key=lambda turn: (
+                not turn.held and turn.how != handed_turns.ERROR,
+                -turn.ended,
+                turn.id,
+            )
+        )
+        if raw:
+            detailed = results
+        elif recent:
+            detailed = [
+                turn
+                for turn in results
+                if turn.held
+                or now - turn.ended < handed.OLD_S
+                or not world.has_read(turn.id, mine)
+            ]
+        else:
+            detailed = [
+                turn for turn in results if turn.held or turn.how == handed_turns.ERROR
+            ][: handed.SHOWN]
+        out.append(f"Helper turns ({len(pending)} pending, {len(results)} reported):")
+        for turn in chain(pending, detailed):
+            text = handed_turns.stands(turn, world, now)
+            out.append(f"{text} · {turn.said}" if turn.said else text)
+        if fewer := len(results) - len(detailed):
+            more = "--json" if recent else "--recent"
+            problems = sum(
+                bool(turn.held or turn.how == handed_turns.ERROR)
+                for turn in set(results).difference(detailed)
+            )
+            out.append(
+                f"{fewer} more ({problems} failed or held). Details with `harness handed {more}`."
+            )
     unread, earlier = list[handed.Job](), list[handed.Job]()
     for job in back:
         # As in handed._back at a step, a substitute's receipt never takes
@@ -291,11 +330,16 @@ def _list(
         "ok": True,
         "out": [{**one._asdict(), "stands": how} for one, how in still],
         "back": [job._asdict() for job in back],
-        "threads": [turn._asdict() for turn in began],
+        "threads": [{**turn._asdict(), "id": turn.id} for turn in began],
     }
     # Only details count. The successor may still be owed the earlier summary after a plain recap.
     shown = back if raw else chain(unread, earlier) if recent else unread
     ids = [job.id for job in shown if not world.has_read(job.id, mine)]
+    ids += [
+        turn.id
+        for turn in detailed
+        if handed_turns.proven(world, turn) and not world.has_read(turn.id, mine)
+    ]
     return found, out or ["You have nothing out and no results."], ids
 
 
@@ -319,7 +363,7 @@ def run(argv: Sequence[str]) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     cli.add_argument("--json", action="store_true")
-    cli.add_argument("--recent", action="store_true", help="include previously reported results from the last day in the plain list")  # fmt: skip
+    cli.add_argument("--recent", action="store_true", help="show individual jobs and helper turns from the last day plus unread results")  # fmt: skip
     sub = cli.add_subparsers(dest="action")
     go = sub.add_parser("run", allow_abbrev=False, help="start a command, here or there")  # fmt: skip
     go.add_argument("--on", default="", metavar="MACHINE", help="a name in host.toml")

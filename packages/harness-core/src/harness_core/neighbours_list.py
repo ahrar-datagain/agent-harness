@@ -47,6 +47,7 @@ NEW: Final = (
     "estimated extra agents or run cores and occupied intervals behind each estimate",
     "requested threads by provider, separate from running agents in machine activity",
     "verified work, observed releases and token coverage for each project's nightly numbers",
+    "individual ordinary helper outcomes with the original run, launch and first observation",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -614,7 +615,7 @@ def _pair(both: Any) -> list[str]:
     return [what, who]
 
 
-def plain_turns(said: Any) -> list[Row]:
+def plain_turns(said: Any, *, outcomes: bool = False) -> list[Row]:
     """How the last turn of each thread stands that somebody has begun. See `handed_turns`."""
 
     def turn(row: Row) -> Row:
@@ -622,7 +623,40 @@ def plain_turns(said: Any) -> list[Row]:
 
         if row["how"] not in HOW:
             raise ValueError("no such end")
+        fields: Row = {}
+        if outcomes:
+            launch = _addresses(row["launch"])
+            if launch.count("\t") != 1 or row["held"] not in (
+                "",
+                "background",
+                "provider",
+                "unproved",
+            ):
+                raise ValueError("no such launch or hold")
+            run = _id_or_none(row["run"])
+            requested, began, since = (
+                _time(row[k]) for k in ("requested", "began", "since")
+            )
+            if (
+                since <= 0
+                or row["held"] != "unproved"
+                and not (
+                    run
+                    and 0 < requested <= began <= _time(row["ended"])
+                    and 0 <= _time(row["wrote"]) <= row["ended"]
+                )
+            ):
+                raise ValueError("no such run")
+            fields.update(
+                run=run,
+                launch=launch,
+                requested=requested,
+                began=began,
+                since=since,
+                held=row["held"],
+            )
         return {
+            **fields,
             "thread": _id(row["thread"]),
             **{"unit": _texts(160)(row["unit"]), "said": _texts(400)(row["said"])},
             **{"title": _texts(200)(row["title"]), "how": str(row["how"])},
@@ -851,6 +885,11 @@ def plain(name: str, said: Row) -> Row:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
                 "turns": plain_turns(said.get("turns", [])),
+                **(
+                    {"outcomes": plain_turns(said["outcomes"], outcomes=True)}
+                    if "outcomes" in said
+                    else {}
+                ),
                 "read": _those(said.get("read", []), _pair),
             }
         if name == THREADS:

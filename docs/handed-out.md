@@ -8,7 +8,7 @@ had been started so that they go on elsewhere, and fewer than ten of them could 
 harness handed run --on MACHINE --name check --limit 40m -- bash check.sh     # it goes on there when you are gone
 harness handed run -- 'npm ci && npm test'                                    # here. One text in quotes is run by bash as it is
 harness handed                                                                # pending work, unread results and a short recap
-harness handed --recent                                                       # include job details from the last day
+harness handed --recent                                                       # individual jobs and helper turns from the last day
 harness handed --json                                                         # all retained results
 harness handed show check                                                     # the end of what it has printed, also from there
 harness handed stop check                                                     # ends it
@@ -78,16 +78,24 @@ read once:
 - ORDERS on MACHINE has ended its turn, 2 min ago, without a word to you. Its last words: "The page is there: PAGE.md, 40 lines."
 ```
 
-- **Its last words come along,** so there is no need to open the thread. `harness handed` shows how each of your threads
-  stands.
+- **The plain list** shows pending work and up to six failed or held turns. It counts the rest.
+  `harness handed --recent` lists each turn in the last day and older unread turns. Use `--json` for the
+  retained history, including the source machine, original launcher, run and receipt ID. A count alone leaves the
+  individual results unread.
+- **Each run has its own receipt.** Two answers to the same message can finish between looks, even at the same
+  instant. The original request time and run identify them across clock differences and retries. Last words travel
+  only when both hooks identify the same run. Missing or conflicting evidence stays visible for inspection.
+- On the first look after an upgrade, older results stay on the list without waking anyone. Unread failures can
+  also come at your next step. A group of new results can wake you once with a count and a way to read the details.
+  An older relay may have reported an end without identifying its run. In that case you see the possible matches
+  at your next step, and each result stays unread until you see its details.
 - Whoever has written or said something to its lead is not told on. A message to anybody else, such as whoever checks its
   commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
   children itself. A thread that has failed lies on [the desk](desk.md) as stuck,
   and one whose account is empty [goes on by itself](desk.md#an-empty-account).
-- **Only whoever leads the thread is told,** once for each of their messages. So two that write to each other never wake each
-  other. If that one is settled, was stopped by hand, or has stopped with an error for an hour, it is whoever is above, and the
-  line says why. [Who hears of a thread](desk.md#who-hears-of-a-thread) has all of it. Of a thread that a person has begun nobody
-  is told: T3 shows it.
+- **Only the original lead or an accepted successor receives a run result.** A message addressed to somebody else
+  does not hand over the work. A manual close, a provider hold, an outstanding move or an uncertain recipient
+  cannot trigger a wake. T3 shows threads that a person began.
 - **Without any hook it works too:** what T3 has written down counts, ten minutes later and without the last words.
 - **If somebody has stopped it,** you read that at your next step. Nobody wakes you for it, and nothing starts the thread again.
 

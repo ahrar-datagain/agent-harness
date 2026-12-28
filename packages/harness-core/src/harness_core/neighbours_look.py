@@ -798,20 +798,24 @@ class _Look:
             completed = {
                 one.id: one
                 for one in rested
-                if one.state in desk.ENDED
+                if one.state in (*desk.ENDED, "failed", "new")
                 and not one.moving
-                and 0 < one.began < one.last
                 and one.id not in open_ids
                 and one.id not in seen.moved
                 and one.id not in more["waits"]["of"]
+                and one.id not in more["waits"]["held"]
                 and (by := launches.get(one.id, ("",))[0])
                 and neighbours.address(by)[0] != seen.machine
             }
-            out["turns"] = handed_turns.everywhere(state, seen.threads, heard, now, rested=completed)  # fmt: skip
+            turns = handed_turns.everywhere(
+                state, seen.threads, heard, now, rested=completed
+            )
+            out["turns"] = [row for row in turns if "launch" not in row]
+            out[handed.OUTCOMES] = [row for row in turns if "launch" in row]
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read how the turns of threads have ended")
         try:
-            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now)  # fmt: skip
+            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now, outcomes=out.get(handed.OUTCOMES, ()))  # fmt: skip
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read which ends the threads have read")
         try:
