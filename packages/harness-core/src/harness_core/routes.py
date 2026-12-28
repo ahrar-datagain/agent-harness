@@ -1604,9 +1604,6 @@ def _extract_ts_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
     return found
 
 
-extract_ts_schemas = _extract_ts_schemas
-
-
 def _build_schema_index(
     py_sources: Mapping[str, str],
     js_sources: Mapping[str, str],

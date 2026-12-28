@@ -40,7 +40,6 @@ from harness_core import (
     radar,
     receipts,
     routes,
-    telemetry,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -1528,16 +1527,6 @@ def attach_visual_proof(
         ok=True,
         author_provider=author_provider or actor.provider,
         visual_id=visual_id,
-        now=ts,
-    )
-    telemetry.record(
-        config,
-        ws,
-        actor,
-        "ui_visual_capture",
-        ok=True,
-        count=len(captures),
-        meta={"visual_id": visual_id, "routes": routes, "attached": True},
         now=ts,
     )
     return {

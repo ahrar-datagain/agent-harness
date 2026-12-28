@@ -1027,10 +1027,6 @@ def stopped(db: sqlite3.Connection) -> dict[str, Any] | None:
     return None
 
 
-def synced_at(db: sqlite3.Connection) -> float:
-    return db.execute("SELECT synced FROM state").fetchone()[0]
-
-
 def _bind(db: sqlite3.Connection, key: str) -> sqlite3.Row:
     state = _ready(db)
     row = db.execute("SELECT * FROM runs WHERE run_id=?", (key,)).fetchone()
@@ -1074,12 +1070,6 @@ def choice(key: str, *, kind: str, recommended: str, reason: str | None = None) 
             (kind, recommended, reason, row["run_id"]),
         )
         return row["run_id"]
-
-
-def record_choice(
-    run_or_thread: str, *, kind: str, recommended: str, reason: str | None = None
-) -> None:
-    choice(run_or_thread, kind=kind, recommended=recommended, reason=reason)
 
 
 def handback(key: str, *, clean: bool, kind: str | None = None) -> str:

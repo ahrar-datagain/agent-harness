@@ -35,7 +35,6 @@ from harness_core import (
     readings,
     receipts,
     t3_runs,
-    telemetry,
     ui_proof,
     verify,
     work,
@@ -1541,25 +1540,6 @@ def build_consult_packet(
         "title": delegate_title,
         "task": "" if leak_hits else brief,
     }
-
-    telemetry.record(
-        config,
-        ws,
-        actor,
-        "consult_routed",
-        ok=not leak_hits,
-        count=len(targets),
-        meta={
-            "mode": mode,
-            "author_provider": pick["author_provider"],
-            "reviewer_provider": pick["reviewer_provider"],
-            "reviewer_model": pick["reviewer_model"],
-            "cross_provider": pick["cross_provider"],
-            "high_risk_count": len(high_risk),
-            "arch_docs": len(arch_docs),
-            "callers": len(callers),
-        },
-    )
 
     return {
         "ok": not leak_hits,

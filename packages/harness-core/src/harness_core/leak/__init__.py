@@ -20,8 +20,6 @@ from .builtins import (
     BUILTIN_DIGEST,
     NOREPLY_ROLE_ADDRESSES,
     PRODUCT,
-    PROFILES,
-    SCAN_IDS,
     STRICT,
     fix_hint,
 )
@@ -38,8 +36,6 @@ __all__ = [
     "ENGINE_VERSION",
     "NOREPLY_ROLE_ADDRESSES",
     "PRODUCT",
-    "PROFILES",
-    "SCAN_IDS",
     "STRICT",
     "AllowBinary",
     "ArchiveLimits",

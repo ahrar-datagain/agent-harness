@@ -58,18 +58,6 @@ _UNKNOWN_PROVIDERS: Final[frozenset[str]] = frozenset(
     {"", "unknown", "none", "null", "local", "default"}
 )
 
-HIGH_CONFIDENCE_SENSOR_RULES: Final[frozenset[str]] = frozenset(
-    {
-        "arch.alembic_multi_head",
-        "arch.alembic_untracked_parent",
-        "arch.silent_except",
-        "arch.n_plus_one_loop",
-        "arch.hardcoded_customer_branch",
-        "arch.broad_git_stage",
-        "arch.conflict_marks",
-    }
-)
-
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS receipts(
   receipt_id TEXT PRIMARY KEY,
@@ -3442,8 +3430,6 @@ def save_visual_receipt(
     model, author_ids = _source_actor(actor)
     with open_db(config, workspace, write=True) as conn:
         assert conn is not None
-        # Strict INSERT for new attempts: preserves immutable original `rowid` & `created_at`
-        # ordering; finalization must call `finalize_visual_receipt` (conditional UPDATE-only).
         conn.execute(
             """INSERT INTO visual_receipts(author_model, author_ids_json,
                  visual_id, repo, tree_sha, targets_hash, policy_hash,
@@ -3479,102 +3465,6 @@ def save_visual_receipt(
         if max_row is not None and max_row[0] is not None:
             if int(max_row[0]) % _PRUNE_STRIDE == 0:
                 _prune_visual_receipts(conn, config, workspace, ts)
-        row = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
-        ).fetchone()
-        assert row is not None
-        return _row_to_visual_receipt(row)
-
-
-def finalize_visual_receipt(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    *,
-    visual_id: str,
-    captures: Sequence[Mapping[str, Any]],
-    ok: bool,
-    spec_refs: Sequence[Mapping[str, Any]] | None = None,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Conditionally finalize a `started` visual receipt in-place without altering `rowid` or `created_at`.
-
-    Strictly enforces `state = 'started'`: a rejected (`review_verdict='fail'`) or already-finalized
-    receipt can NEVER be re-finalized back to `pending`! Raises `visual_receipt_not_found` if evicted
-    or `visual_receipt_already_finalized` if already transitioned out of `started`.
-    """
-    ts = int(time.time()) if now is None else now
-    vid = visual_id.strip()
-    new_state = "captured" if ok else "failed"
-    with open_db(config, workspace, write=True) as conn:
-        assert conn is not None
-        existing = conn.execute(
-            "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
-        ).fetchone()
-        if existing is None:
-            raise HarnessError("visual_receipt_not_found", detail={"visual_id": vid})
-        cur_state = (
-            str(existing["state"])
-            if "state" in existing.keys()
-            else ("captured" if existing["ok"] else "failed")
-        )
-        if cur_state != "started":
-            raise HarnessError(
-                "visual_receipt_already_finalized",
-                detail={
-                    "visual_id": vid,
-                    "state": cur_state,
-                    "review_verdict": str(existing["review_verdict"]),
-                },
-            )
-        manifest = _compute_visual_manifest_sha(
-            repo=str(existing["repo"]),
-            tree_sha=str(existing["tree_sha"]),
-            base_url=str(existing["base_url"]),
-            routes=cast(list[str], json.loads(str(existing["routes_json"]))),
-            captures=captures,
-        )
-        if spec_refs is not None:
-            cur = conn.execute(
-                """UPDATE visual_receipts
-                   SET captures_json = ?, spec_refs_json = ?, ok = ?,
-                       state = ?, manifest_sha = ?,
-                       review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', reviewer_thread = '',
-                       reviewer_run_id = '', dispatch_id = '',
-                       cross_provider = 0, review_summary = '', updated_at = ?
-                   WHERE visual_id = ? AND state = 'started'""",
-                (
-                    json.dumps(list(captures), separators=(",", ":")),
-                    json.dumps(list(spec_refs), separators=(",", ":")),
-                    1 if ok else 0,
-                    new_state,
-                    manifest,
-                    ts,
-                    vid,
-                ),
-            )
-        else:
-            cur = conn.execute(
-                """UPDATE visual_receipts
-                   SET captures_json = ?, ok = ?, state = ?, manifest_sha = ?,
-                       review_verdict = 'pending', reviewer_provider = '',
-                       reviewer_model = '', reviewer_thread = '',
-                       reviewer_run_id = '', dispatch_id = '',
-                       cross_provider = 0, review_summary = '', updated_at = ?
-                   WHERE visual_id = ? AND state = 'started'""",
-                (
-                    json.dumps(list(captures), separators=(",", ":")),
-                    1 if ok else 0,
-                    new_state,
-                    manifest,
-                    ts,
-                    vid,
-                ),
-            )
-        if cur.rowcount == 0:
-            raise HarnessError(
-                "visual_receipt_already_finalized", detail={"visual_id": vid}
-            )
         row = conn.execute(
             "SELECT * FROM visual_receipts WHERE visual_id = ?", (vid,)
         ).fetchone()
@@ -4931,18 +4821,6 @@ def lookup_fresh_visual_receipt(
 # ---------------------------------------------------------------------------
 # Live QA Walkthrough Receipts (`wt-...`) — Deployment-Bound & Typed Evidence
 # ---------------------------------------------------------------------------
-
-
-def identity_source(row: sqlite3.Row) -> str:
-    """How the evaluator of a walkthrough was identified: none, self_declared or legacy_unknown."""
-    if row["review_verdict"] == "pending":
-        return "none"
-    if (
-        "evaluator_identity_source" in row.keys()
-        and row["evaluator_identity_source"] == "self_declared"
-    ):
-        return "self_declared"
-    return "legacy_unknown"
 
 
 def _artifact_info(area: fs.SafeDir, name: str, prefix: str) -> os.stat_result | None:

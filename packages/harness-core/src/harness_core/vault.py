@@ -54,7 +54,6 @@ __all__ = [
     "Site",
     "Who",
     "back",
-    "entries",
     "give",
     "listing",
     "may",
@@ -332,10 +331,6 @@ class Listing(NamedTuple):
 def listing(conf: paths.HarnessPaths) -> Listing:
     """All that this project may have, with the last use of each, and no value."""
     return Listing(*_asked(conf, vault_list.entries))
-
-
-def entries(conf: paths.HarnessPaths) -> list[Row]:
-    return listing(conf).rows
 
 
 def uses(conf: paths.HarnessPaths, name: str = "", *, most: int = 50) -> list[Row]:

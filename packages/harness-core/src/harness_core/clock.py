@@ -6,7 +6,7 @@
 - Zones come from the system tz database through `zoneinfo`, the same files `date(1)` reads, so the abbreviations agree
   with the hooks' POSIX ``sh`` clock.
 
-The clock line, which the ``sh`` clock must print byte for byte (see `CONFORMANCE_CASES`)::
+The clock line, which the ``sh`` clock must print byte for byte::
 
     now HH:MM:SS <ABBR> YYYY-MM-DD (HH:MM:SSZ)               when the local date equals the UTC date
     now HH:MM:SS <ABBR> YYYY-MM-DD (YYYY-MM-DD HH:MM:SSZ)    when they differ
@@ -30,12 +30,9 @@ from typing import Final, Never, Protocol, override
 from harness_core.errors import HarnessError, value_free_main
 
 __all__ = [
-    "CONFORMANCE_CASES",
     "SYSTEM",
     "Clock",
-    "ManualClock",
     "SystemClock",
-    "elapsed_ms",
     "filename_stamp",
     "format_line",
     "line",
@@ -77,32 +74,6 @@ class SystemClock:
 
 
 SYSTEM: Final[Clock] = SystemClock()
-
-
-class ManualClock:
-    """A clock for tests. `set` moves wall time anywhere, backwards included; `advance` moves both clocks forward."""
-
-    def __init__(self, epoch_ns: int, monotonic_ns: int = 0) -> None:
-        self._now = epoch_ns
-        self._monotonic = monotonic_ns
-
-    def now_ns(self) -> int:
-        return self._now
-
-    def monotonic_ns(self) -> int:
-        return self._monotonic
-
-    def set(self, epoch_ns: int) -> None:
-        self._now = epoch_ns
-
-    def advance(self, seconds: float) -> None:
-        if seconds < 0:
-            raise ValueError(
-                "advance only moves forward; use set() to move wall time back"
-            )
-        step = round(seconds * _NS)
-        self._now += step
-        self._monotonic += step
 
 
 def _zone_by_key(key: str, *, var: str | None = None) -> zoneinfo.ZoneInfo:
@@ -266,48 +237,6 @@ def line(*, tz: dt.tzinfo | None = None, clock: Clock = SYSTEM) -> str:
     """The clock line for now: one reading, floored to the second as ``date +%s`` does."""
     epoch_s = clock.now_ns() // _NS
     return format_line(epoch_s, tz if tz is not None else system_zone())
-
-
-def elapsed_ms(start_ns: int, *, clock: Clock = SYSTEM) -> float:
-    """Milliseconds since a `Clock.monotonic_ns` reading."""
-    return (clock.monotonic_ns() - start_ns) / 1_000_000
-
-
-# Seconds and zones the hooks' sh clock must print identically to `format_line`. They cover both line forms, the UTC
-# and local midnights, DST starts and ends (including a half-hour DST shift), a leap day, quarter- and half-hour
-# offsets on both sides of UTC, numeric abbreviations and the epoch.
-CONFORMANCE_CASES: Final[tuple[tuple[int, str], ...]] = (
-    (0, "UTC"),
-    (1_709_164_800, "UTC"),  # 2024-02-29 00:00:00Z, a leap day
-    (1_711_846_799, "Europe/Berlin"),  # one second before the 2024 spring-forward
-    (1_711_846_800, "Europe/Berlin"),  # the spring-forward itself
-    (1_729_990_799, "Europe/Berlin"),  # one second before the 2024 fall-back
-    (1_729_990_800, "Europe/Berlin"),  # the fall-back
-    (
-        1_735_689_599,
-        "Europe/Berlin",
-    ),  # 2024-12-31 23:59:59Z: local date already the next day
-    (1_735_686_000, "Europe/Berlin"),  # local midnight, UTC still the day before
-    (1_710_054_000, "America/New_York"),  # 2024 spring-forward
-    (1_730_613_600, "America/New_York"),  # 2024 fall-back
-    (1_735_700_400, "America/New_York"),  # UTC date ahead of the local date
-    (1_717_200_000, "America/Sao_Paulo"),  # a numeric abbreviation (-03)
-    (1_717_200_000, "America/St_Johns"),  # -02:30 in summer
-    (1_704_067_200, "America/St_Johns"),  # -03:30 in winter
-    (1_717_200_000, "Asia/Kathmandu"),  # +05:45
-    (1_704_046_500, "Asia/Kathmandu"),  # local midnight, UTC still the day before
-    (
-        1_712_420_999,
-        "Australia/Adelaide",
-    ),  # one second before the 2024 DST end (+10:30)
-    (1_712_421_000, "Australia/Adelaide"),  # the DST end (+09:30)
-    (1_712_415_599, "Australia/Lord_Howe"),  # one second before the 2024 DST end (+11)
-    (1_712_415_600, "Australia/Lord_Howe"),  # the DST end: a half-hour shift (+10:30)
-    (1_717_200_000, "Pacific/Chatham"),  # +12:45
-    (1_735_646_400, "Pacific/Chatham"),  # +13:45, local date ahead of UTC
-    (1_735_689_600, "Pacific/Kiritimati"),  # +14:00
-    (1_735_689_600, "Pacific/Pago_Pago"),  # -11:00
-)
 
 
 class _ClockParser(argparse.ArgumentParser):

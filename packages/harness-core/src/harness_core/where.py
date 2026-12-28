@@ -875,13 +875,6 @@ def working(root: Path) -> list[dict[str, Any]]:
     return where_picture.working(root)
 
 
-def ways(root: Path) -> list[dict[str, Any]]:
-    """The ways through the program that this folder belongs to, as they are kept (`ways_found`). Nobody waits for them."""
-    from harness_core import ways_found
-
-    return ways_found.ways(root)
-
-
 def ways_at(root: Path, at: Sequence[str]) -> dict[str, list[dict[str, Any]]]:
     """On which of them each of these places lies (`file:name`)."""
     from harness_core import ways_found

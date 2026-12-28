@@ -30,7 +30,6 @@ from harness_core import (
     radar,
     receipts,
     screen,
-    telemetry,
     ui_proof,
     walks,
     watchdog,
@@ -1986,20 +1985,6 @@ def run_ui(argv: Sequence[str]) -> int:
             dispatch_id=opts.dispatch_id,
             require_independent=opts.require_independent,
             summary=opts.summary,
-        )
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            "ui_visual_review",
-            ok=(opts.verdict == "pass"),
-            meta={
-                "visual_id": updated["visual_id"],
-                "verdict": opts.verdict,
-                "author_provider": updated["author_provider"],
-                "reviewer_provider": updated["reviewer_provider"],
-                "cross_provider": updated["cross_provider"],
-            },
         )
         if as_json:
             print(json.dumps(updated, indent=2))

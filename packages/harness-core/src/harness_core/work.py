@@ -1514,24 +1514,6 @@ def _note_producer(
     )
 
 
-def producer_history(
-    config: paths.HarnessPaths, ws: Path, wid: str
-) -> list[sqlite3.Row]:
-    """Everyone recorded on the item.
-
-    It is the item's parties (`_item_parties`), whatever build wrote them. An item from
-    before producers were recorded has its stored owner and what its store says about it. Whether that is enough to show anyone independent of
-    it is `receipts.item_producers`' answer, not a refusal here.
-    """
-    with open_db(config, ws) as conn:
-        if conn is None:
-            raise HarnessError("work_provenance_incomplete")
-        conn.execute("BEGIN")
-        if not conn.execute("SELECT 1 FROM work_items WHERE id=?", (wid,)).fetchone():
-            raise HarnessError("work_provenance_incomplete")
-        return _item_parties(conn, wid)
-
-
 # harness: commands-about ticket
 def _ticket_exists_now(
     row: sqlite3.Row,

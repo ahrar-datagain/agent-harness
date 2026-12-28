@@ -225,8 +225,6 @@ def _streak(
 ) -> str:
     sig = f"{tool_name}:{clean_target}"
     nudge = ""
-    nudge_kind = ""
-    nudge_count = 0
 
     prev_fail_sig = str(cur.get("last_fail_sig", ""))
     raw_fail_cnt = cur.get("consecutive_failures")
@@ -284,8 +282,6 @@ def _streak(
                     f"Watchdog loop notice (advisory): {fail_streak} consecutive identical failures on {label}.\n"
                     "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
                 )
-                nudge_kind = "watchdog_loop_nudge"
-                nudge_count = fail_streak
     else:
         # Clear any prior failure streak from the shared index.
         if prev_fail_cnt >= FAILURE_LOOP_THRESHOLD and _streaks_index(config).is_file():
@@ -304,29 +300,10 @@ def _streak(
                     f"Watchdog edit-churn notice (advisory): {edit_streak} repeated edits to {clean_target} without a passing verify.\n"
                     f"Run `harness verify-changed {clean_target}` or `harness consult --mode second-opinion {clean_target}` for a different-provider check."
                 )
-                nudge_kind = "watchdog_churn_nudge"
-                nudge_count = edit_streak
             else:
                 cur["edit_streak"] = 1
                 cur["edit_streak_started_at"] = ts
 
-    if nudge and nudge_kind:
-        from harness_core import telemetry
-
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            nudge_kind,
-            ok=False,
-            rule="watchdog.retry_loop"
-            if nudge_kind == "watchdog_loop_nudge"
-            else "watchdog.edit_churn",
-            path=clean_target,
-            count=nudge_count,
-            meta={"tool": tool_name},
-            now=ts,
-        )
     return nudge
 
 
@@ -399,28 +376,3 @@ def active_stuck_threads(
                 }
             )
     return sorted(out, key=lambda r: r["consecutive_failures"], reverse=True)
-
-
-def is_branch_cherry_picked(repo: Path, branch: str, base_ref: str) -> bool:
-    """Compatibility query using the same merge-aware comparison as inventory."""
-    from harness_core import parity
-
-    base, tip = (
-        parity.read(
-            repo,
-            "rev-parse",
-            "--end-of-options",
-            base_ref + "^{commit}",
-            branch + "^{commit}",
-        )
-        .decode()
-        .splitlines()[-2:]
-    )
-    return tip in parity.patch_matches(repo, base, {tip})
-
-
-def stale_worktrees(workspace: Path) -> list[dict[str, Any]]:
-    """Compatibility projection of the shared offline inventory."""
-    from harness_core import parity
-
-    return parity.stale(parity.leftovers_snapshot(paths.resolve(), workspace))

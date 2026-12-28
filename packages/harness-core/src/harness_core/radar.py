@@ -78,6 +78,7 @@ _IGNORE_SHM_PREFIXES: Final[tuple[str, ...]] = (
     "wayland-",
 )
 
+
 if TYPE_CHECKING:
     from harness_core.leak import Ruleset
 
@@ -2299,7 +2300,7 @@ def land_check(
     """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
-    from harness_core import routes, telemetry
+    from harness_core import routes
     from harness_core import verify as verify_mod
 
     ws = workspace.resolve()
@@ -2370,7 +2371,6 @@ def land_check(
     # Check for a fresh passing verification receipt for this exact tree SHA.
     receipt_info: dict[str, Any] | None = None
     verify_steps: list[dict[str, Any]] = []
-    receipt_hit = False
     coverage = None
     if (existing or deleted) and not missing_errors and use_receipt and safe_comparison:
         if strict and not collisions:
@@ -2396,7 +2396,6 @@ def land_check(
         ):
             cached = None
         if cached is not None:
-            receipt_hit = True
             receipt_info = {
                 "receipt_id": cached["receipt_id"],
                 "tree_sha": cached["tree_sha"],
@@ -2552,25 +2551,6 @@ def land_check(
         actionable_failures = coverage.failures + actionable_failures
     actionable_failures = missing_errors + actionable_failures
     safe_git_add = shlex.join(["git", "add", "--", *targets]) if targets else ""
-    if targets and not (submitting and strict and not ok):
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            "land_check",
-            ok=ok,
-            count=len(targets),
-            meta={
-                "collisions": len(collisions),
-                "leaks": len(leak_hits),
-                "sensors": len(sensor_findings),
-                "review_packet": review_packet,
-                "strict": strict,
-                "receipt_hit": receipt_hit,
-                "high_risk": bool(high_risk),
-            },
-            now=now,
-        )
     return {
         "ok": ok,
         "workspace": str(ws),

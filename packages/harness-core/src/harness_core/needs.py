@@ -164,10 +164,6 @@ def _shown(root: Path) -> frozenset[str]:
     return its
 
 
-def has(root: Path, what: str) -> bool:
-    return what in _shown(root)
-
-
 def fits(part: str, root: Path, step: str = "") -> bool:
     """Whether a part has anything to do in this project. `step` is what an agent is just doing: a file or a program that it names
     counts as well, also one that is new or of another project."""
