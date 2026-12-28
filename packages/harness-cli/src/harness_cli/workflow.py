@@ -863,12 +863,12 @@ def _run_work(
     subm_p.add_argument(
         "--reviewer-provider",
         default="",
-        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
+        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
     )
     subm_p.add_argument(
         "--reviewer-model",
         default="",
-        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
+        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
     )
     subm_p.add_argument("--note", default="")
     subm_p.add_argument("--strict", action="store_true")
@@ -1536,7 +1536,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "paths",
         nargs="*",
-        help="Optional target paths (default: the files of the item you name, or of your newest open item with --mode evaluate, else this thread's active Radar claims).",
+        help="Optional target paths (default: the files of the item you name, else this thread's active Radar claims).",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
@@ -1548,9 +1548,9 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
     cli.add_argument(
         "--mode",
-        choices=("review", "second-opinion", "evaluate"),
+        choices=("review", "second-opinion"),
         default="review",
-        help="Consult mode (default: review; 'evaluate' reviews the item's own files, which is what `work done` counts).",
+        help="Consult mode (default: review).",
     )
     cli.add_argument(
         "--topic", default="", help="Short focus question or stuck symptom."
@@ -1594,31 +1594,13 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "--work-id",
         default="",
-        help="Optional work item ID that the review/evaluation is about.",
+        help="Optional work item ID that the review is about.",
     )
     cli.add_argument(
         "--screenshots",
         action="append",
         help="Additional PNG screenshot path(s) to include in the multimodal review brief (repeatable or comma-separated).",
     )
-    cli.add_argument(
-        "--record-verdict",
-        choices=("pass", "changes_requested"),
-        default="",
-        help="Record a cross-provider review outcome receipt instead of generating a new consult brief.",
-    )
-    cli.add_argument("--reviewer-provider", default="")
-    cli.add_argument("--reviewer-model", default="")
-    cli.add_argument("--author-thread", default="")
-    cli.add_argument("--reviewer-thread", default="")
-    cli.add_argument(
-        "--reviewer-run-id",
-        default="",
-        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
-    )
-    cli.add_argument("--dispatch-id", default="")
-    cli.add_argument("--require-independent", action="store_true")
-    cli.add_argument("--summary", default="")
     cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
@@ -1630,48 +1612,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
     workspace_policy.validate(ws)
     workspace_policy.settled(ws)
-    if opts.record_verdict:
-        if opts.since:
-            print("`--from` is for a new brief. A verdict is of the files as they are.")
-            return 2
-        if not opts.reviewer_provider:
-            print("Provide --reviewer-provider when using --record-verdict.")
-            return 2
-        rec = consult.record_review_outcome(
-            config,
-            ws,
-            actor,
-            raw_paths=names,
-            author_provider=opts.author_provider,
-            reviewer_provider=opts.reviewer_provider,
-            reviewer_model=opts.reviewer_model,
-            verdict=opts.record_verdict,
-            summary=opts.summary,
-            author_thread=opts.author_thread,
-            reviewer_thread=opts.reviewer_thread,
-            reviewer_run_id=opts.reviewer_run_id,
-            dispatch_id=opts.dispatch_id,
-            require_independent=opts.require_independent,
-        )
-        if opts.json:
-            print(json.dumps(rec, indent=2))
-        else:
-            if rec["cross_provider"]:
-                cross = "cross-provider"
-            elif (
-                rec["author_provider"]
-                and rec["reviewer_provider"]
-                and rec["author_provider"] != rec["reviewer_provider"]
-            ):
-                cross = "advisory/unassigned"
-            else:
-                cross = "SAME-PROVIDER"
-            print(
-                f"Recorded review {rec['review_id']} ({rec['verdict']}, {cross}: "
-                f"author={rec['author_provider']} -> reviewer={rec['reviewer_provider']})"
-            )
-        return 0
-
     extra_context_parts: list[str] = []
     if opts.context.strip():
         extra_context_parts.append(opts.context.strip())
@@ -1714,7 +1654,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                             "ok": False,
                             "code": exc.code,
                             "hint": exc.hint,
-                            "excluded_families": exc.detail,
                         }
                     )
                 )
@@ -1750,9 +1689,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(f"  Dispatch ID: {packet['dispatch_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
-        for_item = cast(dict[str, Any] | None, packet.get("item_evaluation"))
-        if for_item and for_item["note"]:
-            print(f"  [evaluation] {for_item['note']}")
         if packet["high_risk_paths"]:
             print(f"  High-risk paths: {', '.join(packet['high_risk_paths'][:6])}")
         if ctx.get("active_work"):

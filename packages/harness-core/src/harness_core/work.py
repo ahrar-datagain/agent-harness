@@ -4011,7 +4011,7 @@ def submit_work(
         raise HarnessError(
             "self_review_rejected",
             detail={
-                "hint": "submit_work cannot record reviewer verdicts; record reviews from the reviewer thread via `harness consult --record-verdict --dispatch-id ...`."
+                "hint": "submit_work cannot record reviewer verdicts; a verdict comes from the reader that `harness desk say --ready` brings."
             },
         )
     if strict:

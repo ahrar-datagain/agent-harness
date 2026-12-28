@@ -224,7 +224,6 @@ and never keep an agent from working.
 | --- | --- |
 | `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness consult --mode evaluate` | An independent judge for a finished item: all its files, against what was promised |
 | `harness roster` | Which models are there, how each did on this kind of work here, and which version is in use. A new version is tried first, and a person can always go back |
 
 ### Screens and walks

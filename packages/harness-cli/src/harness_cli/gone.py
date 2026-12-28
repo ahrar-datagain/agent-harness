@@ -30,8 +30,12 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "with `harness ui attach --route ROUTE --image PNG`.",
     ("ui", "walkthrough"): "`harness ui walkthrough` is gone: walk the page as the `walkthrough` skill says, and put "
     "the walk on Colophon with `harness ui publish FOLDER`.",
-    ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: the reader's verdict on a change goes in "
-    "with `harness consult --record-verdict`.",
+    ("ui", "record-walkthrough"): "`harness ui record-walkthrough` is gone: `harness desk say --ready` brings the reader and keeps the "
+    "verdict.",
+    ("consult", "--record-verdict"): "`harness consult --record-verdict` is gone: `harness desk say --ready` brings the reader and keeps the "
+    "verdict. `harness consult` still picks who gives a second opinion.",
+    ("consult", "--mode evaluate"): "`harness consult --mode evaluate` is gone: `harness desk say --ready` brings a reader for the whole "
+    "piece. `harness consult` still picks who gives a second opinion.",
     ("older", "give"): "`harness older give` is gone: whoever works on a ticket has its faults. Start one agent for the ticket, "
     "and `harness older KEY` shows its lines.",
     ("older", "back"): "`harness older back` is gone: tell your lead that you don't take them. If they belong elsewhere: "
@@ -70,7 +74,12 @@ def _words(argv: Sequence[str]) -> Iterator[str]:
 def said(argv: Sequence[str]) -> str:
     """Empty for a command that is there. It holds with `--help` too: nobody has to learn a command that is gone."""
     words = tuple(_words(argv))[:2]
-    return _GONE.get(words[:1]) or _GONE.get(words, "")
+    options = (option for word, after in zip(argv, (*argv[1:], "")) for option in (word.partition("=")[0], f"{word} {after}", word.replace("=", " ", 1)) if word.startswith("--"))  # fmt: skip
+    return (
+        _GONE.get(words[:1])
+        or _GONE.get(words)
+        or next((said for one in options if (said := _GONE.get((*words[:1], one)))), "")
+    )
 
 
 def for_a_hook() -> bool:
