@@ -158,26 +158,32 @@ view give the alternatives separately as `agents` and `cores`.
 **The shared list.** The existing look adds the latest sample and activity
 once a minute. Run observers and explicit table requests contribute helper
 readings without a second polling loop. Five minutes without a reading makes
-the machine `away`. In the project view, `machine_table.public` uses the
-same calculation and the machine labels from the work graph. A successful
-read with no machines produces an empty table. A missing, busy or unreadable
-list produces no view. In both cases the sender leaves the previous table
-on the page. When the list cannot be read, `harness machines` still shows
+the machine `away`. When the list cannot be read, `harness machines` still shows
 direct answers and warns that helpers, agent counts and provider availability
 may be missing. The JSON output includes that warning in `unknown`.
-If a single report is unreadable, the other machines keep their readings.
-Without a current sample, that machine shows as `away` on the project page
-with an explanation that its report could not be read.
 
-The project table uses a configured machine name when one is available.
+**Where to see the report.** Use `harness machines` at the command line.
+This version has no caller for `machine_view.body`. Publishing the table
+on the Harness project page requires a separate sender.
+
+`machine_view.body` accepts only the Harness project with its sole repository.
+It can use `machine_table.public` to prepare a table from the same readings.
+A successful read with no machines produces an empty table. A missing, busy
+or unreadable list produces no view. In either case a sender should leave
+the previous table in place.
+If a single report is unreadable, the other machines keep their readings.
+Without a current sample, the prepared table marks that machine `away`
+and explains that its report could not be read.
+
+The prepared table uses a configured machine name when one is available.
 If the only name is a hostname with capitals, dots or other characters
 outside the machine naming rules, the table shows a stable `host-` code
 until the machine gets a usable name. The code grants no route for work.
 
-The project sender checks every text field before sending, including machine
-identifiers. A private identifier becomes a stable code. Only measurements,
-agent counts and filtered run names and elapsed times enter this view. It
-omits private provider status, thread names, addresses and unknown values.
+A sender must check every text field before publishing, including machine
+identifiers, and replace private identifiers with stable codes. The table
+includes measurements, agent counts, filtered run names and elapsed times.
+It omits private provider status, thread names, addresses and unknown values.
 
 **T3** shows the share of one processor used by the server's main thread over the last two to three
 minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.
