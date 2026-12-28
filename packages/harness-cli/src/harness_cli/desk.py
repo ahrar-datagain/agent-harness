@@ -253,6 +253,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     given = texts.sees(lambda: desk.address(opts.at or mine[0], opts.to), None) if opts.to else None  # fmt: skip
     texts.settles()
     world = desk.world(state, mine[0])
+    given = world.typed(given) if given else None
     if mine not in world.states or (given and given[0] == mine[0] and given not in world.states):  # fmt: skip
         who_hears.fresh(world)
     if given and text:
@@ -289,12 +290,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if opts.ready and tip:
         board.handed(state, mine, unit, tip, now)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
-            # It is on the desk already. Without this the ticket is known by what else names it.
             title = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
             ticket_of.handed(state, mine[1], title, now)
     desk.spread(state, now)
     world = desk.world(state, mine[0])
-    # The last look may be a minute old. If T3 can't say more, it isn't known.
     who_hears.fresh(world)
     if not given:
         lead = who_hears.brought(world, mine, lead, now, route=desk.FOLLOW)
@@ -383,7 +382,7 @@ def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
     world, had, known = desk.world(state, mine[0]), set[Address](), True
-    old = desk.address(opts.at or mine[0], opts.thread)
+    old = world.typed(desk.address(opts.at or mine[0], opts.thread))
     if opts.thread == "project":
         name, repos = desk.project_there(mine, now)
         had = desk.leads(state, world, mine, repos, now)
@@ -479,13 +478,10 @@ def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     rows: list[dict[str, Any]] = []
     out: list[str] = []
     for line in lines:
-        mark = world.mark(line.key)
-        if mark.over >= line.at:
-            if not opts.all and mark.first and now - mark.first > desk.TAKEN_S:
-                continue
-            status = mark.said or "dealt with"
-        else:
-            status = "ready" if line.ready else "report"
+        end = world.dealt(line)
+        if end and not opts.all and now - end > desk.TAKEN_S:
+            continue
+        status = world.became(line) or ("ready" if line.ready else "report")
         rows.append(
             {
                 "unit": line.unit,
@@ -531,8 +527,6 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
         if hint := core.unplanned(state, world, mine, lines, now):
             out.append(hint)
-    gone = desk.left(state, world, mine, now)
-    out += [f"{line.unit} {world.mark(line.key).said}: {line.text}" for line in gone]
     new = [line for line in lines if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if (heir := world.now(mine)) != mine:
@@ -544,9 +538,8 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         read = "read" if world.read(ask) else "not read yet"
         out.append(f"{desk.asked(world, ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
-        mark = world.mark(line.key)
         read = "read" if world.read(line) else "not read yet"
-        read = mark.said or "dealt with" if mark.over >= line.at else read
+        read = world.became(line) or read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     out += filter(None, [world.trouble, *world.blind])
     out = out or ["Nothing lies on your desk, and nothing of yours is open."]
@@ -555,7 +548,6 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
         "ok": True,
         "leads": whole,
         "asks": [ask._asdict() for ask in asks],
-        "live": [line._asdict() for line in gone],
         "lines": [
             {**line._asdict(), "key": line.key, "read": notes.get(line.key, "")}
             for line in lines
@@ -667,7 +659,9 @@ def run(argv: Sequence[str]) -> int:
         metavar="THREAD",
         help="Name your lead with a report. A question, warning, note to a writer or unconfirmed project match addresses only that recipient.",
     )
-    say.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
+    say.add_argument(
+        "--at", default="", metavar="MACHINE", help="its name or environment ID"
+    )
     close = sub.add_parser("close", allow_abbrev=False, help="take something back")
     close.add_argument("id")
     answer = sub.add_parser("answer", allow_abbrev=False, help="answer an agent")
@@ -680,7 +674,9 @@ def run(argv: Sequence[str]) -> int:
     take.add_argument("units", nargs="+", metavar="UNIT")
     over = sub.add_parser("take-over", allow_abbrev=False, help="lead in the place of another thread")  # fmt: skip
     over.add_argument("thread", metavar="THREAD")
-    over.add_argument("--at", default="", metavar="MACHINE", help="its environment ID")
+    over.add_argument(
+        "--at", default="", metavar="MACHINE", help="its name or environment ID"
+    )
     yours = sub.add_parser("mine", allow_abbrev=False, help="preview eligible writers here, or name specific writers by ID")  # fmt: skip
     yours.add_argument("names", nargs="*", metavar="WORD", help="title word in this project or repository, or an exact writer ID or link across projects. Excludes readers, leads and owner conversations")  # fmt: skip
     yours.add_argument("--but", action="append", default=[], metavar="WORD", help="not these")  # fmt: skip
@@ -723,7 +719,6 @@ def run(argv: Sequence[str]) -> int:
     state, now = paths.resolve().state, time.time()
     result: dict[str, Any]
     try:
-        # A person at a shell sees what no lead hears of, and can deal with it.
         anybody = opts.action in (
             None,
             "units",

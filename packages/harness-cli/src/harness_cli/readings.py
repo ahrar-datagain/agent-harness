@@ -381,11 +381,9 @@ def ready(
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
     base, open_, first = own_changes.began(repo, line["branch"], line["tip"])
     called = own_changes.identity(repo)
-    # Whoever reads in the writer's folder hands in the same commit, but later than the writer, and began after it was made.
     before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)  # fmt: skip
-    # Where more than one thread works, nobody can say whose this commit is. Then it stays until somebody has read it.
     own = first and not before and 0 < threads.born(mine[1]) <= first and _alone(mine[1], repo)  # fmt: skip
-    desk.made(state, mine_[-1], called if own else "", now)
+    desk.made(state, mine_[-1], called if open_ else "", bool(own), now)
     older = open_ - {line["tip"]}
     if open_ and not base:
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip
@@ -400,12 +398,9 @@ def ready(
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
     step = readings.next_step(its, mine, lead, unit, piece)
-    # Somebody else has handed in the same commit, and their reader is at it. If that one is stopped, this hand-in still needs one.
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)  # fmt: skip
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
-    # What bars its way now can end by a word of its lead: a stop, three times FIX, or that nobody has to read it. So it is kept as well,
-    # and begins by itself then. Nobody has to say "ready" again.
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:

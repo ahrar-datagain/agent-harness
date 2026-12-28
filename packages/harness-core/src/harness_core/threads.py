@@ -179,7 +179,7 @@ _LATELY: Final = f"""
                       AND c.command_id < 'server:auto-settle:' || t.thread_id || ';')
 """
 _QUOTES: Final = str.maketrans('`"', "''")
-TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d{1,6}\b")
+TICKET: Final = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[1-9]\d{0,5}\b")
 
 
 class Thread(NamedTuple):

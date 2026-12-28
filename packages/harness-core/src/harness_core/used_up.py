@@ -6,6 +6,7 @@ news each hour."""
 
 import json
 import os
+import re
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import suppress
@@ -95,29 +96,29 @@ def accounts(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
                     continue
                 kind, key = f"{provider}/{window}/", ""
                 for other in [one for one in weeks if one.startswith(kind)]:
-                    # Some read it a few seconds apart.
                     if abs(weeks[other]["until"] - until) < _SAME_S:
                         key = other
                     elif name in weeks[other].get("of", {}):
                         left.add(other)
                 if not key and until - now > _ITSELF_S:
-                    # It becomes an ID on a desk, so no space.
                     key = f"{kind}{round(until / 1000)}"
                     weeks[key] = {"until": until}
                 if key:
-                    # A machine with an older harness doesn't say when it was read.
                     read = offer.get("read", {}).get(provider, now)
                     spoken[key][name] = _Said(percent, min(read, now))
     new: dict[str, _Week] = {}
     for key, one in weeks.items():
         says, of = spoken[key], one.get("of", {})
         if key in left:
-            # Somebody has switched. Then it is still in use only where that is said now, and not where a machine sleeps.
             of = {name: n for name, n in of.items() if name in says}
         if of or says:
             new[key] = _account(key, {**one, "of": of}, says, now)
+    awake = {name for _, name in rows}
     for key, one in new.items():
-        if "text" in one:
+        if "text" not in one:
+            continue
+        named = awake.intersection(re.findall(r"[\w.-]+", one["text"]))
+        if named <= one.get("of", {}).keys():
             yield Late(ACCOUNT + key, one["text"], _PLAN)
     _keep(config, "accounts_used.json", new)
 

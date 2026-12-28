@@ -48,7 +48,7 @@ harness desk                                                      # what your le
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
   An answer takes no file: what needs more than 300 letters there goes to them as a message, and the call is printed.
-- To name your lead once or change leads, use `--to THREAD` in a report. Add `--at MACHINE` for another machine.
+- To name your lead once or change leads, use `--to THREAD` in a report. Add `--at MACHINE` for another machine, with its name or its ID.
   A shared repository counts even if project names differ. You can also return to a former lead, including whoever
   started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
@@ -89,16 +89,29 @@ harness desk mine --yes           # take responsibility for the selected writers
 **You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
 [it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
 
-**A hand-in that is live leaves by itself,** once every commit of its branch is on the published line of its own repository, as it
-is or as the same change under another number. `harness desk` shows it once as `went live by itself`, and `harness desk units` for a day. If it doesn't
-[run yet](readings.md#when-a-repair-is-live), it leaves the desk just the same and is called `is on the main line`. If it is taken back later, it is called `was taken back`. Only a machine that can see what runs says
-that it is live, and none that can't takes that back. Nobody gets a message. Its open word, a stuck or a don't stays. The hand-in stays too
+**The desk clears itself.** It holds what is still true and what you can do something about. What is over goes without a word, and
+`harness desk units` still has the latest of every piece. One place decides it for every page: `World.open` and `World.dealt` in
+`harness_core/desk.py`.
 
-- if one commit is missing, was changed on the way, or joins two branches;
-- if its commit can be somebody else's. It is their own only if T3 has this folder for their thread alone, if they began before it
-  was made there, and if nobody else has handed in the same one before. So what comes from the main checkout stays, and what a
-  reader says in the folder of the writer. In doubt it stays;
-- if it was out already when it was handed in, or a verdict comes later. Then it has something else to say.
+| What | It goes |
+| --- | --- |
+| A report | Once you were shown it. An agent that rests on it is still named below |
+| What is ready | Once it is on the main line, once you have taken it, or once you have stopped the piece by name |
+| A question, a "stuck", a "don't" | Once you answer it, it is taken back, or the piece is on the main line. A "don't" about the hand-in itself stays |
+| What a program has said | Once its question has another answer: a reader has begun, the thread goes on, a newer version is live, a machine has switched its account |
+
+Nothing goes because it is old. In doubt it stays. On 29 December 2026 one desk had 42 open notices and 170 lines, and only seven of the
+notices were still true.
+
+**A hand-in is on the main line** as it is, as the same change under another number, or put together anew. Then at least half the lines of
+each of its commits stand there, or stood there when the commit came in under its old name. It stays if a commit adds nothing that can be
+looked for, if a small one isn't there whole, or if all of it is less than ten lines. `harness desk units` says for a day what became of
+it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
+machine that can see what runs says that it is live, and none that can't takes that back.
+
+You have to have read the hand-in first if its commit can be somebody else's. It is their own only if T3 has this folder for their thread
+alone, if they began before it was made there, and if nobody else has handed in the same one before. A hand-in without a new commit says
+something else, perhaps that the commit was forgotten, so it stays until you take it.
 
 Between two steps you read by yourself what is new:
 
@@ -109,8 +122,8 @@ Between two steps you read by yourself what is new:
 | Reports | At the beginning of a turn, and then every 10 minutes at most |
 
 A line is short there: what is ready, how it was read, and what is missing or different. What was asked for and seen stands in
-`harness desk`. What doesn't fit comes at the next step. Each is shown once, and stays in `harness desk` until it is replaced, answered or
-dealt with. If you answer with an ordinary message, whoever asked is reminded once to close it.
+`harness desk`. What doesn't fit comes at the next step. A turn begins with ten lines at most, the gravest first, and the number of the
+others. If you answer with an ordinary message, whoever asked is reminded once to close it.
 
 **The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
 them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
@@ -174,8 +187,8 @@ once** and gets it instead, but for accounts, sign-ins and what only an installa
 
 - **The week of an account,** once 80 % of it is used or it ends within three hours, by the pace of the last hour, and only if
   that is before the next week begins. Machines with the same account say it together. It is said twice at most: once more if
-  it ends within three hours and the first line had said later than that. The line goes with the week, or at once if somebody
-  has switched the account. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
+  it ends within three hours and the first line had said later than that. The line goes with the week, or at once if a machine
+  that it names has switched the account. 80 % alone is too late: on 25 December 2026 a whole week went in nine hours. Its five hours are
   not said, because threads [go on by themselves](#an-empty-account).
   It is there to plan with. The owner switches accounts themselves, so nobody asks them to.
 - **The disk,** as `harness disk` says it, once it is full within five days.
@@ -233,7 +246,8 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 | It has gone on by itself after that | At the next step, once. It wakes nobody | When it stopped, and with which provider it has gone on since when |
 | It rests, and its last line is a report and not `--ready` | After 30 minutes, once for each line. Not if it has asked something that is open, and not if somebody stopped it by hand | The line, and the address |
 
-Each is said once, and stays in `harness desk` until the thread goes on, is settled, or you answer it to put it away. What you
+Each is said once, and stays in `harness desk` until the thread goes on, is settled, has nothing left to do, or you answer it to put it
+away. Whoever has handed in has nothing left to do, unless the reader has found a fault or they have begun something else since. What you
 have read and is open all the same is named once in an hour, at the beginning of a turn.
 
 **If you rest,** your machine groups unread hand-ins and urgent matters into one message through `t3 thread send`.

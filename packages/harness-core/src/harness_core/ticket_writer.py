@@ -343,8 +343,7 @@ class Run:
         """Whoever leads a project hears once which of its tickets don't take what has happened, and that is over when all has
         arrived."""
         late: dict[str, list[str]] = {}
-        kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key) and not mine.get("gone")}  # fmt: skip
-        # A new ticket for faults that can't be opened stands there under the name of its project.
+        kept = {key: mine for key, mine in self.kept.items() if ticket_of.KEY.fullmatch(key) and not mine.get("gone") and not mine.get("why", "").startswith("No issue ")}  # fmt: skip
         kept |= {key: mine for key, mine in self.kept.get(FAULTS, {}).get("bad", {}).items() if "failed" in mine}  # fmt: skip
         for key, mine in kept.items():
             if mine.get("failed", self.now) <= self.now - LONGEST_S:

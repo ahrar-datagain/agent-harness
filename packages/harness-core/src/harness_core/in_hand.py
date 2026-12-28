@@ -156,7 +156,7 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
         if ask.id not in numbers:
             continue
         mark = world.marks.get(ask.id)
-        stands = "it was taken back" if ask.over else "it is open"
+        stands = "it was taken back" if ask.over else "it is open" if world.open(ask) else "it no longer holds"  # fmt: skip
         if mark and mark.over >= ask.at:
             stands = f"the answer: {mark.said}" if mark.said else "it is closed"
         left.discard(ask.id)
@@ -166,8 +166,6 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
             left.discard(number)
             ready = "handed in" if line.ready else "said"
             yield number, f"{number} is what {line.unit} has {ready}, {since(now - line.when)} ago: {line.text}"  # fmt: skip
-    # A unit has only its last state in the list. The ones before are known by when they were said, on the machine of whoever said them.
-    # The desk forgets them itself after some weeks.
     left = {one for one in left if len(one) == desk.SHORT}
     if not left:
         return

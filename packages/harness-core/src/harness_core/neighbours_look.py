@@ -308,7 +308,8 @@ class Memory:
     def published(self, main: Path, tips: list[str], now: float) -> set[str]:
         known = self.copies.get(str(main))
         if known is None or known[0] != tips:
-            known = self.copies[str(main)] = tips, own_changes.copies(main, tips, now)
+            there = own_changes.copies(main, tips, now)
+            known = self.copies[str(main)] = tips, set(there)
         return known[1]
 
 
