@@ -34,9 +34,8 @@ what a shell has stopped. Another machine hears it with the next exchange, usual
 1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
 2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
-   steps, and wakes you if you rest.
-3. **GO:** the line of your unit says it, and the commit [goes onto the main line by itself](parity.md#onto-the-line). If there is
-   something beside it, file it, and repair today what is due today.
+   steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
+3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
    "ready" once more. The same reader then reads only what is new.
 5. **A newer commit while the reader is still at the last one:** hand it in, and forget it. It is read after that by itself. If the last
