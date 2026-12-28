@@ -2228,6 +2228,13 @@ def run_ui(argv: Sequence[str]) -> int:
         help="PNG of that route. All pictures of one change go into one call: only the newest call counts.",
     )
     att_p.add_argument(
+        "--before",
+        action="append",
+        default=[],
+        metavar="PNG",
+        help="What that page looked like before the change. Once for each --image, in the same order. For a page that didn't exist: --before nothing.",
+    )
+    att_p.add_argument(
         "--spec-image",
         type=Path,
         default=None,
@@ -2348,7 +2355,6 @@ def run_ui(argv: Sequence[str]) -> int:
             )
         if not opts.due and not (opts.folder and opts.subject):
             pub_p.error("a walk needs FOLDER and --subject NAME")
-        # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
         os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
     named = getattr(opts, "sub_workspace", None) or opts.workspace
@@ -2385,11 +2391,18 @@ def run_ui(argv: Sequence[str]) -> int:
         author = consult.detect_author_provider()
         if len(opts.route) != len(opts.image):
             cli.error("Name one --route for each --image, in the same order.")
+        if opts.before and len(opts.before) != len(opts.image):
+            cli.error(
+                "Name one --before for each --image, in the same order. For a page that didn't exist: --before nothing."
+            )
         res = ui_proof.attach_visual_proof(
             config,
             ws,
             actor,
             pictures=list(zip(opts.route, opts.image, strict=True)),
+            before=[
+                None if old == ui_proof.NOTHING else Path(old) for old in opts.before
+            ],
             spec_image_path=opts.spec_image,
             compare_image_path=opts.compare_image,
             base_url=opts.base_url,
@@ -2450,7 +2463,6 @@ def run_ui(argv: Sequence[str]) -> int:
 
     if action == "publish":
         say = list[str]().append if as_json else partial(print, flush=True)
-        # Up to its last word, so that a signal cuts off nothing that this says.
         with listening() as stopping:
             if opts.due:
                 done = walks.due(config, ws, say, stopping)
@@ -2471,7 +2483,6 @@ def run_ui(argv: Sequence[str]) -> int:
                 print(json.dumps(done, indent=2), flush=True)
         return 0 if done["state"] in ("proven", "checked", "looked") else 3
 
-    # status
     rcpt_arg = str(getattr(opts, "receipt", "") or "")
     if rcpt_arg.startswith("walk-"):
         walk = receipts.latest_walk(config, ws, rcpt_arg.removeprefix("walk-"))
