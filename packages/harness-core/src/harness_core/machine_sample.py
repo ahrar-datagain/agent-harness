@@ -276,14 +276,17 @@ def tend(config: paths.HarnessPaths) -> None:
     files.atomic_write(folder / _STATE, json.dumps(current).encode(), durable=False)
 
 
-def _backing(volume: Path) -> Row:
+def backing_space(volume: Path) -> os.statvfs_result | None:
     """Check and measure the same open mount, never the directory left when it is unmounted."""
     with suppress(OSError, HarnessError):
         with _directories.directory(volume) as fd:
             here, parent = os.fstat(fd), os.stat("..", dir_fd=fd)
             if here.st_dev != parent.st_dev or os.path.samestat(here, parent):
-                return _space(os.fstatvfs(fd))
-    return {}
+                space = os.fstatvfs(fd)
+                # The mount could have gone away while the read was in progress.
+                if os.path.samestat(here, volume.lstat()):
+                    return space
+    return None
 
 
 def _report(config: paths.HarnessPaths, sample: Row) -> Row:
@@ -298,7 +301,8 @@ def _report(config: paths.HarnessPaths, sample: Row) -> Row:
         return row | {"host_error": error.code, "cutoff_error": str(error)}
     if volume is not None:
         row["disk_backed"] = True
-        backing = _backing(volume)
+        space = backing_space(volume)
+        backing = _space(space) if space is not None else {}
         if not backing or type(row.get("disk_free_gb")) not in (int, float):
             row.pop("disk_free_gb", None)
             row.pop("disk_total_gb", None)

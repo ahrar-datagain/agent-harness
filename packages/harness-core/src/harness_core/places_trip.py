@@ -485,6 +485,7 @@ def _admit(config: paths.HarnessPaths, asked: Row) -> Row:
             helper=asked.get("v") == HELPER
             or (asked.get("v") == ROOT and asked.get("helper") is True),
             allow_busy=asked.get("allow_busy") is True,
+            allow_full=asked.get("allow_full") is True,
         )
     except Busy:
         raise

@@ -25,7 +25,14 @@ from pathlib import Path
 from secrets import token_hex
 from typing import IO, Any, Final, cast
 
-from harness_core import files, migration_view, neighbours, paths, threads
+from harness_core import (
+    files,
+    machine_sample,
+    migration_view,
+    neighbours,
+    paths,
+    threads,
+)
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
 from harness_core.neighbours_list import (
@@ -59,7 +66,9 @@ never rest for more than a minute."""
 STALE_S: Final = 60
 """What this machine says of itself is read again if it is older than this when another one asks."""
 RARELY_S: Final = 600
-"""How often a machine is asked if there is nothing new to tell it."""
+"""Longest rest requested by a peer. Also the interval for inactive repository work."""
+_REFRESH: Final = machine_sample.STALE - 3 * machine_sample.PERIOD
+"""Allow a minute each for sampling, rebuilding the offer and the next ordinary look."""
 ONCE_MORE_S: Final = 30
 AGAIN_S: Final = 300
 """How long a machine is left alone that did not answer: at first shortly, then twice as long each time, up to this."""
@@ -419,7 +428,9 @@ def _due(line: Sequence[Any] | None, news: str, now: float) -> float:
         return max(0.0, rest - ago) if soon else float("inf")
     if sent != news:
         return max(0.0, rest - ago)
-    return 0.0 if ago >= RARELY_S else float("inf")
+    # Use an existing look to ask a quiet peer before its readings expire.
+    # Never prolong a reader or override a peer's requested rest for this.
+    return 0.0 if ago >= max(rest, _REFRESH) else float("inf")
 
 
 class Teller:

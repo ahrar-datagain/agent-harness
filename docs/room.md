@@ -65,9 +65,9 @@ disk_wait = [4, 10]
 Use descending pairs for `memory_free_gb` and `disk_free_gb`. The percentages
 `cpu_pct`, `cpu_wait`, `memory_wait`, `disk_wait` and `t3_main` go up.
 CPU use counts at the boundary. Waits and T3 count above it. Ties within a
-state favour the machine with more room before the next limit. These settings
-change only the report. The rules for [starting runs](#what-a-machine-gives)
-and [placing agents](neighbours.md) still apply.
+state favour the machine with more room before the next limit. The state
+helps [rank destinations for agents](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room).
+The rules for [starting runs](#what-a-machine-gives) still apply.
 
 **Virtual disks.** If a virtual disk can grow beyond the free space on its
 [backing volume](https://learn.microsoft.com/en-us/windows/wsl/disk-space),
@@ -78,6 +78,18 @@ total for that same volume. A limit reported by one login also counts
 when another login on the same host has no backing volume configured.
 If the mount is missing or unreadable, both numbers are unknown. The path
 stays on that machine.
+
+Before a job can start on the home filesystem, the receiver checks both
+the job's filesystem and the configured backing drive in bytes. It takes
+the smaller limit, allows for work already promised and the reserve, and
+checks again while a job waits. An unavailable mount gives
+`disk_unavailable`. A job on a separate filesystem uses that filesystem's
+own space. The direct and background probes use the actual work folder
+when known. An older probe without the disk limit triggers a direct look.
+
+The same local measurement limits the disk space advertised for a new
+thread. The receiver checks free space again before accepting a start.
+This cannot grant permission to host a thread or run a check.
 
 The command asks every name in `[machines]`, even one that takes no runs from
 this checkout. Only the [helpers allowed here](#allow-a-machine) get a

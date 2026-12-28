@@ -16,7 +16,7 @@ import sys
 import time
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, Final, cast
@@ -58,6 +58,7 @@ WHY: Final = {
     "cores_in_use": "too few cores are idle",
     "memory_in_use": "too little memory is free",
     "disk_in_use": "too little disk space is free",
+    "disk_unavailable": "the configured backing volume cannot be measured",
     "load_limit": "the load limit of this machine is reached",
     "disk_wait_limit": "too much waiting for the disk in the last minute",
     "idle_limit": "too few cores were idle over the last minute",
@@ -128,9 +129,10 @@ class Reading:
     cpus: int
     memory: int
     load: float
-    disk: int
+    disk: int | None
     usage: Mapping[str, int]
     disk_wait: float = 0.0
+    disk_total: int | None = None
 
 
 def cpu_ids(text: str) -> frozenset[int]:
@@ -165,7 +167,10 @@ def ceiling(config: paths.HarnessPaths) -> Ceiling:
 
     So a file that was cut off, or a name with a slip in it, is a refusal and never a wider limit.
     """
-    row = host.settings(config).get("room")
+    return _ceiling(config, host.settings(config).get("room"))
+
+
+def _ceiling(config: paths.HarnessPaths, row: object) -> Ceiling:
     if row is None:
         raise HarnessError("room_not_set")
     if not isinstance(row, dict):
@@ -284,6 +289,7 @@ def look(
     needs: Sequence[str] = (),
     *,
     table: bool = False,
+    folder: Path | None = None,
 ) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
@@ -293,7 +299,10 @@ def look(
 
         full["host"] = machine_sample.report(config)
     try:
-        return Room(config, needs=needs).view(size, sample=full.get("host")) | full
+        view = Room(config, needs=needs).view(
+            size, sample=full.get("host"), folder=folder
+        )
+        return view | full
     except HarnessError as error:
         if table and error.code in ("room_settings_invalid", "host_settings_invalid"):
             return {
@@ -391,6 +400,7 @@ def read_machine(
         memory=available * 1024,
         load=os.getloadavg()[0],
         disk=disk.f_bavail * disk.f_frsize,
+        disk_total=disk.f_blocks * disk.f_frsize,
         usage={run.unit: run.cpu_ns for run in runs},
         disk_wait=waits_of_others(wait) if wait > most_wait else wait,
     )
@@ -459,6 +469,8 @@ def obstacle(
         return "memory_in_use"
     # What a run has written already is counted twice. That errs on the full side, and disks are large.
     # Also what runs on another file system were promised: two that look different can share their free space.
+    if now.disk is None:
+        return "disk_unavailable"
     if now.disk - disk < limits.keep_disk:
         return "disk_in_use"
     # The one-minute load has seen a run of this age only in part.
@@ -580,7 +592,10 @@ class Room:
     def settle(self) -> None:
         """Read what this machine gives now. Whoever waits does it again before each decision."""
         services, read = self.given
-        self.limits = ceiling(self.config)
+        tables = host.settings(self.config)
+        self.limits = _ceiling(self.config, tables.get("room"))
+        self.backing, _ = host.machine_volume(tables)
+        self.tools = tables.get("tools", {})
         # Where a run may be: where its caller is kept, and where this machine wants runs. Counted, started and
         # measured on the same processors.
         self.cpus = frozenset(os.sched_getaffinity(0))
@@ -591,8 +606,38 @@ class Room:
             read_machine, cpus=self.cpus, most_wait=self.limits.disk_wait
         )
 
-    def _possible(self, size: Size, folder: Path) -> None:
-        """Refuse what this machine could never give, so that nobody waits for it."""
+    def _space(
+        self, folder: Path, now: Reading | None = None
+    ) -> tuple[int | None, int]:
+        """Cap free and total bytes independently. Before the first reading only the total matters."""
+        free = now.disk if now is not None else None
+        if now is not None and now.disk_total is not None:
+            total = now.disk_total
+        else:
+            disk = os.statvfs(folder)
+            total = disk.f_blocks * disk.f_frsize
+        if (
+            self.backing is None
+            or folder.stat().st_dev != self.config.home.stat().st_dev
+        ):
+            return free, total
+        from harness_core import machine_sample
+
+        backing = machine_sample.backing_space(self.backing)
+        if backing is None:
+            return None, total
+        if free is not None:
+            free = min(free, backing.f_bavail * backing.f_frsize)
+        return free, min(total, backing.f_blocks * backing.f_frsize)
+
+    def _current(self, folder: Path, now: Reading) -> tuple[Reading, int]:
+        free, total = self._space(folder, now)
+        if free != now.disk or total != now.disk_total:
+            now = replace(now, disk=free, disk_total=total)
+        return now, total
+
+    def _possible(self, size: Size, folder: Path, *, check_disk: bool = True) -> None:
+        """Refuse what this machine could never give. A decision with a fresh reading checks the disk then."""
         if missing := self.needs - self.limits.can:
             raise HarnessError("machine_lacks", detail={"word": min(missing)})
         if not folder.is_dir():
@@ -608,9 +653,13 @@ class Room:
             # None at all when the caller and the machine exclude each other.
             why = {"cores": size.cores, "processors": len(self.cpus)}
             raise HarnessError("room_too_few_processors", detail=why)
-        disk = os.statvfs(folder)
-        if size.disk + self.limits.keep_disk > disk.f_blocks * disk.f_frsize:
-            why = {"disk_gb": round(disk.f_blocks * disk.f_frsize / GIB, 2)}
+        if check_disk:
+            _, total = self._space(folder)
+            self._fits_disk(size, total)
+
+    def _fits_disk(self, size: Size, total: int) -> None:
+        if size.disk + self.limits.keep_disk > total:
+            why = {"disk_gb": round(total / GIB, 2)}
             raise HarnessError("room_disk_never_enough", detail=why)
 
     # --- the gate -------------------------------------------------------------------------------------------------
@@ -869,8 +918,8 @@ class Room:
             # Somebody may just be writing the file. It is a refusal when the patience ends.
             self.unsettled = error
             return "settings_invalid", before
-        self._possible(ask.size, ask.folder)
         with _free(self.limits.pause) as free:
+            self._possible(ask.size, ask.folder, check_disk=not free)
             if not free:
                 return "paused", before
             runs = self.services.runs()
@@ -880,6 +929,12 @@ class Room:
                 return "measuring", now
             minute = self._minute(now, before, runs) if self.limits.keep_idle else None
             disk = sum(size for size, _ in self.cleaning(runs).values())
+            try:
+                now, total = self._current(ask.folder, now)
+            except HarnessError as error:
+                self.unsettled = error
+                return "settings_invalid", before
+            self._fits_disk(ask.size, total)
             reason = obstacle(ask.size, self.limits, runs, before, now, minute, disk)
             if now.at - before.at >= WINDOW_S:
                 before = now
@@ -945,15 +1000,17 @@ class Room:
         *,
         hint: bool = False,
         sample: dict[str, Any] | None = None,
+        folder: Path | None = None,
     ) -> dict[str, Any]:
-        """What `harness machines` shows. One call to the manager, two looks at the machine."""
+        """Measure the job's filesystem when known. The queue and cleanup markers always live in the room."""
+        folder = self.folder if folder is None else folder
         runs = self.services.runs()
-        now = self.read(self.folder, runs)
+        now = self.read(folder, runs)
         before = self._earlier(now)
         if before is None:
             before = now
             time.sleep(WINDOW_S)
-            now = self.read(self.folder, runs)
+            now = self.read(folder, runs)
         self._remember(before, now)
         held = [run for run in runs if run.alive]
         waiting = sorted(
@@ -966,8 +1023,10 @@ class Room:
             paused = not free
         known = {run.name for run in held}
         first = "paused" if paused else "in_line" if waiting else ""
+        now, total = self._current(folder, now)
         try:
-            self._possible(size, self.folder)
+            self._possible(size, folder, check_disk=False)
+            self._fits_disk(size, total)
         except HarnessError as error:
             first = error.code
         minute = self._minute(now, before, runs, keep=False)
@@ -986,15 +1045,19 @@ class Room:
                 ceiling.memory - sum(run.size.memory for run in held),
                 now.memory - self.limits.keep_memory - _coming(held),
             )
-            disk = min(ceiling.disk, now.disk - self.limits.keep_disk)
-            names = host.settings(self.config).get("tools", {})
+            disk = 0
+            if now.disk is not None:
+                disk = min(ceiling.disk, now.disk - self.limits.keep_disk)
+                disk -= sum(run.size.disk for run in held) + reserved
+            names = self.tools
             return {
                 "obstacle": reason,
                 "ceiling": [ceiling.cores, ceiling.memory, ceiling.disk],
+                "disk_limit": total - self.limits.keep_disk,
                 "free": [
                     min(cores, idle_cores(before, now)),
                     memory,
-                    disk - sum(run.size.disk for run in held) - reserved,
+                    disk,
                 ],
                 "idle": round(min(1.0, idle_cores(before, now) / now.cpus), 2),
                 "can": sorted(self.limits.can),
@@ -1023,7 +1086,7 @@ class Room:
                 "idle_cores": round(idle_cores(before, now), 1),
                 "load": round(now.load, 1),
                 "memory_free_gb": round(now.memory / GIB, 1),
-                "disk_free_gb": round(now.disk / GIB, 1),
+                "disk_free_gb": None if now.disk is None else round(now.disk / GIB, 1),
                 "disk_wait": round(now.disk_wait, 1),
             },
             "paused": paused,

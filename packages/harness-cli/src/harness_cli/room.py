@@ -1062,9 +1062,14 @@ def _show(view: Mapping[str, Any]) -> None:
         if view.get("host", now).get("disk_wait") is not None
         else "disk wait unknown"
     )
+    disk = (
+        "disk space unknown"
+        if now["disk_free_gb"] is None
+        else f"{now['disk_free_gb']:g} GB disk free"
+    )
     print(
         f"{where}: {now['idle_cores']:g} of {now['cores']} cores idle, load {now['load']:g}, "
-        f"{now['memory_free_gb']:g} GB memory and {now['disk_free_gb']:g} GB disk free, {wait}"
+        f"{now['memory_free_gb']:g} GB memory and {disk}, {wait}"
     )
     share = view["against_sessions"]
     if share is not None and share > 1 and not only:
