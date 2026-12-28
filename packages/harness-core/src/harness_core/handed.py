@@ -31,7 +31,7 @@ from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from secrets import token_hex
-from typing import Any, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
 from harness_core import (
     desk,
@@ -47,6 +47,9 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row, since
 from harness_core.threads import Address
+
+if TYPE_CHECKING:
+    from harness_core import handed_turns
 
 ID: Final = re.compile(r"[0-9a-f]{12}")
 COMMAND: Final = "command"
@@ -273,7 +276,9 @@ class World:
 
     # Derived once for this snapshot, not once for every result.
     replies: dict[Address, list[tuple[float, Address]]] | None = None
+    history: handed_turns.History | None = None
     assignments: dict[Address, set[Address]] | None = None
+    origins: dict[Address, set[Address]] | None = None
     received: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
     )
@@ -281,8 +286,14 @@ class World:
     def assigned(self, who: Address) -> set[Address]:
         if self.assignments is None:
             self.assignments = defaultdict(set)
+            self.origins = defaultdict(set)
             for one in self.board.words:
                 self.assignments[self.now(one.writer)].add(self.now(one.lead))
+            for child, parent in self.board.led.items():
+                if parent != desk.NOBODY:
+                    self.origins[self.now(child)].add(
+                        who_hears.whose(self.board, parent)
+                    )
         return self.assignments.get(self.now(who), set())
 
     @property
@@ -321,20 +332,31 @@ class World:
         begun it or if nobody knows who did: then T3 shows it as it always has."""
         if not (lead := who_hears.leads(self.board, turn.who)):
             return None
-        if turn.launch:
-            # A directed report does not transfer a launch. Only the original desk, an accepted
-            # assignment or its successor can take an ordinary result.
-            if self.board.led.get(turn.who) != turn.launch:
-                return None
-            if lead != who_hears.whose(self.board, turn.launch) and not any(
-                who_hears.whose(self.board, assigned) == lead
-                for assigned in self.assigned(turn.who)
-            ):
-                return None
+        if turn.launch and self.board.led.get(turn.who) != turn.launch:
+            return None
         if waited is None:
             waited = max(0.0, self.board.at - turn.ended) if turn.complete else 0.0  # fmt: skip
         hears = who_hears.of(self.board, turn.who, waited=waited)
-        return None if turn.launch and hears.whom != lead else hears
+        # The desk can also infer a parent from an old report, or fall back to a
+        # previous assignment. Neither gives that desk the helper's last words.
+        # Check every link, including the one above a stopped or settled lead.
+        child = turn.who
+        for parent in (*(who for who, _ in hears.passed), hears.whom):
+            if not parent:
+                break
+            if parent != lead or not self._responsible(child, parent):
+                return None
+            if parent != hears.whom:
+                child = parent
+                lead = who_hears.leads(self.board, child)
+        return hears
+
+    def _responsible(self, child: Address, parent: Address) -> bool:
+        if assigned := self.assigned(child):
+            return who_hears.by_name(self.board, child) == parent and any(
+                who_hears.whose(self.board, actor) == parent for actor in assigned
+            )
+        return bool(self.origins and self.origins.get(self.now(child)) == {parent})
 
     def tells(self, turn: Turn, mine: Address) -> bool:
         return bool((found := self.hears(turn)) and found.whom == mine)
@@ -438,12 +460,14 @@ def everywhere(state: Path, now: float) -> list[Row]:
 
 
 _parts: desk.Reports = {}
+_history: dict[str, tuple[Row, float, list[Turn]]] = {}
 
 
 def world(state: Path, here: str, now: float, board: desk.World | None = None) -> World:
     """What runs and what has ended, on all machines. What others have said went through the door of the list."""
-    global _parts
+    global _parts, _history
     current: desk.Reports = {}
+    history: dict[str, tuple[Row, float, list[Turn]]] = {}
     found = World(board or desk.world(state, here))
 
     def add(machine: str, row: Row, shift: float) -> None:
@@ -469,11 +493,27 @@ def world(state: Path, here: str, now: float, board: desk.World | None = None) -
                         shift = at - said["made"]
                         for row in said.get("jobs", ()) if machine != here else ():
                             add(machine, row, shift)
-                        found.turns += _turns(machine, said, shift)
+                        # A new receipt invalidates the desk, not the part it
+                        # read. Reuse only this exact decoded part and clock.
+                        old = _history.get(machine)
+                        turns = (
+                            old[2]
+                            if old and old[0] is said and old[1] == shift
+                            else _turns(machine, said, shift)
+                        )
+                        history[machine] = said, shift, turns
+                        found.turns += turns
+                        # An older publisher may have only a hook for a
+                        # *newer*, still running turn. A different end clock
+                        # alone can also be a late update of the same run.
+                        if said.get(OUTCOMES) and said.get("turns"):
+                            found.turns += _unbound(
+                                machine, said, shift, found.board, turns
+                            )
                         # Its own are read from the store.
                         for id_, thread in said.get("read", ()) if machine != here else ():  # fmt: skip
                             found.read[id_].add((machine, thread))
-    _parts = current
+    _parts, _history = current, history
     jobs, out, home, read, found.unreached = _own(state)
     _reads(found, read)
     found.since = found.noted.get(BEGAN, now)
@@ -502,9 +542,18 @@ def glimpse(state: Path, here: str, now: float) -> World:
     """`world` for whoever only reads between two steps (`desk.kept`)."""
 
     def make() -> World:
-        return world(state, here, now, desk.glimpse(state, here))
+        # A remote handover changes the recipient before the usual desk
+        # cache expires. Refresh the route and the evidence together.
+        return world(state, here, now, desk.world(state, here, desk.HOOK_S))
 
-    return desk.kept(f"handed {here}", state, make, store(state), desk.store(state))
+    return desk.kept(
+        f"handed {here}",
+        state,
+        make,
+        store(state),
+        desk.store(state),
+        neighbours.store(state),
+    )
 
 
 def _turn(machine: str, row: Row, shift: float) -> Turn:
@@ -542,7 +591,36 @@ def _turns(machine: str, said: Row, shift: float) -> list[Turn]:
     return [*current, *outcomes]
 
 
+def _unbound(
+    machine: str, said: Row, shift: float, board: desk.World, turns: list[Turn]
+) -> list[Turn]:
+    hooks = {
+        (machine, row["thread"]): row
+        for row in said["turns"]
+        if row["how"]
+        and row["ended"]
+        and board.states.get((machine, row["thread"])) == "running"
+    }
+    if not hooks:
+        return []
+    older: set[Address] = set()
+    for turn in turns:
+        if turn.who in hooks:
+            if not turn.run or max(turn.began, turn.ended) >= board.began.get(
+                turn.who, 0
+            ):
+                del hooks[turn.who]
+            else:
+                older.add(turn.who)
+    return [
+        _turn(machine, hooks[who], shift)._replace(held="unproved", said="")
+        for who in sorted(older & hooks.keys())
+        if hooks[who]["ended"] + shift >= board.began[who]
+    ]
+
+
 def _reads(found: World, read: Read) -> None:
+    found.history = None
     for id_, thread, at in read:
         if thread:
             found.read[id_].add((found.here, thread))
@@ -570,7 +648,15 @@ def read_here(state: Path, here: str, heard: Mapping[str, float], turns: Collect
     who = {id_: {*found.read.get(id_, ())} for id_ in when_}
     for turn in found.turns:
         when_[turn.id] = turn.ended
-        who[turn.id] = handed_turns.heard(found, turn) if turn.complete else set()  # fmt: skip
+        if turn.complete:
+            who.setdefault(turn.id, set()).update(handed_turns.heard(found, turn))
+            # Restoring the full source must not withdraw an earlier, less
+            # specific receipt from the next holder's machine. Share exactly
+            # the original key and actor, never a guessed run or attempt.
+            for key, actor in handed_turns.legacy_receipts(found, turn):
+                if actor[0] == here:
+                    when_[key] = max(when_.get(key, 0), turn.ended)
+                    who.setdefault(key, set()).add(actor)
     rows = [[id_, thread] for id_, all_ in who.items() for machine, thread in all_ if machine == here]  # fmt: skip
     return sorted(rows, key=lambda row: (-when_[row[0]], row))
 
@@ -1373,42 +1459,90 @@ def _back(
     quiet, soon = handed_turns.silent(found, mine, now, at_step=at_step)
     fresh: list[Turn] = []
     uncertain: list[Turn] = []
+    earlier: list[Turn] = []
+    inspect: list[Turn] = []
     for turn in quiet:
-        if handed_turns.heard(found, turn):
+        if not handed_turns.proven(found, turn) or handed_turns.uncertain_failure(
+            found, turn
+        ):
+            inspect.append(turn)
+        elif handed_turns.heard(found, turn):
             before.append((turn.ended, turn.id, turn.unit))
         elif handed_turns.earlier_receipt(found, turn):
             if at_step:
                 uncertain.append(turn)
+        elif at_step and (
+            handed_turns.explained(found, turn, mine)
+            or turn.how != handed_turns.ERROR
+            and not handed_turns.by_hand(turn, found)
+            and (turn.ended <= found.since or handed_turns.backfill(found, turn, now))
+        ):
+            earlier.append(turn)
         elif at_step or not handed_turns.by_hand(turn, found):
             fresh.append(turn)
-    if uncertain:
-        failures = sum(turn.how == handed_turns.ERROR for turn in uncertain)
-        lines.append(
-            News(
-                ["notice:" + turn.id for turn in uncertain],
-                f"An earlier receipt did not identify the run. Check {len(uncertain)} results "
-                f"({failures} failed) with `harness handed --recent`.",
-                True,
-            )
-        )
     if len(fresh) > SHOWN:
-        failures = sum(turn.how == handed_turns.ERROR for turn in fresh)
         # This announces the available details. A notice is not a read receipt for any of them.
         lines.append(
             News(
-                ["notice:" + turn.id for turn in fresh],
-                f"{len(fresh)} turns ended, including {failures} failures. Read them with `harness handed --recent`.",
+                [
+                    key
+                    for turn in fresh
+                    for key in handed_turns.shown(found, turn, count=True)
+                ],
+                "Helper turns ended. " + handed_turns.pointer(fresh, found),
             )
         )
     else:
         lines += [
             News(
-                [turn.id],
+                handed_turns.shown(found, turn),
                 handed_turns.line(turn, found, now),
                 handed_turns.by_hand(turn, found),
             )
             for turn in fresh
         ]
+    if inspect:
+        reasons = ", ".join(
+            dict.fromkeys(handed_turns.reason(turn) for turn in inspect)
+        )
+        why = (
+            f"Failure update ({reasons}). An earlier receipt may predate the failure."
+            if any(handed_turns.uncertain_failure(found, turn) for turn in inspect)
+            else f"Check the helper reports ({reasons})."
+        )
+        lines.append(
+            News(
+                [handed_turns.inspection_key(turn) for turn in inspect],
+                f"{why} {handed_turns.pointer(inspect, found)}",
+                True,
+            )
+        )
+    if uncertain:
+        lines.append(
+            News(
+                [
+                    key
+                    for turn in uncertain
+                    for key in handed_turns.shown(found, turn, count=True)
+                ],
+                "An earlier receipt did not identify the run. "
+                + handed_turns.pointer(uncertain, found),
+                True,
+            )
+        )
+    if earlier:
+        lines.append(
+            News(
+                [
+                    key
+                    for turn in earlier
+                    for key in handed_turns.shown(found, turn, count=True)
+                ],
+                "Earlier helper results remain unread. "
+                + handed_turns.pointer(earlier, found),
+                True,
+            )
+        )
     more, wait = _open(found, mine, now)
     lines += [News([key], text) for key, text in more if not found.has_read(key, mine)]
     if before:
@@ -1449,8 +1583,10 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
             waits.append(left)
         elif one.by:
             lines.append((f"late:{one.id}", f"{one.name}{place} should have been through after {since(one.by)}: {stands(one, found, now)} [{one.id[:6]}]."))  # fmt: skip
-    for turn in found.turns:
-        if not turn.held and not turn.complete and found.tells(turn, mine):
+    from harness_core import handed_turns
+
+    for turn in handed_turns.history(found).pending:
+        if found.tells(turn, mine):
             machine = found.now(turn.who)[0]
             if machine != found.here and machine in found.names:
                 where[found.names[machine]].append(turn.unit)
@@ -1500,6 +1636,8 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     # Nor does anything wait for what has just ended. It comes at the next step.
     with suppress(sqlite3.Error):
         settle(state, now, asks=False)
+    if room <= len(HEAD) + 62:
+        return ""
     found, mine = glimpse(state, here, now), (here, thread)
     if (
         here not in found.board.machines
@@ -1520,7 +1658,7 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
             if found.turns and (current := glimpse(state, here, now)) is not found:
                 found = current
                 news, shown, ids = _step(found, mine, now, room)
-            if _received(state, found, now, ids):
+            if _received(state, found, now, ids, mine=mine):
                 # A recovered count can turn several details into one inspection notice.
                 news, shown, ids = _step(found, mine, now, room)
             ends = [
@@ -1551,8 +1689,17 @@ _BEGINS: Final = f"{who_hears.OURS} What you handed out"
 WAKES: Final = f"{_BEGINS} has come back:"
 
 
+def _notice_token(keys: Collection[str]) -> str:
+    return desk.key("notice", "\n".join(sorted(keys)))[:12]
+
+
 def _received(
-    state: Path, found: World, now: float, only: Collection[str] | None = None
+    state: Path,
+    found: World,
+    now: float,
+    only: Collection[str] | None = None,
+    *,
+    mine: Address | None = None,
 ) -> bool:
     """Check the original recipient's inbox. Return whether an older view was confirmed."""
     from harness_core import kept_messages
@@ -1566,20 +1713,46 @@ def _received(
         return False
     when = {key: job.when for key, job in found.jobs.items()}
     wanted = set(only) if only is not None else None
-    legacy: set[str] = set()
+    evidence: set[str] = set()
     for turn in found.turns:
         key = turn.id
-        when[key] = turn.ended
         if wanted is None or key in wanted or "notice:" + key in wanted:
-            if turn.run:
-                legacy.update(turn.legacy_keys())
-            else:
-                legacy.update((key, "notice:" + key))
+            evidence.update(turn.legacy_keys())
+            evidence.update((key, "notice:" + key))
+    # A page is not the message. Recover the whole original count only
+    # when these exact keys reproduce the token for one actor and attempt.
+    groups: dict[tuple[Address, float, str], list[str]] = defaultdict(list)
+    for marker, actor, at in sending:
+        token, _, detail = marker.removeprefix("sending:").partition(":")
+        if detail.startswith("notice:"):
+            groups[actor, at, token].append(detail)
+    complete = {
+        group
+        for group, keys in groups.items()
+        if sum(not key.startswith("notice:check:") for key in keys) <= MOST
+        and _notice_token(keys) == group[2]
+    }
+    whole = {group for group in complete if not evidence.isdisjoint(groups[group])}
+    # A page of new failures may have no overlap at all. Check one
+    # outstanding count for this reader, oldest first, even in that case.
+    if mine and not whole:
+        own = [group for group in complete if group[0] == mine]
+        if own:
+            whole.add(min(own, key=lambda group: (group[1], group[2])))
+    # A single detail uses its own ID as token. Its provisional status
+    # belongs to that exact send, never to a separate attempt or actor.
+    for (actor, at, token), keys in groups.items():
+        if (
+            token in evidence
+            and keys == [f"notice:check:ended:{token}"]
+            and found.received.get(("sending:" + token, actor)) == at
+        ):
+            whole.add((actor, at, token))
     attempts: dict[str, list[tuple[str, str, str, float]]] = defaultdict(list)
     for marker, actor, at in sending:
         token, _, detail = marker.removeprefix("sending:").partition(":")
         key = detail or token
-        if key in legacy:
+        if key in evidence or (actor, at, token) in whole:
             if found.has_read(key, actor):
                 continue
         else:
@@ -1610,7 +1783,7 @@ def _received(
         for token, key, marker, at in pending:
             if token not in ids:
                 continue
-            if key in legacy:
+            if key in evidence or ((found.here, thread), at, token) in whole:
                 if ids[token] >= at - desk.NEAR_S:
                     earlier.append((marker, thread, key))
             else:
@@ -1619,6 +1792,7 @@ def _received(
         seen(state, received, now, thread, HOOK_S, clear=clear)
         for key in received:
             found.read[key].add((found.here, thread))
+    found.history = None
     if not earlier:
         return False
     # Keep the first confirmed attempt's clock. A later run can arrive before recovery.
@@ -1657,9 +1831,9 @@ def tells(state: Path, now: float) -> float:
         files.ensure_private_dir(store(state).parent, base=state)
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
             # As it is now. The list can be a minute old, and whoever has just come to rest hears nothing between two steps.
+            # A handover or a restored part can race the first selection too.
+            found = world(state, here, now)
             if who_hears.fresh(found.board):
-                # What another process has told since then.
-                _reads(found, _own(state)[3])
                 _received(state, found, now)
                 leads, waits = _leads(found, now)
                 waits += _wake(state, found, leads, now)
@@ -1756,34 +1930,52 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
                 since = max(job.when, found.board.last.get(lead, 0))
                 if since + who_hears.HOUR_S > now:
                     waits.append(since + who_hears.HOUR_S - now + 1)
+    # All outcomes of one helper have the same route on each side of
+    # the one-hour wait. Resolve it once per look, again after fresh().
+    routes: dict[tuple[Address, Address | None, bool], who_hears.Hears | None] = {}
+    eligible: set[Address] = set()
     for turn in found.turns:
         if (
             turn.held
             or handed_turns.backfill(found, turn, now)
             or max(turn.wrote, turn.ended) < now - OLD_S
-            or not (to := found.hears(turn))
         ):
+            continue
+        route = (
+            turn.who,
+            turn.launch,
+            turn.complete and found.board.at - turn.ended >= who_hears.HOUR_S,
+        )
+        if route not in routes:
+            routes[route] = found.hears(turn)
+        if not (to := routes[route]) or not to.whom:
             continue
         mine = to.whom and to.whom[0] == found.here
         if turn.complete:
-            if not handed_turns.proven(found, turn):
+            if to.how != who_hears.LATER and (not mine or to.whom in eligible):
                 continue
-            if (
-                handed_turns.heard(found, turn)
-                or handed_turns.earlier_receipt(found, turn)
-                or (to.whom and found.has_read("notice:" + turn.id, to.whom))
+            if not handed_turns.proven(found, turn) or handed_turns.by_hand(
+                turn, found
             ):
                 continue
-            leads += [to.whom] if to.whom and mine else []
+            if (
+                handed_turns.explained(found, turn, to.whom)
+                or found.has_read("notice:" + turn.id, to.whom)
+                or handed_turns.heard(found, turn)
+                or handed_turns.earlier_receipt(found, turn)
+            ):
+                continue
+            if mine:
+                eligible.add(to.whom)
             # Whoever leads it has stopped. If they don't go on, somebody above hears it then.
-            above = found.hears(turn, who_hears.HOUR_S) if to.how == who_hears.LATER else None  # fmt: skip
-            if above and above.whom and above.whom[0] == found.here:
-                waits.append(max(turn.ended + who_hears.HOUR_S - now, 0) + 1)
-        elif to.whom and mine and found.now(turn.who)[0] != found.here:
+            if to.how == who_hears.LATER:
+                since = max(turn.ended, found.board.last.get(to.whom, 0))
+                waits.append(max(since + who_hears.HOUR_S - now, 0) + 1)
+        elif mine and found.now(turn.who)[0] != found.here:
             # Its machine may not reach this one. A day after the last message nobody waits like that any more.
             leads.append(to.whom)
             waits.append(AGAIN_S)
-    return sorted({lead for lead in leads if lead[0] == found.here}), waits
+    return sorted(eligible | {lead for lead in leads if lead[0] == found.here}), waits
 
 
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:  # fmt: skip
@@ -1818,11 +2010,12 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
         for one in news[:SHOWN]:
             token, prefix = one.ids[0], ""
             if not one.waits and token.startswith("notice:"):
-                token = desk.key("notice", "\n".join(sorted(one.ids)))[:12]
+                token = _notice_token(one.ids)
                 markers.extend(f"sending:{token}:{key}" for key in one.ids)
                 prefix = f"[handed:{token}] "
             elif not one.waits and ID.fullmatch(token):
                 markers.append("sending:" + token)
+                markers.extend(f"sending:{token}:{key}" for key in one.ids[1:])
                 prefix = f"[handed:{token}] "
             lines[f"handed:{token}"] = prefix + one.text
         started = seen(state, markers, now, lead[1])

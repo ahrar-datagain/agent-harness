@@ -265,7 +265,7 @@ def _list(
     began = [
         turn
         for turn in world.turns
-        if world.tells(turn, mine) or world.has_read(turn.id, mine)
+        if world.tells(turn, mine) or handed_turns.read_result(world, turn, mine)
     ]
     detailed: list[handed.Turn] = []
     if began:
@@ -273,7 +273,8 @@ def _list(
         results = [turn for turn in began if turn.held or turn.ended]
         results.sort(
             key=lambda turn: (
-                not turn.held and turn.how != handed_turns.ERROR,
+                not handed_turns.problem(turn),
+                handed_turns.read_result(world, turn, mine),
                 -turn.ended,
                 turn.id,
             )
@@ -286,21 +287,23 @@ def _list(
                 for turn in results
                 if turn.held
                 or now - turn.ended < handed.OLD_S
-                or not world.has_read(turn.id, mine)
+                or not handed_turns.read_result(world, turn, mine)
             ]
         else:
-            detailed = [
-                turn for turn in results if turn.held or turn.how == handed_turns.ERROR
-            ][: handed.SHOWN]
+            detailed = [turn for turn in results if handed_turns.problem(turn)][
+                : handed.SHOWN
+            ]
         out.append(f"Helper turns ({len(pending)} pending, {len(results)} reported):")
         for turn in chain(pending, detailed):
             text = handed_turns.stands(turn, world, now)
             out.append(f"{text} · {turn.said}" if turn.said else text)
         if fewer := len(results) - len(detailed):
             more = "--json" if recent else "--recent"
+            shown_turns = set(detailed)
             problems = sum(
-                bool(turn.held or turn.how == handed_turns.ERROR)
-                for turn in set(results).difference(detailed)
+                handed_turns.problem(turn)
+                for turn in results
+                if turn not in shown_turns
             )
             out.append(
                 f"{fewer} more ({problems} failed or held). Details with `harness handed {more}`."
@@ -335,11 +338,11 @@ def _list(
     # Only details count. The successor may still be owed the earlier summary after a plain recap.
     shown = back if raw else chain(unread, earlier) if recent else unread
     ids = [job.id for job in shown if not world.has_read(job.id, mine)]
-    ids += [
-        turn.id
-        for turn in detailed
-        if handed_turns.proven(world, turn) and not world.has_read(turn.id, mine)
-    ]
+    for turn in detailed:
+        if handed_turns.uncertain_failure(world, turn):
+            ids.append(handed_turns.inspection_key(turn))
+        if handed_turns.proven(world, turn) and not world.has_read(turn.id, mine):
+            ids.extend(handed_turns.shown(world, turn))
     return found, out or ["You have nothing out and no results."], ids
 
 

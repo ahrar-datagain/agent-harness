@@ -85,25 +85,34 @@ read once:
 - **Each run has its own receipt.** Two answers to the same message can finish between looks, even at the same
   instant. The original request time and run identify them across clock differences and retries. Last words travel
   only when both hooks identify the same run. Missing or conflicting evidence stays visible for inspection.
-- On the first look after an upgrade, older results stay on the list without waking anyone. Unread failures can
-  also come at your next step. A group of new results can wake you once with a count and a way to read the details.
-  An older relay may have reported an end without identifying its run. In that case you see the possible matches
-  at your next step, and each result stays unread until you see its details.
+- The first look after an upgrade wakes nobody for earlier results. At your next step you see unread failures
+  and a pointer to recent unread answers. When an older relay gave only the message ID, the pointer names the
+  affected work and says how many possible matches failed. A count never marks the details as read.
+- **One order can take several turns.** One wake covers ordinary answers to that order. Further answers come at
+  your next step. A new failure can wake you again. If a later successful run on that order has reported to you,
+  an earlier failure stays available for inspection without claiming the helper is still stopped.
+- Each wake or ordinary step takes up to 300 results, starting with the oldest problems and leaving room for ordinary answers.
+  The list keeps the full 14 days of results for you and whoever takes over. A machine with the previous version
+  can see only the last turn it knows about. A receipt from it keeps its original recipient and message ID.
 - Whoever has written or said something to its lead is not told on. A message to anybody else, such as whoever checks its
   commit, is no word to the lead. Nor is one told on whose command still runs in the background, and T3 tells of its own
   children itself. A thread that has failed lies on [the desk](desk.md) as stuck,
   and one whose account is empty [goes on by itself](desk.md#an-empty-account).
-- **Only the original lead or an accepted successor receives a run result.** A message addressed to somebody else
-  does not hand over the work. A manual close, a provider hold, an outstanding move or an uncertain recipient
-  cannot trigger a wake. T3 shows threads that a person began.
+- **The current lead receives the result.** An assignment or handover follows the desk. A message to somebody else
+  leaves responsibility where it was. If that lead is settled, stopped by hand or done, the result goes up the
+  [known chain of leads](desk.md). A failed lead or one with a held queue has an hour to resume. A lead waiting
+  for a person or a move reads it after that. Nobody wakes a stopped thread or guesses a missing recipient.
 - **Without any hook it works too:** what T3 has written down counts, ten minutes later and without the last words.
 - **If somebody has stopped it,** you read that at your next step. Nobody wakes you for it, and nothing starts the thread again.
 
 ### The hook at the end of a turn
 
-Each provider can call a hook when a turn ends. Then you read it after a minute and a half, with the last words. If the turn
-ended with an error, [the desk](desk.md) says so after five minutes, because many go on by themselves. Only if T3 has still
-noted nothing after ten, you read it here, with the reason: "its account has no room left", "its account is signed out".
+Each provider can call a hook when a turn ends. If both hooks identify the same current run, you read its last words
+after a minute and a half, even if T3 still says it runs. If the turn ended with an error, [the desk](desk.md)
+says so after five minutes, because many go on by themselves. After ten minutes a silent failure can come here too.
+If the account is full or signed out, the list and your next step show the hold. A hold or uncertain hook alone
+never wakes anybody. A later confirmation from T3 keeps the same run ID. If T3 reports a failure after you
+saw a clean result for that run, your next step points out the correction once without waking you.
 
 **Each installation sets it for every provider**, and `harness doctor --fix` keeps it up. All of them ask
 [the listener](listener.md). In Codex a person approves the entry once, under `/hooks`.

@@ -7,17 +7,16 @@ Each provider calls a hook when a turn ends, also when T3 is silent or gone. Tha
 command that still runs in the background, and that an account is empty. Where no hook has said anything, what T3 has
 written down counts, a while later.
 
-**Whoever has said something is not told on.** Only of a thread that has ended its turn without a message or a line for the
-desk since its lead wrote to it, the lead reads one line, once for each run. Nobody but the thread that began the work
-is told, so two that write to each other never wake each other."""
+**Whoever has said something is not told on.** A silent order can interrupt the responsible desk once, and a new
+failure can interrupt it again. Each run stays available to read individually."""
 
 import itertools
 import json
 import re
 import sqlite3
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -239,19 +238,31 @@ def _time(value: object) -> float:
 
 
 def _evidence(
-    bound: list[_Hook], unknown: list[_Hook], began: float, ended: float, how: str
+    bound: list[_Hook],
+    unknown: list[_Hook],
+    began: float,
+    ended: float,
+    how: str,
+    *,
+    running: bool = False,
 ) -> tuple[str, float, str, str]:
     """Only a pair of hooks bound to this run can supply its words. Ambiguity can delay it, never clear a hold."""
     first = bisect_left(unknown, began, key=lambda hook: hook.ended)
-    last = bisect_right(unknown, ended, key=lambda hook: hook.ended)
+    # Until T3 records an end, even a later unbound hold may be for this run.
+    last = (
+        len(unknown)
+        if running
+        else bisect_right(unknown, ended, key=lambda hook: hook.ended)
+    )
     for hook in unknown[first:last]:
         if hook.behind or hook.how not in (ENDED, how):
             return how, ended, "", "unproved"
     matching = [hook for hook in bound if began <= hook.began <= hook.ended <= ended]
     if not matching:
         return how, ended, "", ""
-    if any(hook.how in (BROKEN_OFF, LIMIT, SIGNED_OUT) for hook in matching):
-        return how, ended, "", "provider"
+    for hook in matching:
+        if hook.how in (BROKEN_OFF, LIMIT, SIGNED_OUT):
+            return how or hook.how, hook.ended, "", "provider"
     if matching[-1].behind:
         return how, ended, "", "background"
     # The first clean end is stable across duplicate calls. A new completion releases an earlier background hold.
@@ -259,8 +270,12 @@ def _evidence(
     end = clean[0]
     if any(hook.how != end.how or hook.said != end.said for hook in clean):
         return how, ended, "", "unproved"
-    if end.how == ERROR and how != ERROR:
+    if end.how == ERROR and how != ERROR and not running:
         return ERROR, end.ended, end.said, "unproved"
+    if how == ERROR and end.how == ENDED:
+        # The failure is real, but the earlier clean hook cannot date it
+        # or supply its text. Its receipt may predate this correction.
+        return ERROR, ended, "", ""
     return how or end.how, end.ended, end.said if not how or how == end.how else "", ""
 
 
@@ -335,12 +350,27 @@ def _outcomes(
     results: list[Row] = []
     seen: set[str] = set()
     missing = {key for key in hooks if key[1]}
+    active = Counter(row[0] for row in runs if row[-1] == "running")
     for name, run, request, start, end, status in runs:
         one = recent[name]
         key = name, desk.key(run, request)
         missing.discard(key)
         requested, began, ended = map(_time, (request, start, end))
-        if status not in ("completed", "failed") or ended and ended < cutoff:
+        running = status == "running"
+        if running:
+            # Both hooks independently identified this run. T3 may never
+            # record the end, or may record it after our next exchange.
+            if (
+                active[name] != 1
+                or one.state != "running"
+                or not began
+                or one.began != began
+                or not (bound := hooks.get(key))
+                or one.last > bound[-1].ended + LATER_S
+            ):
+                continue
+            ended = bound[-1].ended
+        elif status not in ("completed", "failed") or ended and ended < cutoff:
             continue
         if one.began and began > one.began:
             # The look of this thread was earlier than the query of its runs.
@@ -353,8 +383,15 @@ def _outcomes(
             held = "unproved"
         else:
             how, ended, words, held = _evidence(
-                hooks.get(key, []), hooks.get((name, ""), []), began, ended, how
+                hooks.get(key, []),
+                hooks.get((name, ""), []),
+                began,
+                ended,
+                how,
+                running=running,
             )
+            if running and not how and not held:
+                held = "unproved"
         times = wrote.get(name, [])
         at = times[index - 1] if (index := bisect_right(times, ended)) else 0.0
         results.append(
@@ -518,33 +555,51 @@ def _same(title: str, brought: str) -> bool:
     return title == threads.one_line(brought)
 
 
+def problem(turn: Turn) -> bool:
+    """A provider can have reported the hold before there is a run record."""
+    return bool(turn.held or turn.how in (ERROR, LIMIT, SIGNED_OUT))
+
+
+def _current(found: World, turn: Turn) -> bool:
+    """Both a hold and an end need a fresh source and the original launch."""
+    board, who = found.board, turn.who
+    return (
+        not board.machines.get(who[0], "unknown")
+        and who[0] not in board.unseen
+        and who not in board.done
+        and who not in board.moving
+        and who not in board.queue_held
+        and found.now(who) == who
+        and (not turn.launch or board.led.get(who) == turn.launch)
+    )
+
+
 def proven(found: World, turn: Turn) -> bool:
     """A historical observation stays readable. Only fresh, consistent evidence permits delivery."""
-    if turn.held or not turn.complete:
+    if turn.held or not turn.complete or not _current(found, turn):
         return False
     board, who = found.board, turn.who
     if not turn.launch:
         # The previous reader had no run evidence for automatically settled helpers.
-        return (
-            board.states.get(who) in ("completed", "failed", *threads.BY_HAND)
-            and turn.how not in (LIMIT, SIGNED_OUT)
-            and who not in board.moving
-            and who not in board.queue_held
-            and not board.machines.get(who[0], "unknown")
-        )
+        return board.states.get(who) in (
+            "completed",
+            "failed",
+            *threads.BY_HAND,
+        ) and turn.how not in (LIMIT, SIGNED_OUT)
     state = board.states.get(who, board.rested.get(who))
     return bool(
         turn.run
-        and not board.machines.get(who[0], "unknown")
-        and who[0] not in board.unseen
         and board.began.get(who, 0) >= turn.began - desk.NEAR_S
         and turn.how not in (BROKEN_OFF, LIMIT, SIGNED_OUT)
-        and who not in board.done
-        and state in ("completed", "failed")
-        and who not in board.moving
-        and who not in board.queue_held
-        and found.now(who) == who
-        and board.led.get(who) == turn.launch
+        and (
+            state in ("completed", "failed")
+            or (
+                state == "running"
+                and turn.how in (ENDED, ERROR)
+                and turn.began == board.began.get(who)
+                and board.last.get(who, 0) <= turn.ended + LATER_S
+            )
+        )
     )
 
 
@@ -555,31 +610,7 @@ def backfill(found: World, turn: Turn, now: float) -> bool:
     )
 
 
-def candidates(
-    found: World, mine: Address, now: float, *, at_step: bool = False
-) -> list[Turn]:
-    """Keep history for explicit reads. Never grant permission to wake during backfill."""
-    if not found.turns or not who_hears.may_lead(found.board, mine):
-        return []
-    since_ = max(found.since, now - handed.OLD_S)
-    return [
-        turn
-        for turn in found.turns
-        if (
-            at_step
-            and turn.how == ERROR
-            or turn.ended > since_
-            and (not backfill(found, turn, now) or at_step and by_hand(turn, found))
-        )
-        and proven(found, turn)
-        and not found.has_read(turn.id, mine)
-        and not found.has_read("notice:" + turn.id, mine)
-        and found.tells(turn, mine)
-    ]
-
-
-def told(found: World, turn: Turn) -> set[Address]:
-    """A direct message belongs to its actual recipient. A later run cannot speak for an earlier one."""
+def _replies(found: World) -> dict[Address, list[tuple[float, Address]]]:
     board = found.board
     if found.replies is None:
         replies: dict[Address, list[tuple[float, Address]]] = defaultdict(list)
@@ -595,15 +626,192 @@ def told(found: World, turn: Turn) -> set[Address]:
             )
             replies[found.now(one.sender)].append((one.when, recipient))
         found.replies = {who: sorted(items) for who, items in replies.items()}
-    items = found.replies.get(found.now(turn.who), [])
+    return found.replies
+
+
+def told(found: World, turn: Turn) -> set[Address]:
+    """Only a report for this run to the actual recipient counts as that run's answer."""
+    items = _replies(found).get(found.now(turn.who), [])
+    if not items:
+        return set()
     start = max(turn.began, turn.wrote) or turn.ended - threads.HEARD_S
     first = bisect_left(items, start, key=lambda item: item[0])
     last = (
-        bisect_right(items, turn.ended + desk.NEAR_S, key=lambda item: item[0])
+        bisect_right(items, turn.ended, key=lambda item: item[0])
         if turn.run
         else len(items)
     )
     return {to for _, to in items[first:last]}
+
+
+type Order = tuple[Address, Address, float, Address]
+
+
+class History(NamedTuple):
+    pending: list[Turn]
+    problems: list[tuple[str, Turn]]
+    ordinary: list[tuple[str, Turn]]
+    announced: set[Order]
+    reported: dict[Order, float]
+
+
+def history(found: World) -> History:
+    """Index a snapshot once. A later report can explain an older failure only
+    if it belongs to a proved, successful, non-overlapping run of that order.
+    Neither that explanation nor a count implies an individual read."""
+    if found.history is not None:
+        return found.history
+    result = History([], [], [], set(), {})
+    replies = _replies(found)
+    for turn in found.turns:
+        if not turn.complete:
+            if not turn.held:
+                result.pending.append(turn)
+            continue
+        key = turn.id
+        (result.problems if problem(turn) else result.ordinary).append((key, turn))
+        if not turn.run or not turn.launch or not turn.message:
+            continue
+        order = turn.who, turn.launch, turn.message
+        actors = (*found.read.get(key, ()), *found.read.get("notice:" + key, ()))
+        if (
+            actors
+            and not turn.history
+            and turn.ended > found.noted.get(handed.OUTCOMES, 0)
+            and not earlier_receipt(found, turn)
+        ):
+            result.announced.update((*order, found.now(actor)) for actor in actors)
+        if turn.who in replies and turn.how in ("", ENDED) and proven(found, turn):
+            for actor in told(found, turn):
+                who = (*order, found.now(actor))
+                result.reported[who] = max(result.reported.get(who, 0), turn.began)
+    for group in (result.problems, result.ordinary):
+        group.sort(key=lambda item: (item[1].ended, item[0]))
+    found.history = result
+    return result
+
+
+def explained(found: World, turn: Turn, mine: Address) -> bool:
+    """Another silent answer is available at a step. A new failure is independent."""
+    if not turn.launch or not turn.run or not turn.message:
+        return False
+    order = turn.who, turn.launch, turn.message, mine
+    known = history(found)
+    return known.reported.get(order, 0) > turn.ended or (
+        turn.how != ERROR and order in known.announced
+    )
+
+
+def _inspection(found: World, turn: Turn) -> bool:
+    """A hook without a certain run can justify a pointer, never a wake or a read."""
+    return (
+        _current(found, turn)
+        and (not turn.run or bool(turn.held))
+        and turn.held != "background"
+        and (
+            turn.held == "provider"
+            or turn.how in (LIMIT, SIGNED_OUT, BROKEN_OFF, ERROR, ENDED)
+        )
+        and found.board.states.get(turn.who, found.board.rested.get(turn.who))
+        in ("running", "failed", "completed", *threads.BY_HAND)
+    )
+
+
+def inspection_key(turn: Turn) -> str:
+    # If the hold clears, this key must not hide the now-proved end.
+    return f"notice:check:{turn.how}:{turn.id}"
+
+
+def shown(found: World, turn: Turn, *, count: bool = False) -> list[str]:
+    """Keep the same receipt and record which provisional clean result
+    it covered. T3 can later backdate a failure to the hook's own time."""
+    keys = [("notice:" if count else "") + turn.id]
+    if (
+        turn.run
+        and turn.how == ENDED
+        and found.board.states.get(turn.who) == "running"
+        and proven(found, turn)
+    ):
+        keys.append(inspection_key(turn))
+    return keys
+
+
+def _before_failure(found: World, turn: Turn, actor: Address, key: str) -> bool:
+    at = found.received.get((key, actor))
+    return (
+        at is None
+        or turn.ended >= at
+        or found.received.get((f"notice:check:{ENDED}:{turn.id}", actor)) == at
+    )
+
+
+def read_result(found: World, turn: Turn, mine: Address) -> bool:
+    """An earlier holder can look back at their own result. A reused
+    message key alone must not reveal a subsequent answer to them."""
+    if turn.run and turn.how != ERROR:
+        return found.has_read(turn.id, mine)
+    key = turn.id
+    return any(
+        found.now(actor) == mine
+        and (when := found.received.get((key, actor))) is not None
+        and turn.complete
+        and (
+            not _before_failure(found, turn, actor, key)
+            if turn.how == ERROR
+            else turn.ended <= when + desk.NEAR_S
+        )
+        for actor in found.read.get(key, ())
+    )
+
+
+def uncertain_failure(found: World, turn: Turn) -> bool:
+    """A receipt for the clean hook or a stripped view cannot acknowledge
+    a later failure. A tie or an unclocked peer warrants inspection only."""
+    if turn.how != ERROR:
+        return False
+    for key in (turn.id, "notice:" + turn.id):
+        if actors := found.read.get(key):
+            earlier = {
+                found.now(actor)
+                for actor in actors
+                if _before_failure(found, turn, actor, key)
+            }
+            if earlier and not earlier.isdisjoint(_leads(found, turn)):
+                return True
+    return False
+
+
+def candidates(
+    found: World,
+    mine: Address,
+    now: float,
+    group: list[tuple[str, Turn]],
+    *,
+    at_step: bool,
+) -> Iterator[Turn]:
+    """Oldest first within each queue. Skip acknowledged work before paging."""
+    since_ = now - handed.OLD_S
+    for key, turn in group:
+        if not (at_step and problem(turn)) and turn.ended <= since_:
+            continue
+        if not at_step and (turn.ended <= found.since or backfill(found, turn, now)):
+            continue
+        check = uncertain_failure(found, turn)
+        if not check and (
+            found.has_read(key, mine) or found.has_read("notice:" + key, mine)
+        ):
+            continue
+        if check or not proven(found, turn):
+            if (
+                not at_step
+                or not (check and proven(found, turn) or _inspection(found, turn))
+                or found.has_read(inspection_key(turn), mine)
+            ):
+                continue
+        if not at_step and explained(found, turn, mine):
+            continue
+        if found.tells(turn, mine):
+            yield turn
 
 
 def _leads(found: World, turn: Turn) -> set[Address]:
@@ -620,24 +828,32 @@ def _leads(found: World, turn: Turn) -> set[Address]:
     return lead
 
 
-def earlier_receipt(found: World, turn: Turn) -> bool:
+def legacy_receipts(found: World, turn: Turn) -> Iterator[tuple[str, Address]]:
     """An old relay can deliver just the last-message view before the complete part arrives.
 
     Neither a count nor an individual line identifies a run. Never manufacture a run receipt
     from either. A later end on a known clock is independent. A relayed receipt without a clock
     leaves the question open.
     """
-    for key in turn.legacy_keys():
+    if not found.read:
+        return
+    keys = turn.legacy_keys() if turn.run else {turn.id, "notice:" + turn.id}
+    for key in keys:
         if not (read := found.read.get(key)):
             continue
         leads = _leads(found, turn)
         for actor in read:
             at = found.received.get((key, actor))
             if found.now(actor) in leads and (
-                at is None or turn.ended <= at + desk.NEAR_S
+                not turn.run or at is None or turn.ended <= at + desk.NEAR_S
             ):
-                return True
-    return False
+                yield key, actor
+
+
+def earlier_receipt(found: World, turn: Turn) -> bool:
+    if turn.run:
+        return any(legacy_receipts(found, turn))
+    return any(key.startswith("notice:") for key, _ in legacy_receipts(found, turn))
 
 
 def heard(found: World, turn: Turn) -> set[Address]:
@@ -646,8 +862,11 @@ def heard(found: World, turn: Turn) -> set[Address]:
 
     Nobody else counts, wherever this is asked. A thread writes to others as well, on whichever machine, and its lead knows
     nothing of that."""
+    actors = (*found.read.get(turn.id, ()), *told(found, turn))
+    if not actors:
+        return set()
     lead = _leads(found, turn)
-    return {who for who in (*found.read.get(turn.id, ()), *told(found, turn)) if found.now(who) in lead}  # fmt: skip
+    return {who for who in actors if found.now(who) in lead}
 
 
 def silent(
@@ -661,26 +880,53 @@ def silent(
         for ask in found.board.asks
         if ask.kind in _STUCK and not ask.over
     }
-    new = [
-        turn
-        for turn in candidates(found, mine, now, at_step=at_step)
-        if (at := stuck.get(found.now(turn.who))) is None
-        or turn.run
-        and not turn.began <= at <= turn.ended + desk.NEAR_S
-    ]
-    new = [turn for turn in new if not any(who_hears.same(found.board, who, mine) for who in told(found, turn))]  # fmt: skip
-    left = {turn: turn.ended + (GRACE_S if turn.how in (ENDED, BROKEN_OFF) else LONG_S) - now for turn in new}  # fmt: skip
-    soon = min((wait for wait in left.values() if wait > 0), default=0)
-    new = [turn for turn in new if left[turn] <= 0]
-    # The first T3 notification names only a title. It cannot prove receipt of an individual later run.
-    if earlier := [turn.ended for turn in new if not turn.run]:
-        brought = _brought(mine[1], min(earlier) - 60)
-        new = [
-            turn
-            for turn in new
-            if turn.run or not any(_same(turn.title, name) for name in brought)
-        ]
-    return sorted(new, key=lambda turn: (turn.ended, turn.id)), soon
+    if not found.turns or not who_hears.may_lead(found.board, mine):
+        return [], 0.0
+    known = history(found)
+    soon = 0.0
+    brought: list[str] | None = None
+
+    def ready(group: list[tuple[str, Turn]]) -> Iterator[Turn]:
+        nonlocal soon, brought
+        for turn in candidates(found, mine, now, group, at_step=at_step):
+            at = stuck.get(found.now(turn.who))
+            if at is not None and (
+                not turn.run or turn.began <= at <= turn.ended + desk.NEAR_S
+            ):
+                continue
+            if not uncertain_failure(found, turn) and any(
+                who_hears.same(found.board, who, mine) for who in told(found, turn)
+            ):
+                continue
+            wait = (
+                turn.ended
+                + (GRACE_S if turn.how in (ENDED, BROKEN_OFF) else LONG_S)
+                - now
+            )
+            if wait > 0:
+                soon = min(soon or wait, wait)
+                continue
+            if not at_step and (
+                by_hand(turn, found)
+                or heard(found, turn)
+                or earlier_receipt(found, turn)
+            ):
+                continue
+            if not turn.run and not problem(turn):
+                # A title alone cannot prove that a later failure was reported.
+                if brought is None:
+                    brought = _brought(mine[1], turn.ended - 60)
+                if any(_same(turn.title, name) for name in brought):
+                    continue
+            yield turn
+
+    # Reserve a few slots for older ordinary results even if failures keep
+    # arriving. Page only after filtering, so no blocked prefix hides a run.
+    problems = ready(known.problems)
+    new = list(itertools.islice(problems, handed.MOST - handed.SHOWN))
+    new.extend(itertools.islice(ready(known.ordinary), handed.MOST - len(new)))
+    new.extend(itertools.islice(problems, handed.MOST - len(new)))
+    return new, soon
 
 
 def by_hand(turn: Turn, found: World) -> bool:
@@ -699,23 +945,41 @@ def _where(turn: Turn, found: World) -> tuple[Address, str]:
     return who, turn.unit if who[0] == found.here else f"{turn.unit} on {name}"
 
 
+def pointer(turns: list[Turn], found: World) -> str:
+    """Name the affected work even if all a relay kept was the message ID."""
+    failed = [turn for turn in turns if turn.how == ERROR]
+    first = (failed or turns)[0]
+    _, name = _where(first, found)
+    count = len(turns)
+    how = f", {len(failed)} failed" if failed else ""
+    return f"{count} result{'s' if count != 1 else ''}{how} ({name} [{first.id}]). See `harness handed --recent`."
+
+
+def reason(turn: Turn) -> str:
+    """Keep the provider reason when known, including before T3 confirms the end."""
+    if not turn.held or turn.how in (LIMIT, SIGNED_OUT, BROKEN_OFF):
+        return HOW[turn.how]
+    why = {
+        "background": "background work remains",
+        "provider": "held by the provider",
+        "unproved": "run evidence missing or ambiguous",
+    }[turn.held]
+    return "failed, " + why if turn.how == ERROR else why
+
+
 def stands(turn: Turn, found: World, now: float) -> str:
     """For the list. What nobody knows is never called working."""
     who, name = _where(turn, found)
     wrote = f", you wrote {since(now - turn.wrote)} ago" if turn.wrote else ""
     quiet = now - found.heard.get(who[0], 0)
     if turn.held:
-        why = {
-            "background": "background work remains",
-            "provider": "held by the provider",
-            "unproved": "run evidence missing or ambiguous",
-        }[turn.held]
-        failed = "failed, " if turn.how == ERROR else ""
-        return f"{name}: {failed}{why} [{turn.who[1]}]"
+        return f"{name}: {reason(turn)} [{turn.who[1]}] [{turn.id}]"
     if turn.complete:
         note = (
             " (earlier receipt did not identify the run)"
             if earlier_receipt(found, turn)
+            else " (earlier receipt may predate the failure)"
+            if uncertain_failure(found, turn)
             else ""
         )
         return f"{name}: {_how(turn, found)}, {since(now - turn.ended)} ago [{turn.id}]{note}"
