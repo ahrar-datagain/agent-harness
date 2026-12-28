@@ -793,8 +793,7 @@ def _scan(
     if kind == "one":
         if source is None:
             raise No("A repository appeared in the thread's folder. Try again.")
-        record["checkout"] = move_code.registration(folder, source[0])
-        record["source_head"] = move_code.registration(folder, source[0], head=True)
+        move_code.pin(record, folder, source[0])
     else:
         source = None
     rows = move_code.each(
@@ -1610,9 +1609,14 @@ def _went(
         try:
             told = ask(record["machine"], machine, job | {"wait": 30}, seconds=300)
         except No as no:
+            kept = (
+                "".join(f"\n{printable(line)}" for line in record["newer"])
+                if record.get("kind") == "one"
+                else ""
+            )
             raise Incomplete(
                 f"The thread is on {record['machine']} now: {address(record)}\nBut its folder there is not complete yet: "
-                f"{no} Try again with: harness move finish {record['move']}\n{still_out(record)}",
+                f"{no} Try again with: harness move finish {record['move']}\n{still_out(record)}{kept}",
                 record,
             ) from None
         record["arrived"] = {key: told[key] for key in ("folder", "repos", "paths")}
