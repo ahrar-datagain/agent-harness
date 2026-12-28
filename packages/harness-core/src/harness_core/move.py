@@ -752,6 +752,28 @@ def look(
     root = source[0].root if source else folder
     if source and root != folder and not move_there.same_place(now["root"], source[1]):
         raise No("The linked checkout does not belong to this thread's project.")
+    tries = 0
+    while True:
+        try:
+            return _scan(config, record, card, machine, now, folder, source)
+        except move_code.Again:
+            tries += 1
+            if not source or tries == _TRIES:
+                raise
+            source = move_code.refresh(folder, source[0])
+
+
+def _scan(
+    config: paths.HarnessPaths,
+    record: Record,
+    card: bool,
+    machine: Machine,
+    now: Mapping[str, Any],
+    folder: Path,
+    source: move_code.Source | None,
+) -> list[dict[str, Any]]:
+    name, thread = record["machine"], record["thread"]
+    root = source[0].root if source else folder
     record["left"] = _held(config, thread, root)
     if now["fork"]:
         record["left"].append(
@@ -772,6 +794,7 @@ def look(
         if source is None:
             raise No("A repository appeared in the thread's folder. Try again.")
         record["checkout"] = move_code.registration(folder, source[0])
+        record["source_head"] = move_code.registration(folder, source[0], head=True)
     else:
         source = None
     rows = move_code.each(
@@ -887,7 +910,7 @@ def look(
     for row in rows:
         row["home"] = str(_absolute(row["home"], there["home"]))
     if source:
-        move_code.unchanged(folder, source[0])
+        move_code.unchanged(folder, source[0], commit=rows[0]["commit"])
     return cast(list[dict[str, Any]], there["repos"])
 
 
@@ -1257,8 +1280,8 @@ def _leave(
         with _alone(config, record):
             _wanted(config, record)
             have = look(config, record)
-            _try(partial(send, config, record, have), config, record)
             try:
+                _try(partial(send, config, record, have), config, record)
                 _try(partial(_hold, config, record), config, record)
             except move_code.Again as again:
                 tries += 1
@@ -1313,7 +1336,12 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
     _may_go(now)
-    move_code.check(record, folder=Path(now["folder"]))
+    folder = Path(now["folder"])
+    checkout = move_code.check(record, folder=folder)
+    if checkout and record.get("source_head") != move_code.registration(
+        folder, checkout, head=True
+    ):
+        raise move_code.Again("the branch changed while the checkout was being sent.")
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],
@@ -1513,9 +1541,11 @@ def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
     return True
 
 
-def _thaw(record: Record, *, release: bool) -> list[str]:
+def _thaw(
+    record: Record, *, release: bool, remember: Callable[[], None] | None = None
+) -> list[str]:
     if record.get("kind") == "one" or "checkout" in record:
-        return move_code.release(record) if release else []
+        return move_code.release(record, remember) if release else []
     if "kind" not in record or not Path(record["folder"]).is_dir():
         return []
     if record.get("top"):
@@ -1564,7 +1594,16 @@ def _went(
     # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
     _look_again(config, record)
-    record["newer"] = _thaw(record, release=True)
+
+    def remember() -> None:
+        save(config, record)
+        if record_of(config, record["move"]) != record:
+            raise No("Could not verify the local record of the release.")
+
+    record["newer"] = _thaw(record, release=True, remember=remember)
+    if record.get("kind") == "one":
+        # Arrival can fail or be cut off. The next status must show what stayed.
+        save(config, record)
     if going["environmentId"] == record["environment"]:
         machine, _ = target(config, record["machine"])
         job = {"do": "arrive", "move": record["move"], "there": record["there"]}

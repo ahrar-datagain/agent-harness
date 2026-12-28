@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import hidden_files, own_changes, parity
+from harness_core._directories import directory
 from harness_core.errors import HarnessError
 from harness_core.leak.repository import GIT_S, offline
 from harness_core.move_there import (
@@ -36,6 +37,7 @@ from harness_core.move_there import (
     worktrees,
 )
 from harness_core.processes import finish_group
+from harness_core.skills.tree import read as read_file
 
 # What the scripts of 24 December 2026 left in the folders they moved.
 _OLD_NOTE: Final = ".t3-move"
@@ -77,15 +79,22 @@ _CHANGED: Final = (
 )
 
 
-def registration(folder: Path, stamp: hidden_files.IndexStamp) -> str:
-    """The same registration across a wait or restart. Files and the index get a fresh scan each time."""
-    stable = stamp._replace(directory=stamp.directory[-2:], index_key=())
+def registration(
+    folder: Path, stamp: hidden_files.IndexStamp, *, head: bool = False
+) -> str:
+    """The last identity key is HEAD. Keep it for release and for reading the previous version's pin."""
+    stable = stamp._replace(
+        directory=stamp.directory[-2:],
+        identity=stamp.identity if head else stamp.identity[:-1],
+        index_key=(),
+    )
     return sha256(json.dumps([folder, stable], default=str).encode()).hexdigest()
 
 
 def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
     """Only a link-free container can be explored without first proving a Git registration."""
-    if str(folder) != record.get("folder", str(folder)):
+    name = record.get("folder", str(folder))
+    if not isinstance(name, str) or str(folder) != name.rstrip("/"):
         raise No(_CHANGED)
     if "checkout" in record or record.get("kind") == "one":
         return _source(folder, check(record))
@@ -118,19 +127,28 @@ def check(
         ):
             raise No(_CHANGED)
         if "checkout" in record:
-            if record["checkout"] != registration(at, before):
+            legacy = "source_head" not in record
+            if (
+                record["checkout"] != registration(at, before, head=legacy)
+                or not legacy
+                and not re.fullmatch("[0-9a-f]{64}", record["source_head"])
+                or "release" in record
+                and (legacy or not re.fullmatch("[0-9a-f]{64}", record["release"]))
+            ):
                 raise No(_CHANGED)
         else:
             # Old records can prove only a physical path whose registration predates the request.
             old = record["old"][-1]
             evidence = (
-                at,
                 at / ".git",
                 before.folder / "gitdir",
+                before.folder / "commondir",
                 before.folder / "HEAD",
             )
             if (
-                at != before.root
+                "source_head" in record
+                or "release" in record
+                or at != before.root
                 or old["path"] != str(at)
                 or old["real"] != str(at)
                 or not all(one.lstat().st_ctime <= record["at"] for one in evidence)
@@ -215,9 +233,27 @@ def _git_folder(repo: Path) -> Path:
     return Path(run_git(repo, "rev-parse", "--absolute-git-dir"))
 
 
-def unchanged(folder: Path, before: hidden_files.IndexStamp) -> None:
-    if _index(folder) != before:
+def unchanged(
+    folder: Path, before: hidden_files.IndexStamp, *, commit: str = ""
+) -> None:
+    now = _index(folder)
+    if now != before:
+        if registration(folder, now) != registration(folder, before):
+            raise No(_CHANGED)
+        raise Again("somebody worked in the checkout during the scan.")
+    if (
+        commit
+        and run_git(before.root, "rev-parse", "--verify", "HEAD", scan=True) != commit
+    ):
+        raise Again("the branch moved during the scan.")
+
+
+def refresh(folder: Path, before: hidden_files.IndexStamp) -> Source:
+    """A new scan may see new work, but must start in the originally proved checkout."""
+    now = _index(folder)
+    if registration(folder, now) != registration(folder, before):
         raise No(_CHANGED)
+    return _source(folder, now)
 
 
 def _source(repo: Path, before: hidden_files.IndexStamp | None = None) -> Source:
@@ -258,7 +294,13 @@ def describe(repo: Path, kind: str, *, source: Source | None = None) -> dict[str
     name = home.name if kind == "one" else repo.name
     row = {"name": name, "path": str(repo), "home": str(home), "branch": branch}
     row |= {"commit": commit, "open": commit, "staged": commit, "named": []}
-    found = _open_work(repo, commit, before)
+    try:
+        found = _open_work(repo, commit, before)
+    except No:
+        # A concurrent Git write can make the scan itself fail before the next check.
+        if kind == "one":
+            unchanged(repo, before, commit=commit)
+        raise
     # T3 takes the open work of a single repository along itself. What can't go along is asked for both.
     return row | (found if kind == "many" else {})
 
@@ -711,7 +753,9 @@ def thaw(row: Mapping[str, Any], *, release: bool) -> str:
     return ""
 
 
-def release(record: Mapping[str, Any]) -> list[str]:
+def release(
+    record: dict[str, Any], remember: Callable[[], None] | None = None
+) -> list[str]:
     """After departure, uncertainty keeps the branch here. It must not prevent arrival."""
     try:
         before = check(record)
@@ -719,19 +763,62 @@ def release(record: Mapping[str, Any]) -> list[str]:
             raise No(_CHANGED)
         at = Path(record["folder"])
         _source(at, before)
-        let_go(before.root, checked=(at, before, record["repos"][0]))
-    except No, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired:
+        let_go(before.root, checked=(at, before, record), remember=remember)
+    except (
+        No,
+        HarnessError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        subprocess.TimeoutExpired,
+    ):
         return [
-            "Could not confirm release of the original checkout. Check its folder and branch with "
-            "`git worktree list` before detaching it by hand."
+            "Could not confirm release of the original checkout. Its branch may still be in use here. "
+            "Check the folder and branch with `git worktree list` before detaching it by hand."
         ]
     return []
+
+
+def _release_proof(record: Mapping[str, Any], path: Path) -> str:
+    """Git renames the prepared HEAD.lock to HEAD. Only ctime changes in that rename."""
+    row = record["repos"][0]
+    info = path.lstat()
+    expected = f"{row['commit']}\n".encode()
+    if info.st_size != len(expected) or read_file(path, info) != expected:
+        raise No(_CHANGED)
+    proof = (
+        record["move"],
+        record["checkout"],
+        record["source_head"],
+        row["branch"],
+        row["commit"],
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+    )
+    return sha256(json.dumps(proof).encode()).hexdigest()
+
+
+def _git_directory(fd: int, expected: tuple[int, ...]) -> Path:
+    """Git makes a relative lock path absolute, even when aborting. Keep that path on the opened directory."""
+    path = Path(f"/dev/fd/{fd}")
+    # Some systems expose file descriptors but cannot walk through a directory descriptor.
+    info = os.stat(f"{path}/.")
+    if (
+        not os.path.samestat(info, os.fstat(fd))
+        or (info.st_dev, info.st_ino) != expected
+    ):
+        raise No(_CHANGED)
+    return path
 
 
 def let_go(
     repo: Path,
     *,
-    checked: tuple[Path, hidden_files.IndexStamp, Mapping[str, Any]] | None = None,
+    checked: tuple[Path, hidden_files.IndexStamp, dict[str, Any]] | None = None,
+    remember: Callable[[], None] | None = None,
 ) -> None:
     """The folder stays on its commit, and its branch is free to move forward when the thread comes back."""
     if checked:
@@ -743,21 +830,73 @@ def let_go(
         if branch:
             run_git(repo, "update-ref", "--no-deref", "HEAD", head, head)
         return
-    at, before, row = checked
-    if not branch and not row["branch"]:
-        return
-    if branch != f"refs/heads/{row['branch']}" or head != row["commit"]:
+    at, before, record = checked
+    row = record["repos"][0]
+    if head != row["commit"]:
         raise No(_CHANGED)
-    _update(
-        before.folder,
-        f"update HEAD {head} {head}\n",
-        lambda: unchanged(at, before),
-        lock_head=True,
-    )
+    if not branch:
+        if row["branch"] and record.get("release") != _release_proof(
+            record, repo / "HEAD"
+        ):
+            raise No(_CHANGED)
+        unchanged(at, before)
+        return
+    original = registration(at, before, head=True)
+    if (
+        branch != f"refs/heads/{row['branch']}"
+        or original != record.get("source_head", original)
+        or remember is None
+    ):
+        raise No(_CHANGED)
+
+    def same() -> None:
+        unchanged(at, before)
+
+    def prepared() -> None:
+        # Upgrade older records only after checking their original evidence. A
+        # crash after commit must leave the proof in the local move record.
+        lock = repo / "HEAD.lock"
+        record["checkout"] = registration(at, before)
+        record["source_head"] = original
+        record["release"] = proof = _release_proof(record, lock)
+        remember()
+        same()
+        if (
+            run_git(repo, "symbolic-ref", "--no-recurse", "HEAD", scan=True) != branch
+            or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != head
+            or _release_proof(record, lock) != proof
+        ):
+            raise No(_CHANGED)
+        same()
+
+    # Git refuses verification of HEAD's referent in the same transaction.
+    # Hold its exact value from the common store while Git works in the slot.
+    with directory(repo.parent.parent) as shared, directory(repo) as slot:
+        # The final keys in the moving stamp are store, worktrees, slot, HEAD.
+        store = _git_directory(shared, before.identity[-4])
+        here = _git_directory(slot, before.identity[-2])
+
+        def detach() -> None:
+            _update(
+                here,
+                f"update HEAD {head} {head}\n",
+                same,
+                prepared=prepared,
+                held=(shared, slot),
+            )
+
+        _update(
+            store, f"verify {branch} {head}\n", same, prepared=detach, held=(shared,)
+        )
 
 
 def _update(
-    folder: Path, updates: str, check: Callable[[], None], *, lock_head: bool = False
+    folder: Path,
+    updates: str,
+    check: Callable[[], None],
+    *,
+    prepared: Callable[[], None] | None = None,
+    held: tuple[int, ...] = (),
 ) -> None:
     """Git has entered the original folder before it receives any instructions.
 
@@ -766,18 +905,26 @@ def _update(
     """
     command = [
         "git",
-        "--git-dir=.",
+        f"--git-dir={folder}" if held else "--git-dir=.",
         "-c",
         "core.hooksPath=/dev/null",
+        *(
+            ("-c", "core.filesRefLockTimeout=0", "-c", "core.packedRefsTimeout=0")
+            if prepared
+            else ()
+        ),
         "update-ref",
         "--no-deref",
         "--stdin",
     ]
     clean = offline({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    if held:
+        clean["GIT_COMMON_DIR"] = f"/dev/fd/{held[0]}"
     with subprocess.Popen(
         command,
         cwd=folder,
         env=clean,
+        pass_fds=held,
         start_new_session=True,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -786,7 +933,7 @@ def _update(
     ) as git:
         try:
             check()
-            if not lock_head:
+            if not prepared:
                 git.communicate(updates.encode(), timeout=GIT_S)
                 if git.returncode:
                     raise No(_CHANGED)
@@ -801,6 +948,7 @@ def _update(
                     raise No(_CHANGED)
             try:
                 check()
+                prepared()
             except BaseException:
                 git.communicate(b"abort\n", timeout=GIT_S)
                 raise
