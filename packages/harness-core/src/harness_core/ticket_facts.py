@@ -160,9 +160,14 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
     pauses = _pauses(world, machines | units, kept.get(PAUSES, {}))
     leads = _Leads(world)
     pages: defaultdict[str, dict[str, float]] = defaultdict(dict)
+    declarations: defaultdict[str, set[tuple[str, str, float]]] = defaultdict(set)
     for shift, told in world.tickets.values():
         for key, some in told.get("pages", {}).items():
             pages[key] |= {link: at + shift for link, at in some}
+        # Only --shows is urgent. Neither rechecking a page nor a new clock estimate is a declaration.
+        for key, versions in told.get("walks", {}).items():
+            for version, page in versions.items():
+                declarations[key].update((version, outcome, at) for outcome, (_, _, at) in page["shows"].items())  # fmt: skip
     found: dict[str, Facts] = {}
     runs = running.All(state)
     for key, its in on.items():
@@ -213,6 +218,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Mapping[str, Row], now
             version=version,
             steps=steps,
             pages=[*pages[key].items()],
+            declarations=sorted(declarations[key]),
             hide=hide,
             lead=_word(world, leads, key, who, hide),
             pause=pause and pause.said,

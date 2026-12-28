@@ -112,17 +112,21 @@ def _git(
     source: IO[bytes] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> bytes:
-    done = subprocess.run(
-        ["git", f"--git-dir={store}", *argv],
-        env={**content.ENV, **(env or {})},
-        stdin=source,
-        input=None if source else data or b"",
-        capture_output=True,
-        check=False,
-        umask=0o022,  # So the files look the same, whoever takes the place.
-    )
+    step = next((word for word in argv if not word.startswith("-")), "git")
+    try:
+        done = subprocess.run(
+            ["git", f"--git-dir={store}", *argv],
+            env={**content.ENV, **(env or {})},
+            stdin=source,
+            input=None if source else data or b"",
+            capture_output=True,
+            check=False,
+            umask=0o022,
+            timeout=content.LONGEST_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError("workplace_git_too_long", detail={"step": step}) from None
     if done.returncode:
-        step = next((word for word in argv if not word.startswith("-")), "git")
         raise HarnessError("workplace_git_failed", detail={"step": step})
     return done.stdout
 

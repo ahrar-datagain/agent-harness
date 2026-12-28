@@ -18,7 +18,7 @@ Each of them takes `--json`.
 ## A moment
 
 A person had asked for something, an agent worked on it for at least 12 steps, and then the person wrote again. Its form stands in
-[the plan](plan.md#a-moment).
+[the plan](plan-background.md#a-moment).
 
 - **What the person typed** comes from the list that the harness keeps anyway (`shared_words`), never from the recording: there
   a lead's message to a helper looks the same. So conversations in which no person has typed anything are not read.

@@ -1363,7 +1363,9 @@ def _stood(told: Mapping[str, Any]) -> _Stood:
 
 
 def _when(at: datetime) -> str:
-    return f"{at.astimezone():%d %b at %H:%M}"
+    from harness_core import words
+
+    return words.told_at(at.timestamp(), "%d %b at %H:%M")
 
 
 def _unanswered(

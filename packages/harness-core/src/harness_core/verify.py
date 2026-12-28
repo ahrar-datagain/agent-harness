@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness_core import (
     changed_findings,
+    comments,
     needs,
     paths,
     radar,
@@ -364,9 +365,14 @@ def verify_changed(
     grouped = strict_check.grouped if strict_check else group_by_repo(ws, targets)
     steps: list[StepResult] = []
     if fix_format:
+        t_fix = time.monotonic()
+        red = compare_paths(config, ws, grouped).comments
+        if red:
+            count, gone = sum(len(some) for one in red.values() for some in one.values()), comments.delete(red)  # fmt: skip
+            took = round((time.monotonic() - t_fix) * 1000.0, 1)
+            steps.append(StepResult(f"{gone} of {count} comments deleted", ws.name, "passed", took, [], ""))  # fmt: skip
         for repo, files in grouped.items():
             py = [f for f in files if f.endswith(".py")]
-            # In a project that doesn't use ruff its form would be a foreign one.
             if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):  # fmt: skip
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
     comparison = (
@@ -443,7 +449,6 @@ def verify_changed(
     subjects = group_by_repo(ws, targets, include_missing=True) if expected else {}
     before = proof_plan.observe(subjects, plans, fingerprint, ws) if expected else {}
     final = plans
-    # 1. Architectural AST sensors (<100ms, always runs first).
     findings = (
         [f.to_dict() for f in sensors.scan_paths(ws, targets)]
         if whole_tree
@@ -458,7 +463,6 @@ def verify_changed(
     def record_retry[**P](
         write: Callable[P, None], *args: P.args, **kwargs: P.kwargs
     ) -> None:
-        # Defer retry history until we can distinguish an evidence-only refusal.
         if strict_check and strict_check.submit:
             pending.append(partial(write, *args, **kwargs))
         else:
@@ -472,7 +476,6 @@ def verify_changed(
             and retry_flaky
             and (res.repo, name, fingerprint.targets_hash) in known_flaky
         ):
-            # Record initial failure so history never forgets the flake, then retry ONCE.
             record_retry(
                 receipts.record_step_attempt,
                 config,
@@ -509,7 +512,6 @@ def verify_changed(
             return retry_res
         return res
 
-    # Keep execution and the per-step input notes in plan_tests' Path order.
     for repo, repo_paths in sorted(grouped.items()):
         py_files = [p for p in repo_paths if p.endswith(".py")]
         ts_js_files = [
@@ -548,7 +550,6 @@ def verify_changed(
 
         if ts_js_files:
             for linter in ("oxlint", "eslint"):
-                # One of this machine says nothing about a project that doesn't use it.
                 lbin = needs.fits(linter, repo) and _find_tool(repo, linter)
                 if lbin:
                     steps.append(_run_step(linter, repo, ws, [*lbin, *ts_js_files]))
@@ -627,7 +628,6 @@ def verify_changed(
         strict_check.validate(
             {"ok": all_ok, "run_tests": tests_executed, "steps": step_dicts}, gaps
         )
-        # A failed run must supersede an earlier pass, even when submit refuses.
         if strict_check.submit and all_ok and not strict_check.satisfied:
             return {"ok": False, "steps": step_dicts, "receipt_id": None}
     live_plan = (
@@ -677,7 +677,6 @@ def verify_changed(
         return {"ok": False, "steps": step_dicts, "receipt_id": None}
     for write in pending:
         write()
-    # The repositories in this folder that something has failed in. Empty text: it can be any of them.
     failed_in = {"" if s.name == "test-plan" else s.repo for s in steps if not s.ok}
     if comparison.errors:
         failed_in.add("")
@@ -722,8 +721,6 @@ def verify_changed(
             "failed_steps": [s.name for s in steps if not s.ok],
         },
     )
-    # Only the local command result contains the path sample. Keep names out
-    # of the persisted receipt and telemetry, including on multi-repo runs.
     if changed_inputs:
         sample = ", ".join(repr(p) for p in sorted(changed_inputs)[:3])
         for step in step_dicts:

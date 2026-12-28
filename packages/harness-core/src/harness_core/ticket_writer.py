@@ -470,10 +470,78 @@ class Run:
                 continue
             blocks[name] = ticket_shows.signed(text, self.now)
             new[name] = ticket_shows.together(blocks[name], theirs) or None
+
+        def update(pending: Row, body: Row) -> None:
+            version = there.version
+            args = ["context", "update", key, "--file", "-"]
+            receipt = self.sends(key, mine, pending, args, there, body)
+            changed = receipt.get("changed")
+            if (
+                receipt.get("key") != key
+                or type(changed) is not bool
+                or receipt.get("issue_version") != version + int(changed)
+                or receipt.get("ids") != pending.get("artifacts", [])
+            ):
+                raise HarnessError("colophon_answer_unreadable")
+
+        if new:
+            update({"fields": {name: blocks[name] for name in new}}, {"context": new})
+            mine.pop("sending", None)
+            mine["fields"] = blocks
+            self.save(key)
+
+        def link(batch: list[Row]) -> str:
+            """Only a definite refusal of an obsolete pin permits a different write."""
+            ids = [p["id"] for p in batch]
+            try:
+                update({"artifacts": ids}, {"artifacts": batch})
+            except TicketCallError as exc:
+                if exc.reason in (
+                    "No accessible artifact at this version and path.",
+                    "This output was unlinked. Choose the file again.",
+                    "Link a different site or file path as a new artifact.",
+                ):
+                    return exc.reason
+                raise
+            return ""
+
         outputs, pages = self.outputs(key, mine, want, there)
-        if new or outputs:
-            said = ({"context": new} if new else {}) | ({"artifacts": outputs} if outputs else {})  # fmt: skip
-            self.sends(key, mine, {"fields": {name: blocks[name] for name in new}}, ["context", "update", key, "--file", "-"], there, said)  # fmt: skip
+        if outputs and (refusal := link(outputs)):
+            # Colophon refuses the whole batch without naming the bad pin. A ticket
+            # has only a handful of links, so try each once to save the good ones.
+            names = {p.get("id", name): name for name, p in pages.items()}
+            for pin in outputs:
+                name = names[pin["id"]]
+                why = refusal if len(outputs) == 1 else link([pin])
+                if why:
+                    pages[name] = {
+                        **pages[name],
+                        "there": False,
+                        "refused": why,
+                        "refused_version": pin["version_id"],
+                        "outcome": pin.get("work_id"),
+                        "off": why.startswith("This output was unlinked."),
+                    }
+                mine.setdefault("pages", {})[name] = pages[name]
+                mine.pop("sending", None)
+                self.save(key)
+        # Recreating a site gives the pin a different ID. Retire a refusal only
+        # after the same walk has actually linked this outcome at the new site.
+        linked: dict[str, float] = {}
+        for page in pages.values():
+            if page.get("there") and (target := page.get("target")):
+                linked[target] = max(linked.get(target, 0), page["reported"])
+        for name, page in pages.items():
+            if (
+                page.get("refused")
+                and page.get("target") in linked
+                and linked[page["target"]] > page["reported"]
+            ):
+                pages[name] = {
+                    "at": page["at"],
+                    "there": False,
+                    "off": page.get("off", False),
+                }
         mine.pop("sending", None)
         mine["fields"], mine["pages"] = blocks, pages
         self.save(key)
@@ -484,17 +552,148 @@ class Run:
         known: dict[str, Row] = dict(mine.get("pages", {}))
         stands = {one["id"]: one for one in there.outputs}
         ops: list[Row] = []
+        # A walk has already read back the exact site and version. Never resolve its outcome through today's URL.
+        current: dict[str, tuple[float, Row]] = {}
+        latest: dict[tuple[str, str], tuple[float, float, str, Row]] = {}
+        words_now = {one["id"]: neighbours_list.digest(one["title"]) for one in there.items if one["kind"] == "criterion" and not one.get("origin")}  # fmt: skip
+        for shift, told in self.world.tickets.values():
+            for version, walk in told.get("walks", {}).get(key, {}).items():
+                link, at = walk["link"], walk["at"] + shift
+                if link not in current or at > current[link][0]:
+                    current[link] = (
+                        at,
+                        {**walk, "version_id": version, "path": "index.html"},
+                    )
+                for outcome, (v, words, when) in walk["shows"].items():
+                    if v > there.version or words_now.get(outcome) != words:
+                        continue
+                    # A stale report can name the earlier, now unlinked ID.
+                    pair = walk["site_id"], outcome
+                    if pair not in latest or when + shift > latest[pair][0]:
+                        first = walk.get("pins", {}).get(outcome, "")
+                        pin = ticket_of.walk_pin(
+                            key,
+                            walk["site_id"],
+                            version,
+                            outcome,
+                            v,
+                            when,
+                            first,
+                            published_at=walk.get("published_at"),
+                        )
+                        latest[pair] = when + shift, when, link, pin
+        shown = {row[3]["id"]: row for row in latest.values()}
+
+        # Only choosing between reports uses the clock correction. A declaration
+        # stays the same on every machine, even as that estimate changes.
+        def issued(link: str, at: float) -> float:
+            return (
+                current[link][1]["at"]
+                if link in current and current[link][0] >= at
+                else at
+            )
+
+        stamp = r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d"
+        form = re.compile(
+            rf"Walk for {key} at ticket version ([1-9][0-9]*), named ({stamp}\.\d{{6}}) UTC\."
+            rf"(?: Page published {stamp}(?:\.\d{{6}})? UTC\.)?",
+            re.ASCII,
+        )
+
+        def declaration(purpose: str) -> tuple[int, str] | None:
+            match = form.fullmatch(purpose)
+            return (int(match[1]), match[2]) if match else None
+
+        # There has the first page. A previous pin outside it may still be there.
+        general = {link: str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness ticket\n{key}\n{link}")) for link, _ in want.pages}  # fmt: skip
+        changes = [(i, i, when) for i, (_, when, _, _) in shown.items()]
+        changes += [(link, general[link], issued(link, at)) for link, at in want.pages]
+        if stands and any(i not in stands and (k not in known or known[k]["at"] != at and not known[k].get("off")) for k, i, at in changes):  # fmt: skip
+            rows, _ = _pages("context", "view", key, "--issue-version", str(there.version), of="artifacts")  # fmt: skip
+            stands = {one["id"]: one for one in rows}
+        linked = {(p.get("site_id"), p.get("work_id")) for p in stands.values() if p.get("path") == "index.html" and declaration(p.get("purpose") or "")}  # fmt: skip
+        for id_, (reported, at, link, pin) in shown.items():
+            last, here = known.get(id_), stands.get(id_)
+            if last and last.get("off"):
+                continue
+            if here and here.get("work_id") != pin["work_id"]:
+                continue
+            # “Use version” keeps the purpose. Seeing this declaration is enough
+            # to know it arrived, whatever version the person chose afterwards.
+            # Compare distinct sites by our clock. The publisher's own time identifies a local retry.
+            origin = {
+                "target": neighbours_list.digest([link, pin["work_id"]]),
+                "reported": reported,
+            }
+            applied = {"at": at, "there": True, **origin}
+            before = declaration(here.get("purpose") or "") if here else None
+            after = declaration(pin["purpose"])
+            if before and before == after:
+                known[id_] = applied
+                continue
+            if last and last["at"] == at:
+                if (
+                    last.get("refused")
+                    and last.get("refused_version") == pin["version_id"]
+                ):
+                    known[id_] = {**last, **origin}
+                continue
+            if last and last["there"] and not here:
+                known[id_] = {**last, "at": at, "there": False, "off": True}
+                continue
+            if not here and (pin["site_id"], pin["work_id"]) in linked:
+                # Another writer linked an older declaration after the publisher's snapshot.
+                # Never create a duplicate or claim the build under a different ID.
+                known[id_] = dict(
+                    origin,
+                    at=at,
+                    there=False,
+                    outcome=pin["work_id"],
+                    refused_version=pin["version_id"],
+                    refused="Another walk link appeared for this outcome. Check it before publishing a new version.",
+                )
+                continue
+            if here and (not before or not after or before >= after):
+                continue
+            ops.append(pin)
+            known[id_] = applied
         for link, at in want.pages:
             last = known.get(link)
-            id_ = str(uuid.uuid5(uuid.NAMESPACE_URL, f"harness ticket\n{key}\n{link}"))
-            if last and (last["at"] >= at or (last["there"] and id_ not in stands)):
+            id_ = general[link]
+            when = issued(link, at)
+            if stands.get(id_, {}).get("work_id"):
                 continue
-            # harness: allow-loop-io once for each page that was published, one or two for a ticket
-            page = _page(key, link)
-            known[link] = {"at": at, "there": bool(page)}
-            if page and stands.get(id_, {}).get("version_id") != page["version_id"]:
-                who = f", by {want.name}" if want.name else ""
-                purpose = self.clean(mine, f"Published on {ticket_shows.clock(at)}{who}.")  # fmt: skip
+            if last and (
+                last.get("off")
+                or last["at"] >= when
+                or (last["there"] and id_ not in stands)
+            ):
+                continue
+            if link in current and current[link][0] >= at:
+                _, page = current[link]
+                if page["named"] and id_ not in stands:
+                    known[link] = {"at": when, "there": False}
+                    continue
+            else:
+                # harness: allow-loop-io only legacy links or hand-ins without a walk receipt
+                page = _page(key, link)
+            known[link] = {"at": when, "there": bool(page), "id": id_}
+            here = stands.get(id_)
+            if page and (not here or here.get("version_id") != page["version_id"]):
+                published = page.get("published_at")
+                if not last and here and here.get("site_id") == page["site_id"]:
+                    # A new writer has no local record. Colophon dates the last
+                    # choice of version, which can be newer than our first report.
+                    chosen = _page_time(here.get("added_at"))
+                    if chosen is None or chosen >= when:
+                        continue
+                date = (
+                    f" on {ticket_shows.clock(published)}"
+                    if published is not None
+                    else ""
+                )
+                who = f" by {want.name}" if want.name else ""
+                purpose = self.clean(mine, f"Published{date}{who}.")
                 ops.append({"id": id_, **{name: page[name] for name in ("site_id", "version_id", "path")}, "purpose": purpose})  # fmt: skip
         return ops, known
 
@@ -646,6 +845,14 @@ def _due(mine: Row, want: Want, now: float, answers: bool) -> bool:
     return want.all_ != mine.get("all") and now - mine.get("at", 0) >= CALM_S
 
 
+def _page_time(value: str | None) -> float | None:
+    """An offset-aware Colophon timestamp, if this response gives one."""
+    try:
+        return colophon_tickets.ticket_time(value) if value else None
+    except TypeError, ValueError, OverflowError, OSError:
+        return None
+
+
 def _page(key: str, link: str) -> Row | None:
     """Which page of Colophon stands behind a link. None if it is none, or if this machine may not see it."""
     try:
@@ -654,7 +861,12 @@ def _page(key: str, link: str) -> Row | None:
         if unreachable(exc):
             raise
         return None
-    return next(iter(found.get("targets") or ()), None)
+    page = next(iter(found.get("targets") or ()), None)
+    return (
+        {**page, "published_at": _page_time(page.get("source_updated_at"))}
+        if page
+        else None
+    )
 
 
 def _by_us(one: Row) -> bool:

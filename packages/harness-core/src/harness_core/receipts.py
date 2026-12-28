@@ -4888,6 +4888,68 @@ def latest_walk(
         return json.loads(row["walk_json"]) if row else None
 
 
+def walk_builds(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    subject: str,
+    tenant: str,
+    site: str,
+    version: str,
+) -> set[tuple[str, str]]:
+    """All builds previously declared for these exact bytes, even across a retry without --ran."""
+    with open_db(config, workspace) as conn:
+        if conn is None:
+            return set()
+        rows = conn.execute(
+            """SELECT DISTINCT b.value ->> 0, b.value ->> 1
+               FROM walks w CROSS JOIN json_each(w.walk_json, '$.ran') b
+               WHERE w.subject = ? AND w.walk_json ->> 'state' = 'proven'
+                 AND w.walk_json ->> 'workspace' = ? AND w.walk_json ->> 'site_id' = ?
+                 AND w.walk_json ->> 'version_id' = ?""",
+            (subject, tenant, site, version),
+        )
+        return {(repo, commit) for repo, commit in rows}
+
+
+def walk_pins(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    subject: str,
+    tenant: str,
+    site: str,
+    version: str,
+) -> dict[tuple[str, str], dict[str, tuple[bool, int]]]:
+    """Each pin used for a site and outcome, whether it showed this version, and its first ticket revision."""
+    found: dict[tuple[str, str], dict[str, tuple[bool, int]]] = {}
+    with open_db(config, workspace) as conn:
+        if conn is not None:
+            rows = conn.execute(
+                """SELECT s.value ->> 'ticket', s.value ->> 'outcome', coalesce(s.value ->> 'pin_version', ''),
+                          max(w.walk_json ->> 'version_id' = ?), min(s.value ->> 'version')
+                   FROM walks w CROSS JOIN json_each(w.walk_json, '$.shows') s
+                   WHERE w.subject = ? AND w.walk_json ->> 'state' = 'proven'
+                     AND w.walk_json ->> 'workspace' = ? AND w.walk_json ->> 'site_id' = ?
+                   GROUP BY 1, 2, 3""",
+                (version, subject, tenant, site),
+            )
+            for ticket, outcome, first, same, revision in rows:
+                found.setdefault((ticket, outcome), {})[first] = bool(same), revision
+    return found
+
+
+def share_walk_builds(
+    pages: Collection[dict[str, Any]], reported: Iterable[tuple[str, str]] = ()
+) -> None:
+    """Give each record of the same site version the full set of repository and build pairs."""
+    builds = {(repo, oid) for repo, oid in reported}
+    for page in pages:
+        builds.update((repo, oid) for repo, oid in page.get("ran", ()))
+    if builds:
+        ran = [list(pair) for pair in sorted(builds)]
+        for page in pages:
+            page["ran"] = ran
+
+
 def walks(
     config: paths.HarnessPaths, workspace: Path
 ) -> dict[str, list[dict[str, Any]]]:
@@ -4902,6 +4964,20 @@ def walks(
             ).fetchall()
         except sqlite3.OperationalError:
             return found  # A store from before walks were recorded.
+        versions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
-            found.setdefault(row["subject"], []).append(json.loads(row["walk_json"]))
+            walk = json.loads(row["walk_json"])
+            found.setdefault(row["subject"], []).append(walk)
+            if (
+                walk.get("state") == "proven"
+                and walk.get("workspace")
+                and walk.get("site_id")
+                and walk.get("version_id")
+            ):
+                key = walk["workspace"], walk["site_id"], walk["version_id"]
+                versions.setdefault(key, []).append(walk)
+        # Keep the original receipts intact. A later declaration can add a build to an earlier page.
+        for same in versions.values():
+            if len(same) > 1:
+                share_walk_builds(same)
         return found

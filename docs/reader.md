@@ -77,7 +77,7 @@ nothing shows those any more. Every new row has 1, so a machine that goes back t
 
 ## For whoever changes it
 
-- The two questions stand in `reader.QUESTION` and `reader.AGAINST` and in [the plan](plan.md#the-question-of-the-reader), with the numbers
+- The two questions stand in `reader.QUESTION` and `reader.AGAINST` and in [the plan](plan-background.md#the-question-of-the-reader), with the numbers
   of their trial. Change them only together with a new trial: `harness bench try harness_core.reader:on_bench --at end`. The model reads
   the date: a trial on older ends has to say when the message was written, or "until tomorrow" is over.
 - `ask.ask` asks any closed question the same way: JSON back, and nothing of it goes on afterwards. The model and why it was chosen

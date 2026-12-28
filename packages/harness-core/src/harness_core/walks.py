@@ -17,10 +17,12 @@ import json
 import os
 import re
 import secrets
+import shlex
 import sqlite3
 import subprocess
 import threading
 import time
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -29,23 +31,31 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 from harness_core import (
+    calm_git,
     colophon_tickets,
     creds,
     files,
     fs,
     leak,
+    neighbours_list,
+    older_git,
+    own_changes,
     paths,
     receipts,
     ticket_of,
     walk_due,
+    where,
+    work,
     workspace_policy,
 )
 from harness_core.errors import HarnessError, render
 from harness_core.leak import media
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.scan import regular_reader
+from harness_core.neighbours import Row
 from harness_core.stopping import Stopping
 from harness_core.walk_due import day, number
 from harness_core.walk_folder import (
@@ -111,6 +121,8 @@ class Call:
     who: str = ""
     say: Callable[[str], None] = print
     stopping: Stopping = field(default_factory=Stopping)
+    shows: tuple[str, ...] = ()
+    ran: tuple[str, ...] = ()
 
 
 def _key(config: paths.HarnessPaths) -> str:
@@ -137,9 +149,230 @@ def _wrong_words(call: Call) -> str:
         return "Say whose data the pictures and recordings show and who looked at every one."
     if any(said) and not call.everyone:
         return "Whose data it is and who looked belongs to --anyone-with-the-link-can-open-it."
+    for value in call.shows:
+        key, colon, prefix = value.partition(":")
+        if not colon or not colophon_tickets.ISSUE_KEY_RE.fullmatch(key):
+            return "Use --shows KEY:OUTCOME, for example --shows SHOP-5:9bd6d814."
+        # A prefix may end anywhere in the printed UUID, including at a dash.
+        shape = re.sub(r"[0-9a-fA-F]", "0", prefix)
+        if len(prefix) < 8 or not str(UUID(int=0)).startswith(shape):
+            return (
+                f"Use --shows {key}:OUTCOME with at least eight characters of the outcome ID.\n"
+                f"Find the ID with colophon work list {key} --kind criterion --json"
+            )
+    if any(not older_git.COMMIT.fullmatch(s.lower()) for s in call.ran):
+        return "--ran needs seven or more hexadecimal digits of a commit."
     if not call.check and not colophon_tickets.resolve_binary():
         return "The program colophon, which sends a walk, is not installed here."
     return ""
+
+
+def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
+    """Resolve object prefixes directly. A branch or tag with a hexadecimal name is no build."""
+    requested = {name.lower() for name in call.ran}
+    if not requested:
+        return []
+    # The first line includes the markup. Only the two readings of the page text count.
+    words = walk.words["index.html" + ONE_LINE].partition("\n")[2]
+    named = set(re.findall(r"\b[0-9a-f]{7,64}\b", words.lower()))
+    # A shorter number printed on the page must itself identify this build.
+    prefixes = requested | {
+        n[:i] for n in requested for i in range(7, len(n)) if n[:i] in named
+    }
+    found: dict[str, list[tuple[Path, str]]] = {name: [] for name in prefixes}
+    options = ["--disambiguate=" + n for n in prefixes]
+    for repo in repos:
+        # harness: allow-loop-io one batch of all requested builds per repository
+        ids = calm_git.look(repo, "rev-parse", *options)
+        if not ids:
+            continue
+        kinds = calm_git.look(repo, "cat-file", "--batch-check", data=ids)
+        for line in set(kinds.decode().splitlines()):
+            oid, kind, _ = line.split()
+            if kind == "commit":
+                for i in range(7, len(oid) + 1):
+                    if (n := oid[:i]) in found:
+                        found[n].append((repo, oid))
+    builds: set[tuple[str, str]] = set()
+    for name in sorted(requested):
+        matches = found[name]
+        if len(matches) != 1:
+            raise Stop(
+                f"--ran {name} must name exactly one commit in one repository of this program."
+            )
+        repo, oid = matches[0]
+        printed = {oid[:i] for i in range(7, len(oid) + 1)} & named
+        if not any(len(found.get(n, matches)) == 1 for n in printed):
+            raise Stop(
+                f"The page does not name {name}. Write down which build you walked, as the page itself says it."
+            )
+        builds.add((own_changes.identity(repo, oid), oid))
+    return sorted(builds)
+
+
+def _ticket_rows(
+    key: str, workspace: str, version: int = 0
+) -> tuple[Row, dict[str, Row]]:
+    """Read all outcomes, or the pinned outputs at that same ticket revision."""
+    pins = bool(version)
+    what = "outputs" if pins else "outcomes"
+    args = ["context", "view", key, "--limit", "200"] if pins else ["work", "list", key, "--kind", "criterion"]  # fmt: skip
+    args += ["--workspace-id", workspace, "--json"]
+    items: dict[str, Row] = {}
+    seen, more = set[str](), list[str]()
+    while True:
+        at = ["--issue-version", str(version)] if version else []
+        try:
+            # harness: allow-loop-io Colophon gives one cursor at a time
+            page = colophon_tickets.call([*args, *more, *at])
+        except colophon_tickets.TicketCallError as exc:
+            raise Stop(f"Could not read the {what} of {key}. {exc.reason}") from exc
+        version = version or page["issue_version"]
+        if type(version) is not int or version <= 0 or (page["key"], page["issue_version"]) != (key, version):  # fmt: skip
+            raise Stop(f"Colophon did not give one version of {key}. Try again.")
+        for item in page["artifacts" if pins else "items"]:
+            id_ = item["id"]
+            wrong = not pins and (item["kind"] != "criterion" or not item["title"])
+            if wrong or str(UUID(str(id_))) != id_ or id_ in items:
+                raise Stop(f"Colophon did not give the {what} of {key} in full.")
+            items[id_] = item
+        cursor = page["next"]
+        count = page["summary"]["artifact_count"] if pins else page["work"]["criterion_count"]  # fmt: skip
+        if not cursor and len(items) == count:
+            return page, items
+        if not cursor or cursor in seen:
+            raise Stop(f"Colophon did not give the {what} of {key} in full.")
+        seen.add(cursor)
+        more = ["--cursor", cursor]
+
+
+def _reuse_pins(
+    workspace: str,
+    site: str,
+    prior: Mapping[tuple[str, str], dict[str, tuple[bool, int]]],
+    shows: list[Row],
+) -> None:
+    """Choose pins for one ticket revision. Colophon hides removed links and never reuses
+    their IDs. A repeat keeps its old ID. A different page renews a standing pin."""
+    links: dict[str, Row] | None = None
+    removed = 0
+    for one in shows:
+        key, outcome = one["ticket"], one["outcome"]
+        known = prior.get((key, outcome), {})
+        if not known:
+            continue
+        keep = [first for first, (same, _) in known.items() if same]
+        if not keep:
+            if links is None:
+                # harness: allow-loop-io one paged snapshot per ticket for all its outcomes
+                page, links = _ticket_rows(key, workspace, one["version"])
+                # An absent link may still be in flight. No unlink since its first
+                # declaration means both versions must use the same ID.
+                history = page["history"]
+                removed = next((h["issue_version"] for h in history if h["removed"]), 0)
+                if not removed and page.get("history_next"):
+                    removed = history[-1]["issue_version"]
+            keep = [
+                first
+                for first in known
+                if ticket_of.walk_id(key, site, outcome, first) in links
+            ]
+            if not keep:
+                keep = [first for first, (_, at) in known.items() if at >= removed]
+        if len(keep) > 1:
+            raise Stop(
+                f"More than one walk link for {key}:{outcome}. Check the ticket before publishing."
+            )
+        if keep:
+            one["pin_version"] = keep[0]
+
+
+class _Requested(NamedTuple):
+    outcomes: dict[str, set[str]]
+    builds: list[tuple[str, str]]
+    workspaces: set[str]
+
+
+def _local_proof(call: Call, walk: Walk) -> _Requested:
+    """Check the project, commits and page text before reading the live walk."""
+    if not call.shows and not call.ran:
+        return _Requested({}, [], set())
+    repos = [repo for repo, _ in where.repositories(call.workspace)]
+    ran = _builds(call, walk, repos)
+    asked: dict[str, set[str]] = {}
+    workspaces: set[str] = set()
+    if call.shows:
+        projects: dict[Path, str] = {}
+        for p in {call.workspace, *repos}:
+            with work.open_db(call.config, p) as db:
+                query = "SELECT key, value FROM meta WHERE key IN ('project_key','colophon_workspace_id')"
+                # harness: allow-loop-io one settings store per repository, independent of the number of outcomes
+                settings: dict[str, str] = dict(db.execute(query)) if db else {}
+            if bound := settings.get("colophon_workspace_id"):
+                workspaces.add(bound)
+            projects[p] = colophon_tickets.discover_project(
+                p, saved=settings.get("project_key", "")
+            )[0]
+        for value in call.shows:
+            key, _, prefix = value.partition(":")
+            asked.setdefault(key, set()).add(prefix.lower())
+        configured = {projects[p] or projects[call.workspace] for p in repos}
+        if projects[call.workspace]:
+            configured.add(projects[call.workspace])
+        if len(configured) != 1 or any(
+            key.partition("-")[0] not in configured for key in asked
+        ):
+            raise Stop(
+                "Name a ticket of the configured project. Set it with harness work config --project KEY."
+            )
+    return _Requested(asked, ran, workspaces)
+
+
+def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str], None], site: str, unchanged: str) -> Row:  # fmt: skip
+    if not request.outcomes and not request.builds:
+        return {}
+    shows: list[Row] = []
+    if asked := request.outcomes:
+        thread = os.environ.get("T3CODE_THREAD_ID", "")
+        own = ticket_of.of(call.config.state, thread).ticket if thread else ""
+        if own and own not in asked:
+            say(f"This thread works on {own}. Only the named tickets get the walk.")
+        prior = receipts.walk_pins(call.config, call.workspace, call.subject, workspace, site, unchanged) if site else {}  # fmt: skip
+        for key, prefixes in asked.items():
+            page, items = _ticket_rows(key, workspace)
+            version = page["issue_version"]
+            ids = sorted(items)
+            chosen: set[str] = set()
+            for prefix in sorted(prefixes):
+                start = bisect_left(ids, prefix)
+                matches = [i for i in ids[start : start + 2] if i.startswith(prefix)]
+                if len(matches) != 1 or items[matches[0]].get("origin"):
+                    choices = [f"{i}  {it['title']}" for i, it in items.items() if not it.get("origin")]  # fmt: skip
+                    available = (
+                        "\n".join(choices) or "There are no outcomes of its own."
+                    )
+                    raise Stop(
+                        f"--shows {key}:{prefix} needs at least eight letters of exactly one current outcome of {key}.\n{available}"
+                    )
+                chosen.add(matches[0])
+            # Read the links at this revision before looking at another ticket.
+            selected = [
+                dict(
+                    ticket=key,
+                    version=version,
+                    outcome=i,
+                    words=neighbours_list.digest(items[i]["title"]),
+                )
+                for i in sorted(chosen)
+            ]
+            _reuse_pins(workspace, site, prior, selected)
+            for one in selected:
+                outcome = one["outcome"]
+                say(
+                    f"Shows {key} at version {version}, {outcome} — {items[outcome]['title']}"
+                )
+            shows.extend(selected)
+    return {"shows": shows, "ran": request.builds}
 
 
 class Live(NamedTuple):
@@ -430,12 +663,12 @@ def publish(call: Call) -> dict[str, Any]:
     last: dict[str, Any] | None = None
     service: Service | None = None
     try:
-        last = receipts.latest_walk(call.config, call.workspace, subject)
         if wrong := _wrong_words(call):
             raise Stop(wrong)
         base = call.config.ensure_state_dir(area.parent)
         lock = files.exclusive_lock(base / f"{subject}.lock", timeout_s=0)
         with lock:
+            last = receipts.latest_walk(call.config, call.workspace, subject)
             fs.owned_tree(area, root=base)  # Left by a run that was killed.
             try:
                 call.config.ensure_state_dir(area)
@@ -447,17 +680,14 @@ def publish(call: Call) -> dict[str, Any]:
                     look=call.stopping.look,
                 )
                 service = _run(call, walk, last, result, say)
+                if result["state"] == "proven":
+                    _note(call, result, say)
             finally:
                 fs.owned_tree(area, root=base)
     except _FAULTS as error:
         said = _reason(error)
     if service and result["state"] == "proven":
         # The walk is proven by now, and no fault from here on changes that.
-        if thread := os.environ.get("T3CODE_THREAD_ID"):
-            try:
-                ticket_of.published(call.config.state, thread, result["link"], time.time())  # fmt: skip
-            except HarnessError, OSError, sqlite3.Error:
-                say("It was not noted for the ticket of this thread. Link it there yourself.")  # fmt: skip
         try:
             runs = receipts.walks(call.config, call.workspace)[subject]
             found = walk_due.look(service, {subject: runs})
@@ -492,6 +722,54 @@ def publish(call: Call) -> dict[str, Any]:
             say("The same command finishes it.")
         say("Delete nothing here. After a cut or a fault, run the same command again.")
     return result
+
+
+def _note(call: Call, result: dict[str, Any], say: Callable[[str], None]) -> None:
+    """A missing thread or a failed handoff cannot undo a proven walk."""
+    thread = os.environ.get("T3CODE_THREAD_ID", "")
+    shows = result.get("shows", [])
+    if not (thread or shows or result.get("ran")):
+        return
+    when = time.time()
+    try:
+        manual = ticket_of.published(
+            call.config.state, thread, result["link"], when, result
+        )
+        if manual:
+            say(
+                "No thread is known for "
+                + ", ".join(sorted(manual))
+                + ". Pin the page by hand."
+            )
+    except HarnessError, OSError, sqlite3.Error, ValueError:
+        say(
+            "The ticket handoff failed. Run the same command again or pin the page by hand."
+        )
+        manual = {s["ticket"] for s in shows}
+    for key in sorted({s["ticket"] for s in shows} - manual):
+        say(
+            f"The ticket writer will link the walk on {key}. Check for refused links with harness tickets show {key} on the writing machine."
+        )
+    for key in sorted(manual):
+        v = next(s["version"] for s in shows if s["ticket"] == key)
+        pins = [
+            ticket_of.walk_pin(
+                key,
+                result["site_id"],
+                result["version_id"],
+                s["outcome"],
+                v,
+                when,
+                s.get("pin_version", ""),
+                published_at=result.get("published_at"),
+            )
+            for s in shows
+            if s["ticket"] == key
+        ]
+        body = shlex.quote(json.dumps({"artifacts": pins}))
+        say(
+            f"printf '%s\\n' {body} | colophon context update {key} --workspace-id {shlex.quote(result['workspace'])} --if-version {v} --file -"
+        )
 
 
 def _screen(call: Call, walk: Walk, say: Callable[[str], None]) -> leak.Ruleset:
@@ -651,9 +929,12 @@ def _run(
     say: Callable[[str], None],
 ) -> Service:
     rules = _screen(call, walk, say)
+    request = _local_proof(call, walk)
     service = Service(call.config, call.stopping)
     place = service.json("whoami")["tenant"]
     service.workspace = place["id"]
+    if request.workspaces and request.workspaces != {service.workspace}:
+        raise Stop("The tickets of this program belong to another Colophon workspace.")
     access = "unlisted" if call.everyone else "private"
     site = _our_site(call, service, place, access, last)
     recordings = Recordings(
@@ -676,6 +957,12 @@ def _run(
         if LINES in now.removed:
             there = read_lines(service.text(f"sites/{site['id']}/files/{LINES}"))
     now = _together(now, recordings.against(there))
+    # Comparing recordings can take minutes. Read the ticket only afterwards, before sending anything.
+    counts = [len(now.added), len(now.changed), len(now.removed)]
+    unchanged = "" if any(counts) else now.version
+    proof = _proof(
+        call, request, service.workspace, say, site["id"] if site else "", unchanged
+    )
     where = "into your bucket" if recordings.sent else "to Colophon, with the page"
     has_some = any(media.suffix(name) in RECORDINGS for name in walk.files)
     say(
@@ -693,7 +980,17 @@ def _run(
             f"  The pictures and recordings show data of: {call.whose}. "
             f"Every one looked at by: {call.who}."
         )
-    counts = [len(now.added), len(now.changed), len(now.removed)]
+    if site and unchanged:
+        previous = receipts.walk_builds(call.config, call.workspace, call.subject, service.workspace, site["id"], unchanged)  # fmt: skip
+        if previous:
+            proof["ran"] = sorted(previous.union(proof.get("ran", ())))
+    if proof:
+        for _, oid in proof["ran"]:
+            say(f"Ran {oid}.")
+        if not proof["ran"]:
+            say("Which build ran is unknown.")
+        elif call.everyone:
+            say("Anyone with the link can read the build on this page.")
     old = (
         f" against version {number(site, now.version)}" if site and now.version else ""
     )
@@ -703,6 +1000,7 @@ def _run(
         for name in some if now.version else ():
             say(f"  {mark} {name}")
     if call.check:
+        result |= proof
         result["state"] = "checked"
         say("Nothing was sent. This was only the check.")
         return service
@@ -762,14 +1060,27 @@ def _run(
             raise Stop("Not the same as here: " + ", ".join(lost[:20]))
     result["state"] = "not_finished"
     sent_as = number(site, now.version)
-    say(f"{done}: version {sent_as}, {day(site['versions'][-sent_as]['created_at'])}.")
+    created = site["versions"][-sent_as].get("created_at")
+    try:
+        published_at = colophon_tickets.ticket_time(created)
+        date = day(created)
+    except TypeError, ValueError, OverflowError, OSError:
+        published_at, date = None, "publication time unknown"
+    say(f"{done}: version {sent_as}, {date}.")
     say(
         f"Read back: {len(walk.files)} of {len(walk.files)} files are there, unchanged."
     )
     tried = _try_doors(service, site, pages, recordings, call.everyone)
     # Looked at once more: somebody can open, end or change an address while its files are read.
+    before = site
     site = service.json(f"sites/{site['id']}")
-    if site.get("visibility") != access or site["live_version_id"] != now.version:
+    if (
+        site.get("visibility") != access
+        or site["live_version_id"] != now.version
+        or not now.version
+        or site["id"] != before["id"]
+        or site["url"] != before["url"]
+    ):
         raise Stop(
             f"This address was changed in the meantime. It is {site.get('visibility', 'deleted')}, and "
             f"this walk is {access}. Have this address checked now."
@@ -796,15 +1107,28 @@ def _run(
     )
     # Kept before it is said. The list of files is not kept: it is true now, and not when it is read again.
     proven = f"Proven on {day(datetime.now().astimezone().isoformat())}."
-    again = "The same command compares all files anew and lists what may be deleted here now."
+    again = (
+        "For a fresh list of files you may delete, run harness ui publish again without --shows or --ran. "
+        "Repeating --shows can move a pin."
+    )
+    if call.shows:
+        told.append(again)
     lines = [*result["lines"], link, f"{proven} {again}"]
-    record |= {"state": "proven", "link": site["url"], "version": sent_as}
-    record |= {"version_id": now.version, "lines": lines}
-    save(record, row=row)
+    for one in proof.get("shows", []):
+        one.setdefault("pin_version", now.version)
+    report = {
+        "state": "proven",
+        "workspace": record["workspace"],
+        "link": site["url"],
+        "site_id": record["site_id"],
+        "version": sent_as,
+        "version_id": now.version,
+        "published_at": published_at,
+    } | proof
+    save(record | report | {"lines": lines}, row=row)
     for line in told:
         say(line)
-    result |= {"deletable": free}
-    result |= {name: record[name] for name in ("state", "link", "version")}
+    result |= {"deletable": free} | report
     return service
 
 

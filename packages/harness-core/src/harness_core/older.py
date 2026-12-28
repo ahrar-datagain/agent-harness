@@ -39,6 +39,7 @@ MENDS: Final = re.compile(
 ID: Final = re.compile(r"[0-9a-f]{8}")
 COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 MOST_PAST: Final = 1000
+MOST_ASKED: Final = 1000
 """So many faults that are over every machine knows. Further back only the tickets have them."""
 LINES: Final = 40
 """Outside a function two places count as one if they are no further apart."""
@@ -307,6 +308,20 @@ def says(state: Path, now: float, words: Iterable[Word]) -> list[str]:
     return [*new]
 
 
+def first_time(state: Path, now: float, ids: Iterable[str]) -> list[str]:
+    """Which of these repaired faults nobody was asked about yet. From now on they were."""
+    wanted = dict.fromkeys(ids)
+    if not wanted:
+        return []
+    with migration_view.writing(state, store(state), 1) as db:
+        asked: Row = migration_view.kept(db, "asked").get("asked", {})
+        new = [id_ for id_ in wanted if id_ not in asked]
+        if new:
+            newest = sorted({**asked, **dict.fromkeys(new, now)}.items(), key=lambda one: one[1])[-MOST_ASKED:]  # fmt: skip
+            neighbours_list.keep(db, now, asked=dict(newest))
+    return new
+
+
 def short(word: Word) -> Row:
     return {name: value for name, value in word._asdict().items() if value != Word._field_defaults.get(name)}  # fmt: skip
 
@@ -531,11 +546,15 @@ def open_(state: Path, world: desk.World) -> list[Open]:
 
 
 def repositories(state: Path) -> dict[str, Path]:
+    """Every repository of the projects on this machine, those in which somebody works right now first. Of two checkouts of one repository
+    the one where somebody works counts."""
     with neighbours.opened(state) as db:
-        ids: dict[str, str] = (
-            migration_view.kept(db, "ids").get("ids", {}) if db else {}
-        )
-    return {repo: Path(git).parent for git, repo in ids.items()}
+        kept = migration_view.kept(db, "ids", "offer") if db else {}
+    works, has = (
+        {repo: Path(git).parent for git, repo in ids.items() if repo}
+        for ids in (kept.get("ids", {}), kept.get("offer", {}).get("ids", {}))
+    )
+    return works | {repo: at for repo, at in has.items() if repo not in works}
 
 
 def project(at: Path) -> str:

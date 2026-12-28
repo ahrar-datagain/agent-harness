@@ -3,12 +3,12 @@
 Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
 invariants mechanically in `sensors.py` and `verify-changed`.
 
-**What gets built next, and why:** [docs/plan.md](docs/plan.md). Each piece there has a ticket. A new part of the harness has to answer
+**What gets built next, and why:** [docs/plan.md](docs/plan.md), one page. A new part of the harness has to answer
 its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is built for one project only.
 
 ## Core Principles
 
-- **Autonomy first, zero blocking `PreToolUse` guards.** Orient, warn, and provide fast
+- **Autonomy first.** Only the [agent shell check](docs/uncommitted.md) may block at `PreToolUse`, solely for proven loss of uncommitted work in a shared checkout. Warn on uncertainty. Provide fast
   mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
 - **One shared checkout, path-scoped work.** Commit and format by explicit path only
   (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
@@ -42,6 +42,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 - **Before a change of what the harness says to agents goes out:** `harness bench try` runs it [on work that really happened](docs/bench.md).
 - **"Is it getting better?":** `harness numbers`, [this week against the week before](docs/numbers.md) for each project. `harness numbers why` when one got worse.
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
+- **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
 - **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
 - **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).
 
@@ -74,6 +75,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Leak & secret protection: [docs/protect-a-repository.md](docs/protect-a-repository.md)
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Daily text of what was said: [docs/history.md](docs/history.md)
+- Rules for code as YAML, ours and a project's, and which comments may stay: [docs/code-rules.md](docs/code-rules.md)
 - Scale advisory hooks: [docs/scale.md](docs/scale.md)
 - Work items, required ticket fields and refused ticket calls, and what a ticket shows by itself: [docs/work-tickets.md](docs/work-tickets.md#what-happens-shows-on-the-ticket-by-itself)
 - A ticket that a person marks and that starts its agent by itself: [docs/ticket-starts.md](docs/ticket-starts.md)
@@ -110,4 +112,4 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
 5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it. `harness live go` does this step and the next one, and [takes back what is worse](docs/live.md#the-harness-itself).
-6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
+6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks). Run [`harness hooks loss status`](docs/uncommitted.md) for the exact shell check, verify provider trust and delivery, and confirm zero other blocking registrations.

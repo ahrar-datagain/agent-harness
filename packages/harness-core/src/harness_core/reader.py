@@ -42,7 +42,7 @@ MOST: Final = 10
 LETTERS: Final = 9_000
 MESSAGE: Final = 4_500
 SURE: Final = 45
-"""How sure the model says it is tells little (`docs/plan.md`), and a second look comes after it. So only a mere guess is dropped."""
+"""How sure the model says it is tells little (`docs/plan-background.md`), and a second look comes after it. So only a mere guess is dropped."""
 QUOTED: Final = 220
 WHOLE: Final = 400
 """A sentence of the person is quoted whole or not at all: what turns it round can stand at its other end. Of 1,018 real ones 98 % are
@@ -88,7 +88,7 @@ theirs: only the person can do or decide it, or it can't be undone. Whether some
 none: nothing speaks against it. The person would say: why do you ask, just do it.
 
 Answer with JSON only: {"against":"back|busy|theirs|none","why":"at most 20 words"}"""
-"""Both tried on real ends of turns (`docs/plan.md`). Change them only together with the numbers there."""
+"""Both tried on real ends of turns (`docs/plan-background.md`). Change them only together with the numbers there."""
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS readings(

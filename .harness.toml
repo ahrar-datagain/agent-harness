@@ -35,6 +35,7 @@ desk = ".venv/bin/python ways/desk.py"
 places = ".venv/bin/python ways/places.py"
 notes = ".venv/bin/python ways/notes.py"
 check = ".venv/bin/python ways/check.py"
+uncommitted = ".venv/bin/python ways/uncommitted.py"
 install = ".venv/bin/python ways/install.py"
 commands = ".venv/bin/python ways/commands.py"
 strange = ".venv/bin/python ways/strange.py"
@@ -65,4 +66,4 @@ aside = [
 
 [neighbours]
 # Each worktree has its own record there. It isn't in Git. And whoever builds a piece adds what it taught to one list of the plan.
-ignore = [".lane/*", "docs/plan.md#Learned while building"]
+ignore = [".lane/*", "docs/plan-background.md#Learned while building"]

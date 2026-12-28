@@ -338,7 +338,7 @@ those that are there are found. The first version went by the name alone. Then 6
 - [A study of old commits](https://arxiv.org/abs/2502.07067): what earlier commits with like words have changed. In our trials it helped much less than there.
 - [ivar](https://dev.to/mnzs/a-code-graph-for-agents-that-spans-repos-and-parallel-features-dme) and the users of CodeGraph: one map for all, and each one's changes on top.
 - **Not taken:** [Cursor's search by meaning](https://cursor.com/blog/semsearch) needs a model of its own and a service. CodeGraph and Graphify answer who calls
-  a function, but a wish names none ([compared](plan.md#10-a-map-of-the-code-that-draws-itself)).
+  a function, but a wish names none ([compared](plan-background.md#10-a-map-of-the-code-that-draws-itself)).
 
 ## Another language
 

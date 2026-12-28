@@ -24,13 +24,14 @@ from harness_core import (
 from harness_core.neighbours import Row
 from harness_core.older import GROUP, MENDED, NO, WEIGHTS, Open, Word
 
-from . import pieces
+from . import pieces, rule_tries
 
 type Answer = tuple[Row, list[str]]
 _USAGE = """harness older ABC-12                      the open faults of a ticket, with their numbers
        harness older 1a2b3c4d                    one of them, or what became of it
        harness older mended 1a2b3c4d --commit COMMIT
        harness older no 1a2b3c4d "WHY IT IS NO FAULT"
+       harness older rule RULE.yml               whether a rule would have seen the mistake that your commit repairs
        harness older [--json]                    all that is open"""
 
 
@@ -89,10 +90,11 @@ def _answer(args: argparse.Namespace) -> Answer:
     world = desk.world(state, threads.machine())
     me = (world.here, os.environ.get("T3CODE_THREAD_ID") or "shell")
     name = f"{desk.unit_of(world.titles.get(me, ('',))[0]) or 'somebody'}, {older_take.clock(now)}"  # fmt: skip
+    if args.verb == "rule":
+        return rule_tries.answer(args, older.open_(state, world))
     if args.verb == "add":
         said = older_read.Said(me, now, "", args.file.read_text(encoding="utf-8-sig"), str(Path.cwd()), args.file.name)  # fmt: skip
         words, wrong = older_take.take(state, world, [said], now)
-        # Whoever brings a report by hand gives it to somebody as well. Of 7 on one day all 7 had been given out before the program did it.
         _says(state, now, [word._replace(told=True) for word in words])
         ids = [word.id for word in words]
         rows = [f"Taken: {', '.join(ids) or 'nothing'}", *(why for _, why in wrong)]
@@ -139,8 +141,7 @@ def _reason(text: str) -> str:
 
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness older", description=__doc__, allow_abbrev=False)  # fmt: skip
-    verbs = ("add", "group", "mended", "no")
-    # `harness older KEY` shows a ticket, and a word that is no verb is one.
+    verbs = ("add", "group", "mended", "no", "rule")
     first = next((word for word in argv if not word.startswith("-")), "")
     parser.add_argument("--json", action="store_true")
     if first not in verbs:
@@ -155,6 +156,7 @@ def run(argv: Sequence[str]) -> int:
             "no": ("Say why one is no fault, for everybody.", lambda one: (one.add_argument("id"), one.add_argument("why", type=_reason))),
             "mended": ("Name the repair of one whose commit has no line `Mends: ID`.", lambda one: (one.add_argument("id"), one.add_argument("--commit", required=True))),
             "group": ("Put faults with one cause into one ticket.", _group),
+            "rule": ("Try a rule for code on a repair, and take it if it holds.", rule_tries.arguments),
         }  # fmt: skip
         for verb, (about, adds) in said.items():
             one = sub.add_parser(verb, help=about, description=about, allow_abbrev=False)  # fmt: skip
@@ -165,8 +167,8 @@ def run(argv: Sequence[str]) -> int:
         parser.error(f"{args.what} is neither a ticket nor a number")
     try:
         data, out = _answer(args)
-    except (desk.No, *pieces.FAILS, *neighbours.broken()) as exc:
-        error = exc.said if isinstance(exc, desk.No) else pieces.failed(exc, None)["message"]  # fmt: skip
+    except (desk.No, *pieces.FAILS, *neighbours.broken(), *rule_tries.FAILS) as exc:
+        error = exc.said if isinstance(exc, desk.No) else str(exc) if isinstance(exc, rule_tries.FAILS) else pieces.failed(exc, None)["message"]  # fmt: skip
         data, out = {"ok": False, "message": error}, [error]
     print(json.dumps({"ok": True, **data}) if args.json else "\n".join(out))
     return 0 if data.get("ok", True) else 3

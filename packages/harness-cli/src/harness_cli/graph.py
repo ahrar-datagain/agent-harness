@@ -54,8 +54,7 @@ def _graph(opts: argparse.Namespace, state: Path, me: Address, now: float) -> Sa
         return {"ok": True, "still": groups}, work_graph.still(graph, me, most)
     if opts.json:
         return {"ok": True, "work": work_graph.work(graph), "live": work_graph.live(state, graph)}, []  # fmt: skip
-    leads = bool(graph.lead and graph.lead.address[0] == me[0])
-    sent = project_views.told(state, graph.repos, now, leads)
+    sent = project_views.told(state, world, graph.repos, now)
     most = 100_000 if opts.all else work_graph.LINES - bool(sent)
     return {"ok": True}, [*work_graph.lines(graph, names, most), *[sent] * bool(sent)]
 
