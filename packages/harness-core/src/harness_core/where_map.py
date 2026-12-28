@@ -7,9 +7,11 @@ anew (`replace`), and the open changes of whoever asks are taken in the same way
 import math
 import re
 import sqlite3
+import sys
+import threading
 from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple, cast
 
 from harness_core import calm_git, reach, where_facts
 
@@ -107,7 +109,11 @@ def _count(db: sqlite3.Connection) -> None:
 
 
 def replace(
-    db: sqlite3.Connection, gone: Collection[str], files: Iterable[tuple[str, str, str]]
+    db: sqlite3.Connection,
+    gone: Collection[str],
+    files: Iterable[tuple[str, str, str]],
+    *,
+    checkout: tuple[Path, Path, str, str] | None = None,
 ) -> int:
     """The files at these paths are no longer what they were, and these are there now, each with its path, its blob and its text.
     So many places have come in."""
@@ -129,12 +135,98 @@ def replace(
     db.executemany("DELETE FROM does WHERE place = (SELECT -id FROM files WHERE path = ?)", rows)  # fmt: skip
     db.executemany("DELETE FROM brings WHERE file = (SELECT id FROM files WHERE path = ?)", rows)  # fmt: skip
     db.executemany("DELETE FROM files WHERE path = ?", rows)
-    many = _take(db, files)
+    many = _take(db, files, checkout)
     _count(db)
     return many
 
 
-def _take(db: sqlite3.Connection, files: Iterable[tuple[str, str, str]]) -> int:
+class _Place(NamedTuple):
+    name: str
+    a: int
+    b: int
+    said: str
+    names: frozenset[str]
+    through: frozenset[tuple[str, str]]
+    weak: frozenset[str]
+    facts: frozenset[where_facts.Fact]
+    words: str
+
+
+class _File(NamedTuple):
+    lines: int
+    says: str
+    brings: frozenset[tuple[str, str]]
+    places: tuple[_Place, ...]
+    alone: frozenset[where_facts.Fact]
+
+
+def _parse(path: str, text: str) -> _File:
+    """Only what follows from the path and the text. All numbers in the store belong to this question alone."""
+    places: list[_Place] = []
+    lines = text.split("\n")
+    python = path.endswith((".py", ".pyi"))
+    some = reach.brings(path, text)
+    # What each name can stand for: itself, what it was called before `as`, and the file that it comes from.
+    stands: dict[str, set[str]] = {name: {name} for name, _ in some}
+    for name, of in some:
+        stands[name].add(of)
+    left = set(range(1, len(lines) + 1))
+    whole = reach.read(path, text)
+    own = {one.name for one, _ in whole.places}
+    mine = stands.keys() | {name.rpartition(".")[2] for name in own}
+    short = {name for name in (*own, *stands) if len(name) < 4}
+    for one, at in whole.places:
+        a, b = at[0]
+        left.difference_update(*(range(n, m + 1) for n, m in at))
+        body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
+        doc = _DOC_PYTHON.search(body) if python else None
+        said = " ".join(f"{_above(lines, a)} {doc[1] if doc else ''}".split())
+        goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
+        if "getattr(" in body:
+            goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
+        if short:
+            called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))  # fmt: skip
+            goes |= {(n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}  # fmt: skip
+        weak: frozenset[str] = frozenset()
+        if maybe := one.names & mine - {n for n, _ in goes}:
+            plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))  # fmt: skip
+            weak = frozenset(maybe - plain)
+        places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))  # fmt: skip
+    alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))
+    return _File(len(lines), _says(text), some, tuple(places), alone)
+
+
+# The rows of a 238 kB file with 1,300 functions took 2.8 MB here. More than fits is still read, just not retained.
+_KEEP_BYTES: Final = 4 * 1024 * 1024
+
+
+def _bytes(value: object) -> int:
+    """The keys and parse values contain only tuples, frozen sets, strings and integers. Count shared parts each time."""
+    size = sys.getsizeof(value)
+    if isinstance(value, (tuple, frozenset)):
+        size += sum(map(_bytes, cast(Iterable[object], value)))
+    return size
+
+
+class _Previous(threading.local):
+    """In a worker keep at most one checkout's last open files, within the same byte budget.
+    Nothing here depends on a question, a connection or the time of a file."""
+
+    checkout: tuple[Path, Path, str, str] | None = None
+    parsed: dict[tuple[str, str], tuple[_File, int]]
+
+    def __init__(self) -> None:
+        self.parsed = {}
+
+
+_previous = _Previous()
+
+
+def _take(
+    db: sqlite3.Connection,
+    files: Iterable[tuple[str, str, str]],
+    checkout: tuple[Path, Path, str, str] | None,
+) -> int:
     last = "SELECT (SELECT coalesce(max(id), 0) FROM files), (SELECT coalesce(max(id), 0) FROM places)"
     file, place = db.execute(last).fetchone()
     rows: list[tuple[int, int, str, int, int, str]] = []
@@ -145,49 +237,35 @@ def _take(db: sqlite3.Connection, files: Iterable[tuple[str, str, str]]) -> int:
     words: list[tuple[int, str, str, str, str]] = []
     does: list[tuple[int, str, str, str]] = []
     weak: list[tuple[int, str]] = []
+    before = _previous.parsed if checkout and checkout == _previous.checkout else {}
+    keep: dict[tuple[str, str], tuple[_File, int]] = {}
+    left = _KEEP_BYTES
     for path, blob, text in files:
         file += 1
-        lines = text.split("\n")
-        known.append((file, path, reach.module(path), blob, len(lines), _says(text)))
-        python = path.endswith((".py", ".pyi"))
-        some = reach.brings(path, text)
-        brings.append((file, some))
-        # What each name can stand for: itself, what it was called before `as`, and the file that it comes from.
-        stands: dict[str, set[str]] = {name: {name} for name, _ in some}
-        for name, of in some:
-            stands[name].add(of)
+        key = path, text
+        if cached := before.get(key):
+            parsed, size = cached
+        else:
+            parsed = _parse(path, text)
+            size = _bytes((key, (parsed, 0))) if checkout and len(text) <= left else left + 1  # fmt: skip
+        if size <= left:
+            keep[key] = parsed, size
+            left -= size
+        known.append((file, path, reach.module(path), blob, parsed.lines, parsed.says))
+        brings.append((file, parsed.brings))
         said_path = apart(path)
-        left = set(range(1, len(lines) + 1))
-        whole = reach.read(path, text)
-        own = {one.name for one, _ in whole.places}
-        mine = stands.keys() | {name.rpartition(".")[2] for name in own}
-        short = {name for name in (*own, *stands) if len(name) < 4}
-        for one, at in whole.places:
+        for one in parsed.places:
             place += 1
-            a, b = at[0]
-            left.difference_update(*(range(n, m + 1) for n, m in at))
-            body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
-            doc = _DOC_PYTHON.search(body) if python else None
-            said = " ".join(f"{_above(lines, a)} {doc[1] if doc else ''}".split())
-            rows.append((place, file, one.name, a, b, said[:600]))
+            rows.append((place, file, one.name, one.a, one.b, one.said[:600]))
             uses.append((place, one.names))
-            goes = {(place, n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
-            if "getattr(" in body:
-                goes |= {(place, n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
-            if short:
-                called = _SHORT.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at))  # fmt: skip
-                goes |= {(place, n, of) for n in short.intersection(called) for of in ((reach.module(path),) if n in own else stands[n]) if of and n != one.name}  # fmt: skip
-            through += goes
-            if maybe := one.names & mine - {n for _, n, _ in goes}:
-                plain = set(_PLAINLY.findall("\n".join("\n".join(whole.lines[n - 1 : m]) for n, m in at)))  # fmt: skip
-                weak += [(place, n) for n in maybe - plain]
-            does += [
-                (place, fact.what, fact.name, fact.more)
-                for fact in where_facts.of(path, body, some)
-            ]
-            words.append((place, apart(one.name), said_path, said[:2000], apart(body[:60_000])))  # fmt: skip
+            through += [(place, n, of) for n, of in one.through]
+            weak += [(place, n) for n in one.weak]
+            does += [(place, fact.what, fact.name, fact.more) for fact in one.facts]
+            words.append((place, apart(one.name), said_path, one.said, one.words))
         # What belongs to no place stands under the number of its file, with a minus.
-        does += [(-file, fact.what, fact.name, fact.more) for fact in where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))]  # fmt: skip
+        does += [(-file, fact.what, fact.name, fact.more) for fact in parsed.alone]
+    if checkout:
+        _previous.checkout, _previous.parsed = checkout, keep
     ids = _name(db, (*(n for _, names in uses for n in names), *(n for _, some in brings for both in some for n in both if n), *(n for _, *both in through for n in both), *(row[2].rpartition(".")[2] for row in rows), *(row[2] for row in known)))  # fmt: skip
     db.executemany("INSERT INTO files VALUES(?,?,?,?,?,?)", [(i, path, ids[module], *rest) for i, path, module, *rest in known])  # fmt: skip
     db.executemany("INSERT INTO brings VALUES(?,?,?)", [(i, ids[n], ids[of] if of else 0) for i, some in brings for n, of in some])  # fmt: skip

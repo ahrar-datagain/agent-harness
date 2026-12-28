@@ -14,6 +14,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager, suppress
@@ -164,9 +165,11 @@ def _own(repo: Path) -> str:
     return calm_git.look(repo, *ask, missing=True).decode().strip()
 
 
-def tip(repo: Path) -> str:
+def tip(repo: Path, *, own: str | None = None) -> str:
     """The commit of the main line that a map is made of: of the published lines the one that has moved last."""
     lines, _ = own_changes.published(repo, own_changes.lines_of(repo), ())
+    if own and (not lines or lines == [own]):
+        return own  # Already verified for this reader, with no second line to compare.
     ask = ("rev-list", "--no-walk=sorted", "--max-count=1", "--end-of-options")
     found = calm_git.look(repo, *ask, *lines).decode().strip() if lines else _own(repo)
     if not found:
@@ -289,28 +292,28 @@ def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = Fals
     return at
 
 
-def _nearest(repo: Path) -> tuple[str, list[str]]:
+def _nearest(repo: Path, own: str) -> tuple[str, list[str]]:
     """The commit whose map fits this checkout, and the files that are otherwise here: the main line as it stands now, or if that is
     far away the commit where the checkout has left it, or else its own. If not, each question would read half the program."""
-    line = tip(repo)
+    line = tip(repo, own=own)
     commit, changed = line, _changed(repo, line)
-    if len(changed) > FAR and (own := _own(repo)):
+    if len(changed) > FAR and own and own != line:
         left = calm_git.look(repo, "merge-base", own, line, missing=True)
-        for one in (left.decode().strip(), own):
+        for one in dict.fromkeys((left.decode().strip(), own)):
             # harness: allow-loop-io these two
-            if len(changed) > FAR and one and len(some := _changed(repo, one)) < len(changed):  # fmt: skip
+            if len(changed) > FAR and one and one != line and len(some := _changed(repo, one)) < len(changed):  # fmt: skip
                 commit, changed = one, some
     if len(changed) > TOO_MANY:
         raise NoAnswer("where_too_many_open", many=len(changed))
     return commit, changed
 
 
-def _map(repo: Path, git: Path, wait_s: float) -> tuple[Path, str, list[str]]:
+def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, list[str]]:
     """The map that fits this checkout (`_nearest`), its commit, and the files that are otherwise here. As long as that one is being
     made, another one that is near enough does as well."""
     until = time.monotonic() + wait_s
     folder = _folder(paths.resolve(), git)
-    commit, changed = _nearest(repo)
+    commit, changed = _nearest(repo, own)
     if not (at := _file(folder, commit)).exists():
         _ready(folder)
         for other in _kept(folder):
@@ -322,6 +325,12 @@ def _map(repo: Path, git: Path, wait_s: float) -> tuple[Path, str, list[str]]:
                     _begin(repo, folder, commit)
                     return other, one, some
         at = _wait(repo, folder, commit, until)
+        # Making a map can take a minute. Refuse a different baseline and include edits made while waiting.
+        if _own(repo) != own:
+            raise HarnessError("where_checkout_changed")
+        current, changed = _nearest(repo, own)
+        if current != commit:
+            raise HarnessError("where_checkout_changed")
     # The two that were used last are kept.
     with suppress(OSError):
         os.utime(at)
@@ -340,24 +349,77 @@ def _ready(folder: Path) -> None:
 
 def _changed(repo: Path, commit: str) -> list[str]:
     """Each program file that is another one here than in the commit, or is gone."""
-    raw = calm_git.look(repo, "diff", "--name-only", "--no-renames", "-z", commit)
-    raw += calm_git.look(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    # Ask again even when HEAD has not moved. Git must check ctime even if the checkout usually trusts size and mtime.
+    warned: list[str] = []
+    raw = calm_git.look(
+        repo,
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "-z",
+        commit,
+        "--",
+        # A warning about future line endings says nothing about whether Git could read this file.
+        more={
+            "core.trustctime": "true",
+            "core.checkStat": "default",
+            "core.safecrlf": "false",
+        },  # fmt: skip
+        warned=warned,
+    )
     names = {os.fsdecode(name) for name in raw.split(b"\0") if name}
+    others = calm_git.look(
+        repo,
+        "ls-files",
+        "-v",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        more={"core.untrackedCache": "false"},
+        warned=warned,
+    )
+    if warned:
+        raise HarnessError("where_changes_unreadable")
+    for row in others.split(b"\0"):
+        if row.startswith(b"? "):
+            names.add(os.fsdecode(row[2:]))
+        elif row and row[:1] in (b"h", b"s", b"S"):
+            # Git omits edits to assume-unchanged and skip-worktree paths. An absent sparse file is intentional.
+            path = os.fsdecode(row[2:])
+            if reach.is_code(path) and (
+                row[:1] == b"h" or os.path.lexists(repo / path)
+            ):
+                names.add(path)
     return sorted(filter(reach.is_code, names))
 
 
 def _text(at: Path) -> str | None:
-    """An ordinary file of a size that a person writes. A link is no file of this program."""
+    """Only an ordinary file of a size that a person writes. An unreadable file is not a deletion."""
     try:
-        with open(
-            os.open(at, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-        ) as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > reach.LARGEST:
-                return None
-            return file.read().decode(errors="replace")
-    except OSError:
+        info = at.lstat()
+    except FileNotFoundError, NotADirectoryError:
         return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > reach.LARGEST:
+        return None
+    # A directory replaced with a link no longer holds these files.
+    if at.parent.resolve() != at.parent:
+        return None
+    with open(os.open(at, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not os.path.samestat(info, os.fstat(file.fileno())):
+            raise HarnessError("where_file_changed")
+        raw = file.read(info.st_size + 1)
+        after = at.lstat()
+        if (
+            not os.path.samestat(info, after)
+            or info.st_ctime_ns != after.st_ctime_ns
+            or info.st_mtime_ns != after.st_mtime_ns
+            or info.st_size != after.st_size
+            or len(raw) != info.st_size
+        ):
+            raise HarnessError("where_file_changed")
+        return raw.decode(errors="replace")
 
 
 def _program(repo: Path, line: bool, commit: str) -> Program:
@@ -383,14 +445,33 @@ def _program(repo: Path, line: bool, commit: str) -> Program:
     return Program(read, dict(sorted(others.items(), key=lambda row: (-row[1], row[0]))), large)  # fmt: skip
 
 
+class _Last(threading.local):
+    """Only the last project's immutable commit counts. Never keep the open files or a share decision here."""
+
+    def __init__(self) -> None:
+        self.counts: dict[tuple[Path, Path, str], Program] = {}
+
+
+_last = _Last()
+
+
 def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool = False, tips: dict[Path, str] | None = None) -> list[Program]:  # fmt: skip
     """What of each repository can be read. If the program is in other languages, and less than such a share or nothing at all can
     be read, no map is made and nobody waits for one."""
     all_: list[Program] = []
-    for repo, _ in around:
+    counts: dict[tuple[Path, Path, str], Program] = {}
+    for repo, git in around:
         # harness: allow-loop-io the few repositories of one project
         with asks_git(repo):
-            all_.append(_program(repo, line, tips[repo] if tips else ""))
+            commit = tips[repo] if tips else ""
+            if line or not commit:
+                all_.append(_program(repo, line, commit))
+                continue
+            key = repo, git, commit
+            of = counts[key] = _last.counts.get(key) or _program(repo, line, commit)
+            all_.append(Program(of.read, of.others.copy(), of.large.copy()))
+    if not line:
+        _last.counts = counts
     read, unread = sum(one.read for one in all_), sum(_unread(all_).values())
     if unread and read < max(1, share * (read + unread)):
         raise NoAnswer("where_no_code", others=not_read(all_))
@@ -429,13 +510,23 @@ def asks_git(repo: Path) -> Generator[None]:
 def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[list[Map]]:  # fmt: skip
     """The map of each repository that this folder lies in or holds, as whoever asks has it, if enough can be read (`readable`)."""
     around = repositories(root)
-    all_ = readable(around, share)
+    heads: dict[Path, str] = {}
+    for repo, _ in around:
+        # harness: allow-loop-io once per repository, never trust yesterday's branch
+        with asks_git(repo):
+            heads[repo] = _own(repo)
+            if not heads[repo] and parity.stands_on_damaged(repo):
+                raise HarnessError("branch_unreadable")
+    all_ = readable(around, share, tips=heads)
     found: list[Map] = []
     try:
         for (repo, git), of in zip(around, all_, strict=True):
             # harness: allow-loop-io the few repositories of one project
             with asks_git(repo):
-                found.append(_one(repo, git, of, wait_s))
+                try:
+                    found.append(_one(repo, git, heads[repo], of, wait_s))
+                except sqlite3.Error, OSError:
+                    raise NoAnswer("where_not_made", why="unreadable map") from None
         yield found
     finally:
         for one in found:
@@ -477,24 +568,35 @@ def _own_layer(at: Path) -> sqlite3.Connection:
     return db
 
 
-def _one(repo: Path, git: Path, of: Program, wait_s: float) -> Map:
-    at, commit, changed = _map(repo, git, wait_s)
+def _one(repo: Path, git: Path, own: str, of: Program, wait_s: float) -> Map:
+    at, commit, changed = _map(repo, git, own, wait_s)
     try:
         db = _own_layer(at) if changed else _reader(at)
     except (sqlite3.OperationalError, FileNotFoundError):  # fmt: skip
         # It was the oldest one, and has gone in this very moment.
-        at, commit, changed = _map(repo, git, wait_s)
+        at, commit, changed = _map(repo, git, own, wait_s)
         db = _own_layer(at) if changed else _reader(at)
-    texts = {path: _text(repo / path) for path in changed}
-    there = {path: text for path, text in texts.items() if text is not None}
-    if changed:
+    try:
+        about = dict(db.execute("SELECT name, said FROM about"))
+        if about.get("commit") != commit or about.get("form") != where_map.FORM:
+            raise NoAnswer("where_not_made", why="wrong commit or map format")
         try:
-            where_map.replace(db, changed, ((path, "", text) for path, text in there.items()))  # fmt: skip
-        except BaseException:
-            db.close()
-            raise
-    large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
-    return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large))  # fmt: skip
+            texts = {path: _text(repo / path) for path in changed}
+        except OSError:
+            raise HarnessError("where_file_unreadable") from None
+        there = {path: text for path, text in texts.items() if text is not None}
+        if changed:
+            where_map.replace(
+                db,
+                changed,
+                ((path, "", text) for path, text in there.items()),
+                checkout=(repo, git, own, commit),
+            )
+        large = [path for path in sorted({*of.large, *changed}) if _size(repo / path) > reach.LARGEST]  # fmt: skip
+        return Map(repo, db, commit, there, len(texts) - len(there), of._replace(large=large))  # fmt: skip
+    except BaseException:
+        db.close()
+        raise
 
 
 @contextmanager
