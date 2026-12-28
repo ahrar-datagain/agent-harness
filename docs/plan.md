@@ -309,19 +309,30 @@ agent's next step, so nobody waits for it.
 
 **For what:** the person sees in one line whether it's getting better, and we stop guessing.
 
-**What gets built:** once a night, on each machine, by a program ([how they are counted](numbers.md)):
+**Each machine [counts four things](numbers.md) at night.**
 
 1. of 100 answers of the person, how many say that the agent went wrong (the labels of piece 1),
 2. tokens of everybody in the project for a change that went out,
-3. hours from made to on the published main line, the middle value. "From the wish to use" was the aim, and no program can know it: a
-   wish can't be tied to a change. When piece 7 says what is live, the end of it moves there,
+3. median hours from writing a change to its appearance on the published main line,
 4. of 100 changes that went out, how many a small later one mended within two days. About half of them had a real fault. This one needs no model and no person, and it
    doesn't depend on how often somebody pushes.
 
 For each project over all machines, this week against the week before, and "better" or "worse" only if it's more than chance. If a number is worse
 on two days in a row than in the two weeks before, by more than chance, and a version went out, the lead gets one line with the version, what
 was in it and three examples. "A fifth worse" was the first rule. With real days in random order it rang in 33 of 100 nights, this one in about 5.
-`harness numbers` shows them, and `--json` is what the page of piece 11 draws.
+`harness numbers` shows the comparison. Use `harness numbers why` to investigate a warning.
+
+**[Ticket deliveries](numbers.md#verified-ticket-deliveries)** appear alongside the four. Use `harness numbers --project NAME --json` to check dates,
+gaps and whether the two weeks can be compared. Each ticket counts once per step, in the week it reached that step.
+
+- **Accepted** means checks and independent review passed for the full scope on the same revisions. Without mapped tests, all declared
+  [ways](ways.md) must also pass on that revision. The person's own acceptance remains unknown.
+- **Verified live** adds a successful live check for every required revision. Delivery time runs from the recorded start of work until both steps are complete.
+  A [rollback](live.md) counts separately and can change an earlier week. Check `harness live` for what runs now.
+- **Unknown** (`?` or `null`) is never zero. A live revision with no accepted match earns no credit and leaves the week's total unknown.
+  Report how many were observed and what is missing.
+- **Tokens per delivery** divides all project tokens in seven finished UTC days, including failed, open and abandoned work, by verified deliveries.
+  Cost is unknown if that count is zero or unknown, or usage is incomplete. With a known positive count, partial usage gives only a lower bound.
 
 **Where:** `harness_core/numbers/`. Tokens come from T3's own count for each turn, changes from Git's log of the main line, labels from
 piece 1. The exchange between the machines takes the sums along.
@@ -597,12 +608,13 @@ They answer "who calls this function", and well. A wish names no function. So ou
 sentence, once. 14, 12 and 10 parts, six seconds and 7,500 tokens a project. Each fits what the project does. From the list of who changes what on which machine it is known in
 which part each thread is at work, without asking anybody.
 
-**What is true at the end:**
+**Using the map**
 
-- *For agents:* whoever gets an order to change something finds the places beside it after the first step, on every provider and machine, with the
-  first lines of their code, who uses them and what they use. [Who gets them, and which words count](where.md#beside-an-order-it-stands-by-itself).
-  `harness where` answers the same when somebody asks. [How it's read and how good it is](where.md): 79 % of the files and 64 % of the places on 152 real changes of four
-  programs that it had never seen, in at most 3,500 tokens.
+- *At the start* read the [overview](where.md#everybody-begins-with-the-picture). Use `harness where --parts` for the components and `harness where --ways` to follow a workflow through the code.
+  Use [`harness ways`](ways.md) for the project's declared ways and their last results, and `harness ways run` to compare two versions.
+- *Before searching by hand* start with the [places beside an order](where.md#beside-an-order-it-stands-by-itself) or ask `harness where "the change"`.
+  Inspect a definition and its callers with `harness where --show FILE:NAME`. Check what the map left out. On [152 changes](where.md#how-good-it-is) it found 79 % of the files and 64 % of the places.
+- *Before handing in* use [`harness reach`](reach.md) for similar places you may have missed. When reading a repair, use `harness reach --users BASE..TIP` for callers. Both read committed changes.
 - *One map for all.* It is made from the commit itself in seconds, once for each commit and machine, and kept outside the repository. What a working copy has
   otherwise is read at the moment of the question. So it is never out of date, nobody edits it, and twenty agents who ask at once get their answers from
   one map.
@@ -616,9 +628,8 @@ finds, `where_parts.py` groups. Other languages come when a project needs them, 
 - *For what was said and decided:* an agent that searches all recorded conversations with its own tools reads up to 22 GB for one question. The
   quick way (`harness history find`) is named to it at that moment, once.
 
-**How we see that it helps:** the text `where to begin` in `harness listener texts` (piece 9): in the next ten steps less is searched and read than in
-the half of the threads that go without it. And the gigabytes read by searches, 298 in five
-hours on three machines on 26 December.
+**How we see that it helps:** [`harness numbers`](numbers.md#whom-the-picture-of-the-program-reaches) shows how many Claude and Codex conversations got the overview.
+Compare searches by hand and letters read in the first ten steps with the week before it arrived. The work and model can differ between weeks.
 
 **When it goes:** if a provider brings one that does as well on the same 24 changes, or if agents don't ask it.
 
@@ -662,8 +673,14 @@ A ticket that starts its agent stays if seven of the first ten go live without a
 **For what:** whoever hands out work has to know where there is room. On 27 December the main server stood at a load of 34 with 18 processors while another machine had 13 of 14 idle, and the list of machines said it in nine blocks
 of text, three machines twice, two without a number, and none with a word for it. The person: "knowing what is full, partial and empty and how much memory, cpu, diskspace and other meterics like I/O".
 
-**What it does:** one table, the emptiest first, with one word for each machine: empty, partly, full, away. Beside it stands what decides the word, who works there, and what still fits there. It comes by itself to whoever leads, right
-before they start somebody. The choice of a machine by a program goes by the same word, so there is one judgement. What counts is how long somebody waits, not how much is used: a processor at 100 % with nobody waiting is fine.
+**Before assigning work** read [`harness machines`](room.md#which-machine-has-room) for CPU, free memory and disk, I/O wait and the reason for each state.
+Use `harness machines --details` for provider limits, pauses and queues. `empty` requires all main readings to show room. One resource can make a machine `full`.
+Missing measurements can mean `partly`. A machine with no current answer is `away`.
+Check [`harness work place "the task" --files PATH`](neighbours.md#before-a-thread-is-opened-harness-work-place) for overlap and placement.
+An empty machine grants no permission and a suggestion reserves no room.
+
+**Running** counts open threads with a running turn. **Requested** counts queued, preparing or starting turns. Threads waiting for an answer count in neither.
+Messages behind a turn add no agents. If a current login lacks a count, that host total stays unknown. Count heavy runs separately and only once per manager.
 
 **From others:** Slurm shows thousands of machines [with these words](https://man.archlinux.org/man/sinfo.1.en): idle, mixed, allocated, down with a reason.
 
@@ -676,8 +693,19 @@ before they start somebody. The choice of a machine by a program goes by the sam
 **For what:** one lead who talked with the person, handed out, read every difference and put every piece on the line had 14 pieces in hand on 27 December, and finished ones waited for them for up to half an hour. The person's words
 came in between.
 
-**What it does:** the lead decides and hands out. A captain owns a subject from the plan to the running version, with their own writers, and tells the lead one line: live, stuck, or a question. A writer has one piece. Whoever
-begins gets the page of their role by itself, and what they hand in reaches the right desk. It works with two agents as well as with forty.
+**Who acts next.** The lead decides and hands out work. A captain owns one subject through delivery and reports what is live, stuck or needs a decision.
+A writer has one piece and [hands it in once](desk.md#as-an-agent) with `harness desk say` and `--ready`.
+Use [`harness desk open`](owner-words.md) for promises to the person, [`harness desk graph PIECE`](graph.md) for the writer, captain and lead,
+and `harness desk graph --waits` to find who can unblock a piece.
+
+**[Changing hands](desk.md#as-a-lead).** The first project lead declares the role with `harness desk take-over project`.
+An authorized successor to a lead or captain runs `harness desk take-over THREAD` once for the whole desk. To take only selected writers,
+preview `harness desk mine WRITER_ID` and add `--yes` for that selection. Check `harness desk` for their pending questions, readings and hand-ins.
+Verify that the sibling team kept its writers and open work.
+
+Keep the [handoff record](../skills/lead-handoff/references/record.md) private. Carry forward deadlines in the owner's time zone, Stops and limits on access.
+The transfer stays pending until the receiver explicitly accepts the scope and revision and the previous holder stands down for that work.
+Name who owns each pending action and check its result before retrying.
 
 **From others:** agents of equal rank with one shared list blocked each other. Planners, planners for parts below them, and workers who know nothing of each other lasted ([Cursor](https://cursor.com/blog/scaling-agents),
 [a year later](https://cursor.com/blog/self-driving-codebases)). One more role that did everything was overloaded there, and went.
@@ -689,6 +717,14 @@ begins gets the page of their role by itself, and what they hand in reaches the 
 ## Learned while building
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
+
+- **28 Dec.** A [context refresh](compact.md) leaves ownership unchanged. Use `harness compact files` to recover the file list. The proposed public handoff aid is still in review.
+- **28 Dec.** A [queued message](waiting-messages.md) can wait behind an unrelated turn. [`harness desk note --matter N --to THREAD`](owner-words.md#when-you-give-it-to-somebody)
+  tracks a turn's start. Look for acknowledgement of the task itself before reporting receipt.
+- **28 Dec.** Two revisions can share a title and timestamp. Check [`harness desk who-read BASE..TIP`](readings.md#who-has-read-which-commit)
+  and compare the changes before carrying a verdict across a rewrite.
+- **28 Dec.** The installed legacy Git guard silently does nothing. Its proposed replacement is inactive. A `PreToolUse` entry alone proves nothing about enforcement.
+  Check [project-owned hooks](workspace-hooks.md) separately and use [`harness leak status`](protect-a-repository.md) for Git's leak checks.
 
 - **27 Dec, 19:11.** One host can have several logins. Combine their active work, retain each login's provider
   reading and use the tighter of their capacity estimates. A helper's alias must never displace the host's own name.
