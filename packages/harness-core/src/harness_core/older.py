@@ -39,6 +39,7 @@ MENDS: Final = re.compile(
 ID: Final = re.compile(r"[0-9a-f]{8}")
 COMMIT: Final = re.compile(r"[0-9a-f]{7,64}")
 MOST_PAST: Final = 1000
+MOST_ASKED: Final = 1000
 """So many faults that are over every machine knows. Further back only the tickets have them."""
 LINES: Final = 40
 """Outside a function two places count as one if they are no further apart."""
@@ -305,6 +306,20 @@ def says(state: Path, now: float, words: Iterable[Word]) -> list[str]:
         out: Row = migration_view.kept(db, "out").get("out", {})
         neighbours_list.keep(db, now, out={**new, **out})
     return [*new]
+
+
+def first_time(state: Path, now: float, ids: Iterable[str]) -> list[str]:
+    """Which of these repaired faults nobody was asked about yet. From now on they were."""
+    wanted = dict.fromkeys(ids)
+    if not wanted:
+        return []
+    with migration_view.writing(state, store(state), 1) as db:
+        asked: Row = migration_view.kept(db, "asked").get("asked", {})
+        new = [id_ for id_ in wanted if id_ not in asked]
+        if new:
+            newest = sorted({**asked, **dict.fromkeys(new, now)}.items(), key=lambda one: one[1])[-MOST_ASKED:]  # fmt: skip
+            neighbours_list.keep(db, now, asked=dict(newest))
+    return new
 
 
 def short(word: Word) -> Row:

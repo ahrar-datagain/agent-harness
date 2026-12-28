@@ -166,15 +166,18 @@ def _mends(repo: Path, tips: Iterable[str], since: float, skip: str = "") -> tup
     back, by = set[str](), set[str]()
     for block in raw.decode(errors="replace").split("\0"):
         oid, _, body = block.strip().partition("\n")
-        # The newest stands first, so what was taken back is known by the time its repair comes.
         if oid not in back:
             if names := reverts(body):
                 back |= _brought(repo, names)
                 by.add(oid)
-            for row in _MENDS.findall(body):
-                for key in row.split():
-                    result.setdefault(key, oid)
+            for key in mended(body):
+                result.setdefault(key, oid)
     return result, back, by
+
+
+def mended(text: str) -> list[str]:
+    """The numbers of the faults that a message names as repaired."""
+    return [key for row in _MENDS.findall(text) for key in row.split()]
 
 
 def reverts(text: str) -> set[str]:

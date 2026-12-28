@@ -28,6 +28,33 @@ rule: {pattern: time.sleep($N)}
 
 Try one alone: `ast-grep scan --rule FILE PATH`.
 
+## A rule out of a repair
+
+You have mended a mistake and committed the repair. If a program could have seen it, write the rule into any file and try it:
+
+```sh
+harness older rule RULE.yml                                        # on your last commit
+harness older rule RULE.yml --repair 1a2b3c4d                      # on a commit, or on the repair of a known fault
+harness older rule RULE.yml --looked 14 --wrong src/a.py:12        # you have looked at all 14 hits, and one is no mistake
+```
+
+The program takes the version before the repair and the one with it, and refuses a rule that
+
+- is silent on the version before,
+- is still red on lines that the repair has changed,
+- sees something else than the known fault, in another file,
+- makes the check of these files take longer than a second together with all others,
+- is wrong at more than one in ten of its hits, those before the repair and those in today's code together.
+
+**Look at each hit and ask on which day it really goes wrong.** The form alone says little. Of the first three rules for the harness one
+looked right at 14 of 14 places. At four of them a key forbade the mistake or the result stayed the same, so that rule stayed out. A place is no
+mistake either if something around it already sets the limit.
+
+With `--looked` the rule goes to `.harness/rules/ID.yml`, with a line that says on what it was proven. Commit it with the repair. If it holds for
+every project, say so in your hand-in: it was only proven in one.
+
+Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
+
 ## `arch.comment`
 
 A comment may stay if a program can see one of these:

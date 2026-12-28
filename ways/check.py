@@ -24,3 +24,16 @@ harness("5-routes", "routes")
 )
 harness("6-comments", "verify-changed", "src/wait.py")
 harness("6-comments", "verify-changed", "--fix", "src/wait.py")
+(SHOP / "src/nap.py").write_text("import time\n\n\ndef nap() -> None:\n    time.sleep(5)\n")  # fmt: skip
+git("add", "src/nap.py")
+git("commit", "-qm", "Wait for the other side")
+(SHOP / "src/nap.py").write_text("def nap() -> None:\n    return None\n")
+git("commit", "-qm", "Wait for nothing", "--", "src/nap.py")
+RULE = SHOP.parent / "nap.yml"
+RULE.write_text(
+    "id: no-fixed-wait\nlanguage: python\nmessage: A fixed wait hides what it waits for.\nrule: {pattern: time.sleep($N)}\n"
+)
+harness("7-rule", "older", "rule", str(RULE))
+harness("7-rule", "older", "rule", str(RULE), "--looked", "0")
+(SHOP / "src/late.py").write_text("import time\n\ntime.sleep(3)\n")
+harness("7-rule", "verify-changed", "src/late.py")
