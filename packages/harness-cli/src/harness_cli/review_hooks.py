@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import redirect_stdout, suppress
@@ -18,6 +19,7 @@ from harness_core import compact as compact_core
 from harness_core import (
     handed,
     listener,
+    loss,
     paths,
     radar,
     scale,
@@ -29,18 +31,20 @@ from harness_core.errors import HarnessError, render
 from harness_core.guard import codex, settings
 from harness_core.guard.settings import PROBLEMS, recovery_order
 from harness_core.installation import runs_from_installed
+from harness_core.processes import finish_group
 
 from . import hooks
 from .discovery import agent_home, locations
 from .probes import Check
 
-Feature = Literal["scale", "radar", "waiting", "handed"]
+Feature = Literal["scale", "radar", "waiting", "handed", "loss"]
 Builder = Callable[[str, Path, bool, bool], settings.Registration]
 _MODULES: dict[Feature, str] = {
     "scale": "harness_core.scale",
     "radar": "harness_core.radar",
     "waiting": "harness_core.waiting",
     "handed": "harness_core.handed",
+    "loss": "harness_core.loss",
 }
 _AGENTS: Final = (
     ("Claude Code", "CLAUDE_CONFIG_DIR", "settings.json", "claude"),
@@ -115,10 +119,15 @@ def entry(
     ]
     if acp:
         argv.append("acp")
+    provider = "antigravity" if acp else "codex" if is_codex else "claude"
+    if feature == "loss":
+        if event != loss.EVENT:
+            raise ValueError
+        argv.extend((loss.VERSION, provider))
     if feature == "waiting" and event == "PostToolUse":
         # Whose hook it is. It takes the file of a card away from whoever is to get no value, and nothing else tells it who
         # that is: Codex gives its hooks no sign of itself.
-        argv.append("antigravity" if acp else "codex" if is_codex else "claude")
+        argv.append(provider)
     if not all(s.isprintable() for s in argv):
         raise ValueError
     # Whatever runs after every step ends in the shell nearly always, before Python starts.
@@ -141,6 +150,8 @@ def entry(
         spec["matcher"] = "^apply_patch$" if is_codex else "^(Edit|MultiEdit|Write)$"
         if acp:
             spec["matcher"] = "^(write_file|edit_file)$"
+        if feature == "loss":
+            spec["matcher"] = f"^{loss.TOOLS[provider]}$"
         if feature == "waiting":
             # Each provider puts something of its own before the name of T3's tool.
             sends = waiting.SENDS if acp or is_codex else ()
@@ -152,6 +163,7 @@ def entry(
         (marker,) if feature == "waiting" else (marker_name(feature), load),
         spec,
         marker if acp else "hooks",
+        append_only=feature == "loss",
     )
 
 
@@ -198,6 +210,8 @@ def bind(
 
 
 def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str, ...]:
+    if feature == "loss":
+        return (loss.EVENT,)
     if not acp and not is_codex and feature in ("scale", "radar", "handed"):
         # Claude asks the listener for all else (`harness_cli.listener`).
         return () if feature == "handed" else ("SessionStart",)
@@ -231,6 +245,9 @@ def for_home(
     root = config.state / feature
     is_codex = not acp and path.name == "hooks.json"
     remove = action == "remove"
+    if feature == "loss" and not remove and shut_off(path):
+        print("Hooks disabled. No shell check was registered.")
+        return False
     preview = action == "show" or dry
     events = events_for(feature, acp, is_codex)
     runtime = None if remove else installed_runtime(config.home, feature)
@@ -276,6 +293,18 @@ def for_home(
     if remove:
         print("Removed or absent.")
         return True
+    if feature == "loss":
+        if approved_stay:
+            # The installer probes the final positions once all homes are complete.
+            return True
+        provider = "antigravity" if acp else "codex" if is_codex else "claude"
+        check = loss_check(
+            config,
+            hooks.Destination(provider, path, provider),
+            partial(ask_codex, config, path.parent),
+        )
+        print(check.message, check.next)
+        return check.state == "ok"
     if any((c := plan(ev)).status != "current" or c.planned_stage for ev in order):
         print(
             f"Missing, changed or interrupted. Inspect harness {feature}{' hooks' if feature in ('radar', 'handed') else ''} show."
@@ -443,6 +472,8 @@ class CodexHooks(NamedTuple):
     why: str = ""
     gone: str = ""
     """Set where there is no Codex to be asked. It won't answer later either."""
+    shell: tuple[tuple[str, str, str], ...] = ()
+    """Exact user commands Codex would run synchronously before a shell tool."""
 
 
 def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
@@ -450,6 +481,7 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
     try:
         said = codex.of_a_copy(home, config.state / "codex-asked", timeout=ANSWER_S)
         rows = dict[str, tuple[str, bool]]()
+        shell: list[tuple[str, str, str]] = []
         listed: object = said["hooks"]
         if not isinstance(listed, list):
             raise ValueError
@@ -458,6 +490,17 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
             if not at or not isinstance(row["enabled"], bool):
                 raise ValueError
             rows[place] = _TRUST[row["trustStatus"]], row["enabled"]
+            if (
+                row.get("eventName") == "preToolUse"
+                and row.get("source") == "user"
+                and row.get("handlerType") == "command"
+                and row.get("async") is False
+                and row.get("timeoutSec") == limit(loss.EVENT)
+                and row["enabled"]
+                and row["trustStatus"] == "trusted"
+                and row.get("key") == f"{row.get('sourcePath')}:{place}"
+            ):
+                shell.append((place, str(row.get("matcher")), str(row.get("command"))))
         # Whatever is wrong with one entry, also one of somebody else, it then reads none of the file.
         wrong = [str(x) for x in said.get("warnings", []) if "failed to parse" in str(x)]  # fmt: skip
         wrong += [str(x["message"]) for x in said.get("errors", [])]
@@ -465,7 +508,164 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
         return CodexHooks(gone=str(exc))
     except (*PROBLEMS, KeyError, TypeError, AttributeError):
         return CodexHooks()
-    return CodexHooks(rows, bool(said.get("disabled")), wrong[0] if wrong else "")
+    return CodexHooks(
+        rows, bool(said.get("disabled")), wrong[0] if wrong else "", shell=tuple(shell)
+    )
+
+
+def _answers(spec: settings.Registration, acp: bool) -> bool:
+    """Run the freshly built command, never settings text. A dynamic path must reach the decision and give advice only."""
+    from harness_core import inbox
+    from harness_core.guard import discard
+
+    command = 'git restore -- "$file"'
+    payload: dict[str, Any] = (
+        {
+            "hookEventName": loss.EVENT,
+            "toolCall": {"name": "run_command", "args": {"CommandLine": command}},
+        }
+        if acp
+        else {
+            "hook_event_name": loss.EVENT,
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+        }
+    )
+    expected = (
+        {"reason": discard.UNKNOWN}
+        if acp
+        else inbox.context(loss.EVENT, False, discard.UNKNOWN)
+    )
+    handler = spec.entry["hooks"][0]
+    with subprocess.Popen(
+        _argv(handler["command"]),
+        cwd="/",
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as proc:
+        try:
+            raw, _ = proc.communicate(
+                json.dumps(payload | {"cwd": "/"}).encode(), timeout=handler["timeout"]
+            )
+        finally:
+            finish_group(proc)
+    return proc.returncode == 0 and json.loads(raw) == expected
+
+
+def _reaches_shell(group: dict[str, Any], provider: str) -> bool:
+    """Only exclude provably unrelated tool names. Unfamiliar matchers still need inspection."""
+    pattern = group.get("matcher")
+    if not isinstance(pattern, str) or not pattern:
+        return True
+    # Provider regex dialects differ. Literal alternatives with optional
+    # grouping, anchors or a trailing .* are common to all three.
+    if not re.fullmatch(
+        r"\^?(?:\((?:\?:)?)?(?:[\w-]+(?:\.\*)?\|)*[\w-]+(?:\.\*)?\)?\$?", pattern
+    ):
+        return True
+    try:
+        return bool(re.search(pattern, loss.TOOLS[provider]))
+    except re.error:
+        return True
+
+
+def loss_check(
+    config: paths.HarnessPaths,
+    target: hooks.Destination,
+    says: Callable[[], CodexHooks],
+) -> Check:
+    """The only blocking exception. Neither a marker, an old command nor a trusted neighbour proves coverage."""
+    from . import listener as routes
+
+    provider, path, label = target
+    check = partial(Check, "agents", f"hooks.loss.{provider}.runtime")
+    show = f"Review harness hooks loss show --agent {provider}."
+    acp, code = provider == "antigravity", provider == "codex"
+    state, event = config.state / "loss", loss.EVENT
+    try:
+        runtime = installed_runtime(config.home, "loss")
+        spec = bind(entry("loss", event, state, code, acp), runtime)
+        found = settings.plan(path, state / event, registration=spec)
+        if (
+            found.disabled
+            or shut_off(path)
+            or found.status != "current"
+            or found.planned_stage
+            or found.leaving
+        ):
+            return check(
+                "you",
+                f"{label} shell check missing, disabled, interrupted or from another version.",
+                show,
+            )
+        # Accept exactly the existing advisory T3 routes, including the split
+        # Codex form. Never rewrite them or infer safety from a comment.
+        allowed: list[dict[str, Any]] = []
+        if provider == "claude":
+            if address := listener.address(config.state):
+                allowed.append(routes.entry(event, address).entry)
+        else:
+            current = routes.small(provider, event, config.state).entry
+            allowed.append(current)
+            if code:
+                allowed.extend(
+                    [
+                        current | {"matcher": listener.SEND_ONLY},
+                        routes.small(provider, event, config.state, extra=True).entry,
+                    ]
+                )
+        doc = json.loads(found.before or b"{}")
+        containers = doc if acp else {"hooks": doc["hooks"]}
+        for key, container in containers.items():
+            if container.get("enabled") is False:
+                continue
+            for group in container.get(event, []):
+                if key == spec.container and group == spec.entry:
+                    continue
+                if (
+                    group not in allowed
+                    and group.get("hooks")
+                    and _reaches_shell(group, provider)
+                ):
+                    return check(
+                        "you",
+                        f"{label} has an additional unverified pre-tool registration.",
+                        "Review its scope and blocking behavior.",
+                    )
+        if code:
+            answer = says()
+            if answer.rows is None or answer.why:
+                return check(
+                    "unknown",
+                    f"{label} did not confirm shell hook approval.",
+                    "Check /hooks in Codex.",
+                )
+            at = place(found, spec)
+            expected = (at, spec.entry["matcher"], found.existing)
+            if (
+                answer.off
+                or answer.rows.get(at) != ("", True)
+                or answer.shell.count(expected) != 1
+            ):
+                return check(
+                    "you",
+                    f"{label} shell check disabled, unseen or awaiting approval.",
+                    "Review /hooks in Codex.",
+                )
+        if (
+            not _answers(spec, acp)
+            or runtime != installed_runtime(config.home, "loss")
+            or path.read_bytes() != found.before
+        ):
+            raise settings.Edited
+    except (*PROBLEMS, TypeError, KeyError, AttributeError):
+        return check("unknown", f"{label} shell check cannot be verified.", show)
+    return check(
+        "ok",
+        f"{label} shell registration verified and adapter answered. Running sessions and provider delivery are unchecked.",
+    )
 
 
 def _unheard(family: str, events: Sequence[str]) -> str:
@@ -901,6 +1101,10 @@ def inspect_runtime_hooks(
     # Asked at most once for each home, and only if something of ours stands there.
     ask = cache(probe or partial(ask_codex, config))
     for target in homes:
+        says = partial(ask, target.path.parent)
+        installed = runs_from_installed(config, Path(__file__))
+        if installed:
+            checks.append(loss_check(config, target, says))
         if not os.path.lexists(target.path):
             continue
         try:
@@ -921,7 +1125,8 @@ def inspect_runtime_hooks(
         if any(mark in text for mark in _GUARDS):
             # Only said. Nothing here moves an entry, because in Codex its place decides what a person has approved.
             checks.append(Check("agents", f"hooks.guard.{target.provider}", "you", f"{target.name} still has an entry of a guard that is gone: {target.path}", "Take it out by hand, and in Codex leave an empty group in its place.", note=True))  # fmt: skip
-        says = partial(ask, target.path.parent)
+        if not installed and marker_name("loss") in text:
+            checks.append(loss_check(config, target, says))
         for family in ("radar", "waiting", "scale", "compact", "handed"):
             if family == "compact" and target.provider != "claude":
                 continue
@@ -939,7 +1144,7 @@ def inspect_runtime_hooks(
                 changes.append(
                     f"Re-registered {target.name} {family} hooks with the installed runtime."
                 )
-        if runs_from_installed(config, Path(__file__)):
+        if installed:
             from .listener import check as asks
 
             checks.append(asks(config, target, repair, says))

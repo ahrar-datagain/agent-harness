@@ -1,0 +1,43 @@
+# Before an agent discards work
+
+“Block proven loss and warn when uncertain” — owner, 27 Dec 2026 at 22:11:28 IST
+
+The separate shell entry runs at `PreToolUse` for Claude Code and Codex (`Bash`) and T3 Antigravity (`run_command`).
+It never grants approval. Human commands, Git hooks, pushes and the old compatibility entry are unchanged.
+
+A shared checkout is an active T3 project root, a repository explicitly listed among its tracked folders, or a checkout bound to several open threads.
+An individual worktree stays quiet for its own files, including a linked repository under its T3 folder.
+Removing another worktree by force or changing shared stash entries can still prompt advice. A claim alone proves neither sharing nor permission to discard work.
+Broad staging can warn about a peer's changes. It never blocks.
+
+For a literal reset, restore, checkout or forced switch, the check compares HEAD, the source, the index and the files on disk.
+Unstaging a copy still on disk is safe. A moved file may also have its original bytes elsewhere in HEAD.
+The guard checks the whole committed tree when unstaging selected paths could discard the only staged copy.
+For clean, Git previews the actual flags, exclusions and paths. A refusal names a sample of the lost copies, counts the rest and gives a read-only preview.
+Save the index and working tree as separate binary patches in a new private directory outside the checkout. Back up untracked and ignored files separately.
+Verify both copies. The guard still refuses the discard. Ask the lead for a separate T3 worktree if you need a clean base.
+For changes of your own, inspect both layers and edit only your lines.
+The first unconditional literal Git operation can be checked even before another command, a pipe or standard output redirected to `/dev/null`.
+No changes are made. The check repeats the observations before refusing. A writer can still race after that point.
+
+A pull can replace ignored files in a shared checkout. Before a fetch, the guard cannot know the incoming paths.
+It warns if the merge directory contains ignored files, even inside an ignored directory. Ordinary untracked files alone
+do not cause that warning. A fetch with `git -C` or `env -C` leaves the shell in its original directory.
+To check a fast-forward, fetch separately, inspect the incoming changes and use
+`git merge --ff-only --no-overwrite-ignore <fetched-ref>`. Git then stops if an ignored file would be overwritten.
+
+Unknown directories, ambiguous shell sequences, unsupported options, conversions, conflicts, incomplete reads and changes during
+inspection give advice only. A hook that cannot start or times out may give no answer at all. The check runs independently of the
+listener and reserves two of the provider's five seconds for startup and failure reporting.
+
+## Registration and release
+
+Use `harness hooks loss show` to inspect the exact entry for the installed version. After release clearance, the normal installer appends the check to the managed provider homes through the existing settings editor.
+`harness hooks loss add` uses the same editor for manual repair. `remove` takes out only its owned entry.
+Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider. Codex requires a person's review under
+`/hooks`. No setup or repair grants trust. Disabled or edited entries require review.
+
+`harness hooks loss status` checks the exact registration, version, matcher, timeout, other shell-capable pre-tool routes and Codex approval.
+No result there proves delivery to an existing session. Before release, exercise a harmless read, a warning and a prevented
+loss in an invented shared checkout through each supported provider mode. Check that the original command did not run,
+that the alternative works and that a direct shell is unaffected. A missing, stale or unverified route is a coverage gap.

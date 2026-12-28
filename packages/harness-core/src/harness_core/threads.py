@@ -604,6 +604,69 @@ def got_a_folder(thread: str) -> bool:
         return db.execute(query, (thread,)).fetchone() == (thread,)
 
 
+def checkout_bindings(
+    root: Path, until: float, *, container: Path | None = None
+) -> tuple[tuple[str, str], ...]:
+    """Project roots must match exactly. Only linked worktrees can also have a T3 container."""
+    try:
+        return _bindings(root, until, container, tracked=True)
+    except HarnessError as exc:
+        if exc.code != "t3_run_schema":
+            raise
+        # Older stores have no extra project folders. They still record
+        # exact project and worktree bindings.
+        return _bindings(root, until, container, tracked=False)
+
+
+def _bindings(
+    root: Path, until: float, container: Path | None, *, tracked: bool
+) -> tuple[tuple[str, str], ...]:
+    names = ("thread_id", "payload_json", "archived_at", "deleted_at", "project_id")
+    columns: dict[str, Mapping[str, str]] = {
+        _THREADS: dict.fromkeys(names, "TEXT"),
+        _PROJECTS: _FOR_WORK[_PROJECTS],
+    }
+    extra = "NULL"
+    if tracked:
+        columns[_PROJECTS] = {**columns[_PROJECTS], "tracked_folders_json": "TEXT"}
+        extra = "tracked_folders_json"
+    # A T3 workspace can contain several repositories. Only its recorded
+    # folders count, never a common prefix or a directory inferred from it.
+    query = f"""
+        SELECT 'project', project_id, workspace_root, {extra}
+          FROM {_PROJECTS}
+         WHERE archived_at IS NULL AND deleted_at IS NULL
+           AND (workspace_root = ?1 OR {extra} <> '[]')
+        UNION ALL
+        SELECT 'thread', t.thread_id, NULL, NULL FROM {_THREADS} t JOIN {_PROJECTS} p ON t.project_id = p.project_id
+         WHERE {_WORKTREE} IN (lower(?1), lower(?2)) AND {_json("t", "worktreePath")} IN (?1, ?2)
+           AND p.archived_at IS NULL AND p.deleted_at IS NULL
+           AND t.archived_at IS NULL AND t.deleted_at IS NULL
+           AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+           AND {_json("t", "settledAt")} IS NULL AND {_json("t", "settledOverride")} IS NOT 'settled'
+           AND {_json("t", "handoff.state")} IS NULL
+         ORDER BY 1, 2
+    """
+    found: list[tuple[str, str]] = []
+    path = str(root)
+    with t3_runs.table_reader(columns, {}, functions=_FOLDER_FUNCTIONS) as db:
+        with t3_runs.deadline(db, until):
+            for kind, key, workspace, raw in db.execute(
+                query, (path, str(container) if container else None)
+            ):
+                if kind == "thread" or workspace == path:
+                    found.append((kind, key))
+                    continue
+                # A JSON string containing a serialized record is not a folder.
+                folders: object = json.loads(raw)
+                if isinstance(folders, list) and any(
+                    item.get("path") == path
+                    for item in _tables(cast(list[object], folders))
+                ):
+                    found.append((kind, key))
+    return tuple(found)
+
+
 def own_worktree(thread: str) -> tuple[Path, int] | None:
     """The worktree bound to just this open thread, and the first second of its life. A project root never counts."""
     names = ("thread_id", "payload_json", "created_at", "archived_at", "deleted_at")

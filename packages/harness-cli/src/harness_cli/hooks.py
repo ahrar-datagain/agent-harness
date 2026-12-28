@@ -465,6 +465,12 @@ def inspect(
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
+    loss = modes.add_parser(
+        "loss", help="Inspect or register the separate shell check for discarded work."
+    )
+    loss.add_argument("change", choices=("show", "status", "add", "remove"))
+    loss.add_argument("--agent", choices=("claude", "codex", "antigravity"))
+    loss.add_argument("--dry-run", action="store_true")
     for action in ("add", "status", "sync", "remove"):
         sub = modes.add_parser(action)
         sub.add_argument("--workspace", type=Path, required=action in ("add", "remove"))
@@ -481,6 +487,17 @@ def run(argv: Sequence[str]) -> int:
             sub.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     config = paths.resolve()
+    if args.action == "loss":
+        from functools import partial
+
+        from . import review_hooks
+
+        if args.dry_run and args.change not in ("add", "remove"):
+            parser.error("--dry-run applies to add and remove")
+        args.action = args.change
+        return review_hooks.manage(
+            "loss", partial(review_hooks.entry, "loss"), args, config
+        )
     try:
         if args.action in ("status", "sync"):
             rows, changes = inspect(
