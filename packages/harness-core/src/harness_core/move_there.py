@@ -24,6 +24,7 @@ import sqlite3
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -79,21 +80,35 @@ def here() -> str:
 # --- small things ---------------------------------------------------------------------------------------------------
 
 
+# An edit can have the old size and modification time. A scan must also check the change time, and must
+# re-enter folders whose permissions could have changed since the untracked cache was populated.
+SCAN_SETTINGS: Final = (
+    "core.trustctime=true",
+    "core.checkStat=default",
+    "core.untrackedCache=false",
+)
+
+
 def run_git(
     repo: Path,
     *args: str,
     data: str | None = None,
     env: Mapping[str, str] | None = None,
     check: bool = True,
+    scan: bool = False,
 ) -> str:
     """Git without hooks, questions and settings of the caller's own environment. And only what a commit says itself of
     its parents counts, as in `leak.repository.offline`, which a file that is sent along can't ask."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     clean |= {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": "/dev/null/none"}
     clean |= {"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(env or {})}
+    if scan:
+        clean |= {"GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1"}
     verb = next((one for one in args if one[:1] != "-" and "=" not in one), "")
     fixed = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "gc.auto=0")
     settings = (*fixed, "maintenance.auto=false")
+    if scan:
+        settings += (*SCAN_SETTINGS, "core.splitIndex=false")
     argv = ["git", *(part for one in settings for part in ("-c", one))]
     try:
         done = subprocess.run(
@@ -107,12 +122,35 @@ def run_git(
         )
     except subprocess.TimeoutExpired:
         raise No(f"{repo.name}: git {verb} took too long.") from None
+    if scan and (
+        done.returncode or any(map(scan_problem, os.fsdecode(done.stderr).split("\n")))
+    ):
+        # Diagnostics may contain private paths or the output of a filter.
+        raise No(
+            f"{repo.name}: Git could not check all open files. Check folder access and required filters before moving."
+        )
     if check and done.returncode:
         error = done.stderr.decode(errors="surrogateescape").strip()
         why = (error.splitlines() or ["no reason given"])[-1]
         raise No(f"{repo.name}: git {verb} failed ({why[:200]}).")
     said = done.stdout.decode(errors="surrogateescape")
     return said.rstrip("\n") if not done.returncode else ""
+
+
+_SYSTEM_ERRORS: Final = frozenset(map(os.strerror, errno.errorcode))
+
+
+def scan_problem(line: str) -> bool:
+    """Git can skip a whole folder or just name a tracked file and a system error, yet exit successfully."""
+    return line.startswith(
+        (
+            "warning: could not open directory",
+            "warning: unable to access",
+            "warning: unable to read",
+            "error:",
+            "fatal:",
+        )
+    ) or (": " in line and line.rpartition(": ")[2] in _SYSTEM_ERRORS)
 
 
 def place(text: str) -> Path:
@@ -610,18 +648,30 @@ def _whole_tree(folder: Path, row: Mapping[str, Any]) -> bool:
     return work_tree(folder) == run_git(folder, "rev-parse", f"{row['open']}^{{tree}}")
 
 
-def work_tree(folder: Path) -> str:
-    """The files of a checkout as they lie there, as the number of a tree. Its own index stays as it is."""
+@contextlib.contextmanager
+def private_index(folder: Path) -> Generator[dict[str, str]]:
+    """Each look has its own index, also for two looks in the same process."""
     index = Path(run_git(folder, "rev-parse", "--absolute-git-dir")) / "index"
-    own = index.with_name(f"harness-move-look.{os.getpid()}")
-    try:
-        # With its time, or Git takes a file for unchanged that was written again in the second it was staged.
-        shutil.copy2(index, own)
-        env = {"GIT_INDEX_FILE": str(own)}
-        run_git(folder, "add", "--all", env=env)
-        return run_git(folder, "write-tree", env=env)
-    finally:
-        own.unlink(missing_ok=True)
+    if not index.is_file(follow_symlinks=False):
+        raise No(f"{folder.name}: Git's index could not be checked.")
+    with tempfile.TemporaryDirectory(
+        dir=index.parent, prefix="harness-move-"
+    ) as directory:
+        # With its time, or Git takes a file for unchanged that was written in the second it was staged.
+        own = Path(directory) / "index"
+        shutil.copy2(index, own, follow_symlinks=False)
+        if not own.is_file(follow_symlinks=False):
+            raise No(f"{folder.name}: Git's index changed during the scan.")
+        yield {"GIT_INDEX_FILE": str(own)}
+
+
+def work_tree(folder: Path, *, before_write: Callable[[], None] | None = None) -> str:
+    """The files of a checkout as they lie there, as the number of a tree. Its own index stays as it is."""
+    with private_index(folder) as env:
+        run_git(folder, "add", "--all", env=env, scan=True)
+        if before_write:
+            before_write()
+        return run_git(folder, "write-tree", env=env, scan=True)
 
 
 def may_have(repo: Path, row: Mapping[str, Any]) -> None:

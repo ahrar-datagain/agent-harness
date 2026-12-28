@@ -30,10 +30,12 @@ from harness_core.copies_pieces import (
     ASKED,
     BRANCH,
     FOLDER,
+    PRIVATE,
     SHARED,
     STAGED,
     STASH,
     TOLD,
+    UNCHECKED,
     UNDER,
     UNTRACKED,
     Commit,
@@ -112,9 +114,20 @@ def unquoted(said: str) -> str:
 def table(about: Mapping[str, str], files: Iterable[File]) -> bytes:
     """The table of one piece. The path stands last, because everything else has no spaces that matter. It says itself how many
     files it has, so that one that lost its end does not count as whole."""
-    these = [f"{_row(one)}\n" for one in files]
-    head = {_FILES: str(len(these))} | dict(about)
-    head[_FILES] = head.pop(_FILES)
+    head = dict(about)
+    these: list[str] = []
+    for one in files:
+        if one.why == PRIVATE:
+            # With neither the path nor the gitlink we cannot verify the whole tree.
+            # Even older readers understand a missing tree and the table-wide warning.
+            head["tree"] = ""
+            lacks = head.get("lacks", "")
+            if PRIVATE not in lacks:
+                head["lacks"] = "; ".join(filter(None, (lacks, PRIVATE)))
+        else:
+            these.append(f"{_row(one)}\n")
+    head.pop(_FILES, None)
+    head[_FILES] = str(len(these))
     said = "".join(f"{key}\t{value}\n" for key, value in head.items())
     return _bytes(f"{said}\n{''.join(these)}")
 
@@ -200,17 +213,43 @@ def _file(row: str) -> File | None:
     return File(where, how, mode, oid, state, why, unquoted(path), rest)
 
 
-def missing(files: Iterable[File]) -> list[str]:
+UNCERTAIN: Final = "Working text kept but not compared by Git. Check required filters and keep the originals"
+
+
+def unchecked(one: File) -> bool:
+    return one.how == UNCHECKED and one.state in (IN, CUT)
+
+
+def _uncertain(paths: Sequence[str], table: str) -> str:
+    """Only the repeated warning is shortened. The table retains all versions and their paths."""
+    examples = [*paths[: _MOST - 1], paths[-1]]
+    return (
+        f"{many(len(paths), 'file')}. {UNCERTAIN}. "
+        f"Examples include {', '.join(map(quoted, examples))}. All paths are in {table}"
+    )
+
+
+def missing(files: Iterable[File], table: str = "") -> list[str]:
     """What of these files is not in the copy as it is, one line for all of a kind in a folder."""
     out: dict[tuple[str, str], int] = defaultdict(int)
     found: list[str] = []
+    uncertain: list[str] = []
     for one in files:
+        if one.why == PRIVATE:
+            found.append(PRIVATE)
+            continue
+        if unchecked(one):
+            uncertain.append(one.path)
         if one.state == CUT:
             found.append(f"{quoted(one.path)}: {_CUT} ({one.why})")
         elif one.state == OUT and one.why.endswith((KIND, LOOSE)):
             out[quoted(one.path.rpartition("/")[0] or "."), one.why] += 1
         elif one.state == OUT:
             found.append(f"{quoted(one.path)}: {one.why}")
+    if table and len(uncertain) > _MOST:
+        found.append(_uncertain(uncertain, table))
+    else:
+        found.extend(f"{quoted(path)}: {UNCERTAIN}" for path in uncertain)
     kinds = [f"{at}/: {many(n, 'file')}, {why}" for (at, why), n in out.items()]
     return list(dict.fromkeys([*found, *kinds]))
 
@@ -255,10 +294,12 @@ _WORDS: Final = {end: said for said, ends in _GROUPS.items() for end in ends.spl
 
 def _reason(one: File) -> str:
     """Why a file is not in the copy as it is, in words that count many of them. Empty if it is."""
+    if one.why == PRIVATE:
+        return PRIVATE
     if one.state == CUT:
         return "file* with a password or key cut out"
     if one.state != OUT:
-        return ""
+        return f"file*: {UNCERTAIN}" if unchecked(one) else ""
     if one.why.endswith((KIND, LOOSE)):
         end = one.why.partition(",")[0]
         other = f"{end} file*" if end.isalnum() else "file* of other kinds"
@@ -427,7 +468,11 @@ def way_back(project: str, name: str, text: str) -> str:
 def names(files: Sequence[File]) -> str:
     """The files of a piece."""
     text = ""
-    for where, these in itertools.groupby(files, key=lambda one: one.where):
+    grouped = sum(map(unchecked, files)) > _MOST
+    shown = (
+        one for one in files if one.why != PRIVATE and not (grouped and unchecked(one))
+    )
+    for where, these in itertools.groupby(shown, key=lambda one: one.where):
         text += f"\n{WHERE[where]}\n"
         text += "".join(f"  {one.how:<11} {quoted(one.path)}\n" for one in these)
     return text
@@ -519,7 +564,8 @@ def lacking(state: Row) -> dict[str, Lacks]:
     """Everything of the open work that is not in the copy, or not as it is, and that somebody has to look at, by repository.
     This makes the copy incomplete, and nothing else does."""
     found: dict[str, Lacks] = {
-        name: dict.fromkeys(repo["trouble"], 1) | pressing(repo["lacks"])
+        repo.get("excluded", name): dict.fromkeys(repo["trouble"], 1)
+        | ({} if repo.get("excluded") else pressing(repo["lacks"]))
         for name, repo in state["repos"].items()
     }
     found |= {name: {said: 1} for name, said in _not_copied(state).items()}
@@ -542,7 +588,7 @@ def _left(left: Mapping[str, Lacks]) -> str:
             same[tuple(its)].append(name)
     first = (f"{', '.join(names)}: {', '.join(said)}" for said, names in same.items())
     text = "".join(_wrapped(said, 6) for said in first) + text
-    return f"\n\nSOMEBODY SHOULD LOOK AT THIS: IT IS NOT IN THE COPY, OR NOT AS IT IS\n\n{text}\n{MISSING} has every name.\n"
+    return f"\n\nSOMEBODY SHOULD LOOK AT THIS: IT IS NOT IN THE COPY, OR NOT AS IT IS\n\n{text}\n{MISSING} lists the names we know.\n"
 
 
 def _wrapped(text: str, further: int, first: int = 2) -> str:
@@ -567,19 +613,33 @@ MISSING: Final = "MISSING.txt"
 
 def summary(state: Row) -> str:
     """The first lines of the list. Whoever reads no further knows whether something is missing."""
-    left = number(lacking(state))
-    repos = [repo["pieces"] for repo in state["repos"].values() if repo["pieces"]]
+    attention = lacking(state)
+    left = number(attention)
+    live = {
+        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
+    }
+    repos = [repo["pieces"] for repo in live.values() if repo["pieces"]]
     pieces = [piece for these in repos for piece in these.values()]
     open_ = sum(bool(one["open"]) for one in pieces)
     text = f"Unfinished work on {state['machine']}, copied on {moment(state['at']).strip()}\n"
     never: Counter[str] = Counter()
-    for repo in state["repos"].values():
+    for repo in live.values():
         never.update(by_rule(repo["lacks"]))
     out = f"{many(never.total(), 'file')} that never {'goes' if never.total() == 1 else 'go'} in by rule: "
     out += _some(counted(never), 4, "other kind")
     if left:
         text += f"{many(left, 'thing needs', 'things need')} a look, because the copy lacks {'it' if left == 1 else 'them'} or has "
         text += f"{'it' if left == 1 else 'them'} in another way. See below.\n"
+        if any(
+            PRIVATE in reason for reasons_ in attention.values() for reason in reasons_
+        ):
+            text += f"{PRIVATE}.\n"
+        if any(
+            "retained" in piece
+            for repo in state["repos"].values()
+            for piece in repo["pieces"].values()
+        ):
+            text += f"Earlier work was retained where the new copy was uncertain. See {LIST} for coverage.\n"
         text += f"It also lacks {out}.\n\n" if never else "\n"
     elif never:
         text += f"Everything is in it but {out}.\n\n"
@@ -589,14 +649,12 @@ def summary(state: Row) -> str:
     if open_:
         text += f" {many(open_, 'piece has', 'pieces have')} files that are in no commit yet."
     text += "\nUnfinished is what the server does not have."
-    text += _how_old(state)
-    gone = [one for repo in state["repos"].values() for one in repo["gone"].values()]
+    text += _how_old(state | {"repos": live})
+    gone = [one for repo in live.values() for one in repo["gone"].values()]
     if part := sum(bool(_short_of(one)) for one in gone):
         text += f"\nOf {many(len(gone), 'piece')} that {'is' if len(gone) == 1 else 'are'} no longer on this machine, "
         text += f"{many(part, 'lacks', 'lack')} something. They stand further below."
-    if kept := sum(
-        sum(pressing(one["kept"]).values()) for one in state["repos"].values()
-    ):
+    if kept := sum(sum(pressing(one["kept"]).values()) for one in live.values()):
         text += f"\nOf the old states that projects keep {many(kept, 'file needs', 'files need')} a look. They stand further below too."
     return text
 
@@ -604,7 +662,9 @@ def summary(state: Row) -> str:
 def listing(state: Row) -> str:
     """The list that somebody reads first."""
     now = state["at"]
-    repos: dict[str, Row] = state["repos"]
+    repos: dict[str, Row] = {
+        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
+    }
     text = summary(state) + "\n"
     if left := lacking(state):
         text += _left(left)
@@ -631,7 +691,7 @@ def listing(state: Row) -> str:
         if shared := repo["shared"]:
             text += _wrapped(f"What many of them share: {_lacks(shared)}", 6)
         text += _pieces(pieces, now)
-    text += _old(repos) + _gone(repos) + _about(state)
+    text += _old(repos) + _gone(repos) + _about(state | {"repos": repos})
     return text
 
 
@@ -757,12 +817,19 @@ def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list
         for file in (file for _, found_ in these for file in found_):
             if reason := _reason(file):
                 why = f"{_CUT} ({file.why})" if file.state == CUT else file.why
+                if unchecked(file):
+                    why = f"{UNCERTAIN}. {why}" if why else UNCERTAIN
                 its.add(Missing(file.path, why, reason))
             if file.state in (IN, CUT) and file.why.endswith(MAY):
                 found[Missing(file.path, MAY, "")][who] = None
                 may |= {file.path} if part not in ("gone", "old") else set()
+        uncertain = sorted(it.path for it in its if it.why == UNCERTAIN)
+        grouped = len(uncertain) > _MOST
+        if grouped:
+            found[Missing("", _uncertain(uncertain, at), UNCERTAIN)][who] = None
         for it in its:
-            found[it][who] = None
+            if not (grouped and it.why == UNCERTAIN):
+                found[it][who] = None
             known[part].add((it.reason, it.path or who))
     # What is not on this machine any more is counted by itself, and so is what is kept of earlier days.
     repo["lacks"] = lacks(known[""] | known["shared"])
@@ -776,14 +843,18 @@ _SHARE: Final = "what many branches share"
 
 
 def every(state: Row, found: Mapping[str, Mapping[Missing, Sequence[str]]]) -> str:
-    """The second file: each name that is not in the copy or not as it is, with the reason and the pieces that lack it. What
-    somebody has to look at stands before what never goes in. Then those that are in it and may hold a password."""
-    text = f"Every file that is not in the copy of {moment(state['at']).strip()}, or not as it is.\n"
+    """The reasons for omissions, the pieces affected and where to find the full lists of names."""
+    text = (
+        f"What is missing or different in the copy of {moment(state['at']).strip()}.\n"
+    )
     text += f"{LIST} says the same in numbers.\n"
     may = ""
     for name, repo in state["repos"].items():
-        its = sorted(found[name].items(), key=lambda one: (one[0].reason in _RULE, one))
         said = [f"  {one}\n" for one in repo["trouble"]]
+        if masked := repo.get("excluded"):
+            text += f"\n{masked}\n{''.join(said)}"
+            continue
+        its = sorted(found[name].items(), key=lambda one: (one[0].reason in _RULE, one))
         for it, who in its:
             path = f"{quoted(it.path)}: " if it.path else ""
             if it.reason:
@@ -862,7 +933,7 @@ def _how_old(state: Row) -> str:
     )
     text = ""
     if none:
-        text += f"\nFor {many(none, 'repository', 'repositories')} no server is known here, so all of their work is in this list."
+        text += f"\nFor {many(none, 'repository', 'repositories')} no server is known here, so all their work counts as unfinished."
     if old:
         text += f"\nFor {many(old, 'repository', 'repositories')} the last news of the server is more than two days old, so work that is safe by now can be in it too."
     return text + ("\nThe end of the list says what counts." if text else "")

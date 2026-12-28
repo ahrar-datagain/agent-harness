@@ -418,11 +418,18 @@ def _plan(copy: _Copy, at: Path, table: Table, git: _Git, long: bool) -> _Plan:
         _same_tree(git, base, layers, table.about["tree"], at, long)
     of_open |= layers.lay(files[UNTRACKED] if stash else files[OPEN], LAST)
     left = [
-        Left("", OTHER, one.about["lacks"])
-        for one in (table, *(one for _, one in below))
-        if one.about["lacks"]
+        Left("", OTHER, one.about["lacks"]) for _, one in below if one.about["lacks"]
     ]
     left += layers.left.values()
+    uncertain = [one.path for one in files[OPEN] if copies_text.unchecked(one)]
+    if uncertain:
+        # Replace the general warning for older readers with the affected names.
+        lacks = "; ".join(
+            part for part in lacks.split("; ") if part != copies_text.UNCERTAIN
+        )
+        left.extend(Left(path, OTHER, copies_text.UNCERTAIN) for path in uncertain)
+    if lacks:
+        left.append(Left("", OTHER, lacks))
     staged: dict[str, _Stands] = {}
     for one in files[STAGED]:
         say = "the version that was staged: "
@@ -795,7 +802,7 @@ class _Made:
         verb = "goes" if len(its) == 1 else "go"
         return [
             f"{files} {verb} through a program of this clone ({', '.join(sorted({*its}))}) when Git writes them. It was not started: what "
-            "lies there is what the commit has. To let Git write one with it, delete the file and call `git checkout -- FILE`."
+            "lies there is what the commit has. Check the filter and keep the originals before asking Git to rewrite a file."
         ]
 
     def _open(self, copy: _Copy, plan: _Plan) -> None:
@@ -999,8 +1006,7 @@ def _remarks(table: Table) -> list[str]:
     said: list[str] = []
     if table.about["busy"]:
         said.append(
-            f"It was in the middle of {table.about['busy']} when it was copied. The files are as they were then, but Git does not "
-            "know of that any more."
+            f"It was in the middle of {table.about['busy']} when it was copied. Git has no record of that operation here."
         )
     if table.about["kind"] == STASH:
         said.append("What was in the stash lies in the folder as open files.")
@@ -1040,10 +1046,7 @@ def summary(done: Back) -> str:
     else:
         # What a table lacks as a whole has no path.
         n = len({one.path for one in done.left if one.path})
-        some = (
-            f" {copies_text.many(n, 'file')} {'is' if n == 1 else 'are'} not as before."
-        )
-        some = f"{some if n else ''} All else is back, {where}."
-        text = f"NOT EVERYTHING IS BACK.{some}\n\n"
-        text += f"{told(done.left)}\nAll names: {done.list_}\n"
+        what = copies_text.many(n, "file") if n else "the result"
+        text = f"NOT EVERYTHING IS BACK. Check {what} {where}.\n\n"
+        text += f"{told(done.left)}\nDetails: {done.list_}\n"
     return text + "".join(f"\n{one}\n" for one in done.remarks)

@@ -485,6 +485,9 @@ def _row(one: Mapping[str, Any], old: str) -> None:
             said = f"stayed here. {one.get('why', '')}"
         case stage:
             said = f"to {one['machine']}: {_STAGE[stage]}. {one.get('why', '')}"
+    if one["stage"] in ("gone", "done"):
+        for what in one.get("newer") or ():
+            said += f"\n    {printable(what)}"
     print(f"{when}  {one['move']}  {title} {said}".rstrip())
     if old and old not in said:  # Or the reason has it already.
         print(f"    {old}")

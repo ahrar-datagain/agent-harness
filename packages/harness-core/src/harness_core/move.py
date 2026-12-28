@@ -35,6 +35,7 @@ from harness_core import (
     credential_text,
     desk,
     files,
+    hidden_files,
     host,
     locks,
     machines,
@@ -747,7 +748,33 @@ def look(
     machine, _ = target(config, name)
     now = seen(thread)
     folder = _may_go(now)
-    record["left"] = _held(config, thread, folder)
+    source = move_code.entry(folder, record)
+    root = source[0].root if source else folder
+    if source and root != folder and not move_there.same_place(now["root"], source[1]):
+        raise No("The linked checkout does not belong to this thread's project.")
+    tries = 0
+    while True:
+        try:
+            return _scan(config, record, card, machine, now, folder, source)
+        except move_code.Again:
+            tries += 1
+            if not source or tries == _TRIES:
+                raise
+            source = move_code.refresh(folder, source[0])
+
+
+def _scan(
+    config: paths.HarnessPaths,
+    record: Record,
+    card: bool,
+    machine: Machine,
+    now: Mapping[str, Any],
+    folder: Path,
+    source: move_code.Source | None,
+) -> list[dict[str, Any]]:
+    name, thread = record["machine"], record["thread"]
+    root = source[0].root if source else folder
+    record["left"] = _held(config, thread, root)
     if now["fork"]:
         record["left"].append(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
@@ -759,10 +786,18 @@ def look(
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
-    kind, repos = move_code.find(folder)
-    record["items"], keys = open_items(config, thread, folder, repos)
+    kind, repos = move_code.find(folder, source=source)
+    if "kind" in record and kind != record["kind"]:
+        raise No("The thread's folder changed during the scan. Try again.")
+    record["items"], keys = open_items(config, thread, root, repos)
+    if kind == "one":
+        if source is None:
+            raise No("A repository appeared in the thread's folder. Try again.")
+        move_code.pin(record, folder, source[0])
+    else:
+        source = None
     rows = move_code.each(
-        lambda one: move_code.describe(Path(one["path"]), kind),
+        lambda one: move_code.describe(Path(one["path"]), kind, source=source),
         [{"path": str(one)} for one in repos],
     )
     if card and any(one["open"] != one["commit"] for one in rows):
@@ -771,8 +806,8 @@ def look(
             f"There is open work in {names}. A move that waits for a person can't take it along. Commit it, then ask again."
         )
     project = _project_of(rows, kind)
-    record["loose"] = move_code.beside(kind, folder, project)
-    ids = _searched(record, folder)
+    record["loose"] = move_code.beside(kind, root, project)
+    ids = _searched(record, root)
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
@@ -794,10 +829,14 @@ def look(
         secret = [one for one in alone if secret_files.by_path(one)]
         _stay(record, row, secret, "Git ignores it, and such files hold secrets")
     why = "Git was told not to look at it, so the version that Git knows went there"
-    for row, changed in zip(rows, move_code.each(move_code.unshown, rows), strict=True):
+    marked = move_code.each(move_code.unshown, rows)
+    for row, (changed, unknown) in zip(rows, marked, strict=True):
+        _stay(record, row, unknown, hidden_files.NOT_COMPARED)
         _stay(record, row, changed, why)
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
+    if source:
+        move_code.unchanged(folder, source[0])
     there = ask(
         name,
         machine,
@@ -846,7 +885,7 @@ def look(
         "project": str(project),
         "project_there": there["project"],
         "project_id": there["project_id"] if kind == "one" else there["moved_id"],
-        "linked": move_code.linked(kind, folder, project),
+        "linked": move_code.linked(kind, root, project),
         "notice": now["going"].get("handoffId", ""),
         "label": _label(rows[0], record["move"]),
         "old": _old_paths(config, thread, folder),
@@ -869,6 +908,8 @@ def look(
         record[key] = [printable(one) for one in record[key]]
     for row in rows:
         row["home"] = str(_absolute(row["home"], there["home"]))
+    if source:
+        move_code.unchanged(folder, source[0], commit=rows[0]["commit"])
     return cast(list[dict[str, Any]], there["repos"])
 
 
@@ -1076,6 +1117,7 @@ def send(
     config: paths.HarnessPaths, record: Record, have: Sequence[Mapping[str, Any]]
 ) -> None:
     """Bring everything there under names that nobody uses. If it fails, nothing of it stays, here or there."""
+    checkout = move_code.check(record)
     machine, _ = target(config, record["machine"])
     work = files.ensure_private_dir(
         config.state / "moves" / record["move"], base=config.state
@@ -1086,7 +1128,9 @@ def send(
         def pack(row: Mapping[str, Any]) -> tuple[int, int]:
             at: int = row["at"]
             area = move_code.area(record["move"], at)
-            return move_code.pack(repos[at], have[at], area, work / f"{at}.bundle")
+            return move_code.pack(
+                repos[at], have[at], area, work / f"{at}.bundle", checkout=checkout
+            )
 
         sizes = move_code.each(pack, [{"at": at} for at in range(len(repos))])
         parts = [work / f"{at}.bundle" for at, size in enumerate(sizes) if size[0]]
@@ -1105,6 +1149,7 @@ def send(
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
         # From here on something may lie there.
+        move_code.check(record)
         save(config, record, "sending")
         told = ask(record["machine"], machine, job, _blocks(parts), seconds=_CARRY_S)
         record["project_id"] = told["moved_id"] or record["project_id"]
@@ -1234,8 +1279,8 @@ def _leave(
         with _alone(config, record):
             _wanted(config, record)
             have = look(config, record)
-            _try(partial(send, config, record, have), config, record)
             try:
+                _try(partial(send, config, record, have), config, record)
                 _try(partial(_hold, config, record), config, record)
             except move_code.Again as again:
                 tries += 1
@@ -1267,7 +1312,9 @@ def _leave(
 
 def _try(work: Callable[[], None], config: paths.HarnessPaths, record: Record) -> None:
     try:
+        move_code.check(record)
         work()
+        move_code.check(record)
     except Exception:
         _return(config, record)
         raise
@@ -1288,6 +1335,12 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
     _may_go(now)
+    folder = Path(now["folder"])
+    checkout = move_code.check(record, folder=folder)
+    if checkout and record.get("source_head") != move_code.registration(
+        folder, checkout, head=True
+    ):
+        raise move_code.Again("the branch changed while the checkout was being sent.")
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],
@@ -1487,17 +1540,16 @@ def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
     return True
 
 
-def _thaw(record: Record, *, release: bool) -> list[str]:
+def _thaw(
+    record: Record, *, release: bool, remember: Callable[[], None] | None = None
+) -> list[str]:
+    if record.get("kind") == "one" or "checkout" in record:
+        return move_code.release(record, remember) if release else []
     if "kind" not in record or not Path(record["folder"]).is_dir():
         return []
     if record.get("top"):
         move_code.uncover(Path(record["folder"]), record["note"], record["top"])
         record["top"] = None
-    if record["kind"] == "one":
-        # T3 took what was there at that moment, so nothing was held still and nothing can be newer.
-        if release:
-            move_code.let_go(Path(record["folder"]))
-        return []
     said = move_code.each(
         lambda row: move_code.thaw(row, release=release), record["repos"]
     )
@@ -1541,16 +1593,30 @@ def _went(
     # For whoever clears old folders: the thread is gone, and these commits are the ones that were compared there.
     save(config, record, "gone")
     _look_again(config, record)
-    record["newer"] = _thaw(record, release=True)
+
+    def remember() -> None:
+        save(config, record)
+        if record_of(config, record["move"]) != record:
+            raise No("Could not verify the local record of the release.")
+
+    record["newer"] = _thaw(record, release=True, remember=remember)
+    if record.get("kind") == "one":
+        # Arrival can fail or be cut off. The next status must show what stayed.
+        save(config, record)
     if going["environmentId"] == record["environment"]:
         machine, _ = target(config, record["machine"])
         job = {"do": "arrive", "move": record["move"], "there": record["there"]}
         try:
             told = ask(record["machine"], machine, job | {"wait": 30}, seconds=300)
         except No as no:
+            kept = (
+                "".join(f"\n{printable(line)}" for line in record["newer"])
+                if record.get("kind") == "one"
+                else ""
+            )
             raise Incomplete(
                 f"The thread is on {record['machine']} now: {address(record)}\nBut its folder there is not complete yet: "
-                f"{no} Try again with: harness move finish {record['move']}\n{still_out(record)}",
+                f"{no} Try again with: harness move finish {record['move']}\n{still_out(record)}{kept}",
                 record,
             ) from None
         record["arrived"] = {key: told[key] for key in ("folder", "repos", "paths")}

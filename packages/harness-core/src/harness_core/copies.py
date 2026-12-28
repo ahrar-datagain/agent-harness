@@ -42,10 +42,12 @@ from harness_core import (
     copies_text,
     credential_text,
     files,
+    hidden_files,
     machines,
     migration_map,
     open_file,
     own_changes,
+    parity,
     paths,
     threads,
     workspace_policy,
@@ -183,6 +185,7 @@ class _Store:
         self.root, self.seen = root, seen
         self.took: dict[tuple[str, str], tuple[str, str]] = {}
         self.have: set[str] = set()
+        self.pending: set[str] | None = None
         self.wrote = 0
         # Whoever left something half done was cut off, and only one at a time writes here.
         copies_compare.clear(root)
@@ -202,6 +205,12 @@ class _Store:
         return data
 
     def _write(self, name: str, data: bytes) -> None:
+        # Older copies can have a cut text but no recorded digest of what was left.
+        # Never replace bytes referenced by any table, even while considering a new one.
+        if name in self.have:
+            if self._read(name) != data:
+                raise HarnessError("copies_version_changed")
+            return
         at = self._at(name)
         files.ensure_private_dir(at.parent, base=self.root)
         files.atomic_write(at, data, durable=False)
@@ -212,7 +221,14 @@ class _Store:
         """A text or a table. One that is the same as before is not written."""
         at = self.root / name
         files.ensure_private_dir(at.parent, base=self.root)
-        if files.read_bytes(at) != data:
+        current = (
+            self.root / _NEW / name if self.pending and name in self.pending else at
+        )
+        if files.read_bytes(current) != data:
+            if self.pending is not None:
+                self.pending.add(name)
+                at = self.root / _NEW / name
+                files.ensure_private_dir(at.parent, base=self.root)
             files.atomic_write(at, data, durable=False)
             self.wrote += len(data)
 
@@ -256,10 +272,10 @@ class _Store:
             size = len(data)
             text, said = copies_allowed.content(data, how)
             rest = self._rest(oid, text, said)
-            self.seen[mark] = [said, size, *[rest] * bool(rest)]
             name = self._named(oid, said)
             if keep and name:
                 self._write(name, text)
+            self.seen[mark] = [said, size, *[rest] * bool(rest)]
         if not name:
             return _Look(OUT, said, size)
         if said.startswith(CUT):
@@ -528,6 +544,41 @@ class _Job(NamedTuple):
     changes: list[_Change]
 
 
+def _warn(store: _Store, one: Row, reason: str, *, earlier: float | None = None) -> Row:
+    """Keep every row, including old table formats. Even earlier recovery readers see the warning."""
+    warning = reason
+    if earlier is not None:
+        when = one.get("retained", earlier)
+        date_ = f" from {copies_text.moment(when).strip()}" if when else ""
+        warning = f"Earlier copy{date_} retained. {reason}"
+        one = one | {"retained": when}
+    previous = one.get("warning")
+    lacks = {why: n for why, n in one["lacks"].items() if why != previous}
+    lacks[warning] = 1
+    text = one["text"]
+
+    def read(suffix: str) -> bytes | None:
+        name = text + suffix
+        root = (
+            store.root / _NEW if store.pending and name in store.pending else store.root
+        )
+        return files.read_bytes(root / name)
+
+    if raw := read(".files"):
+        top, gap, rows = raw.partition(b"\n\n")
+        if gap:
+            header = dict(line.split(b"\t", 1) for line in top.split(b"\n"))
+            old = header.get(b"lacks", b"").split(b"; ")
+            reasons = [why for why in old if why and why != _bytes(previous or "")]
+            header[b"lacks"] = b"; ".join([*reasons, _bytes(warning)])
+            top = b"\n".join(k + b"\t" + v for k, v in header.items())
+            store.put(f"{text}.files", top + gap + rows)
+    if raw := read(".txt"):
+        head = copies_text.verdict(lacks, False)
+        store.put(f"{text}.txt", _bytes(head + "\n") + raw.partition(b"\n")[2])
+    return one | {"warning": warning, "lacks": lacks, "sign": ""}
+
+
 class _Repo:
     """One repository on its way into the copy."""
 
@@ -549,6 +600,8 @@ class _Repo:
         self.pieces: Row = {}
         self.weeks: dict[str, list[tuple[Piece, list[File]]]] = defaultdict(list)
         self.jobs: list[_Job] = []
+        self.checkouts: dict[str, Checkout] = {}
+        self.coverage = ""
 
     def run(self) -> Row:
         repo, work = self.work.repo, self.work
@@ -588,7 +641,61 @@ class _Repo:
             "old": old,
         }
 
+    def publish(self) -> Row | None:
+        """Only immutable file versions can go straight into the copy. Until the final check,
+        a changed shared table could invalidate even an untouched piece from the previous run."""
+        pending = self.store.pending = set[str]()
+        try:
+            found = self.run()
+            self.coverage = copies_pieces.recheck(self.work)
+            previous = self.before.get("gone", {}) | self.before.get("pieces", {})
+            held: dict[str, str] = {}
+            for text, checkout in self.checkouts.items():
+                if not checkout.trouble or checkout.trouble == copies_pieces.PRIVATE:
+                    continue
+                if text in previous and (
+                    previous[text].get("open") or not self.pieces[text]["open"]
+                ):
+                    held[text] = checkout.trouble
+                    pending.difference_update((f"{text}.txt", f"{text}.files"))
+                elif checkout.trouble not in self.pieces[text]["lacks"]:
+                    self.pieces[text] = _warn(
+                        self.store, self.pieces[text], checkout.trouble
+                    )
+            # A shared commit can now be relative to a different server or common line.
+            # Do not replace any of its dependencies when the earlier piece still needs them.
+            conflict = any(previous[key]["line"] for key in held) and any(
+                name.startswith("lines/")
+                and name.endswith(".files")
+                and (self.store.root / name).exists()
+                for name in pending
+            )
+            self.store.pending = None
+            if conflict:
+                self.coverage = "The common line changed during an incomplete scan. Keep the originals and try again"
+                for key, one in self.before["pieces"].items():
+                    self.before["pieces"][key] = _warn(
+                        self.store,
+                        one,
+                        held.get(key, self.coverage),
+                        earlier=self.before["at"],
+                    )
+                return None
+            for text, why in held.items():
+                self.pieces[text] = _warn(
+                    self.store, previous[text], why, earlier=self.before["at"]
+                )
+            for name in sorted(pending):
+                (self.store.root / _NEW / name).replace(self.store.root / name)
+            return found
+        finally:
+            self.store.pending = None
+            _away(self.store.root / _NEW)
+
     def _file(self, where: str, row: copies_pieces.Row) -> tuple[File, int]:
+        if PART in (row.mode, row.was) and copies_pieces.private_part(row.path):
+            # A committed change can name the same excluded repository even without a checkout.
+            return File(where, _how(row), "", "", OUT, copies_pieces.PRIVATE, ""), 0
         if not row.oid:
             return _gone(where, row.path), 0
         size = self.settings.file_mb
@@ -677,13 +784,13 @@ class _Repo:
         changes += [
             _Change(one, row.path, row.was, row.before)
             for (where, row), one in zip(kept, rest, strict=True)
-            if where == main
+            if where == main and one.path
         ]
         found = [*loose, *rest]
         plain = [LOST] if rows is None else []
         plain += [f"{copies_text.WHERE[one].lower()}: {LOST}" for one in piece.lost]
         if piece.checkout and piece.checkout.trouble:
-            plain.append(f"its open files ({piece.checkout.trouble})")
+            plain.append(piece.checkout.trouble)
         row = self._row(piece, last)
         row["lacks"] = self._lacks(found, *plain)
         own = {one.path for one in found if one.where in (main, OPEN)}
@@ -700,18 +807,25 @@ class _Repo:
             "lacks": "; ".join(plain),
             "busy": row["busy"],
         }
+        missing = copies_text.missing(found, f"{row['text']}.files")
         said = copies_text.head(
             row,
-            plain + copies_text.missing(found),
+            list(dict.fromkeys(plain + missing)),
             copies_text.missing(one for path, one in below if path not in own),
             copies_text.doubtful(found),
         )
         said += copies_text.commits(self.work.commits, piece.own)
         said += copies_text.names(found)
+        # Older readers also need a warning. They know the table header, but not what "not compared"
+        # means on a row whose readable contents are present.
+        if any(copies_text.unchecked(one) for one in loose):
+            about["lacks"] = "; ".join([*plain, copies_text.UNCERTAIN])
         table = copies_text.table(about, found)
         row["sign"] = _sign(RULE.encode(), _bytes(said), table)
         text = row["text"]
         self.pieces[text] = row
+        if piece.checkout:
+            self.checkouts[text] = piece.checkout
         self.store.put(f"{text}.files", table)
         if self.before.get("pieces", {}).get(text, {}).get("sign") == row["sign"]:
             if (self.store.root / f"{text}.txt").is_file():
@@ -740,9 +854,7 @@ class _Repo:
             "commits": len(piece.own),
             "open": len(at.files) if at else 0,
             "subject": copies_text.line(said.partition("\n")[0]),
-            "thread": copies_text.line(self.titles.get(os.path.realpath(at.at), ""))
-            if at
-            else "",
+            "thread": copies_text.line(self.titles.get(str(at.root), "")) if at else "",
             "folder": copies_text.quoted(shown(at.at)) if at else "",
             "busy": at.busy if at else "",
             "text": f"pieces/{self.place}/{copies_text.slug(name)}-{mark}",
@@ -817,22 +929,28 @@ class _Repo:
         twice: list[File] = []
         changes: list[_Change] = []
         has, last = 0, 0.0
-        real = Path(os.path.realpath(at.at)) if at else Path()
-        for one in sorted(at.files) if at else ():
-            file, size, when = self._loose(real, one)
+        if not at or not at.unchanged(self.work.repo, scanning=True):
+            return [], [], 0, 0
+        for one in sorted(at.files):
+            file, size, when = self._loose(at, one)
             last = max(last, when)
             if file.state != OUT and has + size > self.settings.piece_mb * 1_000_000:
                 file = file._replace(state=OUT, why=self._full(size))
             has += size if file.state != OUT else 0
             found.append(file)
-            changes.append(_Change(file, one.path, one.was, one.before))
+            # Identical raw bytes need no patch. They prove nothing about a missing clean filter.
+            same = (file.mode, file.oid) == (one.was, one.before)
+            if not (same and copies_text.unchecked(file)):
+                changes.append(_Change(file, one.path, one.was, one.before))
             if one.oid:
                 row = copies_pieces.Row(one.path, one.mode, one.oid, before=one.before)
                 staged, has = self._within([(STAGED, row)], has)
                 twice += staged
+        if not at.unchanged(self.work.repo):
+            return [], [], 0, 0
         return found + twice, changes, has, last
 
-    def _loose(self, at: Path, one: Open) -> tuple[File, int, float]:
+    def _loose(self, checkout: Checkout, one: Open) -> tuple[File, int, float]:
         """One file as it lies in the folder, its size, and when it was changed."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
         if one.stands is not None:
@@ -840,7 +958,25 @@ class _Repo:
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.stands, why=why), 0, 0
         limit, known = self.settings.file_mb, bool(one.before)
-        raw = open_file.read(at, one.path, limit, known=known)
+        at = checkout.root
+        directory = checkout.stamp.directory if checkout.stamp else ()
+        raw = open_file.read(at, one.path, limit, known=known, directory=directory)
+        if raw.why in (open_file.UNREAD, open_file.LINK_ON_THE_WAY) or (
+            not raw.mode and one.how not in (GONE, copies_pieces.UNCHECKED)
+        ):
+            checkout.incomplete(
+                "An open file changed or could not be read. Keep the originals and try again"
+            )
+        if one.how == copies_pieces.UNCHECKED:
+            # Never turn an unsuccessful comparison into a deletion, or trust a replacement link. If the
+            # kind is unknown, even a picture's name can be a link. Name exclusions still apply.
+            if (
+                not raw.mode
+                or raw.mode == copies_allowed.LINK
+                or raw.why == open_file.UNREAD
+            ):
+                why = copies_allowed.why_not(one.path, copies_allowed.LINK, False)
+                return out._replace(why=why or hidden_files.NOT_COMPARED), 0, raw.when
         if not raw.mode:
             return _gone(OPEN, one.path), 0, _gone_since(at / one.path)
         out = out._replace(mode=raw.mode)
@@ -935,7 +1071,11 @@ def _gone_since(path: Path) -> float:
 def shown(at: Path) -> str:
     """A folder for somebody who reads it: the home folder is `~`."""
     at = _from_home(at)
-    clean = copies_allowed.safe(str(at))
+    parts = (
+        "[private name removed]" if copies_pieces.private_part(part) else part
+        for part in at.parts
+    )
+    clean = copies_allowed.safe(str(Path(*parts)))
     # Two that differ only in what was taken out are still two.
     return clean if clean == str(at) else f"{clean} {_short(at)}"
 
@@ -971,7 +1111,9 @@ def _where(name: str) -> Path:
         if not credential_text.NOTE.search(rest[0]):
             return seek(on / rest[0], rest[1:])
         try:
-            inside = sorted(one for one in on.iterdir() if one.is_dir())
+            inside = sorted(
+                one for one in on.iterdir() if one.is_dir(follow_symlinks=False)
+            )
         except OSError:
             return None
         return next(filter(None, (seek(one, rest[1:]) for one in inside)), None)
@@ -982,6 +1124,9 @@ def _where(name: str) -> Path:
     return seek(Path(at.anchor), Path(str(at)[:-9]).parts[1:]) or at
 
 
+type Proofs = dict[Path, tuple[hidden_files.IndexStamp, hidden_files.IndexStamp]]
+
+
 class _Places(NamedTuple):
     main: dict[str, Path]
     """Each repository that a project knows, by its name in the list, with its main folder."""
@@ -989,10 +1134,76 @@ class _Places(NamedTuple):
     """Those that lie beside one of them, and that no project knows."""
     titles: dict[str, str]
     """What the thread is called that works in a folder."""
+    skipped: dict[Path, str]
+    """Private candidates for which discovery must not open the Git folder."""
+    checked: Proofs
+
+    def current(self, name: str) -> bool:
+        """The parent's index or the independent repository can change while other copies are written."""
+        child = self.main[name]
+        if child not in self.checked:
+            return True
+        try:
+            valid = all(
+                hidden_files.index_stamp(stamp.root) == stamp
+                for stamp in self.checked[child]
+            )
+        except _ERRORS:
+            valid = False
+        if valid:
+            return True
+        self.skipped[child] = copies_pieces.UNCERTAIN
+        del self.main[name]
+        return False
 
 
-def _main(repo: Path, git: Path) -> Path:
-    return git.parent if git.name == ".git" else repo
+def _projects(
+    folder: Path, skipped: dict[Path, str] | None = None, checked: Proofs | None = None
+) -> list[Path]:
+    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project."""
+
+    candidates: dict[Path, set[str]] = defaultdict(set)
+
+    def excluded(repo: Path) -> bool:
+        if copies_pieces.private_part(repo.name):
+            for parent in repo.parents:
+                if os.path.lexists(parent / ".git"):
+                    candidates[parent].add(str(repo.relative_to(parent)))
+                    return True
+        return False
+
+    found = [
+        git.parent if git.name == ".git" else repo
+        for repo, git in own_changes.checkouts(folder, exclude=excluded)
+    ]
+    for parent, names in candidates.items():
+        try:
+            owner, excluded_names = copies_pieces.ownership(parent, names)
+        except _ERRORS:
+            owner, excluded_names = None, set[str]()
+        for name in sorted(names):
+            child = parent / name
+            if owner and name not in excluded_names:
+                try:
+                    # Only a self-contained repository proves independence. A gitfile may
+                    # still point into the parent's modules after a removal.
+                    dot = parity.checked_path(child / ".git")
+                    if not dot.is_dir():
+                        raise parity.UnsafeCheckout(dot)
+                    parity.checked_checkout(child)
+                    if checked is not None:
+                        checked[child] = owner, hidden_files.index_stamp(child)
+                    found.append(child)
+                    continue
+                except _ERRORS:
+                    why = copies_pieces.UNCERTAIN
+            else:
+                why = copies_pieces.PRIVATE if owner else copies_pieces.UNCERTAIN
+            if skipped is not None:
+                skipped[child] = why
+            if parent not in found:
+                found.append(parent)
+    return found
 
 
 def _places(more: Collection[Path]) -> _Places:
@@ -1003,21 +1214,23 @@ def _places(more: Collection[Path]) -> _Places:
     at |= {one for thread in known for one in (thread.root, thread.folder) if one}
     at |= {left for _, left in look.moved.values() if left} if look else set()
     main: dict[str, Path] = {}
+    skipped: dict[Path, str] = {}
+    checked: Proofs = {}
     for folder_ in sorted(at):
-        for repo, git in own_changes.checkouts(Path(folder_)):
-            found = _main(repo, git)
+        for found in _projects(Path(folder_), skipped, checked):
             main[shown(found)] = found
     beside: set[str] = set()
     for folder_ in {one.parent for one in main.values()}:
         with suppress(OSError):
             for one in sorted(folder_.iterdir()):
-                if os.path.lexists(one / ".git") and not one.is_symlink():
-                    for repo, git in own_changes.checkouts(one):
-                        beside.add(shown(_main(repo, git)))
+                if not one.is_symlink() and os.path.lexists(one / ".git"):
+                    beside.update(map(shown, _projects(one, skipped, checked)))
     # The thread that a person talks to stands for the folder, and not a helper of it.
     last = sorted(known, key=lambda one: (not one.parent, one.last))
     titles = {one.folder: one.title for one in last if one.folder}
-    return _Places(main, sorted(beside - main.keys()), titles)
+    for child in skipped:
+        main.pop(shown(child), None)
+    return _Places(main, sorted(beside - main.keys()), titles, skipped, checked)
 
 
 def _settings(main: Path) -> tuple[Settings, list[str], list[str]]:
@@ -1095,13 +1308,16 @@ def _one(
         before.get("told", {}) if told is None else told,
     )
     work = copies_pieces.read(main, lasting, settings.old, known, mine, tips)
-    found = _Repo(store, name, work, settings, titles, before).run()
+    writer = _Repo(store, name, work, settings, titles, before)
+    found = writer.publish()
+    if found is None:
+        return before | {"trouble": [writer.coverage]}, work.inside
     now = time.time()
     gone = {key: one | {"since": now} for key, one in was.items()} | gone
     gone = {key: one for key, one in gone.items() if key not in found["pieces"]}
     for one in gone.values():
         one["reached"] = one.get("reached") or one["tip"] in work.reached
-    row = {
+    row: Row = {
         "at": now,
         **found,
         "gone": gone,
@@ -1116,6 +1332,7 @@ def _one(
         "wanted": list(settings.paths),
         "trouble": [
             *trouble,
+            *([writer.coverage] if writer.coverage else []),
             *(f"{one}: {LOST}" for one in work.lost),
             *(
                 f"its server has moved {line} on to {oid[:12]}, which is not here, so all that stands on it was copied too. "
@@ -1133,9 +1350,7 @@ def _chosen(places: _Places, only: Sequence[str]) -> list[str]:
         return [*places.main]
     found: list[str] = []
     for one in only:
-        inside = {
-            shown(_main(*it)) for it in own_changes.checkouts(Path(one).absolute())
-        }
+        inside = set(map(shown, _projects(Path(one).absolute())))
         its = [
             name
             for name in places.main
@@ -1200,7 +1415,10 @@ def write(
         places = _places(more)
         chosen = _chosen(places, only)
         asks = [*chosen] if ALL in ask else _chosen(places, ask) if ask else []
-        chosen = list(dict.fromkeys([*chosen, *asks]))
+        chosen = [
+            name for name in dict.fromkeys([*chosen, *asks]) if places.current(name)
+        ]
+        asks = [name for name in asks if name in places.main]
         at_server = _told(told, {name: places.main[name] for name in chosen})
         rows = machines.load(config) | machines.load(config, "helpers")
         node = platform.node()
@@ -1218,6 +1436,8 @@ def write(
         for name in chosen:
             done.add(name)
             was = repos.get(name, {})
+            if not places.current(name):
+                continue
             try:
                 if shutil.disk_usage(root).free < FREE_GB * 1e9:
                     raise HarnessError("file_no_space")
@@ -1251,8 +1471,7 @@ def write(
             except Exception as exc:
                 # Whatever it is: the others have work too, and the list says it.
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
-        if not only:
-            _left(repos, places)
+        _left(store, repos, places, full=not only)
         missing = {
             name: copies_text.gather(one, lambda at: files.read_bytes(root / at))
             for name, one in repos.items()
@@ -1311,10 +1530,36 @@ def _said(exc: Exception, was: bool) -> str:
     return f"it could not be read ({code}). {then}"
 
 
-def _left(repos: dict[str, Row], places: _Places) -> None:
+def _left(store: _Store, repos: dict[str, Row], places: _Places, *, full: bool) -> None:
     """The pieces of a repository whose folder is gone are named with the others that are gone."""
+    for child, why in places.skipped.items():
+        if why == copies_pieces.UNCERTAIN:
+            parent = next(
+                (repos[shown(at)] for at in child.parents if shown(at) in repos), None
+            )
+            if parent is not None and why not in parent["trouble"]:
+                parent["trouble"].append(why)
+            elif parent is None and shown(child) not in repos:
+                repos[shown(child)] = _EMPTY | {"trouble": [why]}
     for name, one in repos.items():
-        if name not in places.main and one["pieces"]:
+        if name in places.main:
+            continue
+        at = _where(name)
+        if (why := places.skipped.get(at)) or (
+            copies_pieces.private_part(at.name) and os.path.lexists(at)
+        ):
+            reason = why or copies_pieces.UNCERTAIN
+            held = {
+                key: _warn(store, piece, reason, earlier=one["at"])
+                for key, piece in one["pieces"].items()
+            }
+            retained = ". Earlier copy retained" if held or one["gone"] else ""
+            repos[name] = one | {
+                "pieces": held,
+                "excluded": f"Excluded repository {_short(at)}",
+                "trouble": [reason + retained],
+            }
+        elif full and one["pieces"]:
             since = {"since": time.time(), "reached": False}
             gone = {key: piece | since for key, piece in one["pieces"].items()}
             repos[name] = one | {"pieces": {}, "gone": one["gone"] | gone}
