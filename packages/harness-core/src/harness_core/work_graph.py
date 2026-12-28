@@ -691,20 +691,28 @@ class Look:
             return None
         repos = self.world.repos.get(writer) or self.repos
         repo = next(iter(repos)) if len(repos) == 1 else ""
-        older = self.fixes.get((writer, unit), set())
+        commits: Sequence[str] = ()
         if hand.tip in self.own:
             repo, _, commits = self.own[hand.tip]
-            older = older | set(commits)
-        elif hand.tip in self.missing and not repo:
-            # Only the writer's open hand-in can put a missing commit in one of several repositories.
+        elif hand.tip in self.missing:
+            # A thread can hand in from outside its checkout, even when the checkout has only one repository.
+            # Use the folder as a fallback only in the absence of a report for this writer and commit.
             key = writer, hand.tip
-            reports = self.reads.repositories.get(key, set())
-            possible = self.repos.intersection(repos)
-            if len(reports) == 1:
+            reports = self.reads.repositories.get(key, ())
+            if reports:
                 name, chief, when, first = next(iter(reports))
-                if (name, chief, when) == (unit, lead, hand.when) and first in possible:
-                    repo = first
+                certain = len(reports) == 1 and (name, chief, when) == (
+                    unit,
+                    lead,
+                    hand.when,
+                )
+                repo = first if certain else ""
             if not repo:
+                possible = set(repos) | {
+                    first
+                    for name, chief, _, first in reports
+                    if (name, chief) == (unit, lead)
+                }
                 if any(
                     readings.still_reading(
                         self.reads, writer, lead, unit, first, hand.tip, (), hand.when
@@ -713,13 +721,13 @@ class Look:
                 ):
                     self.unconfirmed.add(key)
                 return None
-        if hand.tip in self.missing:
-            # A previous fix under this writer's name does not prove ancestry across repositories.
-            older = {
-                tip
-                for tip in older
-                if (prior := self.reads.of(tip)) and prior.repo == repo
-            }
+        # A previous fix under this writer's name does not prove ancestry across repositories.
+        older = set(commits)
+        older.update(
+            tip
+            for tip in self.fixes.get((writer, unit), ())
+            if (prior := self.reads.of(tip)) and prior.repo == repo
+        )
         return readings.still_reading(
             self.reads, writer, lead, unit, repo, hand.tip, older, hand.when
         )
@@ -803,7 +811,29 @@ class Look:
                 else:
                     does = "names its reader, and nobody else can" if decides else "names another reader, if this takes too long"  # fmt: skip
                     self._hold(one, READER, hand.began, whom, does)
-        return self._asked(one, self.asks.get(who.address, ()), only=unit)
+        one = self._asked(one, self.asks.get(who.address, ()), only=unit)
+        if (who.address, hand.tip) in self.unconfirmed:
+            # The public view can show just the next step. Naming another reader could lift a real hold.
+            doubt = "the repository of this hand-in is unconfirmed, so an earlier reading or repair may still apply"
+            if one.held and one.held.cause == READER:
+                one.next = (
+                    "checks the unconfirmed repository for a pending reading or repair"
+                )
+                one.by, one.why = self.called(whom), doubt
+                self._hold(
+                    one,
+                    READER,
+                    one.held.since,
+                    whom,
+                    "checks which repository the writer handed in from",
+                )
+            else:
+                # A separate question or stop still comes first.
+                one.next = f"{one.next} · {doubt}"
+                one.why = f"{one.why} · {doubt}" if one.why else doubt
+                if one.held:
+                    one.held = one.held._replace(says=f"{one.held.says} · {doubt}")
+        return one
 
     def _works(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         """What a thread has in hand now."""
