@@ -52,7 +52,7 @@ needs = ["docker"]                               # what a machine has to be able
 
 What it finds depends on the ways: whatever they don't touch, nobody compares. Faults that need a special case, such as two at the same
 moment or a very large amount, stay with [the reader](readings.md). What it found in the history of two projects stands in
-[the plan](plan.md#8-the-main-ways-keep-working-old-beside-new).
+[the plan](plan-background.md#8-the-main-ways-keep-working-old-beside-new).
 
 **What it costs:** the build, then three times the longest way, five times if something is different. In both projects that was 35 to 45
 seconds from the call to the verdict, about ten of them for the journey, and about 100 seconds if something is wrong, because a second machine has to say
