@@ -8,7 +8,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 
 ## Core Principles
 
-- **Autonomy first, zero blocking `PreToolUse` guards.** Orient, warn, and provide fast
+- **Autonomy first.** Only the [agent shell check](docs/uncommitted.md) may block at `PreToolUse`, solely for proven loss of uncommitted work in a shared checkout. Warn on uncertainty. Provide fast
   mechanical backpressure; never lock out agents or force the owner to rescue a workflow.
 - **One shared checkout, path-scoped work.** Commit and format by explicit path only
   (`git add -- <paths>`). Never `git add -A`, `git reset --hard`, or `git checkout -- .`.
@@ -110,4 +110,4 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 3. `uv run harness leak scan --range origin/main..HEAD`
 4. `uv lock --check && uv run harness skills validate`
 5. Run [the full set of checks](docs/release-check.md) on that exact commit on one of our own machines. GitHub starts nothing by itself. When all of it is green, fast-forward `main` to that commit and install only from it. `harness live go` does this step and the next one, and [takes back what is worse](docs/live.md#the-harness-itself).
-6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks), confirm zero blocking registrations and verify provider trust.
+6. Build and verify wheels from a clean `git archive HEAD`. After activating the installed launcher, [refresh registered hooks](docs/release-check.md#refresh-installed-hooks). Run [`harness hooks loss status`](docs/uncommitted.md) for the exact shell check, verify provider trust and delivery, and confirm zero other blocking registrations.

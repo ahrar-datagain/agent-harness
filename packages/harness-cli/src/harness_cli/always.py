@@ -93,6 +93,32 @@ def _hooks(config: paths.HarnessPaths) -> Iterator[str]:
                 yield f"when {home.name} sums up: {review_hooks.why(exc)}"
 
 
+def _loss(config: paths.HarnessPaths) -> Iterator[str]:
+    """Append the isolated shell check after existing routes, without approving a provider."""
+    build = partial(review_hooks.entry, "loss")
+    for home in review_hooks.active_homes(config):
+        if review_hooks.shut_off(home.path):
+            continue
+        try:
+            good, why = _quiet(
+                partial(
+                    review_hooks.for_home,
+                    "loss",
+                    build,
+                    config,
+                    home.path,
+                    "add",
+                    False,
+                    acp=home.provider == "antigravity",
+                    approved_stay=True,
+                )
+            )
+        except PROBLEMS as exc:
+            good, why = False, review_hooks.why(exc)
+        if not good:
+            yield f"hooks of {home.name}, uncommitted work: {why}"
+
+
 def _listener(
     config: paths.HarnessPaths, pending: list[hooks.Destination]
 ) -> Iterator[str]:
@@ -239,6 +265,7 @@ def _put(config: paths.HarnessPaths) -> Ended:
     hooks_ = [*_hooks(config)] and [*_hooks(config)]
     pending: list[hooks.Destination] = []
     asks = [*_listener(config, pending)]
+    hooks_.extend(_loss(config))
     unknown: list[str] = []
     # All new entries are in place. Give busy homes one minute together and use
     # the final inspection's answer to finish registration, once per home.
@@ -253,7 +280,16 @@ def _put(config: paths.HarnessPaths) -> Ended:
                 )
             elif why:
                 asks.append(why)
-    rows = [one for one in review_hooks.inspect_runtime_hooks(config, probe=probe)[0] if one.state == "you" and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)]  # fmt: skip
+    checks, _ = review_hooks.inspect_runtime_hooks(config, probe=probe)
+    rows = [
+        one
+        for one in checks
+        if one.state == "you"
+        and any(f".{who}." in one.code for who in review_hooks.ASKS_A_PERSON)
+    ]
+    for check in checks:
+        if check.code.startswith("hooks.loss.") and check.state == "unknown":
+            unknown.append(f"{check.message} {check.next}")
     said = {one.note: [f"{row.message} {row.next}" for row in rows if row.note == one.note] for one in rows}  # fmt: skip
     # What only a person can do in there is said by the look of each hour (`hourly`), once for each machine and until it is done.
     person = said.get(False, [])

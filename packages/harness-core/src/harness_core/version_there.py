@@ -220,7 +220,9 @@ def compare(old: str, new: str, real: Path = HOME, questions: tuple[tuple[str, .
 # --- the real installation ------------------------------------------------------------------------------------------
 
 
-def doctor(python: str) -> dict[str, dict[str, Any]]:
+def doctor(
+    python: str, *, skipped: list[str] | None = None
+) -> dict[str, dict[str, Any]]:
     """What the doctor finds in the installation itself. What it says of projects, accounts and other machines isn't about a version."""
     _, said, _ = run([python, "-I", "-m", "harness_cli", "doctor", "--json"], HOME, limit=DOCTOR_S)  # fmt: skip
     with contextlib.suppress(ValueError, KeyError):
@@ -228,6 +230,8 @@ def doctor(python: str) -> dict[str, dict[str, Any]]:
         about = ("hooks.", "skills.", "everywhere.", "t3.delivery", "t3.run_sync")
         found: dict[str, dict[str, Any]] = {}
         for one in rows:
+            if skipped is not None and one["code"].startswith("hooks.loss.") and one.get("note") and one["state"] == "unknown":  # fmt: skip
+                skipped.append(f"{one['message']} {one.get('next', '')}".strip())
             if one["code"].startswith(about) and not one.get("note") and one["state"] != "ok":  # fmt: skip
                 found[f"{one['code']} {re.sub(r'[0-9]+', '#', one['message'])[:80]}"] = one  # fmt: skip
         return found
@@ -404,7 +408,7 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
         # What agents have done with it since can break what worked in the first minute. The old one still lies there to compare.
         if came["old"] and has(aside) == came["old"] and time.time() - came["at"] > AGAIN_S:  # fmt: skip
             bad += compare(str(folder(aside) / "bin/python"), program)
-        for key, one in doctor(program).items():
+        for key, one in doctor(program, skipped=skipped).items():
             # What a person has to approve in Codex this machine says itself, once an hour until it is done. Twice is no help.
             approves = one["state"] == "you" and one["code"].startswith("hooks.") and ".codex" in one["code"]  # fmt: skip
             if key not in came.get("doctor", {}) and not approves:
