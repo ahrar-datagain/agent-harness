@@ -199,6 +199,8 @@ harness over there doesn't say it. Then go by the times, not by the places. With
 - Another open thread has the same folder, also one that rests. Archive it if it is finished. Finished helpers don't count.
 - It holds a lock that others here wait for (`harness lock status`).
 - It came from another machine, and its folder is not complete yet: `harness move finish MOVE` first.
+- Git cannot list the open files or check a submodule. Even a warning that Git skipped a folder stops the move,
+  including when Git builds the tree with a temporary index. Check folder access and required filters, then try again.
 - A merge or rebase is half done, a conflict is open, or there is work in a submodule or in a repository inside a
   repository that would stay behind.
 - A branch of the same name over there holds other work. An older state of the same work only moves forward. If another

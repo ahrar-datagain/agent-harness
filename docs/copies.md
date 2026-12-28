@@ -29,7 +29,7 @@ not in the copy is in two groups, and they are never counted together:
 
 | Group | What is in it |
 | --- | --- |
-| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a marked file listed as `not compared` that would otherwise go in, a password that was cut out, a secret in a name, a new text file or changed rows of data that are in no commit yet and are therefore held back, a server that has moved on without a fetch here |
+| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a file listed as `not compared` that would otherwise go in, a password that was cut out, a secret in a name, a new text file or changed rows of data that are in no commit yet and are therefore held back, a server that has moved on without a fetch here |
 | **Never goes in by rule** | pictures, PDFs, office files, archives, recordings, fonts, databases, other binary files, files named like a secret, and of a submodule all but its commit |
 
 Of the first group the list names every reason. The second is one line with a number. Then come:
@@ -102,7 +102,7 @@ wrong on the way.
 
 **Nothing that is set up in the clone is started**: no hook, no filter, no Git LFS. If a file of a commit has such a filter, it lies
 there as the commit has it, for Git LFS as the short text that names the large file, and the command says for how many that is so.
-To let Git write one with its filter, delete the file and call `git checkout -- FILE`. Line ends are those of the commit, whatever
+Check the filter and keep the originals before asking Git to rewrite a file. Line ends are those of the commit, whatever
 `core.autocrlf` says. Only what `.gitattributes` or the clone's own attributes want is done, and that is said too.
 
 It ends with 0 if everything is back, and with 1 if something is named or the command refused.
@@ -153,18 +153,25 @@ own as soon as they stand on another commit than the last one of a piece, also i
 around it stands only the commit that it is on, and the one that was staged if that is another one. `--ask` for a project asks the
 servers of its submodules too. A repository inside another one that is no submodule is named and not copied.
 
+An empty or absent submodule folder can be normal. If the harness cannot open the folder or verify the checkout inside,
+the enclosing piece says that the scan is incomplete. A commit number cannot tell you what was open there. Check the
+submodule and keep the originals until a new copy includes its work.
+
 A file that somebody told Git not to look at (`git update-index --skip-worktree` or `--assume-unchanged`) counts as open when it
 differs, although `git status` says nothing about it. The mark stays as it is.
 
-`not compared` means the harness could not tell whether a marked file changed. It lists a marked path this way if
-it cannot check the file type, for example because it cannot enter the folder. A name like `link.png` alone cannot
-tell it whether the file is a picture or a symbolic link.
+`not compared` means Git could not establish what changed. A required filter can be missing for an ordinary file
+or for one of the marked files. Git can even report a change by size without trying the filter. The harness checks
+those edits too. If a comparison fails, it sets aside the affected regular files in a private index and asks about
+the others again. A symbolic link can still be compared by its target.
 
-If Git's comparison fails, the harness sets aside marked regular files with a required Git filter and tries the others
-once more. Git can still compare a symbolic link by its target, even when the filter for PNG files is missing.
+The copy keeps the readable working text and any separately staged version that the rules below allow. It checks
+the commit before treating a file as previously committed. Merely telling Git about a new file with `git add -N`
+does not qualify. If the folder cannot be read, a name like `link.png` alone cannot tell whether it is a picture
+or a link.
 
-For each file set aside, the copy keeps any staged version the rules allow and leaves out the version in the working
-folder. `MISSING.txt` names it and says why.
+Both lists and the piece flag the uncertainty. `harness copies back` brings back the saved text, names the files
+Git could not compare and exits with 1. Matching the bytes in the copy cannot establish what a filter would have done.
 
 Files that always stay out by name or kind, such as `.env` and PDFs, still count under **Never goes in by rule**.
 For the others, check that the account running the copy can reach the file and use any required filter, then run
@@ -244,10 +251,10 @@ both lists name it. Of old states they also say which ones are lost.
 
 ## What it costs
 
-Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many files there are, twice more
-for each checkout, up to five times more for marked files, and once more for every 200 branches and for every 16 MB of changed text.
-If a required filter fails, Git is asked about filters and retries the comparison once. Only new versions of files are read:
-about 10 MB in a second.
+Reading changes nothing in a repository. Each checkout takes a bounded number of Git calls, independent of the file
+count. The harness checks filter attributes in a batch and retries a comparison at most once. It can also ask once
+for the committed tree. Each checked-out submodule has its own scan. Branch comparisons run in batches of 200 and
+text comparisons in batches of up to 2,000 files or 16 MB.
 
 Measured on 27 December 2026 on a busy machine with 29 repositories, 1,048 pieces of unfinished work and a copy of 3 GB: the first run
 took 43 minutes with 36 minutes of processor time, and the next one, with everything read once, 4 minutes with 2. Both stayed under

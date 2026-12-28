@@ -709,6 +709,10 @@ class _Repo:
         )
         said += copies_text.commits(self.work.commits, piece.own)
         said += copies_text.names(found)
+        # Older readers also need a warning. They know the table header, but not what "not compared"
+        # means on a row whose readable contents are present.
+        if any(copies_text.unchecked(one) for one in loose):
+            about["lacks"] = "; ".join([*plain, copies_text.UNCERTAIN])
         table = copies_text.table(about, found)
         row["sign"] = _sign(RULE.encode(), _bytes(said), table)
         text = row["text"]
@@ -818,7 +822,7 @@ class _Repo:
         twice: list[File] = []
         changes: list[_Change] = []
         has, last = 0, 0.0
-        real = Path(os.path.realpath(at.at)) if at else Path()
+        real = at.at if at else Path()
         for one in sorted(at.files) if at else ():
             file, size, when = self._loose(real, one)
             last = max(last, when)
@@ -836,22 +840,22 @@ class _Repo:
     def _loose(self, at: Path, one: Open) -> tuple[File, int, float]:
         """One file as it lies in the folder, its size, and when it was changed."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
-        if one.how == copies_pieces.UNCHECKED:
-            # The name or kind can rule a file out even when Git cannot tell whether it changed.
-            why = copies_allowed.why_not(one.path, one.mode, False, bool(one.before))
-            # An inaccessible path with a picture's name might be a link.
-            uncertain = why.endswith(copies_allowed.KIND) and not (
-                at / one.path
-            ).is_file(follow_symlinks=False)
-            if not why or why.endswith(copies_allowed.LOOSE) or uncertain:
-                why = hidden_files.NOT_COMPARED
-            return out._replace(why=why), 0, 0
         if one.stands is not None:
             # Its own work is a matter of its own. Here counts the commit that it stands on.
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.stands, why=why), 0, 0
         limit, known = self.settings.file_mb, bool(one.before)
         raw = open_file.read(at, one.path, limit, known=known)
+        if one.how == copies_pieces.UNCHECKED:
+            # Never turn an unsuccessful comparison into a deletion, or trust a replacement link. If the
+            # kind is unknown, even a picture's name can be a link. Name exclusions still apply.
+            if (
+                not raw.mode
+                or raw.mode == copies_allowed.LINK
+                or raw.why == open_file.UNREAD
+            ):
+                why = copies_allowed.why_not(one.path, copies_allowed.LINK, False)
+                return out._replace(why=why or hidden_files.NOT_COMPARED), 0, raw.when
         if not raw.mode:
             return _gone(OPEN, one.path), 0, _gone_since(at / one.path)
         out = out._replace(mode=raw.mode)

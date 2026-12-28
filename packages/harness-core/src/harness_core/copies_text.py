@@ -34,6 +34,7 @@ from harness_core.copies_pieces import (
     STAGED,
     STASH,
     TOLD,
+    UNCHECKED,
     UNDER,
     UNTRACKED,
     Commit,
@@ -200,11 +201,20 @@ def _file(row: str) -> File | None:
     return File(where, how, mode, oid, state, why, unquoted(path), rest)
 
 
+UNCERTAIN: Final = "Working text kept but not compared by Git. Check required filters and keep the originals"
+
+
+def unchecked(one: File) -> bool:
+    return one.how == UNCHECKED and one.state in (IN, CUT)
+
+
 def missing(files: Iterable[File]) -> list[str]:
     """What of these files is not in the copy as it is, one line for all of a kind in a folder."""
     out: dict[tuple[str, str], int] = defaultdict(int)
     found: list[str] = []
     for one in files:
+        if unchecked(one):
+            found.append(f"{quoted(one.path)}: {UNCERTAIN}")
         if one.state == CUT:
             found.append(f"{quoted(one.path)}: {_CUT} ({one.why})")
         elif one.state == OUT and one.why.endswith((KIND, LOOSE)):
@@ -258,7 +268,7 @@ def _reason(one: File) -> str:
     if one.state == CUT:
         return "file* with a password or key cut out"
     if one.state != OUT:
-        return ""
+        return f"file*: {UNCERTAIN}" if unchecked(one) else ""
     if one.why.endswith((KIND, LOOSE)):
         end = one.why.partition(",")[0]
         other = f"{end} file*" if end.isalnum() else "file* of other kinds"
@@ -542,7 +552,7 @@ def _left(left: Mapping[str, Lacks]) -> str:
             same[tuple(its)].append(name)
     first = (f"{', '.join(names)}: {', '.join(said)}" for said, names in same.items())
     text = "".join(_wrapped(said, 6) for said in first) + text
-    return f"\n\nSOMEBODY SHOULD LOOK AT THIS: IT IS NOT IN THE COPY, OR NOT AS IT IS\n\n{text}\n{MISSING} has every name.\n"
+    return f"\n\nSOMEBODY SHOULD LOOK AT THIS: IT IS NOT IN THE COPY, OR NOT AS IT IS\n\n{text}\n{MISSING} lists the names we know.\n"
 
 
 def _wrapped(text: str, further: int, first: int = 2) -> str:
@@ -757,6 +767,8 @@ def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list
         for file in (file for _, found_ in these for file in found_):
             if reason := _reason(file):
                 why = f"{_CUT} ({file.why})" if file.state == CUT else file.why
+                if unchecked(file):
+                    why = f"{UNCERTAIN}. {why}" if why else UNCERTAIN
                 its.add(Missing(file.path, why, reason))
             if file.state in (IN, CUT) and file.why.endswith(MAY):
                 found[Missing(file.path, MAY, "")][who] = None
@@ -862,7 +874,7 @@ def _how_old(state: Row) -> str:
     )
     text = ""
     if none:
-        text += f"\nFor {many(none, 'repository', 'repositories')} no server is known here, so all of their work is in this list."
+        text += f"\nFor {many(none, 'repository', 'repositories')} no server is known here, so all their work counts as unfinished."
     if old:
         text += f"\nFor {many(old, 'repository', 'repositories')} the last news of the server is more than two days old, so work that is safe by now can be in it too."
     return text + ("\nThe end of the list says what counts." if text else "")

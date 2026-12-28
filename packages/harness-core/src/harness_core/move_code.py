@@ -16,12 +16,14 @@ from pathlib import Path
 from typing import Any, Final
 
 from harness_core import hidden_files, own_changes, parity
+from harness_core.errors import HarnessError
 from harness_core.move_there import (
     AREA,
     KEPT,
     NOTE,
     No,
     is_repo,
+    private_index,
     read,
     run_git,
     same_place,
@@ -150,29 +152,61 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
     return row | (found if kind == "many" else {})
 
 
+def _index(repo: Path) -> tuple[Path, tuple[int, ...]]:
+    try:
+        return hidden_files.index_stamp(repo)
+    except (OSError, ValueError, HarnessError) as exc:
+        raise No(
+            f"{repo.name}: the checkout or its index could not be checked."
+        ) from exc
+
+
 def _open_work(repo: Path, commit: str) -> dict[str, str]:
-    if run_git(repo, "ls-files", "--unmerged"):
+    before = _index(repo)
+    if run_git(repo, "ls-files", "--unmerged", scan=True):
         raise No(f"{repo.name} has conflicts that nobody has resolved yet.")
+    # A Git run in the parent loses warnings from a grandchild. Check each checkout directly.
+    parts: list[Path] = []
+    pending = [repo]
+    while pending:
+        children = submodules(pending.pop())
+        parts.extend(children)
+        pending.extend(children)
     status = run_git(
         repo,
         "status",
         "--porcelain=v2",
-        "--ignore-submodules=none",
+        "--ignore-submodules=dirty",
         "--untracked-files=no",
+        "--no-renames",
+        "-z",
+        scan=True,
     )
-    for line in status.splitlines():
-        part = line.split(" ")
-        if part[0] in "12" and part[2][0] == "S" and part[2] != "S...":
+    for line in status.split("\0"):
+        part = line.split(" ", 8)
+        if part[0] == "1" and part[2][0] == "S" and part[2] != "S...":
             raise No(
-                f"{repo.name}: the submodule {part[-1]} has work that would stay behind. Save it there first."
+                f"{repo.name}: a submodule has work that would stay behind. Save it there first."
             )
     # A repository without a commit is passed over by Git without a word. Any other shows as one below.
-    lies = run_git(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    lies = run_git(repo, "ls-files", "--others", "--exclude-standard", "-z", scan=True)
     if inner := [one for one in lies.split("\0") if one.endswith("/")]:
         raise No(
             f"{repo.name} has another repository inside that can't go along: {inner[0]}"
         )
-    for sub in submodules(repo):
+    for sub in parts:
+        # harness: allow-loop-io one status per checked-out submodule
+        if run_git(
+            sub,
+            "status",
+            "--porcelain",
+            "-uall",
+            "--ignore-submodules=dirty",
+            scan=True,
+        ):
+            raise No(
+                f"{repo.name}: a submodule has work that would stay behind. Save it there first."
+            )
         if hidden := _damaged(sub, lambda _: True, decides=True):
             raise No(
                 f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}."
@@ -187,14 +221,14 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
                 f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
             )
     head = run_git(repo, "rev-parse", f"{commit}^{{tree}}")
-    index = _git_folder(repo) / "index"
-    own = index.with_name(f"harness-move-look.{os.getpid()}")
-    try:
-        shutil.copy2(index, own)
-        staged = run_git(repo, "write-tree", env={"GIT_INDEX_FILE": str(own)})
-    finally:
-        own.unlink(missing_ok=True)
+    with private_index(repo) as env:
+        staged = run_git(repo, "write-tree", env=env, scan=True)
     tree = work_tree(repo)
+    if (
+        before != _index(repo)
+        or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != commit
+    ):
+        raise No(f"{repo.name}: the checkout changed during the scan. Try again.")
     found = {"open": commit, "staged": commit}
     for key, one in (("open", tree), ("staged", staged)):
         if one != head:
@@ -237,9 +271,14 @@ _ANY_WORK: Final = ("HEAD", "--branches", "--glob=refs/stash")
 
 def submodules(repo: Path) -> list[Path]:
     """Those that are checked out here."""
-    rows = run_git(repo, "ls-files", "--stage", "-z").split("\0")
-    inside = [repo / one.split("\t", 1)[1] for one in rows if one.startswith(_LINK)]
-    return [one for one in inside if (one / ".git").exists()]
+    rows = run_git(repo, "ls-files", "--stage", "-z", scan=True).split("\0")
+    paths = (one.split("\t", 1)[1] for one in rows if one.startswith(_LINK))
+    heads, uncertain = hidden_files.submodules(repo, paths)
+    if uncertain:
+        raise No(
+            f"{repo.name}: a submodule could not be checked. Check its folder before moving."
+        )
+    return [repo / path for path in heads]
 
 
 # One moment for all of them, so the same open work has the same number each time it is looked at.
@@ -299,7 +338,7 @@ def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
     rows = run_git(
         Path(row["path"]),
         *("status", *look, "--ignored=matching", "--ignore-submodules=all"),
-        env={"GIT_OPTIONAL_LOCKS": "0"},
+        scan=True,
     )
     found = [one[3:] for one in rows.split("\0") if one.startswith("!! ")]
     files = [one for one in found if not one.endswith("/")]
@@ -319,20 +358,15 @@ def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
 def unshown(row: Mapping[str, Any]) -> tuple[list[str], list[str]]:
     """Marked files that changed and those Git could not compare. Both stay here."""
     repo = Path(row["path"])
-    these = hidden_files.marked(
-        repo, own_changes.ask(repo, *hidden_files.LISTED).split("\0")
-    )
+    rows = own_changes.ask(repo, *hidden_files.LISTED).split("\0")
+    these = hidden_files.marked(repo, rows)
     marks = {*these.skipped, *these.assumed}
     if not marks:
         return [], []
     asked = ("diff", "--name-only", "-z", "--no-ext-diff", "--ignore-submodules=all")
-    changed, unknown = hidden_files.ask(repo, these, *asked)
-    found = [
-        one
-        for one in changed.split("\0")
-        if one in marks and os.path.lexists(os.path.join(repo, one))
-    ]
-    return found, sorted(unknown)
+    changed, unknown = hidden_files.ask(repo, these, *asked, rows=rows)
+    found = [one for one in changed.split("\0") if one in marks and one not in unknown]
+    return found, sorted(unknown & marks)
 
 
 def _spelled(name: str) -> str:
@@ -480,7 +514,7 @@ def freeze(row: Mapping[str, Any]) -> None:
         # An index that knows every file as it lies there, so that Git need not read them all again.
         shutil.copy2(index, fresh)
         env = {"GIT_INDEX_FILE": str(fresh)}
-        run_git(repo, "add", "--all", env=env)
+        run_git(repo, "add", "--all", env=env, scan=True)
         tree = run_git(repo, "write-tree", env=env)
         if tree != run_git(repo, "rev-parse", f"{row['open']}^{{tree}}"):
             raise Again(f"{row['name']} was changed at this very moment.")

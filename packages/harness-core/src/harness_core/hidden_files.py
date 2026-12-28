@@ -9,14 +9,16 @@ import os
 import shutil
 import stat
 import tempfile
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from harness_core import own_changes
+from harness_core import own_changes, parity
+from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
-from harness_core.leak.repository import git
+from harness_core.leak.repository import OID, git
+from harness_core.skills import tree
 
 LISTED: Final = "ls-files", "-v", "--stage", "-z"
 """The question whose answer `marked` reads: a letter for the marks, mode, object and stage, and the path."""
@@ -34,11 +36,73 @@ class Marked(NamedTuple):
 def _mode(path: Path) -> int | None:
     """Zero for an absent path, None when we cannot tell. Git can skip an inaccessible directory and still succeed."""
     try:
+        parity.checked_path(path.parent, allow_missing=True)
         return path.lstat().st_mode
     except FileNotFoundError, NotADirectoryError:
         return 0
-    except OSError:
+    except OSError, parity.UnsafeCheckout:
         return None
+
+
+def git_folder(at: Path) -> Path:
+    """Check the checkout and its Git directory before trusting a gitfile or asking Git in it."""
+    dot = parity.checked_path(at / ".git")
+    if dot.is_dir():
+        return dot
+    pointer = os.fsdecode(tree.read(dot)).removesuffix("\n")
+    if not pointer.startswith("gitdir: ") or not (name := pointer[8:]):
+        raise parity.UnsafeCheckout(dot)
+    folder = parity.checked_path(at / name)
+    if folder.parent.name == "worktrees" and folder.parent.parent.name == ".git":
+        parity.checked_checkout(at)
+    if folder.name == ".git" or not folder.is_dir():
+        raise parity.UnsafeCheckout(dot)
+    return folder
+
+
+def index_stamp(at: Path) -> tuple[Path, tuple[int, ...]]:
+    """A scan must not mix two checkouts or different generations of an index."""
+    folder = git_folder(at)
+    try:
+        info = (folder / "index").lstat()
+    except FileNotFoundError:
+        return folder, ()
+    if not stat.S_ISREG(info.st_mode):
+        raise parity.UnsafeCheckout(folder / "index")
+    return folder, tree.key(info)
+
+
+def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]]:
+    """Checked-out gitlinks and those we could not inspect. An empty folder can mean an uninitialised submodule."""
+    heads: dict[str, str] = {}
+    unknown: set[str] = set()
+    for path in paths:
+        sub = at / path
+        mode = _mode(sub)
+        if mode is None:
+            unknown.add(path)
+            continue
+        if not stat.S_ISDIR(mode):
+            # Removed or replaced by a file or a link. Status will see the change. Never enter the target.
+            continue
+        try:
+            with tree.directory(sub) as folder, os.scandir(folder) as entries:
+                if next(entries, None) is None:
+                    continue
+            index_stamp(sub)
+            # Do not accept an answer from a parent repository if the checkout went away.
+            # harness: allow-loop-io one question per checked-out repository
+            raw = parity.read(
+                sub, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"
+            )
+            root, _, head = os.fsdecode(raw).removesuffix("\n").rpartition("\n")
+            if root == str(sub) and OID.fullmatch(head):
+                heads[path] = head
+            else:
+                unknown.add(path)
+        except HarnessError, OSError, ValueError:
+            unknown.add(path)
+    return heads, unknown
 
 
 def marked(at: Path, rows: Iterable[str]) -> Marked:
@@ -63,32 +127,73 @@ def marked(at: Path, rows: Iterable[str]) -> Marked:
 
 
 def ask(
-    at: Path, these: Marked, *args: str, warned: list[str] | None = None
+    at: Path,
+    these: Marked,
+    *args: str,
+    rows: Sequence[str],
+    warned: list[str] | None = None,
+    skip: set[str] | None = None,
 ) -> tuple[str, set[str]]:
-    """Git's answer and any marked files it could not compare. Never count an unknown comparison as clean."""
-    with shown(at, these, keep=these.unreadable) as env:
+    """Compare marked and ordinary files together. A broken filter must not hide the rest of the checkout."""
+    with shown(at, these, keep=these.unreadable, hide=skip) as env:
         try:
-            return own_changes.ask(at, *args, env=env, warned=warned), these.unreadable
+            raw = own_changes.ask(at, *args, env=env, warned=warned)
         except LeakError as exc:
-            if not env or exc.detail.get("reason") == "timeout":
+            if exc.detail.get("reason") == "timeout":
                 raise
-            unknown = _filtered(at, these, env)
+            entries = (row.partition("\t") for row in rows)
+            paths = (path for about, _, path in entries if about.endswith(" 0"))
+            unknown = _filtered(at, paths, env)
             if not unknown:
                 raise
-    # A missing required filter stops the whole comparison. Keep those paths marked and ask about the rest once.
-    unknown |= these.unreadable
-    with shown(at, these, keep=unknown) as env:
-        return own_changes.ask(at, *args, env=env, warned=warned), unknown
+        else:
+            # Status may report an edit by size alone, without trying the required filter. Force a comparison
+            # for just those ordinary files, like the one we already did for marked files.
+            if "status" not in args:
+                return raw, these.unreadable
+            changed: set[str] = set()
+            different_mode: set[str] = set()
+            for row in raw.split("\0"):
+                if row.startswith("1 ") and row[3] in "MT":
+                    _, _, _, _, staged, mode, _, _, path = row.split(" ", 8)
+                    if mode.startswith("100"):
+                        changed.add(path)
+                        if mode != staged:
+                            different_mode.add(path)
+            changed.difference_update(
+                set(these.skipped + these.assumed) - different_mode
+            )
+            if not changed or not (check := _filtered(at, changed, env)):
+                return raw, these.unreadable
+            # Even without cached stats a type or permission change can short-circuit the comparison.
+            unknown = these.unreadable | (check & different_mode)
+            if not (compare := check - different_mode):
+                return raw, unknown
+            again = these._replace(assumed=[*these.assumed, *compare])
+            with shown(at, again, keep=these.unreadable, hide=skip) as fresh:
+                try:
+                    return own_changes.ask(at, *args, env=fresh, warned=warned), unknown
+                except LeakError as exc:
+                    if exc.detail.get("reason") == "timeout":
+                        raise
+            # The first answer already includes the rest, including staged versions.
+            return raw, check | these.unreadable
+
+    with shown(
+        at, these, keep=unknown | these.unreadable, hide=unknown | (skip or set())
+    ) as env:
+        raw = own_changes.ask(at, *args, env=env, warned=warned)
+    return raw, unknown | these.unreadable
 
 
-def _filtered(at: Path, these: Marked, env: Mapping[str, str]) -> set[str]:
+def _filtered(at: Path, paths: Iterable[str], env: Mapping[str, str]) -> set[str]:
     """Only regular files need the filter. Git compares a link's target even if its name matches the same pattern."""
     how = "config", "--bool", "-z", "--get-regexp", r"^filter\..*\.required$"
     settings = os.fsdecode(git(at, *how, missing=True)).split("\0")
     required = dict(row.split("\n", 1) for row in settings if row)
     if "true" not in required.values():
         return set()
-    data = b"\0".join(map(os.fsencode, {*these.skipped, *these.assumed}))
+    data = b"".join(os.fsencode(path) + b"\0" for path in paths)
     how = "check-attr", "--stdin", "-z", "filter"
     rows = own_changes.ask(at, *how, data=data, env=env).split("\0")[:-1]
     return {
@@ -102,10 +207,14 @@ def _filtered(at: Path, these: Marked, env: Mapping[str, str]) -> set[str]:
 
 @contextmanager
 def shown(
-    at: Path, these: Marked, *, keep: set[str] | None = None
+    at: Path,
+    these: Marked,
+    *,
+    keep: set[str] | None = None,
+    hide: set[str] | None = None,
 ) -> Generator[Mapping[str, str]]:
     """Ask Git with a private index, even when the retry must keep every mark."""
-    if not any(these):
+    if not any(these) and not hide:
         yield {}
         return
     from harness_core.copies_pieces import number
@@ -116,8 +225,10 @@ def shown(
     index = Path(name.rstrip("\n"))
     with tempfile.TemporaryDirectory(prefix="harness-index-") as folder:
         copy = Path(folder) / "index"
-        shutil.copy2(index, copy)
-        when = os.stat(copy)
+        shutil.copy2(index, copy, follow_symlinks=False)
+        when = copy.lstat()
+        if not stat.S_ISREG(when.st_mode):
+            raise parity.UnsafeCheckout(index)
         env = {"GIT_INDEX_FILE": str(copy)}
         own = _apart(Path(folder) / "git", kind, index.parent)
         own |= env | {"GIT_OBJECT_DIRECTORY": objects}
@@ -146,6 +257,17 @@ def shown(
                 how = *update, f"--no-{mark}", "--stdin"
                 data = b"".join(one + b"\0" for one in left)
                 git(Path(folder), *how, data=data, env=own)
+        if hide:
+            # A required filter can fail on an ordinary file too. Only this temporary index gets the mark.
+            data = b"".join(os.fsencode(one) + b"\0" for one in hide)
+            git(
+                Path(folder),
+                *update,
+                "--assume-unchanged",
+                "--stdin",
+                data=data,
+                env=own,
+            )
         # Unmarked files still need Git's normal same-time check.
         os.utime(copy, ns=(when.st_atime_ns, when.st_mtime_ns))
         # Have 'git diff' drop stat-only differences. It then tries to write even with --no-optional-locks.
@@ -168,7 +290,10 @@ def _apart(at: Path, kind: str, real: Path) -> dict[str, str]:
     (at / "config").write_text(settings)
     # The other part of an index that is in two.
     for one in real.glob("sharedindex.*"):
-        shutil.copy2(one, at / one.name)
+        part = at / one.name
+        shutil.copy2(one, part, follow_symlinks=False)
+        if not part.is_file(follow_symlinks=False):
+            raise parity.UnsafeCheckout(one)
     env = {key: one for key, one in os.environ.items() if not key.startswith("GIT_")}
     nobody = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     return env | nobody | {"GIT_DIR": str(at), "GIT_WORK_TREE": str(at)}

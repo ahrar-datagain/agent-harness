@@ -11,12 +11,10 @@ A repository that lies inside this one as a submodule has work of its own, so wh
 Several branches can stand on commits that they share and that the server lacks. Those are written down once, as the common
 line, and each piece holds only what comes on top of it, so that a hundred branches do not repeat the same files.
 
-The number of Git's processes does not depend on how many commits or files there are. Each checkout costs two, for what Git
-knows in it and what is open, and up to five more for marked files, including empty ones (`hidden_files.py`). A failed
-comparison can cost two questions about required filters and one retry. Every `AT_ONCE` comparisons cost one, and
-whatever cannot be read costs a few, so that all the others can."""
+Each checkout takes a fixed number of questions to Git, independent of the file count. Marked files and required filters
+are checked in batches with at most one retry (`hidden_files.py`). A checked-out submodule has its own scan. Every
+`AT_ONCE` tree comparisons cost one question, and whatever cannot be read costs a few, so that all the others can."""
 
-import errno
 import hashlib
 import os
 import re
@@ -29,10 +27,11 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core import hidden_files, own_changes, parity
-from harness_core.copies_allowed import NAMED, PART, why_not
+from harness_core.copies_allowed import NAMED, PART, SAID, why_not
 from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
 from harness_core.leak.repository import OID, git, lines, within
+from harness_core.move_there import SCAN_SETTINGS, scan_problem
 
 SHARED: Final = 5
 """A commit on which so many branches stand belongs to the common line and to none of them."""
@@ -114,6 +113,9 @@ class Checkout:
     trouble: str = ""
     inside: list[Path] = field(default_factory=list[Path])
     """The submodules that are checked out in it."""
+
+    def incomplete(self, why: str) -> None:
+        self.trouble = ". ".join(filter(None, (self.trouble, why)))
 
 
 type Pair = tuple[str, str]
@@ -391,13 +393,13 @@ def _walk(
     return found, edge, set()
 
 
-_SYSTEM_ERRORS: Final = frozenset(map(os.strerror, errno.errorcode))
-
-
-def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> bool:
+def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[str]]:
     """Git can skip a folder or a tracked file and still exit successfully. Filters can also print ordinary progress."""
     failed: set[str] = set()
+    partial = False
     for line in warned:
+        if not scan_problem(line):
+            continue
         if folder := re.fullmatch(
             r"warning: could not open directory '(.+/)': .+", line
         ):
@@ -405,19 +407,17 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> bool:
             path = folder[1] + "file.py"
         elif access := re.fullmatch(r"warning: unable to access '(.+)': .+", line):
             path = access[1]
-        elif line.startswith(
-            ("warning: could not open directory", "warning: unable to access")
-        ):
-            # A newline in a name can split the warning. Don't rule out a partial name.
-            return True
+        elif line.startswith(("warning:", "error:", "fatal:")):
+            # A newline in a name can split the warning. Do not rule out a partial name.
+            partial = True
+            continue
         else:
             # For a tracked file Git can give just its name and the system error.
-            name, separator, reason = line.rpartition(": ")
-            if separator and reason in _SYSTEM_ERRORS:
-                failed.add(name)
+            failed.add(line.rpartition(": ")[0])
             continue
         if why_not(path, "", False) != NAMED:
-            return True
+            partial = True
+    unreadable: set[str] = set()
     if failed:
         for row in rows:
             path = row.partition("\t")[2]
@@ -426,30 +426,44 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> bool:
                 and path.rpartition("\n")[2] in failed
                 and why_not(path, "", False) != NAMED
             ):
-                return True
-    return False
+                unreadable.add(path)
+    return partial or bool(unreadable), unreadable
 
 
 def _open(checkout: Checkout) -> None:
     """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
     at = checkout.at
-    rows = own_changes.ask(at, *hidden_files.LISTED).split("\0")
-    # Git can also know of a submodule that is not here.
-    parts = (row.partition("\t")[2] for row in rows if row[2:].startswith(PART))
-    checkout.inside = [at / one for one in parts if os.path.lexists(at / one / ".git")]
-    how = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
     warned: list[str] = []
+    rows = own_changes.ask(at, *hidden_files.LISTED, warned=warned).split("\0")
+    parts = {row.partition("\t")[2] for row in rows if row[2:].startswith(PART)}
+    # A new repository would lose the name of its parent folder at the copy gate.
+    private = {path for path in parts if why_not(path, PART, False) in (NAMED, SAID)}
+    heads, uncertain = hidden_files.submodules(at, parts - private)
+    checkout.inside = [at / one for one in sorted(heads)]
+    status = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
     raw, unknown = hidden_files.ask(
         at,
         hidden_files.marked(at, rows),
-        *how,
+        *(word for setting in SCAN_SETTINGS for word in ("-c", setting)),
+        *status,
         "--ignore-submodules=dirty",
+        rows=rows,
         warned=warned,
+        skip=uncertain | private,
     )
-    if _incomplete(warned, rows):
+    partial, unreadable = _incomplete(warned, rows)
+    # A failed stat can make a staged edit look like the only version of the file.
+    unknown |= unreadable
+    if partial:
         # Keep every row Git did return. Its diagnostics can contain private names.
-        checkout.trouble = "Git could not list all open files. Keep the originals and check folder access"
-    found = {path: Open(path, UNCHECKED) for path in sorted(unknown)}
+        checkout.incomplete(
+            "Git could not list all open files. Keep the originals and check folder access"
+        )
+    if uncertain:
+        checkout.incomplete(
+            "A submodule could not be checked. Keep the originals and check its folder"
+        )
+    found: dict[str, Open] = {}
     for row in raw.split("\0"):
         match row[:1]:
             case "1":
@@ -458,9 +472,13 @@ def _open(checkout: Checkout) -> None:
                 then = (was, before) if before.strip("0") else ("", "")
                 if path in unknown:
                     how = UNCHECKED
-                twice = ("." not in xy or path in unknown) and staged != _NOBODY
+                twice = (
+                    xy[0] != "."
+                    and (xy[1] != "." or path in unknown)
+                    and staged != _NOBODY
+                )
                 also = (staged, oid) if twice else ("", "")
-                stands = _head(checkout.at / path) if mode == PART else None
+                stands = heads.get(path, oid) if mode == PART else None
                 found[path] = Open(path, how, *then, *also, stands)
             case "u":
                 _, _, _, _, was, _, _, _, before, _, path = row.split(" ", 10)
@@ -473,15 +491,26 @@ def _open(checkout: Checkout) -> None:
                 found[path] = Open(path, CHANGED if any(then) else NEW, *then)
             case _:
                 pass
+    # The retry can be silent about a marked file or an intent-to-add. Only the commit itself proves that
+    # a path is entitled to the wider copy rules for known files. An empty blob in the index proves nothing.
+    if left := unknown - found.keys():
+        if checkout.head:
+            try:
+                tree = own_changes.ask(at, "ls-tree", "-r", "-z", checkout.head)
+            except LeakError as exc:
+                # Without the commit only files allowed as new can go in.
+                checkout.incomplete(
+                    f"Git could not list the committed files ({_why(exc)}). Keep the originals"
+                )
+                tree = ""
+            for row in tree.split("\0"):
+                about, _, path = row.partition("\t")
+                if path in left:
+                    mode, _, oid = about.split()
+                    found[path] = Open(path, UNCHECKED, mode, oid)
+        for path in sorted(left - found.keys()):
+            found[path] = Open(path, UNCHECKED)
     checkout.files = [*found.values()]
-
-
-def _head(at: Path) -> str:
-    """The commit that a submodule stands on. Empty if nobody can say it."""
-    try:
-        return own_changes.ask(at, "rev-parse", "--verify", "HEAD^{commit}").strip()
-    except HarnessError:
-        return ""
 
 
 def _checkouts(repo: Path) -> list[Checkout]:
@@ -496,15 +525,19 @@ def _checkouts(repo: Path) -> list[Checkout]:
         one = Checkout(at, row.get("HEAD", "").strip("0") and row["HEAD"], branch)
         found.append(one)
         try:
-            inside = at / ".git"
-            if not inside.is_dir():
-                inside = at / inside.read_text().removeprefix("gitdir: ").strip()
+            inside, stamp = hidden_files.index_stamp(at)
+            if at != repo and store.name == ".git":
+                parity.checked_checkout(at, main=repo)
             busy = (said for name, said in _BUSY.items() if (inside / name).exists())
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
+            if (inside, stamp) != hidden_files.index_stamp(at):
+                one.incomplete(
+                    "Git's index changed during the scan. Keep the originals and try again"
+                )
         except (HarnessError, OSError, ValueError) as exc:
-            one.trouble = "the folder is gone" if not at.exists() else _why(exc)
+            one.incomplete("the folder is gone" if not at.exists() else _why(exc))
     return found
 
 
