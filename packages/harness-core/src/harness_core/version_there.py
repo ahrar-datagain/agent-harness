@@ -234,22 +234,111 @@ def doctor(python: str) -> dict[str, dict[str, Any]]:
     return {"doctor": {"code": "doctor", "state": "fix", "message": f"The doctor gives no answer: {said.strip()[-120:]}"}}  # fmt: skip
 
 
-def hooks(shop: Path) -> list[str]:
+def hooks(shop: Path, *, skipped: list[str] | None = None) -> list[str]:
     """Whether every hook of ours answers as it is registered, for Claude and for Codex. The session is one that nobody has."""
+    from typing import cast
+
+    # A setting we couldn't check isn't evidence against the version. Name only the file, known event and field.
+    missing: dict[str, int] = {}
+
+    def unavailable(where: str, why: str) -> None:
+        reason = f"Could not check all hooks in {where}: {why}"
+        missing[reason] = missing.get(reason, 0) + 1
+
+    def active(value: object, where: str) -> dict[str, Any] | None:
+        if not isinstance(value, dict):
+            unavailable(where, "expected an object")
+            return None
+        entry = cast(dict[str, Any], value)
+        for flag, off in (("disableAllHooks", True), ("disabled", True), ("enabled", False)):  # fmt: skip
+            if flag in entry and not isinstance(entry[flag], bool):
+                unavailable(where, f"{flag} must be a boolean")
+                return None
+            if entry.get(flag) is off:
+                return None
+        return entry
+
+    def entries(rows: object, where: str, kind: str):
+        if not isinstance(rows, list):
+            unavailable(where, f"expected a list of {kind}s")
+            return
+        for row in cast(list[object], rows):
+            if (entry := active(row, f"{where} {kind}")) is not None:
+                yield entry
+
+    def commands(file: Path):
+        name = str(file.relative_to(HOME))
+        try:
+            if not file.is_file():
+                # A missing settings file is ordinary. A dangling link or directory isn't.
+                try:
+                    file.lstat()
+                except FileNotFoundError:
+                    return
+                unavailable(name, "cannot read the file")
+                return
+            root = json.loads(file.read_text())
+        except OSError:
+            unavailable(name, "cannot read the file")
+            return
+        except (ValueError, RecursionError):  # fmt: skip
+            unavailable(name, "cannot read the JSON")
+            return
+        settings = active(root, name)
+        if settings is None or "hooks" not in settings:
+            return
+        events = settings["hooks"]
+        if not isinstance(events, dict):
+            unavailable(name, "hooks must be an object")
+            return
+        for event, groups in cast(dict[str, Any], events).items():
+            if event not in ("SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit"):  # fmt: skip
+                continue
+            where = f"{name} {event}"
+            for group in entries(groups, where, "group"):
+                if not isinstance(group.get("matcher", ""), str):
+                    unavailable(where, "group matcher must be a string")
+                    continue
+                for handler in entries(group.get("hooks"), where, "handler"):
+                    kind = handler.get("type", "command")
+                    if not isinstance(kind, str) or not kind.strip():
+                        unavailable(where, "invalid handler type")
+                        continue
+                    if kind != "command":
+                        continue
+                    call = handler.get("command")
+                    if (
+                        not isinstance(call, str)
+                        or not call.strip()
+                        or re.search(r"[\x00\ud800-\udfff]", call)
+                    ):
+                        unavailable(where, "invalid handler command")
+                        continue
+                    if "agent-harness" in call:
+                        yield event, call
+
     bad = list[str]()
     (HOME / ".cache").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="harness-look-", dir=HOME / ".cache", ignore_cleanup_errors=True) as own:  # fmt: skip
         for file in (HOME / ".claude/settings.json", HOME / ".codex/hooks.json"):
-            with contextlib.suppress(OSError, ValueError):
-                for event, groups in json.loads(file.read_text()).get("hooks", {}).items():  # fmt: skip
-                    if event not in ("SessionStart", "PreToolUse", "PostToolUse", "UserPromptSubmit"):  # fmt: skip
-                        continue
-                    for call in [x["command"] for g in groups for x in g.get("hooks", []) if "agent-harness" in x.get("command", "")]:  # fmt: skip
-                        given = {"session_id": "after-install-probe", "cwd": str(shop), "hook_event_name": event, "prompt": "hello", "source": "startup", "transcript_path": ""}  # fmt: skip
-                        given |= {"tool_name": "Bash", "tool_input": {"command": "true"}} if "Tool" in event else {}  # fmt: skip
-                        code, said, _ = run(["bash", "-c", call], shop, Path(own), text=json.dumps(given))  # fmt: skip
-                        if code or "Traceback" in said or '"deny"' in said or '"block"' in said:  # fmt: skip
-                            bad.append(f"the hook for {event} in {file.parent.name} {'stops an agent' if not code else f'ends with {code}'}: {' '.join(said.split())[-120:]}")  # fmt: skip
+            for event, call in commands(file):
+                given = {"session_id": "after-install-probe", "cwd": str(shop), "hook_event_name": event, "prompt": "hello", "source": "startup", "transcript_path": ""}  # fmt: skip
+                given |= {"tool_name": "Bash", "tool_input": {"command": "true"}} if "Tool" in event else {}  # fmt: skip
+                try:
+                    code, said, _ = run(["bash", "-c", call], shop, Path(own), text=json.dumps(given))  # fmt: skip
+                except (OSError, ValueError):  # fmt: skip
+                    unavailable(
+                        f"{file.relative_to(HOME)} {event}", "cannot start the hook"
+                    )
+                    continue
+                if code or "Traceback" in said or '"deny"' in said or '"block"' in said:  # fmt: skip
+                    bad.append(f"the hook for {event} in {file.parent.name} {'stops an agent' if not code else f'ends with {code}'}: {' '.join(said.split())[-120:]}")  # fmt: skip
+    for reason, count in missing.items():
+        message = reason if count == 1 else f"{reason} ({count} times)"
+        if skipped is None:
+            print(message, file=sys.stderr)
+        else:
+            skipped.append(message)
     return bad
 
 
@@ -308,7 +397,8 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
         # Nobody has written down how it was before, so what is there now counts as known.
         came = {"commit": now, "old": "", "at": time.time(), "doctor": doctor(program)}
         write(came)
-    bad, open_ = hooks(HOME), list[str]()
+    skipped: list[str] = []
+    bad, open_ = hooks(HOME, skipped=skipped), list[str]()
     if all_:
         aside = base / f"runtime-before-{came['old'][:8]}"
         # What agents have done with it since can break what worked in the first minute. The old one still lies there to compare.
@@ -326,7 +416,7 @@ def looks(*, all_: bool) -> tuple[list[str], list[str]]:
         came["open"] = open_
         write(came)
     open_ = came.get("open", open_)
-    return bad, open_
+    return bad, list(dict.fromkeys([*open_, *skipped]))
 
 
 # --- take and back --------------------------------------------------------------------------------------------------
