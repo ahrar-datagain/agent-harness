@@ -739,7 +739,8 @@ class _Look:
             more["waits"] = waiting.everywhere(state)
         except OSError, sqlite3.Error, HarnessError:
             return self.troubled(seen._replace(trouble=desk.NO_QUEUE))
-        led = {*(one.id for one in seen.threads), *seen.moved}
+        open_ids = {one.id for one in seen.threads}
+        led = open_ids.union(seen.moved)
         out_ = set[str]()
         try:
             out_ = handed.pending(state)
@@ -748,7 +749,7 @@ class _Look:
         led |= out_
         # A child that has nothing out needs no word here: whatever is said of it goes to its lead.
         try:
-            rested = threads.put_to_rest(out_ - {one.id for one in seen.threads}, now - handed.KEPT_S)  # fmt: skip
+            rested = threads.put_to_rest(out_ - open_ids, now - handed.KEPT_S)
         except OSError, sqlite3.Error, HarnessError:
             return self.troubled(seen._replace(trouble=threads.REST_UNKNOWN))
         # The original triple must still fit the preceding reader.
@@ -777,7 +778,6 @@ class _Look:
             broken.add("could not see which hand-ins are live")
         try:
             more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
-            open_ids = {one.id for one in seen.threads}
             more["desk"]["origins"] = [
                 [name, project, sorted(repos)]
                 for name, (project, repos) in sorted(origins.items())
@@ -792,11 +792,30 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what was handed out")
         try:
-            out["turns"] = handed_turns.everywhere(state, seen.threads, heard, now)
+            # T3 can settle a remote helper before the next look. Only include launches that the other machine can
+            # identify in this exchange. The two reads can overlap, so an open or moving thread takes precedence.
+            launches = more.get("desk", {}).get("led", {})
+            completed = {
+                one.id: one
+                for one in rested
+                if one.state in (*desk.ENDED, "failed", "new")
+                and not one.moving
+                and one.id not in open_ids
+                and one.id not in seen.moved
+                and one.id not in more["waits"]["of"]
+                and one.id not in more["waits"]["held"]
+                and (by := launches.get(one.id, ("",))[0])
+                and neighbours.address(by)[0] != seen.machine
+            }
+            turns = handed_turns.everywhere(
+                state, seen.threads, heard, now, rested=completed
+            )
+            out["turns"] = [row for row in turns if "launch" not in row]
+            out[handed.OUTCOMES] = [row for row in turns if "launch" in row]
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read how the turns of threads have ended")
         try:
-            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now)  # fmt: skip
+            out["read"] = handed.read_here(state, seen.machine, heard, out.get("turns", ()), now, outcomes=out.get(handed.OUTCOMES, ()))  # fmt: skip
         except OSError, ValueError, sqlite3.Error, HarnessError:
             broken.add("could not read which ends the threads have read")
         try:
