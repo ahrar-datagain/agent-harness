@@ -129,6 +129,18 @@ class Look:
             return False
         raise shell.Unreadable
 
+    def no_submodules(self) -> bool:
+        """Even without .gitmodules, a gitlink can remain anywhere in the index."""
+        try:
+            (self.root / ".gitmodules").lstat()
+        except FileNotFoundError:
+            modes = self.git(
+                "ls-files", "-z", "--format=%(objectmode) %(stage)", top=True
+            )
+            # Only regular files and symlinks, with no unresolved stages.
+            return set(_names(modes)) <= {"100644 0", "100755 0", "120000 0"}
+        return False
+
     def file(self, name: str, *, text: bool = False) -> str:
         """The Git blob id without filters. Never follow a link, including in an intermediate directory."""
         path = self.root / name
@@ -815,18 +827,23 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
                 return Verdict(later or look.advice(op))
             elif op.verb == "clean":
                 advice = look.clean(op)
+            elif op.verb == "submodule":
+                if later or not look.no_submodules():
+                    return Verdict(UNKNOWN)
             else:
                 advice = look.tracked(op, protect_ignored=protect_ignored)
             if advice:
                 if later:
                     advice += " Another Git operation follows. " + later
                 return Verdict(advice)
-            if not look.losses:
+            if not look.losses and op.verb != "submodule":
                 return Verdict(CHANGED if first else later)
             snapshot = (here, op, look.facts.digest())
             if first is not None:
                 if first != snapshot:
                     return Verdict(CHANGED)
+                if op.verb == "submodule":
+                    return Verdict()
                 message = look.report()
                 if time.monotonic() >= until:
                     raise TimeoutError

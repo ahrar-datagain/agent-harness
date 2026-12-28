@@ -22,8 +22,10 @@ Verify both copies. The guard still refuses the discard. Ask the lead for a sepa
 For changes of your own, inspect both layers and edit only your lines.
 The first unconditional literal Git operation can be checked even before another command, a pipe or standard output redirected to `/dev/null`.
 A literal read followed by a semicolon or newline leaves that proof intact, as in `git status; git reset --hard`.
-A conditional reset or one after a possible write gets advice. Submodule updates, deinit and foreach also get advice
-because the parent checkout cannot prove what would disappear in a different repository.
+A conditional reset or one after a possible write gets advice. In a checkout without submodules,
+`git submodule update --init` and `git submodule foreach 'git status'` stay quiet.
+The check looks for both `.gitmodules` and gitlinks in the index. If either is present, the parent checkout cannot
+prove what would disappear in another repository. Forced updates, deinit and unfamiliar commands still get advice.
 No changes are made. The check repeats the observations before refusing. A writer can still race after that point.
 
 A pull can replace ignored files in a shared checkout. Before a fetch, the guard cannot know the incoming paths.
@@ -52,7 +54,9 @@ Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider.
 `/hooks`. No setup or repair grants trust. Disabled or edited entries require review.
 An older guard entry stays in place and is reported for review even after the new check is registered.
 The installer reads back the harness entry separately. Another shell hook stays in place and its behavior still needs review.
-If Codex cannot answer or the settings file is a link, doctor reports the missing evidence. Neither proves coverage.
+If Codex cannot list its hooks, or settings are linked, read-only, under version control or invalid before registration,
+doctor reports the gap as unknown. That alone does not trigger rollback. A broken adapter, an edited managed entry
+or a settings change during the check still counts as a failure.
 
 `harness hooks loss status` checks the exact registration, version, matcher, timeout, other shell-capable pre-tool routes and Codex approval.
 No result there proves delivery to an existing session. Before release, exercise a harmless read, a warning and a prevented

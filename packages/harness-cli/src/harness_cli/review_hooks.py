@@ -1,13 +1,13 @@
 """Install owned workflow hooks while preserving unrelated handlers and provider trust."""
 
 import argparse
+import errno
 import io
 import json
 import os
 import re
 import shlex
 import shutil
-import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -585,6 +585,23 @@ def _registered(change: settings.Change) -> bool:
     )
 
 
+def _unavailable(path: Path, state: Path, exc: settings.Invalid | OSError) -> str:
+    """Only an initial settings problem with no registration record can predate the check."""
+    if isinstance(exc, settings.Invalid):
+        reason = "The settings are invalid."
+    elif isinstance(exc, settings.Unsafe):
+        reason = str(exc)
+    elif exc.errno in (errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM):
+        reason = "The settings directory or file is inaccessible."
+    else:
+        return ""
+    try:
+        settings.record_path(path, state).lstat()
+    except FileNotFoundError:
+        return reason
+    return ""
+
+
 def loss_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
@@ -601,7 +618,25 @@ def loss_check(
     try:
         runtime = installed_runtime(config.home, "loss")
         spec = bind(entry("loss", event, state, code, acp), runtime)
-        found = settings.plan(path, state / event, registration=spec)
+
+        def verify_adapter() -> None:
+            if not _answers(spec, acp) or runtime != installed_runtime(
+                config.home, "loss"
+            ):
+                raise settings.Edited
+
+        try:
+            found = settings.plan(path, state / event, registration=spec)
+        except (settings.Invalid, OSError) as exc:
+            if not (reason := _unavailable(path, state / event, exc)):
+                raise
+            verify_adapter()
+            return check(
+                "unknown",
+                f"{label} shell check cannot be verified. {reason}",
+                show,
+                note=True,
+            )
         if not _registered(found) or shut_off(path):
             return check(
                 "you",
@@ -640,18 +675,19 @@ def loss_check(
                 ):
                     neighbour = True
         answer = says() if code else None
-        if (
-            not _answers(spec, acp)
-            or runtime != installed_runtime(config.home, "loss")
-            or path.read_bytes() != found.before
-        ):
-            raise settings.Edited
+        verify_adapter()
+        found.check_unchanged()
         if answer is not None:
+            if answer.off:
+                return check(
+                    "you", f"{label} hooks are disabled.", "Review /hooks in Codex."
+                )
             if answer.why:
                 return check(
                     "unknown",
                     f"{label} cannot read its hook settings.",
                     "Correct hooks.json and run harness doctor again.",
+                    note=True,
                 )
             if answer.rows is None:
                 return check(
@@ -662,11 +698,7 @@ def loss_check(
                 )
             at = place(found, spec)
             expected = (at, spec.entry["matcher"], found.existing)
-            if (
-                answer.off
-                or answer.rows.get(at) != ("", True)
-                or answer.shell.count(expected) != 1
-            ):
+            if answer.rows.get(at) != ("", True) or answer.shell.count(expected) != 1:
                 return check(
                     "you",
                     f"{label} shell check disabled, unseen or awaiting approval.",
@@ -679,23 +711,8 @@ def loss_check(
                 "Review its scope and blocking behavior.",
                 note=True,
             )
-    except (*PROBLEMS, TypeError, KeyError, AttributeError) as exc:
-        # A linked settings file can predate this check. Never follow it to
-        # infer coverage. A broken adapter or edited entry still counts.
-        linked = False
-        if isinstance(exc, settings.Unsafe):
-            with suppress(OSError):
-                info = path.lstat()
-                linked = stat.S_ISLNK(info.st_mode) or (
-                    stat.S_ISREG(info.st_mode) and info.st_nlink > 1
-                )
-        return check(
-            "unknown",
-            f"{label} shell check cannot be verified."
-            + (" The settings file is a link." if linked else ""),
-            show,
-            note=linked,
-        )
+    except (*PROBLEMS, TypeError, KeyError, AttributeError):
+        return check("unknown", f"{label} shell check cannot be verified.", show)
     return check(
         "ok",
         f"{label} shell registration verified and adapter answered. Running sessions and provider delivery are unchecked.",

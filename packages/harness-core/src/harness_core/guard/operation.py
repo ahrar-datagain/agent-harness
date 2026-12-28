@@ -193,10 +193,30 @@ def fast_forward(args: list[str]) -> str | None:
     return None
 
 
+def _ordinary_submodule(args: list[str]) -> bool:
+    """Only literal calls that do nothing in a checkout without submodules."""
+    words = iter(args)
+    quiet = ("-q", "--quiet")
+    action = next((word for word in words if word not in quiet), "")
+    if action == "update":
+        return all(word in (*quiet, "--init", "--recursive") for word in words)
+    if action == "foreach":
+        for word in words:
+            if word in (*quiet, "--recursive"):
+                continue
+            # A single word is a shell script. Never assume a status prefix
+            # proves what follows it, or parse away a command boundary.
+            command = list(words) if word == "--" else [word, *words]
+            return command in (["git status"], ["git", "status"])
+    return False
+
+
 def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
     verb, *rest = args
     if verb == "clean":
         return _clean(rest)
+    if verb == "submodule" and _ordinary_submodule(rest):
+        return Operation(verb)
     if verb == "pull" and transfer(args):
         return Operation("pull", ordinary_switch=True)
     if verb == "cherry-pick" and len(rest) == 1 and not rest[0].startswith("-"):
