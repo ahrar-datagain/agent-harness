@@ -11,11 +11,11 @@ over the changed files. Only what a change touches is red. A project's old code 
 ## A rule
 
 ```yaml
-id: no-fixed-wait
+id: bare-sleep
 language: python
 message: A fixed wait hides what it waits for.
-note: Wait for the thing itself, with a time limit.
-rule: {pattern: time.sleep($N)}
+note: Wait for the thing itself with `waits.until(check, limit)`.
+rule: {pattern: time.sleep($S)}
 ```
 
 - `message` says what is wrong, and `note` says in one sentence what to do instead. People see both, with file and line.
@@ -56,6 +56,10 @@ Of two hits on one line the second is called `src/a.py:12#2`.
 
 With `--looked` the rule goes to `.harness/rules/ID.yml`, or into the file there that holds this `id` already, with a line that says on what
 it was proven. Commit it with the repair. If it holds for every project, say so in your hand-in: it was only proven in one.
+
+**Some mistakes have no form.** Of 12 waits of a fixed length outside a loop 5 could have waited for the event, and no pattern can tell which. So
+the harness has one name for each kind, and `bare-sleep` only lets these two pass: `waits.until(check, limit)`, and `waits.apart(seconds)` for
+two readings or a second try. A file that stands alone, without the harness's other modules, may sleep.
 
 Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
 

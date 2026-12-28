@@ -1,0 +1,9 @@
+# Proven on ec8465a9e694, 29 Dec 2026 IST: 1 hits before it, 43 in the code of that day, 0 wrong.
+id: bare-sleep
+language: python
+message: A fixed wait hides what it waits for.
+note: Wait for the thing itself with `waits.until(check, limit)`. If you measure or leave time for a second try, say so with `waits.apart(seconds)`.
+files: ["packages/*/src/**"]
+rule:
+  any: [{pattern: time.sleep($S)}, {pattern: sleep($S)}]
+  inside: {stopBy: end, kind: module, has: {kind: import_from_statement, regex: '^from harness_core'}}
