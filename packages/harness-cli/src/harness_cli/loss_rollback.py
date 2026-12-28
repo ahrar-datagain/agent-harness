@@ -356,10 +356,26 @@ def remember(
         if active.revision != revision or not active.feature:
             raise ValueError("release_changed")
         kept = _retained(data, revision, proofs)
-        if not _certify(
-            kept, site, active, "" if inspect_only else revision, active=True
-        ):
-            raise ValueError("missing_active_proof")
+
+        def certify(
+            folder: Path, wheel: _Wheel, issuer: str, *, current: bool = False
+        ) -> bool:
+            # Installed files can change while RECORD still matches. The
+            # frozen verifier already checks every file on a cache miss.
+            if _certify(kept, folder, wheel, cached_only=True):
+                _verify(folder, wheel)
+                return True
+            return _certify(
+                kept, folder, wheel, "" if inspect_only else issuer, active=current
+            )
+
+        try:
+            if not certify(site, active, revision, current=True):
+                raise ValueError("missing_active_proof")
+        except ValueError as exc:
+            if str(exc) in ("incomplete_core", "incomplete_record", "invalid_record"):
+                raise ValueError("inconsistent_record") from exc
+            raise
         previous = active.previous
         found = False
         for folder in data.glob("runtime-before-????????"):
@@ -376,10 +392,11 @@ def remember(
                     # cannot be selected by back or supersede the active proof.
                     if wheel.artifact != active.artifact:
                         raise ValueError("wrong_target")
+                    _verify(earlier, wheel)
                     continue
                 found |= old == previous
                 issuer = old if wheel.feature else revision
-                if not _certify(kept, earlier, wheel, "" if inspect_only else issuer):
+                if not certify(earlier, wheel, issuer):
                     raise ValueError("missing_proof")
             except OSError, ValueError, HarnessError, RecursionError:
                 gap = "A retained release is damaged or unverified. Shell compatibility on rollback is unknown."
