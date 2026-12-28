@@ -88,6 +88,9 @@ _LATEST: Final = f"""
                WHERE x.thread_id = o.thread_id AND {began("x")} ORDER BY x.ordinal DESC LIMIT 1),
              (SELECT max(x.ordinal) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = o.thread_id))
 """
+CURRENT_TURN: Final = f"""{_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+    ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}"""
+"""Join one turn to each thread in o. A message behind a running turn is not another agent."""
 # T3 has a word for a turn that waits for a person, and never uses it: with a question open the turn is `running`, or it is
 # over already. It is over if the agent asks and ends its turn. With `message` a turn that runs goes on without the answer. A
 # question of an earlier turn stays open for weeks, and its thread has gone on since.
@@ -98,6 +101,10 @@ _ASKED: Final = f"""
                         ELSE r.status IN ('completed', 'interrupted')
                              AND q.created_at >= coalesce({_json("r", "startedAt")}, r.requested_at) END)
 """
+CURRENT_STATE: Final = f"CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END"
+RUNNING: Final = "running"
+REQUESTED: Final = frozenset(("queued", "preparing", "starting"))
+"""For reporting, a requested turn has yet to begin. Placement reserves its own room."""
 
 
 def _which(of: str) -> str:
@@ -109,10 +116,10 @@ def _which(of: str) -> str:
              {_json("t", "updatedAt")} updated
         FROM {_THREADS} t WHERE {of})
     SELECT o.thread_id, o.title, p.title, p.workspace_root, o.about, o.gone, o.updated,
-           CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END, r.requested_at, r.completed_at,
+           {CURRENT_STATE}, r.requested_at, r.completed_at,
            {started("r")}
       FROM open o LEFT JOIN {_PROJECTS} p ON p.project_id = o.project_id
-      LEFT JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = o.thread_id AND r.ordinal = {_LATEST}
+      LEFT JOIN {CURRENT_TURN}
 """
 
 

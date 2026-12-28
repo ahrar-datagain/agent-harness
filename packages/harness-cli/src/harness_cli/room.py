@@ -891,6 +891,10 @@ def machines(argv: Sequence[str]) -> int:
     ends, has = machines_.ends(config), versions.view(config, now)
     if args.json:
         rows = [{"name": name, **view} for name, view in views.items()]
+        for row in rows:
+            reading = machine_table.fields(row.get("host"))
+            if "agents" in machine_table.fields(reading.get("fits")):
+                row["host"] = {**reading, "agent_basis": machine_table.AGENT_BASIS}
         said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown, "versions": has, "table": table}  # fmt: skip
         print(json.dumps(said))
         return 0
@@ -952,10 +956,10 @@ def _table(table: Sequence[machine_table.Row]) -> None:
     def number(value: float | None) -> str:
         return "?" if value is None else f"{value:.2f}".rstrip("0").rstrip(".")
 
-    lines = [["Machine", "State", "CPU%", "Cores", "RAM free", "Disk free", "I/O%", "T3%", "WAL MiB", "Agents", "Runs", "Why", "More agents or run cores"]]  # fmt: skip
+    lines = [["Machine", "State", "CPU%", "Cores", "RAM free", "Disk free", "I/O%", "T3%", "WAL MiB", "Running", "Requested", "Runs", "Why", f"More agents ({machine_table.AGENT_BASIS}) or run cores"]]  # fmt: skip
     for row in table:
         wal = row["t3_wal"]
-        agents = row.get("activity", {}).get("agents")
+        activity = row.get("activity", {})
         fit = row.get("fits", {})
         lines.append(
             [
@@ -968,7 +972,10 @@ def _table(table: Sequence[machine_table.Row]) -> None:
                 number(row["disk_wait"]),
                 number(row["t3_main"]),
                 number(wal / (1 << 20) if wal is not None else None),
-                number(sum(agents.values())) if agents is not None else "?",
+                *(
+                    str(sum(activity[key].values())) if key in activity else "?"
+                    for key in ("agents", "requested")
+                ),
                 row["runs"],
                 row["reason"],
                 f"{fit.get('agents', '?')} or {fit.get('cores', '?')}",
@@ -978,10 +985,11 @@ def _table(table: Sequence[machine_table.Row]) -> None:
     for line in lines:
         print(
             "  ".join(
-                cell.rjust(width) if 2 <= i <= 9 else cell.ljust(width)
+                cell.rjust(width) if 2 <= i <= 10 else cell.ljust(width)
                 for i, (cell, width) in enumerate(zip(line, widths, strict=True))
             ).rstrip()
         )
+    print("Running and Requested count agent threads. Runs lists heavy commands.")
     print("Free space in GiB. I/O is time stalled in the last minute. ? means unknown.")
     if any(row.get("fits") for row in table):
         print(
@@ -994,7 +1002,10 @@ def _table(table: Sequence[machine_table.Row]) -> None:
 def _host(sample: Mapping[str, Any]) -> None:
     """Additional host counters, also where there is no run manager."""
     if intervals := sample.get("intervals"):
-        counts = ", ".join(f"{k} {n}" for k, n in intervals.items())
+        counts = ", ".join(
+            f"{machine_table.AGENT_BASIS} agents {n}" if k == "agents" else f"{k} {n}"
+            for k, n in intervals.items()
+        )
         print(f"Occupied ten-minute intervals used for the estimates ({counts}).")
 
     def value(key: str, divisor: int = 1) -> str:

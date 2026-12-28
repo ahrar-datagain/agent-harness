@@ -45,6 +45,7 @@ NEW: Final = (
     "the repository, unit, lead and time of an open hand-in before its commit is here",
     "host samples, observed helpers and activity beside the offer of room",
     "estimated extra agents or run cores and occupied intervals behind each estimate",
+    "requested threads by provider, separate from running agents in machine activity",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""

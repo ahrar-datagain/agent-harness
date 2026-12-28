@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import time
+from collections import Counter
 from collections.abc import Mapping
 from contextlib import suppress
 from typing import Any, cast
@@ -18,13 +19,14 @@ type Row = dict[str, Any]
 def _activity(raw: object) -> Row:
     found: Row = {}
     source = machine_table.fields(raw)
-    if isinstance(source.get("agents"), dict):
-        agents = machine_table.fields(source["agents"])
-        found["agents"] = {
-            key: agents[key]
-            for key in ("Claude", "Codex", "Gemini", "unknown")
-            if type(agents.get(key)) is int and 0 <= agents[key] < (1 << 62)
-        }
+    for section in ("agents", "requested"):
+        if isinstance(source.get(section), dict):
+            counts = machine_table.fields(source[section])
+            found[section] = {
+                key: counts[key]
+                for key in ("Claude", "Codex", "Gemini", "unknown")
+                if type(counts.get(key)) is int and 0 <= counts[key] < (1 << 62)
+            }
     for key in ("runs", "top"):
         if not isinstance(source.get(key), list):
             continue
@@ -234,6 +236,17 @@ def snapshots(
         return None
     here = machine_table.fields(kept.get("here")).get("id")
     refused = machine_table.fields(kept.get("refused"))
+    # An old offer counted starts as agents. Its graph still has each
+    # thread's state, but cannot attribute the split to providers.
+    legacy = {
+        machine: Counter[str]()
+        for machine, offer in world.offers.items()
+        if "agents" in (info := offer.get("activity", {})) and "requested" not in info
+    }
+    if legacy:
+        for (machine, _), thread in world.people.items():
+            if machine in legacy:
+                legacy[machine][thread["state"]] += 1
     result: dict[str, Row] = {}
     latest: dict[str, tuple[float, float, float]] = {}
     for machine, (label, _, heard) in world.machines.items():
@@ -254,6 +267,14 @@ def snapshots(
         latest[label] = rank
         if at:
             activity = dict(offer.get("activity", {}))
+            if machine in legacy:
+                states = legacy[machine]
+                combined = activity.pop("agents")
+                if states or not combined:
+                    running = states[threads.RUNNING]
+                    requested = sum(states[k] for k in threads.REQUESTED)
+                    activity["agents"] = {"unknown": running} if running else {}
+                    activity["requested"] = {"unknown": requested} if requested else {}
             if private:
                 from harness_core import machine_activity
 

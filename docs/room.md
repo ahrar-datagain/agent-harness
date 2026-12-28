@@ -117,10 +117,18 @@ observed under another name never renames a host reached directly.
   The `host` reading in each answer is separate from `machine`, which describes
   the processors available to runs.
 
-**Who is using the machine.** The Agents column counts active threads.
-In the details, `agents` splits them by provider. The three busiest threads
-use CPU seconds from completed Claude commands in the last hour. This
-measurement covers only those commands. Heavy runs show elapsed time,
+**Who is using the machine.** As in the [work graph](graph.md), **Running**
+counts threads whose current turn T3 reports as running. A turn blocked on
+an answer is waiting. **Requested** counts threads whose current turn is
+queued, preparing or starting. Messages behind a running turn add no agents.
+Placement still reserves room for preparing and starting turns.
+
+The details split each count by provider. In JSON, `table[].activity.agents`
+and `table[].activity.requested` carry those counts. Older reports combined
+starts and running agents. When only the thread states show the split,
+the provider is `unknown`. Turn state alone says nothing about CPU usage.
+Only completed Claude commands in the last hour contribute CPU seconds
+to the list of the three busiest threads. Heavy runs show elapsed time,
 from the manager when asked directly and from the unit's timestamp otherwise.
 An unknown duration stays unknown. Missing observations show a question
 mark or `unknown`. A measured idle section says `none`.
@@ -131,8 +139,10 @@ has no model with room. An empty one has all its measured allowance left.
 Incomplete readings do not count as free. The display sends no warning.
 
 **What still fits.** The last column shows two alternatives that use the
-same headroom. For example, `3 or 8` means about three more agents or one
-run using eight cores. The estimates never reserve a place. The receiving
+same headroom. For example, `3 or 8` means about three more Claude agents
+on Linux or one run using eight cores. Only Linux Claude processes contribute
+to the agent estimate. A row with `fits.agents` identifies that population
+in `agent_basis`. The estimates never reserve a place. The receiving
 machine still decides whether a particular request can start.
 
 Each machine keeps the highs from occupied ten-minute intervals for up

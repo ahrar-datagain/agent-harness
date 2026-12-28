@@ -12,6 +12,7 @@ type Row = dict[str, Any]
 type View = Mapping[str, Any]
 
 STATES: Final = ("empty", "partly", "full", "away")
+AGENT_BASIS: Final = "Linux Claude"
 _PERCENT: Final = ("cpu_pct", "cpu_wait", "memory_wait", "disk_wait")
 _AMOUNTS: Final = (
     "idle_cores", "load", "memory_free_gb", "memory_total_gb", "disk_free_gb",
@@ -190,10 +191,11 @@ def activity(logins: Mapping[str, View]) -> Row:
     """Each T3 login reports its own agents. Keep distinct account limits and the busiest three across logins."""
     result: Row = {}
     for name, info in logins.items():
-        if "agents" in info:
-            counts = result.setdefault("agents", {})
-            for provider, count in info["agents"].items():
-                counts[provider] = counts.get(provider, 0) + count
+        for section in ("agents", "requested"):
+            if section in info:
+                counts = result.setdefault(section, {})
+                for provider, count in info[section].items():
+                    counts[provider] = counts.get(provider, 0) + count
         for key in ("runs", "top"):
             if key in info:
                 result.setdefault(key, []).extend(info[key])
@@ -310,6 +312,8 @@ def _one(
             row.setdefault("fits", {})[key] = (
                 0 if STATES[level] == "full" else source["fits"][key]
             )
+            if key == "agents":
+                row["agent_basis"] = AGENT_BASIS
             if key in (intervals := _counts(source, "intervals")):
                 row.setdefault("intervals", {})[key] = intervals[key]
     return fraction, row | {"state": STATES[level], "reason": reason}
@@ -447,6 +451,8 @@ def body(
             item["reason"] = why
         if row["state"] != "away" and (fit := _counts(row, "fits")):
             item["fits"] = fit
+            if "agents" in fit:
+                item["agent_basis"] = AGENT_BASIS
         if row.get("at"):
             item["at"] = int(row["at"])
         for group, pairs in (
@@ -483,8 +489,9 @@ def body(
             if values:
                 item[group] = values
         activity = row.get("activity", {})
-        if "agents" in activity:
-            item["agents"] = {p.lower(): n for p, n in activity["agents"].items()}
+        for section in ("agents", "requested"):
+            if section in activity:
+                item[section] = {p.lower(): n for p, n in activity[section].items()}
         if "runs" in activity:
             runs: list[Row] = []
             for run in activity["runs"]:

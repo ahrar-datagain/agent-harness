@@ -35,11 +35,23 @@ _RUNS: Final = "orchestration_v2_projection_runs"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _THREADS: Final = "orchestration_v2_projection_threads"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
-    _RUNS: dict.fromkeys(
-        ("thread_id", "status", "provider", "provider_instance_id", "payload_json"),
-        "TEXT",
+    _RUNS: {
+        **dict.fromkeys(
+            (
+                "thread_id",
+                "status",
+                "provider",
+                "provider_instance_id",
+                "payload_json",
+                "requested_at",
+            ),
+            "TEXT",
+        ),
+        "ordinal": "INTEGER",
+    },
+    _REQUESTS: dict.fromkeys(
+        ("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"
     ),
-    _REQUESTS: dict.fromkeys(("thread_id", "status", "kind", "payload_json"), "TEXT"),
 }
 _TITLES: Final = {_THREADS: {"thread_id": "TEXT", "title": "TEXT"}}
 _BY_ID: Final = f"""SELECT t.thread_id, t.title FROM json_each(?) k
@@ -47,24 +59,23 @@ _BY_ID: Final = f"""SELECT t.thread_id, t.title FROM json_each(?) k
                     ON t.thread_id = k.value AND t.title <> t.thread_id"""
 _INDEXES: Final = {
     _RUNS + "_recovery_idx": ("status", "thread_id"),
+    _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
-# Match the partial index, then the states counted by places.running. As in threads.look,
-# a pending question holds a running agent unless it can go on without the answer.
+# Use the active index to find candidates, then the graph's turn and waiting
+# rule. One thread can have many queued messages behind its current turn.
 _ACTIVE: Final = f"""
+    WITH candidates AS (
+        SELECT DISTINCT thread_id FROM {_RUNS} INDEXED BY {_RUNS}_recovery_idx
+        WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))
     SELECT coalesce(nullif(r.provider, ''), nullif(r.provider_instance_id, ''),
              CASE WHEN json_valid(r.payload_json) THEN coalesce(
                  json_extract(r.payload_json, '$.providerInstanceId'),
                  json_extract(r.payload_json, '$.modelSelection.instanceId')) END),
-           count(DISTINCT r.thread_id)
-      FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
-      LEFT JOIN {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx
-        ON r.status = 'running' AND q.thread_id = r.thread_id AND q.status = 'pending'
-       AND q.kind = 'user_input' AND coalesce(CASE WHEN json_valid(q.payload_json)
-           THEN json_extract(q.payload_json, '$.responseCapability.type') END, '') <> 'message'
-     WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-       AND r.status IN ('preparing', 'starting', 'running') AND q.thread_id IS NULL
-     GROUP BY 1
+           {threads.CURRENT_STATE}, count(r.thread_id)
+      FROM candidates o CROSS JOIN {threads.CURRENT_TURN}
+     WHERE r.status IN ('queued', 'preparing', 'starting', 'running')
+     GROUP BY 1, 2
 """
 _PRIVATE: Final = re.compile(
     r"@|://|\d\s*%|\b(?:mcp:|thread:|(?:login|account|user[_ -]?name)(?:\b|_)|user\s*[:=]"
@@ -84,12 +95,16 @@ _UNREADABLE: Final = (
 )
 
 
-def _agents(db: sqlite3.Connection) -> dict[str, int]:
-    counts = Counter[str]()
-    for provider, count in db.execute(_ACTIVE):
+def _agents(db: sqlite3.Connection) -> Row:
+    running, requested = Counter[str](), Counter[str]()
+    for provider, state, count in db.execute(_ACTIVE):
         name = normalize_provider(str(provider or ""))
-        counts[goes_on.NAMES.get(name, "unknown")] += count
-    return dict(counts)
+        label = goes_on.NAMES.get(name, "unknown")
+        if state == threads.RUNNING:
+            running[label] += count
+        elif state in threads.REQUESTED:
+            requested[label] += count
+    return {"agents": dict(running), "requested": dict(requested)}
 
 
 @lru_cache(1)
@@ -139,11 +154,13 @@ def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
 
 def _t3(out: Row, ids: list[str]) -> dict[str, str]:
     """One snapshot unless the two projections have different versions."""
-    functions = ("coalesce", "nullif", "json_valid", "json_extract", "count")
+    functions = ("coalesce", "nullif", "json_valid", "json_extract", "count", "max")
     columns = _COLUMNS | _TITLES if ids else _COLUMNS
     try:
-        with t3_runs.table_reader(columns, _INDEXES, functions=functions, wait=0) as db:
-            out["agents"] = _agents(db)
+        with t3_runs.table_reader(
+            columns, _INDEXES, functions=functions, queries=("candidates",), wait=0
+        ) as db:
+            out.update(_agents(db))
             return dict(db.execute(_BY_ID, (json.dumps(ids),))) if ids else {}
     except HarnessError as exc:
         if exc.code != "t3_run_schema" or not ids:
@@ -151,9 +168,9 @@ def _t3(out: Row, ids: list[str]) -> dict[str, str]:
     # On a schema change keep whichever projection is still usable. Never retry a busy store.
     try:
         with t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=functions, wait=0
+            _COLUMNS, _INDEXES, functions=functions, queries=("candidates",), wait=0
         ) as db:
-            out["agents"] = _agents(db)
+            out.update(_agents(db))
     except HarnessError:
         with t3_runs.table_reader(_TITLES, {}, functions=(), wait=0) as db:
             return dict(db.execute(_BY_ID, (json.dumps(ids),)))
@@ -281,9 +298,18 @@ def render(activity: Mapping[str, Any]) -> str:
             for row in activity.get(key, ())
         )
 
-    agents = ", ".join(
-        f"{count} {name}" for name, count in activity.get("agents", {}).items()
-    )
+    def agents(key: str) -> str:
+        counts = activity.get(key, {})
+        return section(
+            key,
+            ", ".join(
+                f"{count} {name}"
+                if name != "unknown"
+                else f"{count} (provider unknown)"
+                for name, count in counts.items()
+            ),
+        )
+
     rooms: list[str] = []
     for name, row in activity.get("providers", {}).items():
         reset = day(row["reset"]) if row.get("reset") else "unknown"
@@ -300,7 +326,8 @@ def render(activity: Mapping[str, Any]) -> str:
         rooms.append(f"{name} {row['state']}{when}")
     return " · ".join(
         (
-            "agents " + section("agents", agents),
+            "running agents " + agents("agents"),
+            "requested " + agents("requested"),
             "CPU last hour (completed Claude commands only) "
             + section("top", items("top"), "none measured"),
             "heavy runs since launch " + section("runs", items("runs")),

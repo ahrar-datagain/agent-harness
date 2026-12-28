@@ -62,7 +62,6 @@ CAUSES: Final = {
 """What a piece can stand still for. That a machine has no room is no cause here: a run that waits for it says nowhere whose it is."""
 THE_PERSON: Final = "the person"
 _AT_IT: Final = " is at it"
-_REQUESTED: Final = frozenset(("queued", "preparing", "starting"))
 _START_S: Final = 300
 """After five minutes the lead should look at a turn that has been asked for but hasn't begun."""
 QUIET_S: Final = 600
@@ -319,9 +318,11 @@ class Look:
         title, seen = world.titles.get(address, ("", 0.0))
         state, last = self.how(address), max(world.last.get(address, 0.0), seen)  # fmt: skip
         # A desk question belongs to its piece. A newer turn can already be working on another one.
-        requested = (world.began.get(address) or last) if state in _REQUESTED else 0
+        requested = (
+            (world.began.get(address) or last) if state in threads.REQUESTED else 0
+        )
         hangs = state == "failed" or state in threads.BY_HAND
-        how = HANGS if hangs else ALIVE if state == "running" else QUIET
+        how = HANGS if hangs else ALIVE if state == threads.RUNNING else QUIET
         if not last:
             # It is closed. What it said last is all that is known of it.
             last = max((line.when for (one, _), line in self.lines.items() if one == address), default=0.0)  # fmt: skip
@@ -917,7 +918,7 @@ class Look:
         for ask in sorted(asks, key=lambda x: x.when, reverse=True):
             if (
                 ask.kind in (desk.LIMIT, desk.STOPPED)
-                and self.how(one.who.address) in desk.WORKS | _REQUESTED
+                and self.how(one.who.address) in desk.WORKS | threads.REQUESTED
             ):
                 continue
             if ask.kind == desk.RESTS and one.rests and one.held:
