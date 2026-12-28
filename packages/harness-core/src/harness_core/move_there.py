@@ -665,10 +665,12 @@ def private_index(folder: Path) -> Generator[dict[str, str]]:
         yield {"GIT_INDEX_FILE": str(own)}
 
 
-def work_tree(folder: Path) -> str:
+def work_tree(folder: Path, *, before_write: Callable[[], None] | None = None) -> str:
     """The files of a checkout as they lie there, as the number of a tree. Its own index stays as it is."""
     with private_index(folder) as env:
         run_git(folder, "add", "--all", env=env, scan=True)
+        if before_write:
+            before_write()
         return run_git(folder, "write-tree", env=env, scan=True)
 
 

@@ -489,7 +489,9 @@ def submodules(
     return named
 
 
-def members(workspace: Path) -> list[Path]:
+def members(
+    workspace: Path, *, exclude: Callable[[Path], bool] | None = None
+) -> list[Path]:
     """The repositories here to land in, to clean up and to list.
 
     What the index of the workspace names as a submodule is a part of it, however its
@@ -497,7 +499,13 @@ def members(workspace: Path) -> list[Path]:
     repository a path belongs to.
     """
     ws = workspace.resolve()
+    if exclude and exclude(ws):
+        return []
     found = radar.discover_repos(ws)
+    if exclude:
+        # A gitlink removed from the index may still have a checkout. Apply the caller's
+        # name policy before repo_owner reads its gitfile or asks about its store.
+        found = [repo for repo in found if repo == ws or not exclude(repo)]
     if ws in found and len(found) > 1:
         parts = submodules(ws, [repo.name for repo in found if repo != ws])
         found = [repo for repo in found if repo == ws or repo.name not in parts]

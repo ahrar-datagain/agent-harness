@@ -590,6 +590,9 @@ class _Repo:
         }
 
     def _file(self, where: str, row: copies_pieces.Row) -> tuple[File, int]:
+        if PART in (row.mode, row.was) and copies_pieces.private_part(row.path):
+            # A committed change can name the same excluded repository even without a checkout.
+            return File(where, _how(row), "", "", OUT, copies_pieces.PRIVATE, ""), 0
         if not row.oid:
             return _gone(where, row.path), 0
         size = self.settings.file_mb
@@ -678,13 +681,13 @@ class _Repo:
         changes += [
             _Change(one, row.path, row.was, row.before)
             for (where, row), one in zip(kept, rest, strict=True)
-            if where == main
+            if where == main and one.path
         ]
         found = [*loose, *rest]
         plain = [LOST] if rows is None else []
         plain += [f"{copies_text.WHERE[one].lower()}: {LOST}" for one in piece.lost]
         if piece.checkout and piece.checkout.trouble:
-            plain.append(f"its open files ({piece.checkout.trouble})")
+            plain.append(piece.checkout.trouble)
         row = self._row(piece, last)
         row["lacks"] = self._lacks(found, *plain)
         own = {one.path for one in found if one.where in (main, OPEN)}
@@ -701,9 +704,10 @@ class _Repo:
             "lacks": "; ".join(plain),
             "busy": row["busy"],
         }
+        missing = copies_text.missing(found, f"{row['text']}.files")
         said = copies_text.head(
             row,
-            plain + copies_text.missing(found),
+            list(dict.fromkeys(plain + missing)),
             copies_text.missing(one for path, one in below if path not in own),
             copies_text.doubtful(found),
         )
@@ -745,9 +749,7 @@ class _Repo:
             "commits": len(piece.own),
             "open": len(at.files) if at else 0,
             "subject": copies_text.line(said.partition("\n")[0]),
-            "thread": copies_text.line(self.titles.get(os.path.realpath(at.at), ""))
-            if at
-            else "",
+            "thread": copies_text.line(self.titles.get(str(at.root), "")) if at else "",
             "folder": copies_text.quoted(shown(at.at)) if at else "",
             "busy": at.busy if at else "",
             "text": f"pieces/{self.place}/{copies_text.slug(name)}-{mark}",
@@ -822,22 +824,28 @@ class _Repo:
         twice: list[File] = []
         changes: list[_Change] = []
         has, last = 0, 0.0
-        real = at.at if at else Path()
-        for one in sorted(at.files) if at else ():
-            file, size, when = self._loose(real, one)
+        if not at or not at.unchanged(self.work.repo):
+            return [], [], 0, 0
+        for one in sorted(at.files):
+            file, size, when = self._loose(at, one)
             last = max(last, when)
             if file.state != OUT and has + size > self.settings.piece_mb * 1_000_000:
                 file = file._replace(state=OUT, why=self._full(size))
             has += size if file.state != OUT else 0
             found.append(file)
-            changes.append(_Change(file, one.path, one.was, one.before))
+            # Identical raw bytes need no patch. They prove nothing about a missing clean filter.
+            same = (file.mode, file.oid) == (one.was, one.before)
+            if not (same and copies_text.unchecked(file)):
+                changes.append(_Change(file, one.path, one.was, one.before))
             if one.oid:
                 row = copies_pieces.Row(one.path, one.mode, one.oid, before=one.before)
                 staged, has = self._within([(STAGED, row)], has)
                 twice += staged
+        if not at.unchanged(self.work.repo):
+            return [], [], 0, 0
         return found + twice, changes, has, last
 
-    def _loose(self, at: Path, one: Open) -> tuple[File, int, float]:
+    def _loose(self, checkout: Checkout, one: Open) -> tuple[File, int, float]:
         """One file as it lies in the folder, its size, and when it was changed."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
         if one.stands is not None:
@@ -845,7 +853,9 @@ class _Repo:
             why = copies_allowed.why_not(one.path, PART, False)
             return out._replace(mode=PART, oid=one.stands, why=why), 0, 0
         limit, known = self.settings.file_mb, bool(one.before)
-        raw = open_file.read(at, one.path, limit, known=known)
+        at = checkout.root
+        directory = checkout.stamp.directory if checkout.stamp else ()
+        raw = open_file.read(at, one.path, limit, known=known, directory=directory)
         if one.how == copies_pieces.UNCHECKED:
             # Never turn an unsuccessful comparison into a deletion, or trust a replacement link. If the
             # kind is unknown, even a picture's name can be a link. Name exclusions still apply.
@@ -1006,8 +1016,18 @@ class _Places(NamedTuple):
     """What the thread is called that works in a folder."""
 
 
-def _main(repo: Path, git: Path) -> Path:
-    return git.parent if git.name == ".git" else repo
+def _projects(folder: Path) -> list[Path]:
+    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project."""
+
+    def excluded(repo: Path) -> bool:
+        return copies_pieces.private_part(repo.name) and any(
+            os.path.lexists(parent / ".git") for parent in repo.parents
+        )
+
+    return [
+        git.parent if git.name == ".git" else repo
+        for repo, git in own_changes.checkouts(folder, exclude=excluded)
+    ]
 
 
 def _places(more: Collection[Path]) -> _Places:
@@ -1019,16 +1039,14 @@ def _places(more: Collection[Path]) -> _Places:
     at |= {left for _, left in look.moved.values() if left} if look else set()
     main: dict[str, Path] = {}
     for folder_ in sorted(at):
-        for repo, git in own_changes.checkouts(Path(folder_)):
-            found = _main(repo, git)
+        for found in _projects(Path(folder_)):
             main[shown(found)] = found
     beside: set[str] = set()
     for folder_ in {one.parent for one in main.values()}:
         with suppress(OSError):
             for one in sorted(folder_.iterdir()):
-                if os.path.lexists(one / ".git") and not one.is_symlink():
-                    for repo, git in own_changes.checkouts(one):
-                        beside.add(shown(_main(repo, git)))
+                if not one.is_symlink() and os.path.lexists(one / ".git"):
+                    beside.update(map(shown, _projects(one)))
     # The thread that a person talks to stands for the folder, and not a helper of it.
     last = sorted(known, key=lambda one: (not one.parent, one.last))
     titles = {one.folder: one.title for one in last if one.folder}
@@ -1116,7 +1134,7 @@ def _one(
     gone = {key: one for key, one in gone.items() if key not in found["pieces"]}
     for one in gone.values():
         one["reached"] = one.get("reached") or one["tip"] in work.reached
-    row = {
+    row: Row = {
         "at": now,
         **found,
         "gone": gone,
@@ -1139,6 +1157,9 @@ def _one(
             ),
         ],
     }
+    for folder in work.folders:
+        if folder.inside and not folder.unchanged(main):
+            row["trouble"].append(folder.trouble)
     return row, work.inside
 
 
@@ -1148,9 +1169,7 @@ def _chosen(places: _Places, only: Sequence[str]) -> list[str]:
         return [*places.main]
     found: list[str] = []
     for one in only:
-        inside = {
-            shown(_main(*it)) for it in own_changes.checkouts(Path(one).absolute())
-        }
+        inside = set(map(shown, _projects(Path(one).absolute())))
         its = [
             name
             for name in places.main

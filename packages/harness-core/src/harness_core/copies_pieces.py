@@ -100,6 +100,12 @@ CHANGED: Final = "changed"
 GONE: Final = "deleted"
 CONFLICT: Final = "in conflict"
 UNCHECKED: Final = "not compared"
+PRIVATE: Final = "Private submodule work excluded by name. Keep the originals"
+
+
+def private_part(path: str) -> bool:
+    """The name of a gitlink is lost at the gate if we first treat it as a repository."""
+    return why_not(path, PART, False) in (NAMED, SAID)
 
 
 @dataclass
@@ -113,9 +119,33 @@ class Checkout:
     trouble: str = ""
     inside: list[Path] = field(default_factory=list[Path])
     """The submodules that are checked out in it."""
+    stamp: hidden_files.IndexStamp | None = None
+
+    @property
+    def root(self) -> Path:
+        return self.stamp.root if self.stamp else self.at
 
     def incomplete(self, why: str) -> None:
-        self.trouble = ". ".join(filter(None, (self.trouble, why)))
+        if why not in self.trouble:
+            self.trouble = ". ".join(filter(None, (self.trouble, why)))
+
+    def unchanged(self, main: Path) -> bool:
+        """A piece can be written some time after Git listed the open files."""
+        if not self.stamp:
+            return True
+        try:
+            now = hidden_files.index_stamp(self.at, main=main)
+        except HarnessError, OSError, ValueError:
+            now = None
+        if now == self.stamp:
+            return True
+        self.incomplete(
+            "The checkout or its index changed. Keep the originals and try again"
+        )
+        self.inside.clear()
+        self.files.clear()
+        self.stamp = None
+        return False
 
 
 type Pair = tuple[str, str]
@@ -200,8 +230,12 @@ class Work:
     counts as finished because of them."""
     stale: set[str]
     """Where those lines stood when they were last fetched."""
-    inside: list[Path]
-    """The submodules that are checked out somewhere in it. Each is a repository of its own."""
+    folders: list[Checkout]
+
+    @property
+    def inside(self) -> list[Path]:
+        """Take the list after the files have been read. A changed checkout loses its submodules too."""
+        return [at for one in self.folders for at in one.inside]
 
 
 # --- questions to Git ---------------------------------------------------------------------------------------------------
@@ -430,20 +464,41 @@ def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> tuple[bool, set[s
     return partial or bool(unreadable), unreadable
 
 
+def _removed_parts(at: Path, head: str, warned: list[str]) -> dict[str, str]:
+    """Status can open the gitfile of a removed submodule while looking for untracked files.
+    Keep excluded gitlinks in the private index for that question."""
+    if not head:
+        return {}
+    how = "diff-index", "--cached", "--diff-filter=D", "--no-renames", "--no-abbrev"
+    how += "--ignore-submodules=none", "-z", head, "--"
+    raw = own_changes.ask(at, *how, warned=warned)
+    deleted, end = _rows(raw, 0)
+    if end != len(raw):
+        raise failed("eof")
+    return {
+        one.path: one.before
+        for one in deleted
+        if one.was == PART and private_part(one.path)
+    }
+
+
 def _open(checkout: Checkout) -> None:
     """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
-    at = checkout.at
+    at = checkout.root
     warned: list[str] = []
     rows = own_changes.ask(at, *hidden_files.LISTED, warned=warned).split("\0")
     parts = {row.partition("\t")[2] for row in rows if row[2:].startswith(PART)}
-    # A new repository would lose the name of its parent folder at the copy gate.
-    private = {path for path in parts if why_not(path, PART, False) in (NAMED, SAID)}
+    removed = _removed_parts(at, checkout.head, warned)
+    private = {path for path in parts if private_part(path)} | removed.keys()
+    if private:
+        checkout.incomplete(PRIVATE)
+        rows = [row for row in rows if row.partition("\t")[2] not in private]
     heads, uncertain = hidden_files.submodules(at, parts - private)
     checkout.inside = [at / one for one in sorted(heads)]
     status = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
     raw, unknown = hidden_files.ask(
         at,
-        hidden_files.marked(at, rows),
+        hidden_files.marked(at, rows)._replace(removed=removed),
         *(word for setting in SCAN_SETTINGS for word in ("-c", setting)),
         *status,
         "--ignore-submodules=dirty",
@@ -510,7 +565,24 @@ def _open(checkout: Checkout) -> None:
                     found[path] = Open(path, UNCHECKED, mode, oid)
         for path in sorted(left - found.keys()):
             found[path] = Open(path, UNCHECKED)
-    checkout.files = [*found.values()]
+    # Git can still report staged changes to a hidden gitlink, including its removal from the index.
+    private.update(
+        one.path.rstrip("/")
+        for one in found.values()
+        if (one.was == PART or one.path.endswith("/"))
+        and private_part(one.path.rstrip("/"))
+    )
+    if not private:
+        checkout.files = list(found.values())
+        return
+    checkout.incomplete(PRIVATE)
+    # A removed gitlink may have reappeared as an untracked directory or as separate files.
+    for one in found.values():
+        path = Path(one.path)
+        if str(path) not in private and not any(
+            str(parent) in private for parent in path.parents
+        ):
+            checkout.files.append(one)
 
 
 def _checkouts(repo: Path) -> list[Checkout]:
@@ -518,26 +590,40 @@ def _checkouts(repo: Path) -> list[Checkout]:
     how = "rev-parse", "--path-format=absolute", "--git-common-dir"
     store = Path(own_changes.ask(repo, *how).rstrip("\n")).resolve()
     # Of a submodule Git names the folder in which it keeps it, and not the one with its files.
-    for row in parity.worktrees(repo if store.name == ".git" else store):
+    rows = parity.worktrees(repo if store.name == ".git" else store)
+    names = Counter(Path(row["worktree"]) for row in rows)
+    for row in rows:
         branch = row.get("branch", "").removeprefix(_HEADS)
         at = Path(row["worktree"])
-        at = repo if at == store else at
+        if store.name != ".git" and at == store:
+            at = repo
         one = Checkout(at, row.get("HEAD", "").strip("0") and row["HEAD"], branch)
         found.append(one)
         try:
-            inside, stamp = hidden_files.index_stamp(at)
-            if at != repo and store.name == ".git":
-                parity.checked_checkout(at, main=repo)
-            busy = (said for name, said in _BUSY.items() if (inside / name).exists())
+            if names[Path(row["worktree"])] != 1:
+                raise parity.UnsafeCheckout(at)
+            main = repo if at != repo and store.name == ".git" else None
+            before = hidden_files.index_stamp(at, main=main)
+            if main:
+                one.stamp = before
+            busy = (
+                said for name, said in _BUSY.items() if (before.folder / name).exists()
+            )
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
-            if (inside, stamp) != hidden_files.index_stamp(at):
+            if not main and before != hidden_files.index_stamp(at):
                 one.incomplete(
                     "Git's index changed during the scan. Keep the originals and try again"
                 )
         except (HarnessError, OSError, ValueError) as exc:
-            one.incomplete("the folder is gone" if not at.exists() else _why(exc))
+            one.incomplete(
+                "the folder is gone"
+                if isinstance(exc, FileNotFoundError)
+                else _why(exc)
+            )
+        if one.stamp:
+            one.unchanged(repo)
     return found
 
 
@@ -789,7 +875,7 @@ def read(
         reached,
         moved,
         stale,
-        [at for one in folders for at in one.inside],
+        folders,
     )
 
 

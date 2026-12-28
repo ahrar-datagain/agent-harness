@@ -201,6 +201,9 @@ harness over there doesn't say it. Then go by the times, not by the places. With
 - It came from another machine, and its folder is not complete yet: `harness move finish MOVE` first.
 - Git cannot list the open files or check a submodule. Even a warning that Git skipped a folder stops the move,
   including when Git builds the tree with a temporary index. Check folder access and required filters, then try again.
+- The checkout or its registration changes during the scan. As for [copies](copies.md), the final registered folder
+  name may be a single link to the verified checkout. The folder must point back to the same registration and
+  share the main repository's Git store. A link earlier in the path or a second link stops the move.
 - A merge or rebase is half done, a conflict is open, or there is work in a submodule or in a repository inside a
   repository that would stay behind.
 - A branch of the same name over there holds other work. An older state of the same work only moves forward. If another

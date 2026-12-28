@@ -41,17 +41,48 @@ class Look(NamedTuple):
     when: float
 
 
-def read(at: Path, path: str, limit_mb: float, *, known: bool) -> Raw:
-    """An open file reached without following links. `known` says that the commit below has a file of that name."""
+def read(
+    at: Path,
+    path: str,
+    limit_mb: float,
+    *,
+    known: bool,
+    directory: tuple[int, ...] = (),
+) -> Raw:
+    """Never follow a link on the way to the file. A linked checkout must still be the directory Git inspected."""
     if path.endswith("/"):
         return Raw(copies_allowed.PART, why=INSIDE)
-    its = at / path
+    # A folder we cannot list may still let us read a known file.
+    root = at.absolute().parts[1:]
+    relative = Path(path)
     try:
-        info = its.lstat()
+        with ExitStack() as stack:
+            parent = _directories.open_folder("/", fd=None, owner="any", search=True)
+            stack.callback(os.close, parent)
+            for depth, name in enumerate((*root, *relative.parent.parts), 1):
+                parent = _directories.open_folder(
+                    name, fd=parent, owner="any", search=True
+                )
+                stack.callback(os.close, parent)
+                if (
+                    directory
+                    and depth == len(root)
+                    and _directories.key(os.fstat(parent)) != directory
+                ):
+                    return Raw("100644", why=UNREAD)
+            return _read(parent, relative.name, path, limit_mb, known)
+    except _directories.Refused as exc:
+        if exc.why in ("missing", "not_folder"):
+            return Raw("")
+        return Raw("100644", why=LINK_ON_THE_WAY if exc.why == "link" else UNREAD)
     except FileNotFoundError, NotADirectoryError:
         return Raw("")
     except OSError:
         return Raw("100644", why=UNREAD)
+
+
+def _read(parent: int, name: str, path: str, limit_mb: float, known: bool) -> Raw:
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     if stat.S_ISDIR(info.st_mode):
         return Raw("")
     link = stat.S_ISLNK(info.st_mode)
@@ -65,29 +96,17 @@ def read(at: Path, path: str, limit_mb: float, *, known: bool) -> Raw:
         return out._replace(why=NO_FILE)
     if why := copies_allowed.too_large(info.st_size, limit_mb):
         return out._replace(why=why)
-    if os.path.realpath(its.parent) != str(its.parent):
-        return out._replace(why=LINK_ON_THE_WAY)
     try:
-        # It can grow at this moment.
         most = int(limit_mb * 1_000_000) + 1
-        # Hold each folder without following links. A folder we cannot list may still let us read a known file.
-        with ExitStack() as stack:
-            parent = _directories.open_folder("/", fd=None, owner="any", search=True)
-            stack.callback(os.close, parent)
-            for name in its.parent.absolute().parts[1:]:
-                parent = _directories.open_folder(
-                    name, fd=parent, owner="any", search=True
-                )
-                stack.callback(os.close, parent)
-            data = (
-                os.readlink(os.fsencode(its.name), dir_fd=parent)
-                if link
-                else _plain(parent, its.name, most, info)
-            )
-            after = os.stat(its.name, dir_fd=parent, follow_symlinks=False)
-            if _directories.key(after) != _directories.key(info):
-                return out._replace(why=UNREAD)
-    except OSError, _directories.Refused:
+        data = (
+            os.readlink(os.fsencode(name), dir_fd=parent)
+            if link
+            else _plain(parent, name, most, info)
+        )
+        after = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        if _directories.key(after) != _directories.key(info):
+            return out._replace(why=UNREAD)
+    except OSError:
         return out._replace(why=UNREAD)
     if why := copies_allowed.too_large(len(data), limit_mb):
         return out._replace(why=why)

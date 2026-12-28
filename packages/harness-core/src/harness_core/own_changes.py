@@ -14,7 +14,7 @@ import os
 import re
 import time
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -495,7 +495,9 @@ def here(repo: Path, tips: Collection[str]) -> list[str]:
     return [row.split()[0] for row in raw.splitlines() if row.endswith(" commit")]
 
 
-def checkouts(folder: Path) -> list[tuple[Path, Path]]:
+def checkouts(
+    folder: Path, *, exclude: Callable[[Path], bool] | None = None
+) -> list[tuple[Path, Path]]:
     """The repositories that a folder lies in or holds, each with its Git folder: the same ones that are landed in and
     cleaned up. So a worktree beside its repository is no other one, and a submodule belongs to what it lies in.
 
@@ -506,7 +508,7 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
         return []
     around = (at for at in (folder, *folder.parents) if os.path.lexists(at / ".git"))
     top = next(around, folder)
-    repos = parity.members(top)
+    repos = parity.members(top, exclude=exclude)
     found, _ = parity.apart(repos, lambda repo: parity.store(repo).resolve())
     return [(repo, found.get(repo, repo / ".git")) for repo in repos]
 

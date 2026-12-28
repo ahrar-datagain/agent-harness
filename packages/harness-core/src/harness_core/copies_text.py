@@ -30,6 +30,7 @@ from harness_core.copies_pieces import (
     ASKED,
     BRANCH,
     FOLDER,
+    PRIVATE,
     SHARED,
     STAGED,
     STASH,
@@ -113,9 +114,20 @@ def unquoted(said: str) -> str:
 def table(about: Mapping[str, str], files: Iterable[File]) -> bytes:
     """The table of one piece. The path stands last, because everything else has no spaces that matter. It says itself how many
     files it has, so that one that lost its end does not count as whole."""
-    these = [f"{_row(one)}\n" for one in files]
-    head = {_FILES: str(len(these))} | dict(about)
-    head[_FILES] = head.pop(_FILES)
+    head = dict(about)
+    these: list[str] = []
+    for one in files:
+        if one.why == PRIVATE:
+            # With neither the path nor the gitlink we cannot verify the whole tree.
+            # Even older readers understand a missing tree and the table-wide warning.
+            head["tree"] = ""
+            lacks = head.get("lacks", "")
+            if PRIVATE not in lacks:
+                head["lacks"] = "; ".join(filter(None, (lacks, PRIVATE)))
+        else:
+            these.append(f"{_row(one)}\n")
+    head.pop(_FILES, None)
+    head[_FILES] = str(len(these))
     said = "".join(f"{key}\t{value}\n" for key, value in head.items())
     return _bytes(f"{said}\n{''.join(these)}")
 
@@ -208,19 +220,36 @@ def unchecked(one: File) -> bool:
     return one.how == UNCHECKED and one.state in (IN, CUT)
 
 
-def missing(files: Iterable[File]) -> list[str]:
+def _uncertain(paths: Sequence[str], table: str) -> str:
+    """Only the repeated warning is shortened. The table retains all versions and their paths."""
+    examples = [*paths[: _MOST - 1], paths[-1]]
+    return (
+        f"{many(len(paths), 'file')}. {UNCERTAIN}. "
+        f"Examples include {', '.join(map(quoted, examples))}. All paths are in {table}"
+    )
+
+
+def missing(files: Iterable[File], table: str = "") -> list[str]:
     """What of these files is not in the copy as it is, one line for all of a kind in a folder."""
     out: dict[tuple[str, str], int] = defaultdict(int)
     found: list[str] = []
+    uncertain: list[str] = []
     for one in files:
+        if one.why == PRIVATE:
+            found.append(PRIVATE)
+            continue
         if unchecked(one):
-            found.append(f"{quoted(one.path)}: {UNCERTAIN}")
+            uncertain.append(one.path)
         if one.state == CUT:
             found.append(f"{quoted(one.path)}: {_CUT} ({one.why})")
         elif one.state == OUT and one.why.endswith((KIND, LOOSE)):
             out[quoted(one.path.rpartition("/")[0] or "."), one.why] += 1
         elif one.state == OUT:
             found.append(f"{quoted(one.path)}: {one.why}")
+    if table and len(uncertain) > _MOST:
+        found.append(_uncertain(uncertain, table))
+    else:
+        found.extend(f"{quoted(path)}: {UNCERTAIN}" for path in uncertain)
     kinds = [f"{at}/: {many(n, 'file')}, {why}" for (at, why), n in out.items()]
     return list(dict.fromkeys([*found, *kinds]))
 
@@ -265,6 +294,8 @@ _WORDS: Final = {end: said for said, ends in _GROUPS.items() for end in ends.spl
 
 def _reason(one: File) -> str:
     """Why a file is not in the copy as it is, in words that count many of them. Empty if it is."""
+    if one.why == PRIVATE:
+        return PRIVATE
     if one.state == CUT:
         return "file* with a password or key cut out"
     if one.state != OUT:
@@ -437,7 +468,11 @@ def way_back(project: str, name: str, text: str) -> str:
 def names(files: Sequence[File]) -> str:
     """The files of a piece."""
     text = ""
-    for where, these in itertools.groupby(files, key=lambda one: one.where):
+    grouped = sum(map(unchecked, files)) > _MOST
+    shown = (
+        one for one in files if one.why != PRIVATE and not (grouped and unchecked(one))
+    )
+    for where, these in itertools.groupby(shown, key=lambda one: one.where):
         text += f"\n{WHERE[where]}\n"
         text += "".join(f"  {one.how:<11} {quoted(one.path)}\n" for one in these)
     return text
@@ -577,7 +612,8 @@ MISSING: Final = "MISSING.txt"
 
 def summary(state: Row) -> str:
     """The first lines of the list. Whoever reads no further knows whether something is missing."""
-    left = number(lacking(state))
+    attention = lacking(state)
+    left = number(attention)
     repos = [repo["pieces"] for repo in state["repos"].values() if repo["pieces"]]
     pieces = [piece for these in repos for piece in these.values()]
     open_ = sum(bool(one["open"]) for one in pieces)
@@ -590,6 +626,10 @@ def summary(state: Row) -> str:
     if left:
         text += f"{many(left, 'thing needs', 'things need')} a look, because the copy lacks {'it' if left == 1 else 'them'} or has "
         text += f"{'it' if left == 1 else 'them'} in another way. See below.\n"
+        if any(
+            PRIVATE in reason for reasons_ in attention.values() for reason in reasons_
+        ):
+            text += f"{PRIVATE}.\n"
         text += f"It also lacks {out}.\n\n" if never else "\n"
     elif never:
         text += f"Everything is in it but {out}.\n\n"
@@ -773,8 +813,13 @@ def gather(repo: Row, read: Callable[[str], bytes | None]) -> dict[Missing, list
             if file.state in (IN, CUT) and file.why.endswith(MAY):
                 found[Missing(file.path, MAY, "")][who] = None
                 may |= {file.path} if part not in ("gone", "old") else set()
+        uncertain = sorted(it.path for it in its if it.why == UNCERTAIN)
+        grouped = len(uncertain) > _MOST
+        if grouped:
+            found[Missing("", _uncertain(uncertain, at), UNCERTAIN)][who] = None
         for it in its:
-            found[it][who] = None
+            if not (grouped and it.why == UNCERTAIN):
+                found[it][who] = None
             known[part].add((it.reason, it.path or who))
     # What is not on this machine any more is counted by itself, and so is what is kept of earlier days.
     repo["lacks"] = lacks(known[""] | known["shared"])
@@ -788,9 +833,10 @@ _SHARE: Final = "what many branches share"
 
 
 def every(state: Row, found: Mapping[str, Mapping[Missing, Sequence[str]]]) -> str:
-    """The second file: each name that is not in the copy or not as it is, with the reason and the pieces that lack it. What
-    somebody has to look at stands before what never goes in. Then those that are in it and may hold a password."""
-    text = f"Every file that is not in the copy of {moment(state['at']).strip()}, or not as it is.\n"
+    """The reasons for omissions, the pieces affected and where to find the full lists of names."""
+    text = (
+        f"What is missing or different in the copy of {moment(state['at']).strip()}.\n"
+    )
     text += f"{LIST} says the same in numbers.\n"
     may = ""
     for name, repo in state["repos"].items():

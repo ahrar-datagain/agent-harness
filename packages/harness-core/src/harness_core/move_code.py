@@ -126,14 +126,27 @@ def _git_folder(repo: Path) -> Path:
     return Path(run_git(repo, "rev-parse", "--absolute-git-dir"))
 
 
+def _source(repo: Path) -> tuple[hidden_files.IndexStamp, Path]:
+    before = _index(repo)
+    repo = before.root
+    trees = worktrees(repo)
+    home = Path(trees[0].removeprefix("worktree "))
+    if trees.count(f"worktree {before.listed}") != 1 or (
+        repo != home and before.folder.parent.parent != home / ".git"
+    ):
+        raise No(f"{repo.name}: the checkout registration could not be checked.")
+    return before, home
+
+
 def describe(repo: Path, kind: str) -> dict[str, Any]:
     """Where a repository stands and all that is open in it, as commits. Nothing in the checkout changes."""
-    home = Path(worktrees(repo)[0].removeprefix("worktree "))
+    before, home = _source(repo)
+    repo = before.root
     if not is_repo(home):
         raise No(f"{repo.name}: its main folder is no checkout, so it can't go along.")
     if home.samefile(repo):
         raise No(NO_FOLDER)
-    inside = _git_folder(repo)
+    inside = before.folder
     if half := next(
         (what for name, what in HALF.items() if (inside / name).exists()), ""
     ):
@@ -147,22 +160,33 @@ def describe(repo: Path, kind: str) -> dict[str, Any]:
     name = home.name if kind == "one" else repo.name
     row = {"name": name, "path": str(repo), "home": str(home), "branch": branch}
     row |= {"commit": commit, "open": commit, "staged": commit, "named": []}
-    found = _open_work(repo, commit)
+    found = _open_work(repo, commit, before)
     # T3 takes the open work of a single repository along itself. What can't go along is asked for both.
     return row | (found if kind == "many" else {})
 
 
-def _index(repo: Path) -> tuple[Path, tuple[int, ...]]:
+def _index(repo: Path) -> hidden_files.IndexStamp:
     try:
-        return hidden_files.index_stamp(repo)
+        return hidden_files.index_stamp(repo, moving=True)
     except (OSError, ValueError, HarnessError) as exc:
         raise No(
             f"{repo.name}: the checkout or its index could not be checked."
         ) from exc
 
 
-def _open_work(repo: Path, commit: str) -> dict[str, str]:
-    before = _index(repo)
+def _open_work(
+    repo: Path, commit: str, before: hidden_files.IndexStamp | None = None
+) -> dict[str, str]:
+    before = before or _source(repo)[0]
+    repo = before.root
+
+    def unchanged() -> None:
+        if (
+            before != _index(repo)
+            or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != commit
+        ):
+            raise No(f"{repo.name}: the checkout changed during the scan. Try again.")
+
     if run_git(repo, "ls-files", "--unmerged", scan=True):
         raise No(f"{repo.name} has conflicts that nobody has resolved yet.")
     # A Git run in the parent loses warnings from a grandchild. Check each checkout directly.
@@ -221,14 +245,12 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
                 f"{repo.name}: the submodule {sub.relative_to(repo)} has commits that lie only here. Push them first."
             )
     head = run_git(repo, "rev-parse", f"{commit}^{{tree}}")
+    unchanged()
+    tree = work_tree(repo, before_write=unchanged)
     with private_index(repo) as env:
+        unchanged()
         staged = run_git(repo, "write-tree", env=env, scan=True)
-    tree = work_tree(repo)
-    if (
-        before != _index(repo)
-        or run_git(repo, "rev-parse", "--verify", "HEAD", scan=True) != commit
-    ):
-        raise No(f"{repo.name}: the checkout changed during the scan. Try again.")
+    unchanged()
     found = {"open": commit, "staged": commit}
     for key, one in (("open", tree), ("staged", staged)):
         if one != head:
@@ -263,6 +285,7 @@ def _open_work(repo: Path, commit: str) -> dict[str, str]:
         raise No(
             f"{repo.name} uses Git LFS, and its large files can't go along this way."
         )
+    unchanged()
     return found
 
 

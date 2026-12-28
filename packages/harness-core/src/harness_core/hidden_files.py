@@ -31,6 +31,8 @@ class Marked(NamedTuple):
     skipped: list[str]
     assumed: list[str]
     unreadable: set[str]
+    removed: Mapping[str, str] | None = None
+    """Excluded gitlinks staged for deletion. Keep Git from opening them as untracked repositories."""
 
 
 def _mode(path: Path) -> int | None:
@@ -44,32 +46,98 @@ def _mode(path: Path) -> int | None:
         return None
 
 
-def git_folder(at: Path) -> Path:
-    """Check the checkout and its Git directory before trusting a gitfile or asking Git in it."""
-    dot = parity.checked_path(at / ".git")
-    if dot.is_dir():
-        return dot
-    pointer = os.fsdecode(tree.read(dot)).removesuffix("\n")
-    if not pointer.startswith("gitdir: ") or not (name := pointer[8:]):
-        raise parity.UnsafeCheckout(dot)
-    folder = parity.checked_path(at / name)
-    if folder.parent.name == "worktrees" and folder.parent.parent.name == ".git":
-        parity.checked_checkout(at)
-    if folder.name == ".git" or not folder.is_dir():
-        raise parity.UnsafeCheckout(dot)
-    return folder
+class IndexStamp(NamedTuple):
+    root: Path
+    folder: Path
+    listed: Path
+    directory: tuple[int, ...]
+    identity: tuple[tuple[int, ...], ...]
+    index_key: tuple[int, ...]
 
 
-def index_stamp(at: Path) -> tuple[Path, tuple[int, ...]]:
-    """A scan must not mix two checkouts or different generations of an index."""
-    folder = git_folder(at)
+def _pointer(path: Path, keys: list[tuple[int, ...]], prefix: str = "") -> Path:
+    info = path.lstat()
+    text = os.fsdecode(tree.read(path, info)).removesuffix("\n")
+    name = text.removeprefix(prefix)
+    if not text.startswith(prefix) or not name or any(c in name for c in "\0\n\r"):
+        raise parity.UnsafeCheckout(path)
+    keys.append(tree.key(info))
+    return Path(name)
+
+
+def _location(at: Path) -> tuple[Path, tuple[int, ...]]:
+    """Only the last component of the registered name can be a link. Never scan through it."""
+    parity.checked_path(at.parent)
+    info = at.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        root = parity.checked_path(at.parent / at.readlink())
+        if tree.key(at.lstat()) != tree.key(info):
+            raise parity.UnsafeCheckout(at)
+        return root, tree.key(info)
+    return parity.checked_path(at), ()
+
+
+def index_stamp(
+    at: Path, *, main: Path | None = None, moving: bool = False
+) -> IndexStamp:
+    """Prove the registration before looking at files and again afterwards.
+
+    A copy starts at Git's registered name, a move can start at the physical folder. In both cases
+    the slot has to name precisely that checkout. A submodule or ordinary repository gets no exception.
+    """
+    keys: list[tuple[int, ...]] = []
+    root, alias = _location(at) if main or moving else (parity.checked_path(at), ())
+    directory = tree.key(root.lstat())
+    dot = parity.checked_path(root / ".git")
+    listed = root
+    folder = dot
+    if not dot.is_dir():
+        folder = parity.checked_path(root / _pointer(dot, keys, "gitdir: "))
+        if folder.name == ".git" or not folder.is_dir():
+            raise parity.UnsafeCheckout(dot)
+    store = folder.parent.parent
+    if folder.parent.name == "worktrees" and store.name == ".git" and folder != dot:
+        if main and store != main / ".git":
+            raise parity.UnsafeCheckout(dot)
+        if parity.checked_path(folder / _pointer(folder / "commondir", keys)) != store:
+            raise parity.UnsafeCheckout(folder)
+        back = _pointer(folder / "gitdir", keys)
+        registered = parity.checked_path(folder / back.parent.parent) / back.parent.name
+        # Git expands a relative backlink to the physical name in 'worktree list'.
+        listed = registered if back.is_absolute() else root
+        if back.name != ".git" or at not in (
+            (registered, root) if moving else (listed,)
+        ):
+            raise parity.UnsafeCheckout(back)
+        if registered == root:
+            parity.checked_checkout(root, main=main)
+        else:
+            if not (main or moving):
+                raise parity.UnsafeCheckout(registered)
+            target, link = _location(registered)
+            if target != root or not link or (alias and alias != link):
+                raise parity.UnsafeCheckout(registered)
+            keys.append(link)
+            for part in ("HEAD", "index", "config.worktree", "logs"):
+                parity.checked_path(folder / part, allow_missing=True)
+        for path in (store, folder):
+            info = path.lstat()
+            keys.append((info.st_dev, info.st_ino))
+        keys.append(tree.key(folder.parent.lstat()))
+        keys.append(tree.key((folder / "HEAD").lstat()))
+    elif main or root != at or (moving and folder != dot):
+        raise parity.UnsafeCheckout(dot)
+    if tree.key(root.lstat()) != directory:
+        raise parity.UnsafeCheckout(root)
     try:
         info = (folder / "index").lstat()
     except FileNotFoundError:
-        return folder, ()
-    if not stat.S_ISREG(info.st_mode):
-        raise parity.UnsafeCheckout(folder / "index")
-    return folder, tree.key(info)
+        index = ()
+    else:
+        if not stat.S_ISREG(info.st_mode):
+            raise parity.UnsafeCheckout(folder / "index")
+        index = tree.key(info)
+    return IndexStamp(root, folder, listed, directory, tuple(keys), index)
 
 
 def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]]:
@@ -239,7 +307,10 @@ def shown(
         if keep:
             wanted.difference_update(map(os.fsencode, keep))
         empty = number(b"", kind == "sha256").encode()
-        reset: list[bytes] = []
+        reset = [
+            b"160000 " + oid.encode() + b" 0\t" + os.fsencode(path) + b"\0"
+            for path, oid in (these.removed or {}).items()
+        ]
         for row in git(Path(folder), "ls-files", "--stage", "-z", env=own).split(b"\0"):
             about, _, path = row.partition(b"\t")
             if path in wanted and about.endswith(b" 0") and about.split()[1] != empty:

@@ -42,8 +42,9 @@ Of the first group the list names every reason. The second is one line with a nu
 
 Files that may hold a password are in the copy and count beside all that.
 
-`MISSING.txt` beside it has the name of every single file that is not in the copy or not as it is, with the reason and the
-pieces that lack it. In each repository those that somebody has to look at stand first.
+`MISSING.txt` gives the reasons and the pieces affected. In each repository those that somebody has to look at
+stand first. For a long list of files Git could not compare, it gives a count, examples and the path to the
+piece's `.files` table. A private submodule is reported without its name.
 
 If Git cannot read a folder, it can leave out files without knowing their names. The copy keeps the files Git could
 list and reports the incomplete scan in both lists, in the piece and when bringing it back. Keep the originals.
@@ -146,12 +147,22 @@ can be a whole project. The list says so among what needs a look, and a `git fet
 Every branch is copied, also one that has landed here or is inside another one. So is every stash, and work in the middle of a
 merge or rebase. A file that was staged and changed again is there in both versions.
 
+If a linked checkout now lives elsewhere, the name Git registered can be a single link to its current folder.
+The copy checks the checkout's `.git` file, the return path in the registration and the shared Git store. It reads
+from the verified folder under the same rules as before. A link earlier in either path, a different checkout or
+a registration that changes during the scan makes the copy incomplete. Keep the original and check the registration.
+
 Of a branch the copy has its last state and not those in between. So a folder without a branch and an old state are pieces of their
 own as soon as they stand on another commit than the last one of a piece, also if a branch went on from there.
 
-**A submodule that is checked out** is a repository of its own in the copy, with its branches, stashes and open files. In the piece
+**A submodule that is checked out and allowed by name** is a repository of its own in the copy, with its branches, stashes and open files. In the piece
 around it stands only the commit that it is on, and the one that was staged if that is another one. `--ask` for a project asks the
 servers of its submodules too. A repository inside another one that is no submodule is named and not copied.
+
+When the name excludes a submodule, the harness skips that repository. It cannot tell what work is inside.
+Even if the parent has no edits, its piece and both lists warn of the omission. The warning also reaches recovery
+through the table header. The copy leaves out the private gitlink's name and commit number. Keep the original.
+Ordinary `copies write` and `copies status` calls exit with 1 for this warning.
 
 An empty or absent submodule folder can be normal. If the harness cannot open the folder or verify the checkout inside,
 the enclosing piece says that the scan is incomplete. A commit number cannot tell you what was open there. Check the
@@ -170,7 +181,9 @@ the commit before treating a file as previously committed. Merely telling Git ab
 does not qualify. If the folder cannot be read, a name like `link.png` alone cannot tell whether it is a picture
 or a link.
 
-Both lists and the piece flag the uncertainty. `harness copies back` brings back the saved text, names the files
+One failure can leave many files uncertain. The piece shows differences in the saved text and groups repeated
+warnings. Its `.files` table keeps every affected path and each saved version, even when the bytes match.
+`harness copies back` brings back the saved text, names the files
 Git could not compare and exits with 1. Matching the bytes in the copy cannot establish what a filter would have done.
 
 Files that always stay out by name or kind, such as `.env` and PDFs, still count under **Never goes in by rule**.
@@ -252,7 +265,8 @@ both lists name it. Of old states they also say which ones are lost.
 ## What it costs
 
 Reading changes nothing in a repository. Each checkout takes a bounded number of Git calls, independent of the file
-count. The harness checks filter attributes in a batch and retries a comparison at most once. It can also ask once
+count. One check of staged deletions keeps Git from opening excluded submodules as untracked folders.
+The harness checks filter attributes in a batch and retries a comparison at most once. It can also ask once
 for the committed tree. Each checked-out submodule has its own scan. Branch comparisons run in batches of 200 and
 text comparisons in batches of up to 2,000 files or 16 MB.
 
