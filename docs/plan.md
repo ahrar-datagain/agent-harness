@@ -698,6 +698,8 @@ The newest first. One or two lines each: what happened, and what follows for the
 - **27 Dec, 18:33.** A run can still use the idle processors and free memory it was promised.
   Subtract only the unused part of that promise. Size agents and runs as alternatives against the same remaining space.
 
+- **27 Dec, 18:13.** A machine with idle processors can still be full because its jobs are waiting for the disk.
+  Use the machine table's judgement before a launch and keep the receiving machine's own checks.
 - **27 Dec, 18:00.** One login saw only 5 GiB free. A later reply from another login could not read its settings and hid the warning.
   Keep the newest usable disk reading for the machine. If the backing drive itself is missing, space stays unknown.
 - **27 Dec, 17:14.** An inventory host appeared in the version list and vanished from the machine table because no project could send it a checkout.

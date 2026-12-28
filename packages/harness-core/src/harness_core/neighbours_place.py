@@ -419,12 +419,12 @@ def _machines(
     pending: Collection[Row] = (),
 ) -> list[Row]:
     """Preview the same processor, account and machine policy used at reservation time."""
-    from harness_core import places
+    from harness_core import machine_table, places
 
-    counts = places.running(all_)
-    counts.update(item["to"] for item in pending)
     rows: list[Row] = []
-    ranks: dict[str, tuple[bool, float, float]] = {}
+    ranks: dict[str, places.Rank] = {}
+    ratings = machine_table.by_destination(all_.offers, now)
+    counts = places.processor_counts(all_, now, ratings, places.running(all_), pending)
     for id_, (name, *_) in all_.machines.items():
         said = all_.offers.get(id_, {})
         why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now)
@@ -452,16 +452,19 @@ def _machines(
                 if model
                 else "no model has a current limit with room"
             )
-        ranks[id_] = (
-            places.rank(said, counts[id_], min(able.values()))
-            if not why
-            else (True, float("inf"), 0.0)
-        )
+        rating = ratings.get(id_, {})
+        state = rating.get("state", "away")
+        if not why:
+            ranks[id_] = places.rank(
+                said, counts[id_], min(able.values()), rating=rating
+            )
         rows.append(
             {
                 "id": id_,
                 "name": name,
                 "not": why,
+                "state": state,
+                "reason": rating.get("reason", "no current report"),
                 "busy_processors": not why and pressure > places.BUSY,
                 "providers": sorted({key[0] for key in able}),
                 **{
@@ -471,11 +474,15 @@ def _machines(
                 },
             }
         )
-    free = any(not row["not"] and not row["busy_processors"] for row in rows)
+    # An older offer still has a current project, limits and processor reading.
+    free = any(not order.busy for order in ranks.values())
     for row in rows:
         if free and row["busy_processors"]:
             row["not"] = "its processors are busy"
-    return sorted(rows, key=lambda row: (bool(row["not"]), ranks[row["id"]], row["id"]))
+    return sorted(
+        rows,
+        key=lambda row: (row["id"] not in ranks, ranks.get(row["id"], ()), row["id"]),
+    )
 
 
 # ---- The answer ---------------------------------------------------------------------------------------------------------
@@ -547,7 +554,7 @@ def place(
     if call == "unknown":
         about = _alike(all_, people.keys(), asked["what"])
         return answer | {"near": [_who(all_, who, {}) for who in about]}
-    able = [row["id"] for row in answer["machines"] if not row["not"]]
+    able = {row["id"]: row["state"] for row in answer["machines"] if not row["not"]}
     beside = [one["environment"] for one in answer["held"][:1]]
     if able:
         if asked["by"] and actor.agents().intersection(
@@ -557,10 +564,15 @@ def place(
             if local := project_of(all_.offers.get(here, {}), ids):
                 answer["start"] = _start(AUTO, local, answer["held"], asked, now)
                 return answer
-        # Two that change the same are best on one machine.
+        # Keep related work together within the best available capacity state.
+        first = next(iter(able))
         at = next(
-            (id_ for id_ in beside if id_ in able and not all_.offers[id_].get("last")),
-            able[0],
+            (
+                id_
+                for id_ in beside
+                if able.get(id_) == able[first] and not all_.offers[id_].get("last")
+            ),
+            first,
         )
         project = project_of(all_.offers[at], ids)
         assert project, "a machine without it cannot take it"
@@ -759,22 +771,16 @@ def render(answer: Row, now: float) -> str:
         out.append(
             "Nobody holds these files now; most threads still meet somebody later, and both are told then."
         )
-    able = [
-        f"{row['name']} ({', '.join(row['providers'])})"
-        for row in machines.values()
-        if not row["not"]
-    ]
-    busy = any(
-        row.get("busy_processors") and not row["not"] for row in machines.values()
-    )
-    label = "Processors are busy. Least loaded first" if busy else "Room for it"
-    out.append(
-        f"{label}: {', then '.join(able)}."
-        if able
-        else "No machine says that it has room. Retry after the limits refresh or choose another model."
-    )
-    if cannot := [f"{r['name']}: {r['not']}" for r in machines.values() if r["not"]]:
-        out.append(f"Not {'; '.join(cannot)}.")
+    able = [row for row in machines.values() if not row["not"]]
+    if not able:
+        out.append("No machine can take this request now.")
+    elif all(row.get("busy_processors") for row in able):
+        out.append("All eligible processors are busy. Least loaded first.")
+    elif all(row["state"] == "full" for row in able):
+        out.append("All eligible machines are full.")
+    for row in machines.values():
+        detail = row["not"] or ", ".join(row["providers"])
+        out.append(f"{row['name']} · {row['state']} · {row['reason']} · {detail}")
     if start:
         at = start["environmentId"]
         where = "with automatic placement"

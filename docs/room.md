@@ -65,9 +65,9 @@ disk_wait = [4, 10]
 Use descending pairs for `memory_free_gb` and `disk_free_gb`. The percentages
 `cpu_pct`, `cpu_wait`, `memory_wait`, `disk_wait` and `t3_main` go up.
 CPU use counts at the boundary. Waits and T3 count above it. Ties within a
-state favour the machine with more room before the next limit. These settings
-change only the report. The rules for [starting runs](#what-a-machine-gives)
-and [placing agents](neighbours.md) still apply.
+state favour the machine with more room before the next limit. The state
+helps [rank destinations for agents](neighbours.md#a-new-thread-goes-to-the-machine-with-the-most-room).
+The rules for [starting runs](#what-a-machine-gives) still apply.
 
 **Virtual disks.** If a virtual disk can grow beyond the free space on its
 [backing volume](https://learn.microsoft.com/en-us/windows/wsl/disk-space),

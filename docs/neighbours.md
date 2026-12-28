@@ -212,6 +212,34 @@ What is left unpublished on the branch of a settled thread is not in it.
 
 ### A new thread goes to the machine with the most room
 
+Automatic placement and `harness work place` use the same capacity states
+as [the machine table](room.md#which-machine-has-room). The preview shows
+the state and reason in the terminal and as `state` and `reason` in JSON. Project permissions and provider limits
+still apply to each login, even if another login on the same host has room.
+When logins report the same boot identity, every current agent and pending
+start counts against the same processors. Reader slots remain per login.
+An expired host sample supplies no load measurement. A current offer can
+still identify the host. Without an identity each destination stands alone.
+
+Avoid busy processors first, then a `full` machine. An eligible offer
+with an expired or missing host sample comes after a measured machine
+with room, ahead of one known to be overloaded. It stays labelled
+`away`. A stale offer, a missing account limit or an unconfirmed project
+still disqualifies it. The receiver checks again before accepting. If it
+has become `full` since the sender chose it, ordinary and ticket starts
+try another choice, even when busy processors were allowed. If the sender
+already ranked that host as `full` and chose it anyway, the receiver can
+accept it. An independent reader already selected can also proceed. Project,
+account, reader slot, memory and disk requirements still apply in both cases.
+The preferred reader and machines marked `last` keep their order within that group.
+Then an `empty` machine comes before a `partly` used one. Within that state
+prefer complete readings. The limiting resource adjusts close choices by
+at most the local preference. Each reservation adds to projected load
+even while that reading is unchanged. A nearly exhausted account still
+carries its usual penalty. A file holder can bring its
+machine forward within the chosen state. If all the offers predate the
+table, the previous preferences still decide. A named destination stays named.
+
 With the harness hook in Claude, Codex or Antigravity, ask for `auto` to let the harness choose the machine and its project at launch.
 Omit `projectId` for the current project, or use an ID from any known machine. The harness matches the project by its
 repositories and uses the chosen machine's ID, including when this machine is chosen. A launch can keep its `delegatedFrom`.
@@ -229,7 +257,9 @@ frees the place and the sender tries the next eligible machine. A reservation ex
 the active thread normally appears in the list. Each start needs 0.35 of a processor in addition to the measured
 load. When all processors are busy, `auto` still chooses a machine and tells the caller. It uses the same
 preferences as usual for the chosen reader, machines kept for last and nearly full accounts, then takes
-the lowest load. The same applies to a ticket without a local checkout. A worktree starting here by default
+the lowest projected load, including pending starts. An older `empty` or `partly`
+reading cannot override that order when every choice is busy. The same applies
+to a ticket without a local checkout. A worktree starting here by default
 still counts toward this machine's load. Memory, disk, account limits and project permissions still apply. A machine with
 `light = true` in `[listener]` prefers another machine for automatic starts and can still run work locally.
 A project without Git can start under its confirmed local T3 ID. Its folder name cannot identify it elsewhere.
@@ -411,7 +441,9 @@ form it went through (`DOOR` in `neighbours_list.py`), and one with a gap is ask
 field gets a line in `NEW` there.
 What a machine says of itself has no gap, whichever version wrote it down there.
 
-They meet as soon as there is something new, otherwise every ten minutes while somebody works. On a quiet
+They meet as soon as there is something new. During ordinary looks they also ask quiet peers after
+two minutes, respecting any longer rest the other machine requested. Reading a local offer uses the
+latest local sample without waiting for an exchange. This starts no extra scans when idle. On a quiet
 machine, a changed account reading or a T3 main thread crossing the busy threshold still triggers an update.
 A busy reading is renewed about once a minute until it clears or becomes unavailable. A new timestamp on
 an idle main thread does not start a repository scan. A machine that does not

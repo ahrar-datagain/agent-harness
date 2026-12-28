@@ -2,7 +2,15 @@
 
 import time
 
-from invented import SHOP, git, harness, migration, shop
+from invented import HOME, SHOP, git, harness, migration, shop, t3
+
+from harness_core import (
+    machine_sample,
+    neighbours,
+    neighbours_list,
+    neighbours_look,
+    paths,
+)
 
 shop()
 # Before handing out work, see the emptiest machines and what holds each one up.
@@ -27,3 +35,23 @@ harness("5-numbers", "migration", "status", me=two)
 harness("6-radar", "radar", me=one)
 harness("7-work", "work", "status", me=one)
 harness("7-work", "work", "context", me=one)
+
+t3(("first", "Prices", ""), ("second", "The list", "first"))
+config = paths.resolve()
+assert config.state.is_relative_to(HOME)
+neighbours_look.look(config, asked=())
+# In the invented shop a provider reports room for the second writer.
+with neighbours.writing(config.state) as db:
+    here = "environment-here"
+    now = time.time()
+    report = neighbours_list.own(db, here)[neighbours_list.THREADS][1]
+    offer = dict(
+        providers=["claudeAgent"],
+        read={"claudeAgent": now},
+        capacity={"claudeAgent": {"claude-opus-5-6": [[15, now + 3600]]}},
+        host=machine_sample.report(config),
+    )
+    report = report | {"offer": report["offer"] | offer}
+    neighbours_list.say(db, here, {neighbours_list.THREADS: report}, now)
+harness("8-place", "work", "place", "The list", "--files", "src/prices.py", me=two)
+harness("8-place", "work", "place", "The list", "--files", "src/prices.py", "--json", me=two)  # fmt: skip

@@ -321,15 +321,13 @@ def _one(
     return fraction, row | {"state": STATES[level], "reason": reason}
 
 
-def rows(
-    views: Mapping[str, View] | None,
+def _rated(
+    views: Mapping[str, View],
     now: float,
     *,
     siblings: Mapping[str, Sequence[View]] | None = None,
-) -> list[Row]:
-    """Build a snapshot from the answers by alias, without granting an alias any of another's permissions."""
-    if views is None:
-        return []
+) -> list[tuple[float, Row]]:
+    """Grade each physical host once. Each login keeps its own permissions."""
     grouped: dict[tuple[str, str], list[str]] = defaultdict(list)
     for name, view in views.items():
         identity = fields(view.get("host")).get("id")
@@ -339,7 +337,7 @@ def rows(
             else ("alias", name)
         )
         grouped[key].append(name)
-    result = [
+    return [
         _one(
             sorted(names),
             views,
@@ -348,10 +346,35 @@ def rows(
         )
         for (kind, key), names in grouped.items()
     ]
+
+
+def rows(
+    views: Mapping[str, View] | None,
+    now: float,
+    *,
+    siblings: Mapping[str, Sequence[View]] | None = None,
+) -> list[Row]:
+    """Build a snapshot from the answers by alias, without granting an alias any of another's permissions."""
+    if views is None:
+        return []
+    result = _rated(views, now, siblings=siblings)
     result.sort(
         key=lambda pair: (STATES.index(pair[1]["state"]), pair[0], pair[1]["name"])
     )
     return [row for _, row in result]
+
+
+def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
+    """The same state for every login on a host. Keep each offer's eligibility independent."""
+    views = {
+        machine: {"host": offer.get("host", {}), "t3": offer}
+        for machine, offer in offers.items()
+    }
+    result: dict[str, Row] = {}
+    for fraction, row in _rated(views, now):
+        rating = row | {"tightness": fraction}
+        result.update(dict.fromkeys(row["aliases"], rating))
+    return result
 
 
 def public(config: paths.HarnessPaths, now: float) -> Row | None:
