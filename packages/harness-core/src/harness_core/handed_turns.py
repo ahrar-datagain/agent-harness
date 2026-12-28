@@ -548,6 +548,13 @@ def proven(found: World, turn: Turn) -> bool:
     )
 
 
+def backfill(found: World, turn: Turn, now: float) -> bool:
+    """Both clocks exclude earlier ends, even when a relay could only keep the last message."""
+    return turn.history or (
+        turn.complete and turn.ended <= found.noted.get(handed.OUTCOMES, now)
+    )
+
+
 def candidates(
     found: World, mine: Address, now: float, *, at_step: bool = False
 ) -> list[Turn]:
@@ -560,11 +567,9 @@ def candidates(
         for turn in found.turns
         if (
             at_step
-            and turn.run
             and turn.how == ERROR
             or turn.ended > since_
-            and not turn.history
-            and (not turn.run or turn.ended > found.noted.get(handed.OUTCOMES, now))
+            and (not backfill(found, turn, now) or at_step and by_hand(turn, found))
         )
         and proven(found, turn)
         and not found.has_read(turn.id, mine)
@@ -618,13 +623,11 @@ def _leads(found: World, turn: Turn) -> set[Address]:
 def earlier_receipt(found: World, turn: Turn) -> bool:
     """An old relay can deliver just the last-message view before the complete part arrives.
 
-    It cannot identify which run was read. Never manufacture a run receipt from it. A later end
-    on a known clock is independent. A relayed receipt without a clock leaves the question open.
+    Neither a count nor an individual line identifies a run. Never manufacture a run receipt
+    from either. A later end on a known clock is independent. A relayed receipt without a clock
+    leaves the question open.
     """
-    if not turn.run:
-        return False
-    for message in {turn.message, 0.0}:
-        key = turn.legacy(message)
+    for key in turn.legacy_keys():
         if not (read := found.read.get(key)):
             continue
         leads = _leads(found, turn)

@@ -216,6 +216,13 @@ class Turn(NamedTuple):
         """Older senders could report an end before the first message sample, with a zero clock."""
         return sha256(f"{self.who[1]}\n{message!r}".encode()).hexdigest()[:12]
 
+    def legacy_keys(self) -> set[str]:
+        """A restored run may have been reported individually or as part of a count."""
+        if not self.run:
+            return set()
+        ids = {self.legacy(at) for at in {self.message, 0.0}}
+        return ids | {"notice:" + key for key in ids}
+
 
 class Out(NamedTuple):
     """What a thread of this machine has handed out."""
@@ -1462,6 +1469,24 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
     return lines, min(waits, default=0.0)
 
 
+def _step(
+    found: World, mine: Address, now: float, room: int
+) -> tuple[list[News], int, list[str]]:
+    # It takes a step just now, whatever the last look has seen.
+    found.board.states[mine] = "running"
+    found.board.done.discard(mine)
+    news, _ = _back(found, mine, now, at_step=True)
+    ids, left = list[str](), room - len(HEAD) - 60
+    shown = 0
+    for one in news[:SHOWN]:
+        if len(one.text) + 2 >= left:
+            break
+        left -= len(one.text) + 3
+        ids += one.ids
+        shown += 1
+    return news, shown, ids
+
+
 def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
     """What a thread reads between two steps: each end once, all that came meanwhile together."""
     if not (here := threads.machine()):
@@ -1475,7 +1500,6 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     # Nor does anything wait for what has just ended. It comes at the next step.
     with suppress(sqlite3.Error):
         settle(state, now, asks=False)
-    ids, left = list[str](), room - len(HEAD) - 60
     found, mine = glimpse(state, here, now), (here, thread)
     if (
         here not in found.board.machines
@@ -1484,29 +1508,26 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     ):
         # A short command can finish before the first list of threads exists.
         who_hears.fresh(found.board)
-    # It takes a step just now, whatever the last look has seen.
-    found.board.states[mine] = "running"
-    found.board.done.discard(mine)
-    news, _ = _back(found, mine, now, at_step=True)
-    shown = 0
-    for one in news[:SHOWN]:
-        if len(one.text) + 2 >= left:
-            break
-        left -= len(one.text) + 3
-        ids += one.ids
-        shown += 1
+    news, shown, ids = _step(found, mine, now, room)
     if not ids:
         return ""
     # A wake can itself start this step before the sender has noted the receipt.
     files.ensure_private_dir(store(state).parent, base=state)
     try:
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
+            # A concurrent send can have used the older IDs. Reuse the snapshot unless
+            # the store changed while we were fitting the lines.
+            if found.turns and (current := glimpse(state, here, now)) is not found:
+                found = current
+                news, shown, ids = _step(found, mine, now, room)
+            if _received(state, found, now, ids):
+                # A recovered count can turn several details into one inspection notice.
+                news, shown, ids = _step(found, mine, now, room)
             ends = [
                 one.ids[0]
                 for one in news[:shown]
                 if not one.waits and one.ids[0] in found.jobs
             ]
-            _received(state, found, now, ids)
             substitutes = [
                 key for key in ends if found.now(found.jobs[key].giver) != mine
             ]
@@ -1532,47 +1553,91 @@ WAKES: Final = f"{_BEGINS} has come back:"
 
 def _received(
     state: Path, found: World, now: float, only: Collection[str] | None = None
-) -> None:
-    """After an interrupted send, check the recipient's inbox before trying the helper or its lead again."""
+) -> bool:
+    """Check the original recipient's inbox. Return whether an older view was confirmed."""
     from harness_core import kept_messages
 
+    sending = [
+        (marker, actor, at)
+        for (marker, actor), at in found.received.items()
+        if marker.startswith("sending:") and actor[0] == found.here
+    ]
+    if not sending:
+        return False
     when = {key: job.when for key, job in found.jobs.items()}
-    when.update((turn.id, turn.ended) for turn in found.turns)
-    attempts: dict[str, list[tuple[str, str, str, float]]] = defaultdict(list)
     wanted = set(only) if only is not None else None
-    for marker, readers in found.read.items():
-        if not marker.startswith("sending:"):
-            continue
+    legacy: set[str] = set()
+    for turn in found.turns:
+        key = turn.id
+        when[key] = turn.ended
+        if wanted is None or key in wanted or "notice:" + key in wanted:
+            if turn.run:
+                legacy.update(turn.legacy_keys())
+            else:
+                legacy.update((key, "notice:" + key))
+    attempts: dict[str, list[tuple[str, str, str, float]]] = defaultdict(list)
+    for marker, actor, at in sending:
         token, _, detail = marker.removeprefix("sending:").partition(":")
         key = detail or token
-        source = key.removeprefix("notice:")
-        if (
-            source not in when
-            or found.told(key)
-            or wanted is not None
-            and key not in wanted
-        ):
-            continue
-        for machine, thread in readers:
-            if machine == found.here:
-                attempts[thread].append((token, key, marker, when[source]))
+        if key in legacy:
+            if found.has_read(key, actor):
+                continue
+        else:
+            source = key.removeprefix("notice:")
+            if (
+                source not in when
+                or found.told(key)
+                or wanted is not None
+                and key not in wanted
+            ):
+                continue
+            at = when[source]
+        attempts[actor[1]].append((token, key, marker, at))
+    earlier: list[tuple[str, str, str]] = []
     # harness: allow-loop-io one indexed read per recipient with an interrupted send
     for thread, pending in attempts.items():
         messages = kept_messages.direct(
             found.here, thread, min(row[3] for row in pending) - desk.NEAR_S
         )
         ids = {
-            key
-            for _, text, _ in messages
+            key: at
+            for at, text, _ in messages
             # A release from before had more words behind it.
             if text.startswith(_BEGINS)
             for key in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)
         }
-        received = [key for token, key, _, _ in pending if token in ids]
-        clear = [marker for token, _, marker, _ in pending if token in ids]
+        received, clear = list[str](), list[str]()
+        for token, key, marker, at in pending:
+            if token not in ids:
+                continue
+            if key in legacy:
+                if ids[token] >= at - desk.NEAR_S:
+                    earlier.append((marker, thread, key))
+            else:
+                received.append(key)
+                clear.append(marker)
         seen(state, received, now, thread, HOOK_S, clear=clear)
         for key in received:
             found.read[key].add((found.here, thread))
+    if not earlier:
+        return False
+    # Keep the first confirmed attempt's clock. A later run can arrive before recovery.
+    batch = (json.dumps(earlier),)
+    with writing(state, HOOK_S) as db:
+        rows = db.execute(
+            """INSERT OR IGNORE INTO handed_read
+               SELECT m.value ->> 2, r.thread, r.at FROM json_each(?) m JOIN handed_read r
+               ON r.id = m.value ->> 0 AND r.thread = m.value ->> 1
+               ORDER BY r.at RETURNING id, thread, at""",
+            batch,
+        ).fetchall()
+        db.execute(
+            """DELETE FROM handed_read WHERE (id, thread) IN
+               (SELECT value ->> 0, value ->> 1 FROM json_each(?))""",
+            batch,
+        )
+    _reads(found, rows)
+    return bool(rows)
 
 
 def tells(state: Path, now: float) -> float:
@@ -1694,9 +1759,7 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
     for turn in found.turns:
         if (
             turn.held
-            or turn.history
-            or turn.run
-            and turn.ended <= found.noted.get(OUTCOMES, now)
+            or handed_turns.backfill(found, turn, now)
             or max(turn.wrote, turn.ended) < now - OLD_S
             or not (to := found.hears(turn))
         ):
