@@ -963,7 +963,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         type=int,
         default=0,
         metavar="N",
-        help="With --fix: exactly so many comments may go. Only asked for above 200.",
+        help="With --fix: delete the comments only if they are exactly so many. Needed above 200.",
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))

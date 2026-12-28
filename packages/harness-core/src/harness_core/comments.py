@@ -41,6 +41,9 @@ _GO_WHOLE: Final = re.compile(
 )
 """The lines below it are what a program has to print, or C."""
 _SHELL: Final = re.compile(r"\.(?:sh|bash|zsh|ksh|bats|command)$")
+_NO_SHELL: Final = re.compile(
+    r"\.(?:pyi?|[cm]?[jt]sx?|go|css|j2|jinja2?|tmpl|tpl|erb|in)$"
+)
 _SHELL_FIRST: Final = re.compile(rb"#![^\n]*\b(?:ba|da|k|z)?sh\b")
 _C: Final = re.compile(rb'[ \t]*\r?\n[ \t]*(?:import\s+)?"C"')
 _WHOLE: Final = re.compile(
@@ -60,11 +63,12 @@ class Red(NamedTuple):
 class TooMany(ValueError):
     """So many comments would go at once, and nobody has named their number."""
 
-    def __init__(self, gone: Sequence[Red], files: int) -> None:
+    def __init__(self, gone: Sequence[Red], files: int, named: int) -> None:
+        why = f"You named {named}." if named else f"More than {AT_ONCE} at once go only by their number."  # fmt: skip
         super().__init__(
             f"{len(gone)} comments in {files} files would go, {sum(one.old for one in gone)} of them old."
-            f" Nothing was changed. More than {AT_ONCE} at once go only by their number:"
-            f" look at them first, then call `harness verify-changed --fix --comments {len(gone)}`."
+            f" Nothing was changed. {why}"
+            f" Look at them first, then call `harness verify-changed --fix --comments {len(gone)}`."
         )
 
 
@@ -73,6 +77,11 @@ class _Comment(NamedTuple):
     column: int
     """-1 if something else is on its lines."""
     tool: bool
+
+
+def _shell(path: str, data: bytes) -> bool:
+    known = _SHELL.search(path)
+    return bool(known or _SHELL_FIRST.match(data) and not _NO_SHELL.search(path))
 
 
 def unhidden(
@@ -86,9 +95,10 @@ def unhidden(
     names: dict[str, str] = {}
     for path in files:
         data = (root / path).read_bytes()
-        script = not Path(path).suffix and _SHELL_FIRST.match(data)
+        script = _shell(path, data) and not _SHELL.search(path)
         if script or word in data:
-            some[path], names[path] = data, f"{path}.sh" if script else path
+            name = "script.sh" if script else Path(path).name
+            some[path], names[path] = data, f"{len(some)}/{name}"
     if not some:
         return found
     with tempfile.TemporaryDirectory(prefix="comments-") as folder:
@@ -168,7 +178,7 @@ def _read_for_the_map(
 def _usage(path: str, data: bytes, whole: Sequence[_Comment]) -> Hit | None:
     """The first comment of a shell script says how to call it. Some scripts print it."""
     at = 0
-    if _SHELL.search(path) or _SHELL_FIRST.match(data):
+    if _shell(path, data):
         for hit, _, tool in whole:
             if data[at : hit.start].strip():
                 break
@@ -267,11 +277,22 @@ def delete(
                     same = _code(path, old[path], before) == _code(path, data, after)
             except SyntaxError:
                 continue
-            if gone and same and there.issuperset(one.hit[3:6] for one in files[path]):
+            its = all(
+                old[path].startswith(
+                    one.hit.text.split("\n")[0].encode(), one.hit.start
+                )
+                for one in files[path]
+            )
+            if (
+                gone
+                and same
+                and its
+                and there.issuperset(one.hit[3:6] for one in files[path])
+            ):
                 ready.append((repo / path, old[path], data, gone))
     every = [one for *_, gone in ready for one in gone]
-    if len(every) > AT_ONCE and named != len(every):
-        raise TooMany(every, len(ready))
+    if (named or len(every) > AT_ONCE) and named != len(every):
+        raise TooMany(every, len(ready), named)
     count, went = 0, list[Red]()
     for file, before, data, gone in ready:
         if file.read_bytes() == before:

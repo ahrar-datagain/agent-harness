@@ -73,7 +73,8 @@ leaves a file as it is if its code would not be the same afterwards.
 
 It says how many comments it deleted from how many files, and how many of them were old. More than 200 at once don't go: it changes nothing
 and says the number. Look at them first. If they are meant, name it: `harness verify-changed --fix --comments 240 PATH`.
+A number that is named has to be right, also below 200.
 
-Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts without an ending, by their first line.
+Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts with no ending or a strange one, by their first line.
 Line ends alone are no change. `ast-grep-ignore` silences rules and never hides a comment. A note in JSX beside other code or between two
 texts stays red, because people would see another blank without it: take it out by hand.
