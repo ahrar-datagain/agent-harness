@@ -968,18 +968,14 @@ def _table_release(repo: Path, record: Mapping[str, Any], current: str) -> bool:
     )
 
 
-def _git_directory(fd: int, expected: tuple[int, ...]) -> Path:
+def _git_directory(fd: int, expected: tuple[int, ...], name: Path) -> Path:
     """Git makes a relative lock path absolute, even when aborting. Keep that path on the opened directory."""
     held = os.fstat(fd)
     if (held.st_dev, held.st_ino) != expected:
         raise No(_CHANGED)
-    # Darwin's /dev/fd does not support traversal. Its volume paths address
-    # the open directory by device and file ID even when its name changes.
-    path = Path(
-        f"/.vol/{held.st_dev}/{held.st_ino}"
-        if sys.platform == "darwin"
-        else f"/dev/fd/{fd}"
-    )
+    # A Mac's Git can't take a lock below an open directory, neither by /dev/fd nor by volume and file ID.
+    # It gets the name there, and the checkout is verified once more while Git holds its locks.
+    path = name if sys.platform == "darwin" else Path(f"/dev/fd/{fd}")
     try:
         if not os.path.samestat(os.stat(f"{path}/."), held):
             raise No(_CHANGED)
@@ -998,8 +994,8 @@ def _table_view(
     store = stack.enter_context(directory(repo.parent.parent / "reftable"))
     slot = stack.enter_context(directory(repo / "reftable"))
     head = before.identity[-1]
-    shared = _git_directory(store, head[-4:-2])
-    local = _git_directory(slot, head[-2:])
+    shared = _git_directory(store, head[-4:-2], repo.parent.parent / "reftable")
+    local = _git_directory(slot, head[-2:], repo / "reftable")
 
     # Only these two links and Git's fixed placeholders. Remove each by name,
     # in reverse order, without ever descending into either table directory.
@@ -1133,8 +1129,8 @@ def let_go(
         ExitStack() as stack,
     ):
         # The final keys in the moving stamp are store, worktrees, slot, HEAD.
-        store = _git_directory(shared, before.identity[-4])
-        here = _git_directory(slot, before.identity[-2])
+        store = _git_directory(shared, before.identity[-4], repo.parent.parent)
+        here = _git_directory(slot, before.identity[-2], repo)
         verify = store
         held = (shared, slot)
         if table:
