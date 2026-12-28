@@ -35,6 +35,8 @@ class Change(NamedTuple):
     """New or other than before."""
     at: frozenset[int]
     """These, and the lines beside each place where something is gone."""
+    gone: frozenset[int] = frozenset()
+    """Right below each of these lines something is gone."""
 
 
 def _ask(
@@ -91,19 +93,23 @@ def change(before: str | None, after: str) -> Change:
         every = frozenset(range(1, len(now) + 1))
         return Change(every, every)
     lines: set[int] = set()
+    beside: set[int] = set()
     gone: set[int] = set()
     was = before.replace("\r\n", "\n").split("\n")
     match = difflib.SequenceMatcher(None, was, now)
     for tag, old, _, first, end in match.get_opcodes():
         if tag == "delete":
-            gone.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
+            gone.add(first)
+            beside.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
         elif tag != "equal":
             lines.update(range(first + 1, end + 1))
-    return Change(frozenset(lines), frozenset(lines | gone))
+    return Change(frozenset(lines), frozenset(lines | beside), frozenset(gone))
 
 
 def faults(hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
+    """The hits that a change has touched. One is touched too if a line is gone from its middle."""
     for hit in hits:
-        touched = not where.lines.isdisjoint(range(hit.first, hit.last + 1))
-        if touched and not hit.rule.startswith(PART):
+        its, inside = range(hit.first, hit.last + 1), range(hit.first, hit.last)
+        same = where.lines.isdisjoint(its) and where.gone.isdisjoint(inside)
+        if not same and not hit.rule.startswith(PART):
             yield hit

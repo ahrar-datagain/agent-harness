@@ -6,7 +6,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Final, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from harness_core import code_rules, older_git
 from harness_core.code_rules import Hit
@@ -15,8 +15,7 @@ type Found = dict[str, list[Hit]]
 MOST_WRONG: Final = 10
 """One wrong hit in so many is allowed."""
 MOST_S: Final = 1.0
-_ID: Final = re.compile(r"^id:[ \t]*(['\"]?)([a-z0-9][a-z0-9._-]*)\1[ \t]*$", re.M)
-_NOTE: Final = re.compile(r"^note:[ \t]*\S", re.M)
+_ID: Final = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _HEAD: Final = "# Proven on "
 
 
@@ -33,22 +32,43 @@ class Proof(NamedTuple):
 
 
 def _lines(found: Found) -> dict[str, str]:
-    return {
-        f"{path}:{hit.first}": " ".join(hit.text.split())[:140]
-        for path, hits in sorted(found.items())
-        for hit in hits
-    }
+    """Each hit under its place. The second one on a line is called `PATH:LINE#2`."""
+    rows: dict[str, str] = {}
+    many = Counter[str]()
+    for path, hits in sorted(found.items()):
+        for hit in sorted(hits, key=lambda hit: (hit.start, hit.end)):
+            at = f"{path}:{hit.first}"
+            many[at] += 1
+            rows[at + f"#{many[at]}" * (many[at] > 1)] = " ".join(hit.text.split())[:140]  # fmt: skip
+    return rows
+
+
+def _read(rule: Path) -> list[dict[str, Any]]:
+    import yaml
+
+    try:
+        return [one for one in yaml.safe_load_all(rule.read_text("utf-8")) if isinstance(one, dict)]  # fmt: skip
+    except yaml.YAMLError as exc:
+        raise Refused(f"{rule} is no YAML: {' '.join(str(exc).split())[:200]}") from exc
+
+
+def _home(repo: Path, id_: str) -> Path:
+    """The file that holds this rule already, which the better version replaces, or a new one."""
+    its = [one for one in code_rules.rules(repo) if any(part.get("id") == id_ for part in _read(one))]  # fmt: skip
+    if len(its) > 1 or its and its[0].parent == code_rules.RULES:
+        raise Refused(f"{id_} is there already, in {' and '.join(map(str, its))}. Take another `id`, or leave one file of your own.")  # fmt: skip
+    return its[0] if its else repo / code_rules.OWN / f"{id_}.yml"
 
 
 def name(rule: Path) -> str:
-    text = rule.read_text("utf-8")
-    ids = {found[1] for found in _ID.findall(text)}
-    if len(ids) != 1 or (id_ := ids.pop()).startswith(code_rules.PART):
+    parts = _read(rule)
+    ids = {str(part.get("id", "")) for part in parts}
+    if len(ids) != 1 or not _ID.fullmatch(id_ := ids.pop()) or id_.startswith(code_rules.PART):  # fmt: skip
         raise Refused(
             "A file holds one rule under one `id` of small letters, digits, dots and"
             f" dashes, which doesn't begin with `{code_rules.PART}`."
         )
-    if len(_NOTE.findall(text)) < len(_ID.findall(text)):
+    if not all(str(part.get("note") or "").strip() for part in parts):
         raise Refused("Say in `note` what to do instead. Whoever meets the rule reads it.")  # fmt: skip
     return id_
 
@@ -62,7 +82,7 @@ def _versions(repo: Path, commit: str) -> dict[str, list[str | None]]:
     there = dict(older_git.blobs(repo, [(rev, path) for path in paths for rev in revs]))
     return {
         path: [
-            body.decode(errors="replace") if (body := there.get((rev, path))) is not None else None
+            body.decode(errors="replace").replace("\r\n", "\n") if (body := there.get((rev, path))) is not None else None
             for rev in revs
         ]
         for path in paths
@@ -93,6 +113,7 @@ def _gone(before: Sequence[Hit], after: Sequence[Hit]) -> list[Hit]:
 def judge(repo: Path, rule: Path, commit: str, places: Collection[str] = ()) -> Proof:  # fmt: skip
     """What a rule finds before and after a repair, and in today's code. `places` are the files that the register names."""
     id_ = name(rule)
+    home = _home(repo, id_)
     files = _versions(repo, commit)
     old, new = ({path: two[side] for path, two in files.items()} for side in (0, 1))
     was, _ = _scan(old, [rule])
@@ -107,9 +128,9 @@ def judge(repo: Path, rule: Path, commit: str, places: Collection[str] = ()) -> 
     seen = {path for path, hits in caught.items() if hits}
     if not seen:
         raise Refused(f"It is silent on the version before {commit[:12]}, so it doesn't see this mistake.")  # fmt: skip
-    if places and seen.isdisjoint(places):
+    if places and not any(older_git.named(said, [path]) for said in places for path in seen):  # fmt: skip
         raise Refused(f"It sees something that {commit[:12]} took away, but not in {', '.join(sorted(places))}, where the mistake was.")  # fmt: skip
-    ours = [one for one in code_rules.rules(repo) if one.stem != id_]
+    ours = [one for one in code_rules.rules(repo) if one != home]
     seconds = min(_scan(new, [*ours, rule])[1] for _ in range(2))
     if seconds > MOST_S:
         raise Refused(f"With it a check of these files takes {seconds:.1f} seconds, and {MOST_S:.0f} is the most.")  # fmt: skip
@@ -132,7 +153,7 @@ def take(repo: Path, rule: Path, proof: Proof, looked: int, wrong: Collection[st
     text = rule.read_text("utf-8")
     if text.startswith(_HEAD):
         text = text.partition("\n")[2]
-    to = repo / code_rules.OWN / f"{proof.id}.yml"
+    to = _home(repo, proof.id)
     to.parent.mkdir(parents=True, exist_ok=True)
     to.write_text(f"{_HEAD}{proof.repair[:12]}, {day}: {len(proof.caught)} hits before it, {many} in the code of that day, {bad} wrong.\n{text}", "utf-8")  # fmt: skip
     return to
