@@ -6,22 +6,24 @@ to do as one tree (`ways_away`), and compares by itself. So what came out never 
 import json
 import math
 import os
+import pwd
 import re
 import shutil
 import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import paths, processes
+from harness_core import content, paths, processes
 from harness_core.errors import HarnessError
 from harness_core.room import WHY, Room
 from harness_core.run_service import GIB, Ask, Purpose, Size, Step, Stop, Work
@@ -448,6 +450,7 @@ def keep(both: _Trips, to: Path) -> None:
 
 
 SAID, KEPT = "ways.json", "kept.tar"
+OUT: Final = "HARNESS_OUT"
 
 
 def longest(task: Task, wide: int) -> float:
@@ -455,6 +458,28 @@ def longest(task: Task, wide: int) -> float:
     limit = max(one.limit_s for one in task.plans.values())
     rounds = sum(math.ceil(copies / wide) for copies in (3, 2))
     return math.ceil(2 / wide) * limit + rounds * ((len(task.names) + 1) * limit + 60)
+
+
+def there(wide: int, kept: bool) -> int:
+    """Whoever holds the place there calls this in the tree that has arrived. What it leaves goes back."""
+    job = json.loads(Path("job.json").read_text())
+    task = Task({name: Plan(*one) for name, one in job["plans"].items()}, (job["old"], job["new"]), job["names"])  # fmt: skip
+    # Outside of this tree. It is a repository, and a program that asks Git where it is would find that one.
+    folder, back = Path(tempfile.mkdtemp(prefix="w")), Path(os.environ[OUT])
+    for name in task.plans:
+        packed = folder / f"{name}.tar"
+        content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")  # fmt: skip
+        unpack(packed, folder / name)
+    # What was downloaded once lies in the real home of this machine, and not in the empty one of a run.
+    env = environment(Path(pwd.getpwuid(os.getuid()).pw_dir))
+    gone = go(folder, task, Place(env, Stop(), wide))
+    if kept and gone.trips:
+        keep(gone.trips, folder / "kept")
+        # As one file, because links don't travel.
+        with tarfile.open(back / KEPT, "w") as tar:
+            tar.add(folder / "kept", "")
+    (back / SAID).write_text(json.dumps([asdict(way) | {"differences": way.differences} for way in gone.ways]))  # fmt: skip
+    return 0
 
 
 def read(folder: Path) -> list[Way]:
