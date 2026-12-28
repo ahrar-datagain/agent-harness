@@ -98,7 +98,7 @@ _DDL: Final = """
 CREATE TABLE IF NOT EXISTS handed_out(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, place TEXT NOT NULL,
   begun REAL NOT NULL, longest REAL NOT NULL, by REAL NOT NULL DEFAULT 0, sure REAL NOT NULL DEFAULT 0, over REAL NOT NULL DEFAULT 0,
-  folder TEXT NOT NULL DEFAULT ''
+  folder TEXT NOT NULL DEFAULT '', target TEXT
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS handed_jobs(
   id TEXT PRIMARY KEY, giver TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, boot TEXT NOT NULL,
@@ -121,8 +121,8 @@ CREATE TABLE IF NOT EXISTS handed_read(
 ) STRICT, WITHOUT ROWID;
 """
 """`handed_out` is at the machine of whoever handed it out. `sure` is when the other one has said that it runs, and `by` after
-how many seconds it should be through. `folder` is where that was done, if the command was given a name: how long such work
-usually takes goes by both.
+how many seconds it should be through. For named work, `folder` is the local timing project and `target` the execution
+directory. An empty remote target means its default home. A null target means the destination was not recorded.
 `handed_jobs` is at the one where it runs. `handed_home` has what that one said when it was asked directly, and
 `handed_read` which ends which thread has read, and under no thread what this machine has noted for itself. `handed_turns` has what each thread of this machine has said of
 its last turn (`handed_turns.py`), and when whoever began it wrote to it last. `handed_unreached` has the machines that did
@@ -665,6 +665,10 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
     """Start a command here as a service of its own. It goes on when whoever asked is gone, and says itself how it ended."""
     id_, giver, name = checked(ask["id"]), str(ask["giver"]), str(ask["name"])
     where, longest = Path(ask["folder"] or Path.home()).expanduser(), float(ask["longest"])  # fmt: skip
+    # Only the receiver knows the base for a remote relative directory.
+    # Check, execute and later look for the result under the same absolute path.
+    if not where.is_absolute():
+        where = Path.home() / where
     if not where.is_dir():
         raise No("handed_no_folder", f"There is no folder {where} here.")
     if not _lingers():
@@ -771,13 +775,14 @@ def _tidy(state: Path, now: float) -> None:
 
 def _how(result: str, code: str, status: str, stopped: bool) -> tuple[str, int | None]:
     """What the service manager says of an end, in our words, and the exit code. A negative one is a signal."""
-    # Somebody may ask for its end in the moment in which it is through by itself. 143 is what a shell says of a command that was.
-    if stopped and (code != "exited" or status == "143"):
-        return STOPPED, None
+    # A concurrent stop request cannot override an explicit cause from the service manager.
     if result == "timeout":
         return TIME, None
     if result == "oom-kill":
         return MEMORY, None
+    # A shell reports 143 for a command terminated by SIGTERM. Keep other normal exits.
+    if stopped and (code != "exited" or status == "143"):
+        return STOPPED, None
     if code == "exited" and status.isdigit():
         return FINISHED if status == "0" else FAILED, int(status)
     if result == "success":
@@ -1095,6 +1100,24 @@ def serve(argv: Sequence[str] = ()) -> int:
     return 0
 
 
+def _has_target(db: sqlite3.Connection) -> bool:
+    return any(
+        row[1] == "target" for row in db.execute("PRAGMA table_info(handed_out)")
+    )
+
+
+def targets(state: Path, ids: Collection[str]) -> dict[str, str]:
+    """Only the manual recap needs this evidence. Old stores stay readable and unchanged."""
+    if not ids:
+        return {}
+    with reading(state) as db:
+        if db is None or not _has_target(db):
+            return {}
+        query = """SELECT id, target FROM handed_out
+                   WHERE target IS NOT NULL AND id IN (SELECT value FROM json_each(?))"""
+        return dict(db.execute(query, (json.dumps(list(ids)),)))
+
+
 def hand_out(
     config: paths.HarnessPaths,
     mine: Address,
@@ -1114,10 +1137,25 @@ def hand_out(
     _remember(config.state, mine, now)
     id_ = token_hex(6)
     with writing(config.state) as db:
-        # First of all. Whatever goes wrong from here on, it is known that something was to begin.
+        # The existing immediate transaction serializes the first two writers.
+        # Older writers name their columns and leave target unknown.
+        if not _has_target(db):
+            db.execute("ALTER TABLE handed_out ADD COLUMN target TEXT")
         db.execute(
-            "INSERT INTO handed_out(id, thread, kind, name, place, begun, longest, by, folder) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (id_, mine[1], COMMAND, name, place, now, longest, by, counts),
+            """INSERT INTO handed_out(id, thread, kind, name, place, begun, longest, by, folder, target)
+               VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                id_,
+                mine[1],
+                COMMAND,
+                name,
+                place,
+                now,
+                longest,
+                by,
+                counts,
+                folder if counts else None,
+            ),
         )
     ask = {
         **{"do": "begin", "id": id_, "giver": "\t".join(mine), "name": name},
@@ -1144,7 +1182,7 @@ def hand_out(
 # ---- How it is told -----------------------------------------------------------------------------------------------------
 
 HEAD: Final = "What you handed out has come back:"
-_ALL: Final = "`harness handed` has all of it."
+_ALL: Final = "Read the last day's job details with `harness handed --recent`."
 
 
 def ended(job: Job, world_: World) -> str:
@@ -1207,7 +1245,7 @@ def _back(
         before.sort(reverse=True)
         names = ", ".join(dict.fromkeys(name for _, _, name in before[: 2 * SHOWN]))
         last, all_ = since(now - before[0][0]), [id_ for _, id_, _ in before]
-        lines.append(News(all_, f"{len(before)} ended earlier, the last one {last} ago, and that went to whoever led until now: {names}. `harness handed` shows how.", True))  # fmt: skip
+        lines.append(News(all_, f"{len(before)} ended earlier, the last one {last} ago, and that went to whoever led until now: {names}. `harness handed --recent` shows how.", True))  # fmt: skip
     return lines, min(filter(None, (soon, wait)), default=0.0)
 
 
@@ -1436,7 +1474,12 @@ def project(config: paths.HarnessPaths, folder: Path) -> Path:
     from harness_core import radar
 
     try:
-        return radar.canonical_workspace(radar.resolve_workspace(folder))
+        origin = radar.canonical_workspace(radar.resolve_workspace(folder))
+        if origin == folder and folder != Path.cwd() and not radar.is_workspace(origin):
+            # An export outside any project can be new for every run.
+            # Its exact target still distinguishes the jobs in the recap.
+            return radar.canonical_workspace(radar.resolve_workspace(Path.cwd()))
+        return origin
     except HarnessError, OSError:
         return folder
 

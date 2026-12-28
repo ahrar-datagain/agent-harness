@@ -7,7 +7,9 @@ had been started so that they go on elsewhere, and fewer than ten of them could 
 ```sh
 harness handed run --on MACHINE --name check --limit 40m -- bash check.sh     # it goes on there when you are gone
 harness handed run -- 'npm ci && npm test'                                    # here. One text in quotes is run by bash as it is
-harness handed                                                                # what is out, and what has come back
+harness handed                                                                # pending work, unread results and a short recap
+harness handed --recent                                                       # include job details from the last day
+harness handed --json                                                         # all retained results
 harness handed show check                                                     # the end of what it has printed, also from there
 harness handed stop check                                                     # ends it
 ```
@@ -17,9 +19,19 @@ A command takes the place of `ssh MACHINE 'nohup …'`, `systemd-run` and of eve
 ```
 What you handed out has come back:
 - check on MACHINE FAILED (exit 1) after 18 min [3f9a1c]. Its last line: "3 of 912 tests failed". More: `harness handed show 3f9a1c`.
-`harness handed` has all of it.
+Read the last day's job details with `harness handed --recent`.
 ```
 
+- `--in FOLDER` selects the execution directory. A relative directory starts at the caller's current folder locally
+  and at the receiving user's home with `--on`. For remote work or a local folder outside any project, timing uses
+  the launching project.
+- **The plain list** shows unread results even after a day. Its recap puts failures before stopped jobs and counts clean exits
+  even when leftover processes were stopped. A later success can answer a problem only for the same explicit `--name`,
+  project, machine and execution folder. The giver or a successor must start the retry after the failure and, for a
+  successor, after taking over. A shortened name or missing folder evidence leaves the problem visible.
+  Use `--recent` for the last day's details or `--json` for all retained results (up to 14 days).
+  A successful write and flush counts as delivery even when a pipe filters the output. A failed write or flush
+  leaves those results unread.
 - **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
   by one message. What ends within two minutes after that comes with the next one.
 - **A helper may end its turn while the command runs.** If its turn completed normally, the result starts another turn
