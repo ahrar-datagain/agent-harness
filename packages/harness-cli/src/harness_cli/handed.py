@@ -248,7 +248,12 @@ def _recap(
 
 
 def _list(
-    config: paths.HarnessPaths, mine: Address, now: float, *, recent: bool = False
+    config: paths.HarnessPaths,
+    mine: Address,
+    now: float,
+    *,
+    recent: bool = False,
+    raw: bool = False,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     still, back, world = handed.listed(config.state, mine, now)
     out = [
@@ -288,7 +293,10 @@ def _list(
         "back": [job._asdict() for job in back],
         "threads": [turn._asdict() for turn in began],
     }
-    return found, out or ["You have nothing out and no results."], [job.id for job in unread]  # fmt: skip
+    # Only details count. The successor may still be owed the earlier summary after a plain recap.
+    shown = back if raw else chain(unread, earlier) if recent else unread
+    ids = [job.id for job in shown if not world.has_read(job.id, mine)]
+    return found, out or ["You have nothing out and no results."], ids
 
 
 def _hooks(opts: argparse.Namespace) -> int:
@@ -364,7 +372,9 @@ def run(argv: Sequence[str]) -> int:
         mine = ("", "") if opts.action == "end" else _me()
         config, now = paths.resolve(), time.time()
         if opts.action is None:
-            result, out, ids = _list(config, mine, now, recent=opts.recent)
+            result, out, ids = _list(
+                config, mine, now, recent=opts.recent, raw=opts.json
+            )
             if ids:
                 receipt = config.state, ids, now, mine[1]
         else:

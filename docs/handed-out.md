@@ -30,6 +30,7 @@ Read the last day's job details with `harness handed --recent`.
   project, machine and execution folder. The giver or a successor must start the retry after the failure and, for a
   successor, after taking over. A shortened name or missing folder evidence leaves the problem visible.
   Use `--recent` for the last day's details or `--json` for all retained results (up to 14 days).
+  Reading the details as a successor also clears the earlier summary for you. A recap alone leaves it pending.
   A successful write and flush counts as delivery even when a pipe filters the output. A failed write or flush
   leaves those results unread.
 - **At work** you read it at your next step, each end once and all that came meanwhile together. **If you rest,** you are woken
@@ -46,6 +47,8 @@ Read the last day's job details with `harness handed --recent`.
   record,** if you give the work a name: once five commands of the same `--name` have finished in this project, the next one is
   late after half as long again as nine of ten took. The answer to `run` says so. Waiting for room doesn't count.
 - `--limit` is 2 h if you don't name one. So nothing is left running without an end.
+  A timeout during shutdown counts as a stop when the service confirmed your request while the original
+  command was still running on the same boot. An earlier timeout or an out-of-memory kill keeps its own cause.
 - **Jobs share one CPU weight.** The harness requests a weight of 5 for the group. T3 has 10. On a busy machine a job
   can take longer, so mind the `--limit`. Use `--full-speed` to run outside that group. The [disk weight](disk.md#when-disk-priority-works)
   depends on the device and the controls available to the user's services.

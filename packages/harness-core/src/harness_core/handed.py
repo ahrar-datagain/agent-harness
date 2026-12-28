@@ -623,6 +623,17 @@ def _came() -> list[str]:
     return [*python, str(Path(__file__).parents[1])]
 
 
+def _stopping(folder: Path) -> str:
+    """ExecStop sees the cause *before* TimeoutStopSec can turn a slow shutdown into a second timeout."""
+    # harness: allow-text it goes into the script that is run
+    return f"""cd {shlex.quote(str(folder))} || exit
+if [ "$SERVICE_RESULT" = success ] && [ -n "$MAINPID" ] && [ -n "$INVOCATION_ID" ] &&
+   [ -f stopped ] && read -r requested < stopped && [ "$requested" = "$INVOCATION_ID" ]; then
+    printf '%s\\n' "$INVOCATION_ID" > stopping
+fi
+"""
+
+
 def _last_line(folder: Path) -> str:
     """The script that systemd runs after the command. First it writes the end down, which needs nothing but a shell."""
     # harness: allow-text it goes into the script that is run
@@ -636,7 +647,9 @@ def _last_line(folder: Path) -> str:
         [
             *given,
             f"cd {at} || exit",
-            'printf "%s\\n" "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "$(date +%s)" > ended.new && mv ended.new ended',
+            'cause=""',
+            'if [ -n "$INVOCATION_ID" ] && [ -f stopping ] && read -r id < stopping && [ "$id" = "$INVOCATION_ID" ]; then cause=stopping; fi',
+            'printf "%s\\n" "$SERVICE_RESULT" "$EXIT_CODE" "$EXIT_STATUS" "$(date +%s)" "$cause" > ended.new && mv ended.new ended',
             # harness: allow-text it goes into the script that is run
             f"exec {shlex.join(tell)}",
             "",
@@ -692,6 +705,9 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
             *(f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()),
             # harness: allow-text it goes into the script that is run
             f"exec > {shlex.quote(str(folder / 'out.log'))} 2>&1 < /dev/null",
+            # Keep the original invocation even if the manager reuses the unit.
+            # harness: allow-text it goes into the script that is run
+            f'(set -C; printf "%s\\n" "$INVOCATION_ID" > {shlex.quote(str(folder / "invocation"))})',
             'export PATH="$HOME/.local/bin:$PATH"',
             # harness: allow-text it goes into the script that is run
             f"export {CARRIES}={shlex.quote(str(folder))}",
@@ -707,6 +723,7 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
         ]
         (folder / "command.sh").write_text(f"{ask['command']}\n")
         (folder / "run.sh").write_text("\n".join(script))
+        (folder / "stop.sh").write_text(_stopping(folder))
         (folder / "end.sh").write_text(_last_line(folder))
         group = () if ask.get("full_speed") else (f"--slice={GIVES_WAY}",)
         if group:
@@ -720,6 +737,7 @@ def begin(state: Path, ask: Mapping[str, Any], now: float) -> Row:
             f"--property=RuntimeMaxSec={max(1, round(longest))}",
             f"--property=TimeoutStopSec={STOP_S}",
             "--property=OOMPolicy=kill",
+            f"--property=ExecStop=-/bin/sh {_escaped(folder / 'stop.sh')}",
             f"--property=ExecStopPost=/bin/sh {_escaped(folder / 'end.sh')}",
             *("--", "/bin/bash", str(folder / "run.sh").replace("$", "$$")),
         )
@@ -773,10 +791,14 @@ def _tidy(state: Path, now: float) -> None:
         db.execute("INSERT OR REPLACE INTO handed_read VALUES(?, '', ?)", (TIDIED, now))
 
 
-def _how(result: str, code: str, status: str, stopped: bool) -> tuple[str, int | None]:
+def _how(
+    result: str, code: str, status: str, stopped: bool, *, stopping: bool = False
+) -> tuple[str, int | None]:
     """What the service manager says of an end, in our words, and the exit code. A negative one is a signal."""
     # A concurrent stop request cannot override an explicit cause from the service manager.
     if result == "timeout":
+        if stopped and stopping:
+            return STOPPED, None
         return TIME, None
     if result == "oom-kill":
         return MEMORY, None
@@ -855,9 +877,17 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
         at = now
         # After the services were asked, so that one that ends just now is not taken for gone.
         with suppress(OSError, ValueError):
-            result, code, status, when = (folder / "ended").read_text().splitlines()[:4]
+            result, code, status, when, *extra = (
+                (folder / "ended").read_text().splitlines()
+            )
             at = float(when)
-            how, number = _how(result, code, status, (folder / "stopped").exists())
+            how, number = _how(
+                result,
+                code,
+                status,
+                (folder / "stopped").exists(),
+                stopping=extra == ["stopping"],
+            )
             left = _behind(folder)
             how = LEFT if left and how == FINISHED else how
             more = ". ".join(filter(None, (_promised(job["promised"]), left and f"Left running: {left}")))  # fmt: skip
@@ -871,9 +901,11 @@ def settle(state: Path, now: float, asks: bool = True) -> int:
         rows.append((at, GONE, None, why, _promised(job["promised"]), 0.0, job["id"]))  # fmt: skip
     if rows:
         with writing(state, 5 if asks else HOOK_S) as db:
-            db.executemany(
-                "UPDATE handed_jobs SET ended = ?, how = ?, code = ?, said = ?, result = ?, waited = ? WHERE id = ? AND ended = 0",
-                rows,
+            db.execute(
+                """UPDATE handed_jobs SET ended = value ->> 0, how = value ->> 1, code = value ->> 2,
+                          said = value ->> 3, result = value ->> 4, waited = value ->> 5
+                   FROM json_each(?) WHERE handed_jobs.id = value ->> 6 AND ended = 0""",
+                (json.dumps(rows),),
             )
     return len(rows)
 
@@ -894,10 +926,17 @@ def _alive(state: Path) -> set[str] | None:
 def stop(state: Path, id_: str) -> Row:
     """End a command that runs here. It says so itself, as after every other end."""
     folder = _folder(state, id_)
-    jobs = _jobs(state)
-    if not any(job["id"] == id_ and not job["ended"] for job in jobs):
+    with reading(state) as db:
+        job = db.execute("SELECT boot FROM handed_jobs WHERE id = ? AND ended = 0", (id_,)).fetchone() if db else None  # fmt: skip
+    if job is None:
         raise No("handed_not_running", "It does not run any more.")
     (stopped := folder / "stopped").touch(0o600)
+    # A legacy unit has no invocation file. A stop request alone is never evidence against a timeout.
+    if job[0] and job[0] == _boot():
+        with suppress(FileNotFoundError):
+            invocation = (folder / "invocation").read_bytes()
+            if re.fullmatch(rb"[0-9a-f]{32}\n", invocation):
+                stopped.write_bytes(invocation)
     done = _systemd("systemctl", "--user", "stop", f"{_prefix(state)}{id_}.service", seconds=STOP_S + 15)  # fmt: skip
     if done.returncode:
         # It goes on, or was through just before. Its end is its own then, whenever that is.
