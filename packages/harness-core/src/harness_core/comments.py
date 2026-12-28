@@ -164,7 +164,7 @@ def delete(red: dict[Path, dict[str, list[Hit]]]) -> int:
                     same = _code(path, old[path], was[path]) == _code(path, data, now.get(path, ()))  # fmt: skip
             except SyntaxError:
                 continue
-            if same:
+            if same and (repo / path).read_bytes() == old[path]:
                 (repo / path).write_bytes(data)
                 count += gone
     return count
