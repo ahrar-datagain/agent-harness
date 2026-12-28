@@ -550,8 +550,10 @@ class Look:
             ):
                 raise shell.Unreadable
             incoming = changed - index.keys()
-            if op.verb in ("merge", "cherry-pick"):
+            if op.verb in ("merge", "cherry-pick", "switch", "checkout"):
                 if self.replaces_ignored(incoming):
+                    if op.verb in ("switch", "checkout"):
+                        return "Switching branches can replace ignored files. Inspect git clean -ndX first."
                     if op.verb == "cherry-pick":
                         return "A cherry-pick can replace ignored files. Inspect git clean -ndX first."
                     return (

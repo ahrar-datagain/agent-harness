@@ -87,9 +87,14 @@ ask(
     "git status; git reset --hard",
     "git add -- draft; git reset --hard",
     "git checkout -- . 2>&1",
+    "git reset --soft --mixed",
+    "git reset --hard --soft",
+    "env -S 'git reset --hard'",
+    "git mv -f -n --no-dry-run terms draft",
     "git stash",
     "git merge --ff-only main",
     "git clean -nd",
+    "git clean -dfe -n",
     "git clean -f -- terms-copy",
     "git clean -fd",
     "cd absent; git reset --hard",
@@ -108,7 +113,9 @@ ask(
 )
 (rates / "notes").unlink()
 ask(
-    "git merge --ff-only delivery", "git merge --ff-only --no-overwrite-ignore delivery"
+    "git switch delivery",
+    "git merge --ff-only delivery",
+    "git merge --ff-only --no-overwrite-ignore delivery",
 )
 git("config", "merge.autoStash", "true")
 ask("git merge --ff-only --no-overwrite-ignore delivery")

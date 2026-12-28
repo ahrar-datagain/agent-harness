@@ -6,6 +6,7 @@ The separate shell entry runs at `PreToolUse` for Claude Code and Codex (`Bash`)
 It never grants approval. Human commands, Git hooks, pushes and the old compatibility entry are unchanged.
 
 A shared checkout is an active T3 project root, a repository explicitly listed among its tracked folders, or a checkout bound to several open threads.
+An open thread still counts during a handoff or after a failed one. It stops counting when it has departed.
 An individual worktree stays quiet for its own files, including a linked repository under its T3 folder.
 Removing another worktree by force or changing shared stash entries can still prompt advice. A claim alone proves neither sharing nor permission to discard work.
 Broad staging can warn about a peer's changes. It never blocks.
@@ -14,7 +15,9 @@ For a literal reset, restore, checkout or forced switch, the check compares HEAD
 Unstaging a copy still on disk is safe. The guard checks the staged and working copies separately against all of HEAD.
 That includes an untracked copy, a file moved back by hand and a rename where `git restore --staged --worktree` names only the new path.
 Unique edits on either layer remain protected.
-For clean, Git previews the actual flags, exclusions and paths. Removing only ignored output gets advice.
+The last reset mode applies. For example, `git reset --soft --mixed` can discard a staged copy.
+For clean, Git previews the actual flags, exclusions and paths. In `git clean -dfe -n`, the `-n` is an exclusion pattern.
+Use `git clean -ndfe -n` to preview that operation. Removing only ignored output gets advice.
 If the same command would also delete unique untracked work, the check refuses it.
 A refusal names a sample of the lost copies, counts the rest and gives a read-only preview.
 Save the index and working tree as separate binary patches in a new private directory outside the checkout. Back up untracked and ignored files separately.
@@ -28,6 +31,8 @@ The check looks for both `.gitmodules` and gitlinks in the index. If either is p
 prove what would disappear in another repository. Forced updates, deinit and unfamiliar commands still get advice.
 No changes are made. The check repeats the observations before refusing. A writer can still race after that point.
 
+An ordinary switch or checkout can replace a directory containing only ignored files with an incoming file.
+The guard warns about this even when creating a branch from another revision.
 A pull can replace ignored files in a shared checkout. Before a fetch, the guard cannot know the incoming paths.
 It warns if the merge directory contains ignored files, even alongside ordinary untracked files in the same folder.
 Ordinary untracked files alone do not cause that warning. Advice about a later destructive command still appears.
@@ -55,7 +60,8 @@ Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider.
 An older guard entry stays in place and is reported for review even after the new check is registered.
 The installer reads back the harness entry separately. Another shell hook stays in place and its behavior still needs review.
 If Codex cannot list its hooks or the settings are inaccessible or invalid, doctor reports the gap as unknown, even
-after registration. This includes duplicate keys and non-finite numbers. Antigravity can include a `$schema` string.
+after registration. This includes duplicate keys and non-finite numbers. Antigravity can include a `$schema` string
+and a boolean `disableAllHooks`. Setting it to `true` keeps hooks disabled.
 A broken neighbour gets a note and the other groups still get checked. The receiver shows these gaps on this
 inspection only. They alone do not trigger rollback.
 

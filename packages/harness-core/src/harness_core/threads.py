@@ -644,7 +644,7 @@ def _bindings(
            AND t.archived_at IS NULL AND t.deleted_at IS NULL
            AND {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
            AND {_json("t", "settledAt")} IS NULL AND {_json("t", "settledOverride")} IS NOT 'settled'
-           AND {_json("t", "handoff.state")} IS NULL
+           AND {_json("t", "handoff.state")} IS NOT 'departed'
          ORDER BY 1, 2
     """
     found: list[tuple[str, str]] = []

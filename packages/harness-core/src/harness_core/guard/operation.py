@@ -34,11 +34,46 @@ def split(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:at], args[at + 1 :]
 
 
+def _reset(options: list[str]) -> tuple[str, list[str]]:
+    mode = "--mixed"
+    words: list[str] = []
+    for opt in options:
+        if opt in ("--soft", "--mixed", "--hard", "--merge", "--keep"):
+            mode = opt
+        elif not opt.startswith("-"):
+            words.append(opt)
+        elif opt not in ("-q", "--quiet"):
+            raise shell.Unreadable
+    return mode, words
+
+
+def _forced_move(options: list[str]) -> bool:
+    force = preview = False
+    for opt in options:
+        if opt in ("--force", "--no-force"):
+            force = opt == "--force"
+        elif opt in ("--dry-run", "--no-dry-run"):
+            preview = opt == "--dry-run"
+        elif re.fullmatch("-[vkfn]+", opt):
+            force |= "f" in opt
+            preview |= "n" in opt
+        elif opt.startswith("-") and opt not in (
+            "-",
+            "--verbose",
+            "--sparse",
+            "--skip-errors",
+        ):
+            raise shell.Unreadable
+    return force and not preview
+
+
 def _risk(args: list[str]) -> bool:
     name, *rest = args
-    flags, _ = split(rest)
     if name in _OTHER:
         return False
+    if name == "clean":
+        return _clean(rest) is not None
+    flags, _ = split(rest)
     if name in ("apply", "interpret-trailers", "submodule") and any(
         re.search(r"[$`*?\[{]", word) for word in flags
     ):
@@ -62,15 +97,6 @@ def _risk(args: list[str]) -> bool:
         return any(
             word.startswith("--") and "--in-place".startswith(word) for word in flags
         )
-    if name == "clean":
-        # An exclusion can literally be called -n, --help, or --dry-run.
-        options = iter(flags)
-        flags = list[str]()
-        for arg in options:
-            if arg in ("-e", "--exclude"):
-                next(options, None)
-            else:
-                flags.append(arg)
     if "-h" in flags or "--help" in flags:
         return False
     if name == "stash":
@@ -80,13 +106,10 @@ def _risk(args: list[str]) -> bool:
             x == "--force" or re.fullmatch("-f+", x) for x in flags
         )
     if name == "mv":
-        return any(
-            x == "--force" or re.fullmatch("-[vkf]*f[vkf]*", x) for x in flags
-        ) and not any(
-            x == "--dry-run" or re.fullmatch("-[vkfn]*n[vkfn]*", x) for x in flags
-        )
-    if name == "reset" and "--soft" in flags:
-        return False
+        return _forced_move(flags)
+    if name == "reset":
+        mode, _ = _reset(flags)
+        return mode != "--soft"
     if (
         len(rest) == 2
         and not rest[1].startswith("-")
@@ -97,7 +120,7 @@ def _risk(args: list[str]) -> bool:
     ):
         return False
     if (
-        name in ("clean", "add", "rm")
+        name in ("add", "rm")
         and "--no-dry-run" not in flags
         and any(
             opt == "--dry-run" or re.fullmatch(r"-[fdqvXxurnA]*n[fdqvXxurnA]*", opt)
@@ -132,7 +155,14 @@ def possible(command: str, folder: Path) -> bool:
     try:
         # Look only at commands, including those whose target is unresolved.
         # A resolved read elsewhere in a sequence says nothing about them.
-        return any(_risk(args) for args in shell.git_arguments(command, folder))
+        for args in shell.git_arguments(command, folder):
+            try:
+                if _risk(args):
+                    return True
+            except shell.Unreadable:
+                # The verb is known even if quoting split its spelling in the original text.
+                return True
+        return False
     except shell.Unreadable, RecursionError:
         return bool(_RISK.search(command))
 
@@ -150,24 +180,48 @@ class Operation:
     preview: tuple[str, ...] = ()
 
 
-def _clean(args: list[str]) -> Operation:
-    options, paths = split(args)
+def _clean(args: list[str]) -> Operation | None:
+    """An exclusion consumes even a help flag or --. Only rebuild a dry run from known options."""
+    options = iter(args)
+    paths: list[str] = []
     preview: list[str] = []
-    while options:
-        opt = options.pop(0)
-        if opt == "-e" or opt == "--exclude":
-            preview.append("--exclude=" + options.pop(0))
-        elif opt.startswith("--exclude="):
-            preview.append(opt)
-        elif opt in ("--quiet", "--force"):
-            if opt == "--force":
-                preview.append("-f")
-        elif re.fullmatch(r"-[fdxXq]+", opt):
-            preview.extend("-" + c for c in opt[1:] if c != "q")
+    dry = False
+    for opt in options:
+        if opt == "--":
+            paths.extend(options)
+            break
+        if opt in ("-h", "--help"):
+            return None
+        if opt in ("--dry-run", "--no-dry-run"):
+            dry = opt == "--dry-run"
+        elif opt == "--force":
+            preview.append("-f")
+        elif opt == "--quiet":
+            continue
+        elif opt == "--exclude" or opt.startswith("--exclude="):
+            _, equal, value = opt.partition("=")
+            if not equal:
+                value = next(options, "")
+            if not value:
+                raise shell.Unreadable
+            preview.append("--exclude=" + value)
         elif opt.startswith("-"):
-            raise shell.Unreadable
+            flags, exclude, value = opt[1:].partition("e")
+            if not re.fullmatch("[fdxXqnh]*", flags) or opt == "-":
+                raise shell.Unreadable
+            if "h" in flags:
+                return None
+            dry |= "n" in flags
+            preview.extend("-" + c for c in flags if c not in "qn")
+            if exclude:
+                value = value or next(options, "")
+                if not value:
+                    raise shell.Unreadable
+                preview.append("--exclude=" + value)
         else:
             paths.append(opt)
+    if dry:
+        return None
     return Operation("clean", tuple(paths), preview=tuple(preview))
 
 
@@ -214,7 +268,9 @@ def _ordinary_submodule(args: list[str]) -> bool:
 def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
     verb, *rest = args
     if verb == "clean":
-        return _clean(rest)
+        if clean := _clean(rest):
+            return clean
+        raise shell.Unreadable
     if verb == "submodule" and _ordinary_submodule(rest):
         return Operation(verb)
     if verb == "pull" and transfer(args):
@@ -250,6 +306,12 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
         return Operation(verb, tuple(paths))
     words: list[str] = []
     stage = disk = force = detach = False
+    if verb == "reset":
+        mode, words = _reset(options)
+        if mode not in ("--mixed", "--hard"):
+            raise shell.Unreadable
+        disk = mode == "--hard"
+        options = []
     overlay = verb == "checkout"
     source = ""
     while options:
@@ -258,10 +320,6 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
             words.append(opt)
         elif opt in ("-q", "--quiet"):
             continue
-        elif verb == "reset" and opt in ("--mixed", "--hard"):
-            if stage:
-                raise shell.Unreadable
-            stage, disk = True, opt == "--hard"
         elif verb in ("checkout", "switch") and opt in ("-f", "--force", "--detach"):
             force |= opt != "--detach"
             detach |= opt == "--detach"

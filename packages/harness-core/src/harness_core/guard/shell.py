@@ -316,6 +316,8 @@ def _unwrap(
                 else:
                     continue
             if opt not in values:
+                if not locate and any("git" in word for word in args[i - 1 :]):
+                    raise Unreadable
                 return [], None
             if not value:
                 if i == len(args):

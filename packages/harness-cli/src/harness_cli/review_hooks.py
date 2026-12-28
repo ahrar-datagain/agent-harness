@@ -770,7 +770,10 @@ def loss_check(
         containers = doc if acp else {"hooks": doc["hooks"]}
         neighbour = malformed = False
         for key, container in containers.items():
-            if acp and key == "$schema" and isinstance(container, str):
+            if acp and (
+                (key == "$schema" and isinstance(container, str))
+                or (key == "disableAllHooks" and isinstance(container, bool))
+            ):
                 continue
             if not isinstance(container, dict):
                 malformed = True
