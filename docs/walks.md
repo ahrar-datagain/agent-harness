@@ -20,9 +20,53 @@ harness ui publish FOLDER --subject bill-automation-walk
 It prints the link, the version and the files that may be deleted. **It deletes nothing itself.** The exit code is 0
 when the walk is finished and 3 when it is not. `--json` gives the same as data.
 
-`harness ui status --receipt walk-SUBJECT` shows the last result again and when it was proven. It does not repeat which
-files may be deleted, because they can have changed since. For a list that holds now, run the same command again: it
-sends nothing when nothing changed. An item points to a walk with `harness work submit ITEM --note "walk-SUBJECT"`.
+`harness ui status --receipt walk-SUBJECT` shows the last result and when it was proven. Files may have changed since
+then. For a fresh list of files you may delete, run `harness ui publish` again **without `--shows` or `--ran`**.
+Repeating `--shows` can move a pin someone chose by hand. An unchanged folder needs no upload. A changed folder
+publishes a new version. An item points to a walk with `harness work submit ITEM --note "walk-SUBJECT"`.
+
+## Which outcome the walk shows
+
+```
+harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd --check
+harness ui publish FOLDER --subject bill-walk --shows SHOP-5:9bd6d814 --ran 3fb5b39fd
+```
+
+Repeat `--shows` for each outcome. Take at least eight characters of its ID from
+`colophon work list SHOP-5 --kind criterion --json`. It must identify one current outcome of the ticket itself.
+Project defaults don't count. The ticket must belong to the program's configured project. The named tickets take
+precedence over the ticket of this thread. The check reads back their words before anything is sent.
+
+Repeat `--ran` for each build. Give at least seven hexadecimal digits of the Git commit. It must be unique across the program's
+repositories and the text of `index.html` must name it with at least seven digits. **Anyone who can open the walk can
+read that number.** The command adds nothing to the page. When adding another outcome to an unchanged page, the
+command shows the builds already recorded here for that exact version. Every ticket that names the same page
+version shares its builds. Without any `--ran` for that version the build is unknown. When two builds of one
+repository ran, the record keeps both and the workflow picks neither.
+
+Only a proven walk records the ticket version, outcome ID, site and page version, repository and full commit.
+The ticket writer pins that version beside each named outcome. **Named** says when someone used `--shows`
+for the outcome. **Page published** says when Colophon created that page version. Both times are in UTC.
+Naming the outcome again leaves the publication time unchanged. If it is unknown, the writer omits it.
+If you choose **Use version**, the writer leaves your choice in place until someone names that outcome again.
+If you edit the purpose or related work, you take over the link and later walks leave it alone.
+**Unlink output** keeps that version off the ticket, even when you repeat `--shows`. A new version that
+names the same outcome gets a new link. The writer picks up named outcomes on its next pass.
+A general link moves when a new walk version is first reported. Rechecking the same version or adding a
+build leaves the general link where you put it. A pin never marks the outcome as met.
+
+The writer saves the ticket text first. If Colophon refuses a page, the other links still go through.
+Run `harness tickets show SHOP-5` on the writing machine to see what it couldn't link and why.
+After restoring a page, or to add an outcome, repeat the publish command with `--shows`. An unchanged folder
+needs no new upload. If no thread is known for the ticket, the last lines give the command to pin it by hand.
+
+**If someone rewords the outcome**, the old page no longer counts as proof of the revised outcome.
+Repeating `--shows` with unchanged files prints the new wording but keeps the original page version.
+The workflow checks what the ticket said when that version was published.
+Walk the revised outcome, update the page to show what happened and publish the changed folder with `--shows`.
+
+For each outcome, the machines share the latest version of a walk that named it. If someone pins an older version
+by hand, the workflow cannot say what changed since that build. The original receipts stay here.
 
 ## One address per subject
 
@@ -141,6 +185,8 @@ later all the same: when a new walk goes out, the one before it is often not 14 
 - Colophon published it more than 14 days ago, by Colophon's own clock.
 - It is older than the live version. So neither the live version nor one after it is ever due, also after a rollback.
 - The live version is one that was proven from here.
+- No proven walk named an outcome for that version. A newer walk may not have reached the ticket, so the old
+  version and its recordings stay protected even after a new declaration.
 
 **A recording is due** when only versions that are due, or deleted already, ever showed it. Colophon lists the files of the
 live version only, so this comes from the record on this machine. If a version stays that the record does not know, no

@@ -2268,6 +2268,20 @@ def run_ui(argv: Sequence[str]) -> int:
         "--check", action="store_true", help="Show what would go out. Send nothing."
     )
     pub_p.add_argument(
+        "--shows",
+        action="append",
+        default=[],
+        metavar="KEY:OUTCOME",
+        help="Pin this version to an outcome on the ticket. Give at least eight letters of its ID. Repeat for each outcome.",
+    )
+    pub_p.add_argument(
+        "--ran",
+        action="append",
+        default=[],
+        metavar="COMMIT",
+        help="The commit that ran, as written on the page. Repeat for each build.",
+    )
+    pub_p.add_argument(
         "--anyone-with-the-link-can-open-it",
         dest="everyone",
         action="store_true",
@@ -2326,6 +2340,7 @@ def run_ui(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     if opts.action == "publish":
         given = [opts.folder, opts.subject, opts.check, opts.everyone]
+        given += [opts.shows, opts.ran]
         given += [opts.pictures_show_data_of, opts.every_picture_looked_at_by]
         if opts.due and any(given):
             pub_p.error(
@@ -2446,6 +2461,8 @@ def run_ui(argv: Sequence[str]) -> int:
                         *(config, ws, *asked),
                         whose=opts.pictures_show_data_of,
                         who=opts.every_picture_looked_at_by,
+                        shows=tuple(opts.shows),
+                        ran=tuple(opts.ran),
                         say=say,
                         stopping=stopping,
                     )
