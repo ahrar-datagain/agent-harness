@@ -11,11 +11,13 @@ written down counts, a while later.
 desk since its lead wrote to it, the lead reads one line, once for each message. Nobody but the thread that began the work
 is told, so two that write to each other never wake each other."""
 
+import itertools
 import re
 import sqlite3
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Final
 
 from harness_core import desk, handed, neighbours, readings, t3_runs, threads, who_hears
@@ -130,12 +132,25 @@ def at_end(event: str, said: Mapping[str, Any], state: Path, thread: str, now: f
 # ---- What its machine says of it ----------------------------------------------------------------------------------------
 
 
-def everywhere(state: Path, found: Collection[threads.Thread], heard: Mapping[str, float], now: float) -> list[Row]:  # fmt: skip
-    """Every open thread of this machine that another one has begun: when that one wrote to it last, and how its turn ended.
+def everywhere(
+    state: Path,
+    found: Collection[threads.Thread],
+    heard: Mapping[str, float],
+    now: float,
+    *,
+    rested: Mapping[str, threads.Thread] = MappingProxyType({}),
+) -> list[Row]:
+    """When the lead last wrote and how the turn ended, also if T3 has already settled a remote helper.
     T3 tells of its own children itself."""
     # Of a reader that the harness has begun its writer hears the verdict, and nothing twice.
-    open_ = {one.id: one for one in found if not one.finished and one.last > now - handed.KEPT_S and not one.id.startswith(readings.OURS)}  # fmt: skip
-    if not open_ or not (here := threads.machine()):
+    recent = {
+        one.id: one
+        for one in itertools.chain(found, rested.values())
+        if not one.finished
+        and one.last > now - handed.KEPT_S
+        and not one.id.startswith(readings.OURS)
+    }
+    if not recent or not (here := threads.machine()):
         return []
     with handed.reading(state) as db:
         rows = db.execute("SELECT * FROM handed_turns").fetchall() if db else []
@@ -148,7 +163,7 @@ def everywhere(state: Path, found: Collection[threads.Thread], heard: Mapping[st
         key = to, who_hears.whose(world, neighbours.address(sender))
         wrote[key] = max(wrote.get(key, 0.0), when)
     out: list[Row] = []
-    for id_, one in open_.items():
+    for id_, one in recent.items():
         if not (lead := who_hears.leads(world, (here, id_))):
             continue
         began, ended, how, behind, words, before = turns.get(id_, (0.0, 0.0, "", 0, "", 0.0))  # fmt: skip
@@ -157,12 +172,21 @@ def everywhere(state: Path, found: Collection[threads.Thread], heard: Mapping[st
         up = who_hears.of(world, (here, id_), waited=who_hears.HOUR_S)
         chain = (lead, up.whom, *(who for who, _ in up.passed))
         at = max(before, *(wrote.get((id_, who), 0.0) for who in chain if who))
-        if at != before:
-            news.append((id_, at))
         works = one.state in (*desk.WORKS, "queued")
         # A message of the lead begins a turn as well, also if the hook at its beginning did not come through.
         began = max(began, at)
-        if ended <= began or one.last > ended + (LATER_S if works else 2 * LATER_S):
+        if id_ in rested:
+            # Settlement can update the thread long after its turn. The recorded start tells which hook belongs to it.
+            if began >= one.last:
+                continue
+            stale = ended < one.began
+            if not stale and (behind or how != ENDED or ended <= began):
+                continue
+        else:
+            stale = one.last > ended + (LATER_S if works else 2 * LATER_S)
+        if at != before:
+            news.append((id_, at))
+        if ended <= began or stale:
             # No hook has said how the last turn ended, or nobody has trusted them. What T3 has noted since then counts.
             over = not works and one.last > began
             ended = one.last if over else 0.0
@@ -177,11 +201,16 @@ def everywhere(state: Path, found: Collection[threads.Thread], heard: Mapping[st
         )
     if news:
         with handed.writing(state) as db:
-            db.executemany(
-                """INSERT INTO handed_turns(thread, began, ended, how, behind, said, wrote) VALUES(?1, 0, 0, '', 0, '', ?2)
-                   ON CONFLICT(thread) DO UPDATE SET wrote = ?2""",
-                news,
-            )
+            # Bind the original floats directly. Even the last bit of the message time is part of the receipt ID.
+            size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 2
+            for group in itertools.batched(news, size):
+                values = ",".join(["(?, 0, 0, '', 0, '', ?)"] * len(group))
+                # harness: allow-loop-io one insert per batch of bound message times
+                db.execute(
+                    f"""INSERT INTO handed_turns(thread, began, ended, how, behind, said, wrote) VALUES {values}
+                        ON CONFLICT(thread) DO UPDATE SET wrote = excluded.wrote""",
+                    tuple(itertools.chain.from_iterable(group)),
+                )
     return sorted(out, key=lambda row: -max(row["wrote"], row["ended"]))[: handed.MOST]
 
 
