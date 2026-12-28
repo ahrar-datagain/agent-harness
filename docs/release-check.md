@@ -274,7 +274,7 @@ look at the agent and go on with the rest of that folder.
 
 ```sh
 harness skills move --accept-links --dry-run
-harness skills move --accept-links --home "claude=$HOME/.claude/skills" --skill session-retro
+harness skills move --accept-links --home "claude=$HOME/.claude/skills" --skill release-status
 harness skills move --accept-links --home "claude=$HOME/.claude/skills"
 ```
 

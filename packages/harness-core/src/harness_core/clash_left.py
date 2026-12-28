@@ -6,9 +6,7 @@ it leaves no marks behind, so whoever looks for marks takes the join for finishe
 """
 
 import contextlib
-import os
 import shlex
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
@@ -74,50 +72,3 @@ def clashes(content: bytes) -> list[tuple[int, bytes]]:
                 found.append((began + 1, b"\n".join(lines[began : number + 1])))
                 awaited = 0
     return found
-
-
-def brought(repo: Path, before: str, after: str) -> list[tuple[str, int]]:
-    """The clashes that are in `after` and were nowhere in `before`: the file and the line. Both are commits or trees.
-
-    One that only moved, in its file or with it, is not new. Git looks for the marks in what was added or taken away, in
-    one question however many files there are.
-    """
-    asked = ("diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames")
-    only = ("--no-ext-diff", "--no-textconv", "-G^(<{7}|>{7})([ \r]|$)")
-    said = git(repo, *asked, *only, before, after).split(b"\0")
-    old: list[bytes] = []
-    new: list[tuple[str, bytes]] = []
-    for meta, path in zip(said[::2], said[1::2], strict=False):
-        was, now, was_oid, now_oid, _ = meta.removeprefix(b":").split()
-        if was.startswith(b"100"):
-            old.append(was_oid)
-        if now.startswith(b"100"):
-            new.append((os.fsdecode(path), now_oid))
-    if not new:
-        return []
-    held = _read(repo, {*old, *(oid for _, oid in new)})
-    there = Counter(text for oid in old for _, text in held[oid])
-    found: list[tuple[str, int]] = []
-    for path, oid in new:
-        for line, text in held[oid]:
-            if there[text]:
-                there[text] -= 1
-            else:
-                found.append((path, line))
-    return found
-
-
-def _read(repo: Path, oids: set[bytes]) -> dict[bytes, list[tuple[int, bytes]]]:
-    asked = sorted(oids)
-    out = git(repo, "cat-file", "--batch", data=b"\n".join(asked) + b"\n")
-    held: dict[bytes, list[tuple[int, bytes]]] = {}
-    at = 0
-    for oid in asked:
-        end = out.index(b"\n", at)
-        header = out[at:end].split()
-        if len(header) != 3:
-            raise HarnessError("leak_git_failed")
-        size = int(header[2])
-        held[oid] = clashes(out[end + 1 : end + 1 + size])
-        at = end + size + 2
-    return held

@@ -630,7 +630,9 @@ def recorded(row: Row, targets: Sequence[str]) -> Row | None:
     reason = _precheck(row, True)
     if reason is None:
         reason = "" if row["proof_plan"]["scope"] == "tree" else LOCAL
-    return describe(reason, row, targets=targets, command="harness verify --no-cache")
+    return describe(
+        reason, row, targets=targets, command="harness verify-changed --no-cache"
+    )
 
 
 def observe(

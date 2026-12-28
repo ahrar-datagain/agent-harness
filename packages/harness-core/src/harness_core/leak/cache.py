@@ -43,7 +43,6 @@ LOOKUP: Final = (
     " WHERE NOT EXISTS (SELECT 1 FROM seen WHERE ruleset_hash = ?2 AND blob_sha = value)"
 )
 RECORD: Final = "INSERT OR IGNORE INTO seen SELECT value, ?1 FROM json_each(?2)"
-PRUNE: Final = "DELETE FROM seen WHERE ruleset_hash != ?1"
 
 
 def _private_parent(path: Path) -> os.stat_result:
@@ -130,13 +129,6 @@ class ScanCache:
             return
         try:
             self._conn.execute(RECORD, (ruleset_hash, json.dumps(list(shas))))
-        except sqlite3.Error:
-            raise LeakError("leak_cache_unavailable", rule="G.2") from None
-
-    def prune_other_rulesets(self, ruleset_hash: str) -> int:
-        """Delete rows of every other ruleset (dead once the deny-list or the built-ins change): one statement."""
-        try:
-            return self._conn.execute(PRUNE, (ruleset_hash,)).rowcount
         except sqlite3.Error:
             raise LeakError("leak_cache_unavailable", rule="G.2") from None
 

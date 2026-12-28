@@ -9,8 +9,6 @@ while giving the reviewer full read-only codebase & architecture context:
 - Automatically gathers workspace root path, architecture maps (`AGENTS.md`,
   `ARCHITECTURE.md`, `CLAUDE.md`, `docs/*.md`), active work-item/ticket intent,
   recent commits, downstream callers, and mapped test files (leak-screened).
-- Tracks `reviewer_provider` vs `author_provider` in verification/review receipts
-  and telemetry so `harness land-check` and `harness stats` surface cross-provider coverage.
 """
 
 from __future__ import annotations
@@ -37,7 +35,6 @@ from harness_core import (
     readings,
     receipts,
     t3_runs,
-    telemetry,
     ui_proof,
     verify,
     work,
@@ -493,23 +490,12 @@ def pick_reviewer_target(
     author_model: str = "",
     prefer_provider: str = "",
     env: Mapping[str, str] | None = None,
-    excluded_families: frozenset[str] = frozenset(),
     target_paths: Sequence[str] = (),
     lookup_author: bool = True,
-    exclusions_suffice: bool = False,
-    author_families: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """Pick a concrete opposite-provider `delegate_task` target honoring the workspace allowlist.
 
-    `exclusions_suffice` says that the excluded families are the whole requirement of
-    independence, as they are for an item's producers: a reviewer outside them is
-    eligible whatever the caller's own family is, known or not. One of another family
-    than the caller's is still preferred. Without it, a caller whose family cannot be
-    shown to differ from every candidate's gets no target.
-
-    `author_families` are the families the author can be of, where the caller knows them
-    better than the author's host and model say.
-    """
+    A caller whose family cannot be shown to differ from every candidate's gets no target."""
     policy = load_policy(workspace)
     author = detect_author_provider(env, explicit=author_provider)
     if not receipts.is_known_provider(author):
@@ -523,7 +509,6 @@ def pick_reviewer_target(
 
     path_allowed = paths_allowed(workspace, policy, target_paths)
 
-    # One snapshot per decision. Exact pins do not depend on a T3 installation.
     snapshot = None
     candidates: list[ModelSpec] = []
     seen: set[tuple[str, str]] = set()
@@ -549,8 +534,6 @@ def pick_reviewer_target(
                 continue
             model = resolved
             traces[model.providerInstanceId, model.model] = trace
-        # A pin and a floating line can converge after an upgrade. Never let
-        # a second entry bypass the first one's path or option restrictions.
         identity = (model.providerInstanceId, model.model)
         if identity in seen:
             raise ReviewerUnavailable(
@@ -560,14 +543,7 @@ def pick_reviewer_target(
         seen.add(identity)
         if not allowed:
             continue
-        if excluded_families:
-            families = receipts.resolve_model_families(
-                model.provider, model=model.model
-            )
-            if not families or not families.isdisjoint(excluded_families):
-                continue
         candidates.append(model)
-    # What holds for all of them, such as a T3 without settings, is said once.
     issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
     verified_opposite = [
         m
@@ -577,22 +553,15 @@ def pick_reviewer_target(
             m.provider,
             author_model=eff_author_model,
             reviewer_model=m.model,
-            author_families=tuple(author_families),
         )
     ]
     pool = verified_opposite if policy.cross_provider_review else candidates
     if preferred_failed and not any(m.providerInstanceId == requested for m in pool):
         raise ReviewerUnavailable("consult_target_unresolved", " ".join(issues))
-    # Preserve the advisory-only result for a known host with ambiguous model
-    # provenance, but never substitute an excluded or same-family reviewer.
     if not candidates or (
         policy.cross_provider_review
         and not verified_opposite
-        and not exclusions_suffice
-        and (
-            excluded_families
-            or receipts.resolve_model_families(author, model=eff_author_model)
-        )
+        and receipts.resolve_model_families(author, model=eff_author_model)
     ):
         if issues:
             raise ReviewerUnavailable("consult_no_eligible_target", " ".join(issues))
@@ -602,7 +571,6 @@ def pick_reviewer_target(
     same_provider_fallback = False
 
     if prefer and prefer != "unknown":
-        # Honor explicit preference only if it is allowed and (when cross_provider_review is on) differs from author.
         pool = opposite if (policy.cross_provider_review and opposite) else candidates
         chosen = next((m for m in pool if m.providerInstanceId == requested), None)
         if chosen is None:
@@ -629,7 +597,6 @@ def pick_reviewer_target(
         chosen.provider,
         author_model=eff_author_model,
         reviewer_model=chosen.model,
-        author_families=tuple(author_families),
     )
     warning = ""
     if same_provider_fallback:
@@ -949,314 +916,6 @@ def gather_review_context(
     }
 
 
-def _route_for_item(
-    route: Callable[..., dict[str, Any]],
-    producers: receipts.EvaluationProducers,
-    work_id: str,
-    prefer_provider: str,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Pick the reviewer of a code review for an item, and say whether its pass can count for the item.
-
-    A pass counts as the item's evaluation only from a model family outside every
-    family that produced the item (`receipts.EvaluationProducers`). Such a reviewer is
-    picked wherever the workspace allows one: the producers' families are the whole
-    requirement of independence. Where the only one is of the caller's own family no
-    assignment binds its verdict, so it would count for nothing. Then, and where the
-    workspace allows none, the review is sent to the reviewer it would have gone to
-    anyway, and the answer says so: naming an item never costs a review its
-    assignment, and no producer's family gets one without that word. What is said here
-    is about the reviewer. `_counts_at_the_close` adds what else the close asks.
-    """
-    excluded = frozenset[str]() if producers.unknown else producers.families
-    code = "producer_family_unknown" if producers.unknown else ""
-    pick: dict[str, Any] | None = None
-    if not code:
-        try:
-            pick = route(excluded, exclusions_suffice=True)
-        except HarnessError as exc:
-            if exc.code != "consult_no_eligible_target":
-                raise
-            code = "no_reviewer_outside_producer_families"
-    if (
-        pick is not None
-        and not pick["cross_provider"]
-        and receipts.resolve_model_families(
-            pick["author_provider"], model=str(pick["author_model"])
-        )
-    ):
-        try:
-            elsewhere = route(frozenset())
-        except HarnessError as exc:
-            if exc.code != "consult_no_eligible_target":
-                raise
-        else:
-            if elsewhere["cross_provider"]:
-                pick, code = elsewhere, "only_the_callers_family_is_left"
-    asked = prefer_provider.strip()
-
-    def is_the_one_asked_for(picked: Mapping[str, Any]) -> bool:
-        return asked in (
-            picked["target"].get("providerInstanceId"),
-            picked["reviewer_provider"],
-        ) or picked["reviewer_provider"] == normalize_provider(asked)
-
-    if pick is None:
-        pick = route(frozenset())
-    elif asked and not is_the_one_asked_for(pick):
-        # A reviewer asked for by name is not swapped for another without a word.
-        named = route(frozenset())
-        if is_the_one_asked_for(named):
-            pick, code = named, "preferred_reviewer_in_producer_family"
-    families = sorted(excluded)
-    said = " and ".join(families) if len(families) < 3 else ", ".join(families)
-    why = {
-        "": "",
-        "producer_family_unknown": f"{receipts.unknown_producer(producers.unknown)}, so"
-        " no review can be shown to be independent of that item. It is still a review"
-        " of the code.",
-        "no_reviewer_outside_producer_families": f"the item was produced by the {said}"
-        f" model famil{'y' if len(families) == 1 else 'ies'}, and the workspace allows"
-        f" no reviewer outside {'it' if len(families) == 1 else 'them'} for these"
-        " paths. It is still a review of the code. To get one that counts, allow a"
-        " reviewer of another family in `[[review.allowed_models]]`.",
-        "only_the_callers_family_is_left": f"the item was produced by the {said} model"
-        f" famil{'y' if len(families) == 1 else 'ies'}, and the only reviewer outside"
-        f" {'it' if len(families) == 1 else 'them'} is of the family of whoever asks,"
-        " so no assignment could bind its verdict. It is still a review of the code. A"
-        " thread of another family can ask for one that counts.",
-        "preferred_reviewer_in_producer_family": "the reviewer asked for with"
-        " --prefer-provider is of a model family that produced the item"
-        f" ({', '.join(families)}). It is still a review of the code. Without"
-        " --prefer-provider the router picks a reviewer whose pass can count.",
-    }[code]
-    return pick, {
-        "work_id": work_id,
-        "can_count": not code,
-        "code": code,
-        "excluded_families": families,
-        "family_unknown": producers.unknown,
-        "note": f"{_NOT_AN_EVALUATION.format(item=work_id)}{why}" if code else "",
-    }
-
-
-def _said_of_a_pass(work_id: str) -> dict[str, Any]:
-    """What `item_evaluation` holds before anything speaks against a pass."""
-    return {
-        "work_id": work_id,
-        "can_count": True,
-        "code": "",
-        "excluded_families": [],
-        "family_unknown": "",
-        "note": "",
-    }
-
-
-# harness: commands-about item
-def _judged_apart(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    item: Mapping[str, Any],
-    given: Mapping[str, str],
-    ask: str,
-) -> tuple[str, str]:
-    """Why a close that names no commit will not look for this review although it covers the item. Empty where it will.
-
-    A verdict is about each repository the paths given lie in, at the tree `given` has
-    for it. The close looks for one about every repository of its own subject
-    (`work.close_subject`): those the item's files lie in, as it was handed in or landed
-    there, or else with everything uncommitted. A command is named only where it leads
-    to a pass that counts.
-    """
-    work_id, files = str(item["id"]), cast(list[str], item["files"])
-    asked = work.close_subject(config, workspace, item)
-    if asked.unread:
-        code = (
-            "repository_not_here"
-            if asked.absent
-            else "repository_gone"
-            if asked.gone
-            else "tree_unread"
-        )
-        return code, asked.unread
-    if not asked.trees or "" in receipts.files_by_repository(workspace, files):
-        return "item_file_in_no_repository", work.FILE_IN_NO_REPOSITORY
-    apart = sorted(r for r, tree in asked.trees.items() if given.get(r) != tree)
-    if not apart:
-        return "", ""
-    # What a review of the item's own files would be about.
-    own = receipts.compute_tree_fingerprint(workspace, files).repo_trees
-    if any(given.get(r) != own.get(r) for r in apart):
-        return (
-            "paths_reach_beyond_item",
-            "the paths given take in files beside the item's own that the close does not"
-            " judge with it: files Git ignores, or a part of what is uncommitted there."
-            f" Ask for a review of the item's files alone: {ask}.",
-        )
-    if handed := [r for r in apart if r in asked.chosen]:
-        at = " and ".join(f"{r} at commit {asked.commits[r][:12]}" for r in handed)
-        if len(apart) > 1:
-            return (
-                "handed_in_in_several_repositories",
-                f"a close judges {at}, which the item was handed in or landed with, and"
-                " something else lies in this checkout. A close by commit names the"
-                f" commit of one repository only. Check {'that' if len(handed) == 1 else 'those'}"
-                f" out, then ask again: {ask}.",
-            )
-        return (
-            "judged_as_handed_in",
-            f"A pass counts as the evaluation of work item {work_id} at a close by the"
-            " commit it is about, and not at a close that names none: that one judges"
-            f" {at}, which the item was handed in or landed with. Have the item's files"
-            f" committed in {handed[0]}, then close by that commit: `harness work done"
-            f" {work_id} --sha <commit>`.",
-        )
-    if len(apart) > 1:
-        # `--sha` names the commit of one repository. The others are judged as they lie.
-        return (
-            "other_files_in_several_repositories",
-            f"{' and '.join(apart)} each hold other uncommitted files, and a close"
-            " judges the item with them. A close by commit leaves them out of one"
-            " repository only. A pass of this review counts once they are gone from all"
-            " of these but one. Or make each repository's part an item of its own.",
-        )
-    return (
-        "other_files_uncommitted",
-        f"A pass counts as the evaluation of work item {work_id} at a close by a commit"
-        f" of {apart[0]}, and not at a close of the checkout while {apart[0]} holds other"
-        " uncommitted files: that one judges the item with them. Commit the item's"
-        f" files in {apart[0]} and not those, then close by that commit: `harness work"
-        f" land {work_id} --sha <commit>`.",
-    )
-
-
-_NOT_AN_EVALUATION: Final = (
-    "This review will not count as the evaluation of work item {item}: "
-)
-
-
-# harness: commands-about item
-def _counts_at_the_close(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    said: dict[str, Any],
-    item: Mapping[str, Any],
-    paths_given: Sequence[str],
-    *,
-    screenshots: bool,
-    given: Mapping[str, str] | None,
-    unbound: str,
-) -> dict[str, Any]:
-    """What a close will make of a pass from this review, beyond who the reviewer is.
-
-    A reviewer outside the producers' families is necessary and not enough. The close
-    counts a code review of every file of the item, recorded under an assignment about
-    the tree it judges. Anything else is
-    said, with its reason and a command for this item: `can_count` is true only for a
-    pass a close can count as the item is now. Three of those take a certain close, which
-    `code` and `note` name: a closed item is closed again, and an item with other
-    uncommitted files beside its own, or that was changed since it was handed in, is
-    closed by commit. `given` has the tree of each
-    repository the review was given, where an assignment binds a verdict to it. Where
-    none does it is None, and `unbound` says why.
-    """
-    if not said["can_count"]:
-        return said
-    work_id, closed = str(item["id"]), work.is_closed(item)
-    files = cast(list[str], item.get("files") or [])
-    ask = f"`harness consult --work-id {work_id}{'' if files else ' -- <its files>'}`"
-    code, why = "", ""
-    if screenshots:
-        code, why = (
-            "screenshot_review",
-            "a review of screenshots judges the screenshots. The close counts a code"
-            f" review of the item's files: {ask}.",
-        )
-    elif not files:
-        code, why = (
-            "item_names_no_files",
-            "the item names no files, so no review can be shown to cover it."
-            + (
-                " It is closed, and files are recorded on an open item."
-                if closed
-                else f" Record them first: `harness work verify {work_id} --files"
-                " <paths>`."
-            ),
-        )
-    elif not receipts.covers_files(files)(paths_given):
-        code, why = (
-            "paths_do_not_cover_item",
-            "the paths given do not include every file of the item. Ask for a review"
-            f" of its files: {ask}.",
-        )
-    elif given is None:
-        code, why = (
-            "no_assignment",
-            f"no assignment binds a verdict to it, so its verdict is advice only. {unbound}",
-        )
-    else:
-        code, why = _judged_apart(config, workspace, item, given, ask)
-        if code in ("other_files_uncommitted", "judged_as_handed_in"):
-            return {**said, "code": code, "note": why}
-    if not code and closed:
-        return {
-            **said,
-            "code": "item_closed",
-            "note": f"Work item {work_id} is closed. A pass counts as its evaluation"
-            f" once it is closed again: `harness work done {work_id}`.",
-        }
-    if not code:
-        return said
-    return {
-        **said,
-        "can_count": False,
-        "code": code,
-        "note": f"{_NOT_AN_EVALUATION.format(item=work_id)}{why}",
-    }
-
-
-def _item_in_play(
-    mine: Sequence[Mapping[str, Any]], paths_given: Sequence[str]
-) -> tuple[str, str]:
-    """The item a code review is for where the caller names none, and a sentence where none can be told.
-
-    It is the caller's open item. A caller with several means the one whose files the
-    paths cover, or else the one they have a part of. Where that is none of them or more
-    than one, or the caller has more open items than can be told apart, the review is
-    for no item and says so, instead of being about the wrong one. `mine` is the
-    caller's open items, newest first (`work.open_items_for_thread`).
-    """
-    if len(mine) < 2:
-        return "".join(str(item["id"]) for item in mine), ""
-    too_many = len(mine) > work.OPEN_ITEMS_READ
-    within = receipts.covers_files(paths_given, every=False)
-
-    def whole(files: list[str]) -> bool:
-        return receipts.covers_files(files)(paths_given)
-
-    def part(files: list[str]) -> bool:
-        return receipts.covers_files(files, every=False)(paths_given) or within(files)
-
-    found: list[str] = []
-    for belong in (whole, part):
-        found = [str(item["id"]) for item in mine if belong(item["files"])]
-        if found:
-            break
-    if len(found) == 1 and not too_many:
-        return found[0], ""
-    which = (
-        "has more open items than can be told apart here"
-        if too_many
-        else f"has {len(mine)} open items, and the paths given belong to"
-        f" {'more than one' if found else 'none'} of them"
-    )
-    return "", (
-        f"This review is routed for no work item: the caller {which}. So the brief"
-        " names no item, and nothing is said about whether a pass can count"
-        " as an item's evaluation. Name the item: `--work-id <ID>`."
-    )
-
-
-# harness: commands-about reviewer
 def build_consult_packet(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1286,30 +945,8 @@ def build_consult_packet(
     which would otherwise count as `path.home`. The brief as it goes out is read a second time for all else."""
     ws = workspace.resolve()
     policy = load_policy(ws)
-    evaluates = mode == "evaluate"
-    if evaluates:
-        mode = "review"
-
-    def item_of(wid: str) -> dict[str, Any] | None:
-        return work.read_item(config, ws, actor, wid) if wid else None
-
-    mine = work.open_items_for_thread(config, ws, actor.thread_id)
-    named = bool(work_id.strip()) or evaluates
-    by_paths = mode == "review" and not named
-    no_item = ""
-    its_item: dict[str, Any] | None = None
-    if named:
-        its_item = item_of(work_id.strip() or (str(mine[0]["id"]) if mine else ""))
-        if its_item is None:
-            raise work.LocalRefusal(
-                "evaluation_without_item",
-                "An evaluation is of one item, and this thread has none open. Name it with --work-id.",
-            )
-    elif mine and not by_paths:
-        its_item = item_of(str(mine[0]["id"]))
-    own_files: list[str] = []
-    if its_item and named:
-        own_files = its_item["files"]
+    named = work_id.strip()
+    its_item = work.read_item(config, ws, actor, named) if named else None
 
     if raw_paths:
         scope: set[str] = set()
@@ -1319,15 +956,21 @@ def build_consult_packet(
                 raise HarnessError("consult_invalid_target_path")
             scope |= given
         targets = sorted(scope)
-    elif own_files:
-        targets = sorted(own_files)
+    elif its_item and its_item["files"]:
+        targets = sorted(its_item["files"])
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
-    if by_paths:
-        chosen, no_item = _item_in_play(mine, targets)
-        its_item = item_of(chosen)
-    eff_work_id = str(its_item["id"]) if its_item else ""
+    if its_item is None:
+        mine = work.open_items_for_thread(config, ws, actor.thread_id)
+        if len(mine) > 1:
+            mine = [
+                item
+                for item in mine
+                if receipts.covers_files(item["files"], every=False)(targets)
+            ]
+        if len(mine) == 1:
+            its_item = work.read_item(config, ws, actor, str(mine[0]["id"]))
 
     high_risk = match_high_risk_paths(targets, policy)
     active_work = _work_in_hand(its_item, ruleset) if its_item else None
@@ -1376,43 +1019,14 @@ def build_consult_packet(
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
 
-    def route(
-        excluded: frozenset[str], *, exclusions_suffice: bool = False
-    ) -> dict[str, Any]:
-        return pick_reviewer_target(
-            ws,
-            author_provider=author_provider,
-            author_model=author_model,
-            prefer_provider=prefer_provider,
-            env=env,
-            target_paths=sorted(routing_paths),
-            excluded_families=excluded,
-            exclusions_suffice=exclusions_suffice,
-        )
-
-    pictures = bool(force_visual or visual_receipt_id.strip())
-    judged = its_item if mode == "review" else None
-    item_judges = (
-        work.item_producers(config, ws, eff_work_id)
-        if judged and not pictures
-        else None
+    pick = pick_reviewer_target(
+        ws,
+        author_provider=author_provider,
+        author_model=author_model,
+        prefer_provider=prefer_provider,
+        env=env,
+        target_paths=sorted(routing_paths),
     )
-    item_evaluation: dict[str, Any] | None = None
-    if judged and pictures:
-        item_evaluation = _said_of_a_pass(eff_work_id)
-    if no_item:
-        item_evaluation = {
-            **_said_of_a_pass(""),
-            "can_count": False,
-            "code": "item_unclear",
-            "note": no_item,
-        }
-    if item_judges is not None:
-        pick, item_evaluation = _route_for_item(
-            route, item_judges, eff_work_id, prefer_provider
-        )
-    else:
-        pick = route(frozenset())
 
     clean_context = context.strip()
     leak_hits: list[dict[str, Any]] = []
@@ -1828,93 +1442,39 @@ def build_consult_packet(
             )
 
     dispatch_record: dict[str, Any] | None = None
-    dispatch_fields: dict[str, Any] | None = None
-    command: list[str] = []
-    outcomes = "pass or fail"
-    if (
-        not is_second_opinion
+    capture = (
+        v_rec
+        if force_visual
+        or visual_receipt_id.strip()
+        or visual_ctx.get("affected_routes")
+        else None
+    )
+    author_model_used = str(pick.get("author_model", ""))
+    binds = (
+        capture is not None
+        and not is_second_opinion
         and pick["cross_provider"]
-        and receipts.resolve_model_families(
-            actor.provider, model=str(pick.get("author_model", ""))
-        )
+        and receipts.resolve_model_families(actor.provider, model=author_model_used)
         == receipts.resolve_model_families(
-            pick["author_provider"], model=str(pick.get("author_model", ""))
+            pick["author_provider"], model=author_model_used
         )
-    ):
-        reviewer = str(pick["reviewer_provider"])
-        model = str(pick["reviewer_model"])
-        capture = (
-            v_rec
-            if force_visual
-            or bool(visual_receipt_id.strip())
-            or bool(visual_ctx.get("affected_routes"))
-            else None
+        and not visual_ctx["artifact_errors"]
+        and capture["state"] == "captured"
+        and bool(capture.get("ok"))
+        and str(capture.get("review_verdict", "")) != "fail"
+        and capture["manifest_sha"]
+        and radar.owns_thread(actor, capture["author_thread"])
+        and normalize_provider(capture["author_provider"]) == pick["author_provider"]
+    )
+    if capture is not None and binds:
+        command = ["harness", "ui", "record", "--receipt", capture["visual_id"], "--verdict", "RESULT", "--reviewer", str(pick["reviewer_provider"]), "--model", str(pick["reviewer_model"]), "--reviewer-run-id", "RUN_ID"]  # fmt: skip
+        _add_line(
+            "Replace RUN_ID with the ID of your own run. Identity is self-declared."
         )
-        if capture is not None:
-            if (
-                not visual_ctx["artifact_errors"]
-                and capture["state"] == "captured"
-                and bool(capture.get("ok"))
-                and str(capture.get("review_verdict", "")) != "fail"
-                and capture["manifest_sha"]
-                and radar.owns_thread(actor, capture["author_thread"])
-                and normalize_provider(capture["author_provider"])
-                == pick["author_provider"]
-            ):
-                receipt_id = capture["visual_id"]
-                dispatch_fields = {
-                    "kind": "visual",
-                    "receipt_id": receipt_id,
-                    "repo": capture["repo"],
-                    "tree_sha": capture["tree_sha"],
-                    "manifest_sha": capture["manifest_sha"],
-                }
-                command = [
-                    "harness",
-                    "ui",
-                    "record",
-                    "--receipt",
-                    receipt_id,
-                    "--verdict",
-                    "RESULT",
-                    "--reviewer",
-                    reviewer,
-                    "--model",
-                    model,
-                ]
-        if (
-            dispatch_fields is None
-            and targets
-            and fp_now
-            and not (force_visual or visual_receipt_id)
-        ):
-            dispatch_fields = {
-                "kind": "review",
-                "repo": fp_now.repo,
-                "tree_sha": fp_now.tree_sha,
-                "manifest_sha": receipts.review_manifest_sha(fp_now),
-            }
-            command = [
-                "harness",
-                "consult",
-                *("./" + path for path in targets),
-                "--record-verdict",
-                "RESULT",
-                "--reviewer-provider",
-                reviewer,
-                "--reviewer-model",
-                model,
-            ]
-            outcomes = "pass, or changes_requested if something may stop it"
-        if command:
-            command.extend(["--reviewer-run-id", "RUN_ID"])
-            _add_line(
-                "Replace RUN_ID with the ID of your own run. Identity is self-declared."
-            )
-            _add_line(
-                f"Record your verdict from your own reviewer thread. Replace RESULT with {outcomes}."
-            )
-            _add_line(f"`{shlex.join(command)} --dispatch-id ")
+        _add_line(
+            "Record your verdict on the pictures from your own reviewer thread. Replace RESULT with pass or fail."
+        )
+        _add_line(f"`{shlex.join(command)} --dispatch-id ")
 
     brief = "\n".join(brief_lines)
     brief_for_scan = "\n".join(scan_lines)
@@ -1956,43 +1516,22 @@ def build_consult_packet(
             "Fix or redact sensitive terms before delegating."
         )
 
-    elif dispatch_fields is not None:
+    elif capture is not None and binds:
         dispatch_record = receipts.create_review_dispatch(
             config,
             ws,
             actor,
             author_provider=pick["author_provider"],
-            author_model=str(pick.get("author_model", "")),
+            author_model=author_model_used,
             target_provider=pick["reviewer_provider"],
             target_model=pick["reviewer_model"],
-            **dispatch_fields,
+            kind="visual",
+            receipt_id=capture["visual_id"],
+            repo=capture["repo"],
+            tree_sha=capture["tree_sha"],
+            manifest_sha=capture["manifest_sha"],
         )
         brief += f"{dispatch_record['dispatch_id']}`"
-    elif not is_second_opinion:
-        brief += (
-            "\nAdvisory only. No assignment could be bound to this author and evidence."
-        )
-
-    if item_evaluation is not None and judged:
-        item_evaluation = _counts_at_the_close(
-            config,
-            ws,
-            item_evaluation,
-            judged,
-            targets,
-            screenshots=pictures
-            or (dispatch_fields is not None and dispatch_fields["kind"] != "review"),
-            given=fp_now.repo_trees if dispatch_record and fp_now else None,
-            unbound="The brief was withheld by the leak screen."
-            if leak_hits
-            else "The reviewer is of the model family of whoever asks. A thread of"
-            " another family can ask for it."
-            if receipts.resolve_model_families(
-                pick["author_provider"], model=str(pick.get("author_model", ""))
-            )
-            else "The model family of whoever asks is not known. Name your model:"
-            " `--author-model <model>`.",
-        )
 
     delegate_payload = {
         "role": "review" if not is_second_opinion else "research",
@@ -2001,25 +1540,6 @@ def build_consult_packet(
         "title": delegate_title,
         "task": "" if leak_hits else brief,
     }
-
-    telemetry.record(
-        config,
-        ws,
-        actor,
-        "consult_routed",
-        ok=not leak_hits,
-        count=len(targets),
-        meta={
-            "mode": mode,
-            "author_provider": pick["author_provider"],
-            "reviewer_provider": pick["reviewer_provider"],
-            "reviewer_model": pick["reviewer_model"],
-            "cross_provider": pick["cross_provider"],
-            "high_risk_count": len(high_risk),
-            "arch_docs": len(arch_docs),
-            "callers": len(callers),
-        },
-    )
 
     return {
         "ok": not leak_hits,
@@ -2033,88 +1553,6 @@ def build_consult_packet(
         "visual_proof": visual_ctx,
         "dispatch": dispatch_record,
         "dispatch_id": dispatch_record["dispatch_id"] if dispatch_record else "",
-        "item_evaluation": item_evaluation,
         "delegate_task": delegate_payload,
         "brief": brief,
     }
-
-
-def record_review_outcome(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    *,
-    raw_paths: Sequence[str] = (),
-    author_provider: str = "",
-    reviewer_provider: str,
-    reviewer_model: str = "",
-    verdict: str = "pass",
-    summary: str = "",
-    author_thread: str = "",
-    reviewer_thread: str = "",
-    reviewer_run_id: str = "",
-    dispatch_id: str = "",
-    require_independent: bool = False,
-    env: Mapping[str, str] | None = None,
-    now: int | None = None,
-) -> dict[str, Any]:
-    """Record a review receipt binding author_provider, reviewer_provider, and independent run/dispatch identity."""
-    ws = workspace.resolve()
-    if raw_paths:
-        targets = sorted({p for r in raw_paths for p in receipts.paths_given(ws, r)})
-    else:
-        claims, _ = radar.active_claims(config, ws)
-        targets = radar.owned_paths(claims, radar.actor_ids(actor))
-    fp = receipts.compute_tree_fingerprint(ws, targets)
-    # A dispatched review runs in the reviewer's environment; the author's
-    # identity is pinned in the assignment. Without a dispatch, never fabricate
-    # the reviewer's own runtime provider as the author when `--author-provider`
-    # was omitted!
-    reviewer = normalize_provider(reviewer_provider)
-    if dispatch_id.strip():
-        author = normalize_provider(author_provider) if author_provider.strip() else ""
-    elif author_provider.strip():
-        author = normalize_provider(author_provider)
-    else:
-        detected = detect_author_provider(env)
-        author = (
-            "unknown"
-            if detected != "unknown" and receipts.same_host(detected, reviewer)
-            else detected
-        )
-    rec = receipts.save_review_receipt(
-        config,
-        ws,
-        actor,
-        fingerprint=fp,
-        author_provider=author,
-        reviewer_provider=reviewer,
-        reviewer_model=reviewer_model,
-        verdict=verdict,
-        summary=summary,
-        author_thread=author_thread,
-        reviewer_thread=reviewer_thread,
-        reviewer_run_id=reviewer_run_id,
-        dispatch_id=dispatch_id,
-        require_independent=require_independent,
-        targets=targets,
-        now=now,
-    )
-    telemetry.record(
-        config,
-        ws,
-        actor,
-        "review_recorded",
-        ok=(verdict == "pass"),
-        meta={
-            "review_id": rec["review_id"],
-            "author_provider": rec["author_provider"],
-            "reviewer_provider": reviewer,
-            "reviewer_model": reviewer_model,
-            "cross_provider": rec["cross_provider"],
-            "authenticated": rec.get("authenticated", False),
-            "verdict": verdict,
-        },
-        now=now,
-    )
-    return rec

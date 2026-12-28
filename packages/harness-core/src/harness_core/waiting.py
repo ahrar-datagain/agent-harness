@@ -99,9 +99,6 @@ def _with(row: str) -> str:
 # thread: T3 has marked them so, or they are its own word of a child or of something else that has ended.
 KEEPS: Final = f"""coalesce({_json("m", "followsThreadSelection")}, 0) = 0
            AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL"""
-PLAIN: Final = f"""{_json("m", "createdBy")} = 'agent' AND {_json("m", "attachments[0]")} IS NULL
-           AND coalesce({_json("r", "freshContext")}, 0) = 0 AND coalesce({_json("r", "outputSchema")}, {_json("r", "delegatedTaskId")}) IS NULL"""
-"""One of an agent that has no more than its words, so whoever has read them can take it out of the queue."""
 # When its sender has changed it. As long as nobody has, both times are the same. T3's own word of something that ended grows by itself.
 _EDITED: Final = f"""CASE WHEN {_json("m", "updatedAt")} <> {_json("m", "createdAt")}
              AND coalesce({_json("m", "notification")}, {_json("m", "delegatedCompletion")}) IS NULL THEN {_json("m", "updatedAt")} END"""

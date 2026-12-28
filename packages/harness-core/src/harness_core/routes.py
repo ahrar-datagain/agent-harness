@@ -1,4 +1,4 @@
-"""Zero-boot pure AST route & prefix resolver (`harness routes`).
+"""Zero-boot pure AST route & prefix resolver, for `ui`, `verify` and `where`.
 
 Resolves exact mounted HTTP/WebSocket/page endpoints without importing target code,
 booting an app, or requiring a virtualenv/database (<150ms on large repos):
@@ -13,7 +13,6 @@ booting an app, or requiring a virtualenv/database (<150ms on large repos):
 from __future__ import annotations
 
 import ast
-import difflib
 import os
 import re
 import subprocess
@@ -1605,9 +1604,6 @@ def _extract_ts_schemas(rel: str, text: str) -> dict[str, _PySchemaDef]:
     return found
 
 
-extract_ts_schemas = _extract_ts_schemas
-
-
 def _build_schema_index(
     py_sources: Mapping[str, str],
     js_sources: Mapping[str, str],
@@ -2066,167 +2062,45 @@ class Addresses:
         return []
 
 
-def check_route_callers(
-    workspace: Path,
-    *,
-    backend_repo: str = "",
-    frontend_repo: str = "",
-    ref: str = "",
-    backend_ref: str = "",
-    base_ref: str = "",
-    preloaded_sources: dict[str, tuple[dict[str, str], dict[str, str]]] | None = None,
-    name_closest: bool = True,
-) -> dict[str, Any]:
-    """Cross-repo FE↔BE contract drift check: flag frontend API call sites not backed by mounted backend routes.
-
-    When `backend_ref` is supplied (e.g. a candidate commit SHA), backend routes
-    are resolved from `backend_ref` via batched git reads while frontend callers are inspected from
-    `ref` or the working tree.
-    """
-    t0 = time.monotonic()
-    ws = workspace.resolve()
-    repos = _select_repos(ws, "")
-    backend_entries: list[RouteEntry] = []
-    fe_sources_by_repo: dict[str, dict[str, str]] = {}
-    backend_labels: list[str] = []
-    frontend_labels: list[str] = []
-    eff_be_ref = backend_ref.strip() or ref.strip()
-    eff_fe_ref = ref.strip()
-
-    # Single-pass per-(repo_label, ref) source memoization so same-repo BE+FE never loads blobs twice!
-    src_cache: dict[tuple[str, str], tuple[dict[str, str], dict[str, str]]] = {}
-
-    def _get_src(
-        repo_path: Path, label: str, target_ref: str
-    ) -> tuple[dict[str, str], dict[str, str]]:
-        key = (label, target_ref)
-        if key in src_cache:
-            return src_cache[key]
-        if (
-            not target_ref
-            and preloaded_sources is not None
-            and label in preloaded_sources
-        ):
-            val = preloaded_sources[label]
-        elif target_ref:
-            val = _read_git_ref_sources(repo_path, target_ref)
-        else:
-            val = _read_working_tree_sources(repo_path)
-        src_cache[key] = val
-        return val
-
-    backend_js_repos: set[str] = set()
-    for repo_path, label in repos:
-        is_be = not backend_repo or backend_repo in (label, repo_path.name)
-        is_fe = not frontend_repo or frontend_repo in (label, repo_path.name)
-        if is_be:
-            py_src, be_js_src = _get_src(repo_path, label, eff_be_ref)
-            be_found = False
-            if py_src:
-                be_routes = _resolve_python_routes(py_src, label)
-                if be_routes:
-                    backend_entries.extend(be_routes)
-                    be_found = True
-            if eff_be_ref:
-                # Always mark candidate backend repo so working-tree BFF routes NEVER satisfy callers
-                # even when the candidate commit deleted the final JS/TS route file!
-                backend_js_repos.add(label)
-            if be_js_src:
-                be_js_routes = [
-                    e
-                    for e in _resolve_js_ts_routes(be_js_src, label)
-                    if e.method != "PAGE" and e.mounted
-                ]
-                if be_js_routes:
-                    backend_entries.extend(be_js_routes)
-                    backend_js_repos.add(label)
-                    be_found = True
-            if be_found and label not in backend_labels:
-                backend_labels.append(label)
-        if is_fe:
-            _, js_src = _get_src(repo_path, label, eff_fe_ref)
-            if js_src:
-                # Skip generated files and scripts for caller drift checks.
-                filtered_js = {
-                    rel: body
-                    for rel, body in js_src.items()
-                    if ".generated." not in rel
-                    and not rel.endswith(".d.ts")
-                    and not rel.startswith(("scripts/", "contracts/"))
-                }
-                if filtered_js:
-                    fe_sources_by_repo[label] = filtered_js
-                    frontend_labels.append(label)
-
-    # Only MOUNTED backend routes (plus Next.js own API BFF routes for repos not already scanned at `backend_ref`) count as valid endpoints!
+def _calls_without_address(sources: Mapping[str, tuple[dict[str, str], dict[str, str]]]) -> list[dict[str, Any]]:  # fmt: skip
+    """The calls of a screen that no mounted route answers, over all these repositories."""
+    mounted = [
+        entry
+        for label, (python, script) in sources.items()
+        for entry in (
+            *_resolve_python_routes(python, label),
+            *(
+                one
+                for one in _resolve_js_ts_routes(script, label)
+                if one.method != "PAGE"
+            ),
+        )
+        if entry.mounted
+    ]
     valid_path_methods: dict[str, set[str]] = {}
-
-    def _register_valid(route_path: str, method: str) -> None:
-        m = method.upper()
-        norm_p = _join_paths(route_path)
-        valid_path_methods.setdefault(norm_p, set()).add(m)
-        stripped = re.sub(r"^/api/v\d+", "", norm_p)
-        if stripped and stripped != norm_p:
-            valid_path_methods.setdefault(_join_paths(stripped), set()).add(m)
-
-    mounted_backend = [e for e in backend_entries if e.mounted]
-    for e in mounted_backend:
-        _register_valid(e.path, e.method)
-    for label, js_src in fe_sources_by_repo.items():
-        if label in backend_js_repos:
-            continue
-        for e in _resolve_js_ts_routes(js_src, label):
-            if e.method != "PAGE" and e.mounted:
-                _register_valid(e.path, e.method)
-
-    route_index = _RouteIndex(valid_path_methods)
-    sorted_backend_paths = sorted({e.path for e in mounted_backend})
-    # Precompute O(1) first-segment set so non-/api/ caller filtering never scans all backend paths per call!
     known_first_segs: set[str] = set()
-    for bp in sorted_backend_paths:
-        bsegs = [s for s in bp.split("/") if s]
-        if len(bsegs) >= 2:
-            known_first_segs.add(bsegs[0])
-            if (
-                bsegs[0] == "api"
-                and len(bsegs) >= 3
-                and re.fullmatch(r"v\d+", bsegs[1])
-            ):
-                known_first_segs.add(bsegs[2])
+    for entry in mounted:
+        norm_p = _join_paths(entry.path)
+        stripped = re.sub(r"^/api/v\d+", "", norm_p)
+        for path in {norm_p, _join_paths(stripped) if stripped else norm_p}:
+            valid_path_methods.setdefault(path, set()).add(entry.method.upper())
+        segs = [one for one in entry.path.split("/") if one]
+        if len(segs) >= 2:
+            known_first_segs.add(segs[0])
+            if segs[0] == "api" and len(segs) >= 3 and re.fullmatch(r"v\d+", segs[1]):
+                known_first_segs.add(segs[2])
+    route_index = _RouteIndex(valid_path_methods)
 
-    # If base_ref is specified, compute mounted routes removed between base_ref and current backend tree/ref.
-    removed_routes: set[str] = set()
-    if base_ref.strip() and (backend_labels or backend_js_repos):
-        base_paths: set[str] = set()
-        for repo_path, label in repos:
-            if label not in backend_labels and label not in backend_js_repos:
-                continue
-            try:
-                bpy, bjs = _read_git_ref_sources(repo_path, base_ref.strip())
-                for e in _resolve_python_routes(bpy, label):
-                    if e.mounted:
-                        base_paths.add(_join_paths(e.path))
-                for e in _resolve_js_ts_routes(bjs, label):
-                    if e.method != "PAGE" and e.mounted:
-                        base_paths.add(_join_paths(e.path))
-            except HarnessError:
-                continue
-        cur_paths = {_join_paths(e.path) for e in mounted_backend}
-        removed_routes = base_paths - cur_paths
-
-    removed_match_paths: dict[str, set[str]] = {}
-    for rp in removed_routes:
-        removed_match_paths[_join_paths(rp)] = {"ANY"}
-        stripped = re.sub(r"^/api/v\d+", "", rp)
-        if stripped and stripped != rp:
-            removed_match_paths[_join_paths(stripped)] = {"ANY"}
-    removed_index = _RouteIndex(removed_match_paths)
-
-    checked_calls = 0
     drift: list[dict[str, Any]] = []
     seen_drift: set[tuple[str, str, int, str, str]] = set()
-    for fe_label, js_src in sorted(fe_sources_by_repo.items()):
+    for fe_label, (_, js_src) in sorted(sources.items()):
         for rel, text in sorted(js_src.items()):
+            if (
+                ".generated." in rel
+                or rel.endswith(".d.ts")
+                or rel.startswith(("scripts/", "contracts/"))
+            ):
+                continue
             if (
                 "/api/" not in text
                 and "fetch(" not in text
@@ -2242,7 +2116,7 @@ def check_route_callers(
                 line = re.sub(
                     r"\$\{([^{}`]*)\}", lambda m: bases.get(m[1], "${x}"), line
                 )
-                found_calls: list[tuple[str, str]] = []  # (method_or_empty, raw_path)
+                found_calls: list[tuple[str, str]] = []
                 opt_method_m = _FETCH_METHOD_OPT_RE.search(line)
                 opt_method = opt_method_m.group(1).upper() if opt_method_m else ""
                 for m in _FE_API_CALL_RE.finditer(line):
@@ -2260,67 +2134,33 @@ def check_route_callers(
                     if norm not in line_entries or (meth and not line_entries[norm]):
                         line_entries[norm] = meth
                 for norm, call_method in line_entries.items():
-                    # Only validate paths that clearly target API endpoints (avoiding generic UI router paths like `/settings`).
-                    if not (
-                        norm.startswith("/api/")
-                        or any(norm.startswith(p) for p in ("/v1/", "/v2/"))
-                    ):
+                    if not norm.startswith(("/api/", "/v1/", "/v2/")):
                         segs = [s for s in norm.split("/") if s]
                         if len(segs) < 2 or segs[0] not in known_first_segs:
                             continue
-                    checked_calls += 1
                     path_matched, matched_methods = route_index.match(norm)
-                    method_ok = (
-                        not call_method
-                        or "ALL" in matched_methods
-                        or "ANY" in matched_methods
-                        or call_method in matched_methods
+                    if path_matched and (
+                        not call_method or {"ALL", "ANY", call_method} & matched_methods
+                    ):
+                        continue
+                    dkey = (fe_label, rel, lineno, call_method, norm)
+                    if dkey in seen_drift:
+                        continue
+                    seen_drift.add(dkey)
+                    drift.append(
+                        {
+                            "repo": fe_label,
+                            "file": rel,
+                            "line": lineno,
+                            "method": call_method,
+                            "call_path": norm,
+                            "reason": "method_mismatch"
+                            if path_matched
+                            else "missing_route",
+                            "allowed_methods": sorted(matched_methods),
+                        }
                     )
-                    if not path_matched or not method_ok:
-                        dkey = (fe_label, rel, lineno, call_method, norm)
-                        if dkey in seen_drift:
-                            continue
-                        seen_drift.add(dkey)
-                        # Of all that is done here this takes by far the longest.
-                        closest = difflib.get_close_matches(
-                            norm, sorted_backend_paths if name_closest else (), 2, 0.45
-                        )
-                        empty_methods: set[str] = set()
-                        removed_hit, _removed_methods = (
-                            removed_index.match(norm)
-                            if not path_matched
-                            else (False, empty_methods)
-                        )
-                        drift.append(
-                            {
-                                "repo": fe_label,
-                                "file": rel,
-                                "line": lineno,
-                                "method": call_method,
-                                "call_path": norm,
-                                "reason": (
-                                    "method_mismatch"
-                                    if path_matched and not method_ok
-                                    else "missing_route"
-                                ),
-                                "allowed_methods": sorted(matched_methods),
-                                "removed_in_diff": removed_hit,
-                                "closest_backend_routes": closest,
-                            }
-                        )
-
-    duration_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    return {
-        "ok": len(drift) == 0,
-        "workspace": str(ws),
-        "backend_repos": backend_labels,
-        "frontend_repos": frontend_labels,
-        "backend_routes": len(mounted_backend),
-        "checked_callers": checked_calls,
-        "broken_callers": drift,
-        "removed_backend_routes": sorted(removed_routes),
-        "duration_ms": duration_ms,
-    }
+    return drift
 
 
 # What a line has in it that names an address or calls one, in words that Git and Python both read.
@@ -2358,7 +2198,7 @@ def broken_by(workspace: Path, changed: Mapping[Path, Sequence[str]]) -> list[di
         return []
 
     def look(at: dict[str, Any]) -> tuple[dict[Any, dict[str, Any]], set[str]]:
-        calls = check_route_callers(workspace, preloaded_sources=at, name_closest=False)["broken_callers"]  # fmt: skip
+        calls = _calls_without_address(at)
         rows = scan_routes(workspace, preloaded_sources=at)["routes"]
         name = itemgetter("repo", "file", "method", "call_path")
         return {name(one): one for one in calls}, {row["path"] for row in rows}
@@ -2382,85 +2222,3 @@ def broken_by(workspace: Path, changed: Mapping[Path, Sequence[str]]) -> list[di
             or not meant(key[3], here)
         )
     ]
-
-
-def _format_schema_lines(
-    label: str, schema: dict[str, Any], *, indent: str = "  "
-) -> list[str]:
-    lines = [f"{indent}{label} {schema['name']} ({schema['file']}:{schema['line']}):"]
-    for fld in cast(list[dict[str, Any]], schema.get("fields", [])):
-        req = (
-            "required"
-            if fld.get("required")
-            else f"default={fld.get('default', 'None')}"
-        )
-        lines.append(f"{indent}  - {fld['name']}: {fld['type']} [{req}]")
-        nested = cast(dict[str, Any], fld.get("nested") or {})
-        for nname, nschema in nested.items():
-            if isinstance(nschema, dict):
-                nschema_d = cast(dict[str, Any], nschema)
-                if nschema_d.get("cycle"):
-                    lines.append(f"{indent}    -> {nname} (cycle)")
-                else:
-                    lines.extend(
-                        _format_schema_lines(
-                            "nested", nschema_d, indent=indent + "    "
-                        )
-                    )
-    return lines
-
-
-def format_routes_text(report: dict[str, Any]) -> str:
-    routes: list[dict[str, Any]] = report["routes"]
-    header = (
-        f"Routes ({', '.join(report['repos'])} @ {report['ref']}): "
-        f"{report['matched_routes']}/{report['total_routes']} route(s) in {report['duration_ms']}ms"
-    )
-    if not report["total_routes"]:
-        return f"No route is read in {', '.join(report['repos'])}. Those of FastAPI, Starlette, Next.js, Express and Hono are."
-    if not routes:
-        return header + "\n  (no matching routes)"
-    lines = [header]
-    show_schema = bool(report.get("include_schema"))
-    for r in routes:
-        params = ", ".join(r["params"])
-        sig = f"{r['handler']}({params})" if params else f"{r['handler']}()"
-        unmounted = " [unmounted]" if not r.get("mounted", True) else ""
-        lines.append(
-            f"{r['method']:<6} {r['path']}  {sig}  {r['file']}:{r['line']}{unmounted}"
-        )
-        if show_schema:
-            req_s = cast(dict[str, Any] | None, r.get("request_schema"))
-            resp_s = cast(dict[str, Any] | None, r.get("response_schema"))
-            if req_s:
-                lines.extend(_format_schema_lines("request ", req_s))
-            elif r.get("request_model"):
-                lines.append(f"  request  {r['request_model']} (external/unresolved)")
-            if resp_s:
-                lines.extend(_format_schema_lines("response", resp_s))
-            elif r.get("response_model"):
-                lines.append(f"  response {r['response_model']} (external/unresolved)")
-    return "\n".join(lines)
-
-
-def format_caller_drift_text(report: dict[str, Any]) -> str:
-    status = "OK" if report["ok"] else "DRIFT"
-    broken = cast(list[dict[str, Any]], report["broken_callers"])
-    lines = [
-        f"Route callers ({status}): checked {report['checked_callers']} FE call site(s) "
-        f"against {report['backend_routes']} BE route(s) in {report['duration_ms']}ms "
-        f"({len(broken)} broken)"
-    ]
-    for item in broken[:25]:
-        close = (
-            f" (closest: {', '.join(item['closest_backend_routes'])})"
-            if item.get("closest_backend_routes")
-            else ""
-        )
-        rem = " [REMOVED]" if item.get("removed_in_diff") else ""
-        lines.append(
-            f"  [drift]{rem} {item['repo']}/{item['file']}:{item['line']} -> {item['call_path']}{close}"
-        )
-    if len(broken) > 25:
-        lines.append(f"  (+{len(broken) - 25} more; use --json for full list)")
-    return "\n".join(lines)

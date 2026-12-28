@@ -127,7 +127,7 @@ Until then:
 - **Private names are checked** as with `private_names = "block"`, and one
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
-  `radar`, `stats`, `gc`, `migration status`, `work status`, `work context`,
+  `radar`, `gc`, `migration status`, `work status`, `work context`,
   `ui routes` and `verify --unmapped`. For `doctor` it is something
   to do, so it ends with exit status 3. No hook ever stops.
 
