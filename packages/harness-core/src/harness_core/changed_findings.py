@@ -17,7 +17,16 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import clash_left, needs, parity, radar, receipts, sensors
+from harness_core import (
+    clash_left,
+    code_rules,
+    comments,
+    needs,
+    parity,
+    radar,
+    receipts,
+    sensors,
+)
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch, scan_git
 from harness_core.leak.model import BlobRef, Match
@@ -45,6 +54,10 @@ class Comparison:
     leaks_now: list[Row] = field(default_factory=list[Row])
     # The repositories in which nobody could look for that.
     unscanned: list[str] = field(default_factory=list[str])
+    comments: dict[Path, dict[str, list[code_rules.Hit]]] = field(
+        default_factory=dict[Path, dict[str, list[code_rules.Hit]]]
+    )
+    """What `--fix` may take out, by repository and file."""
 
     def add(self, before: Iterable[Occurrence], after: Iterable[Occurrence]) -> None:
         # Never serialize identity keys. An earlier occurrence can cover only one
@@ -291,6 +304,34 @@ def _sensor_rows(
             ((aliases or {}).get(path, path), finding.rule, signature),
             {**finding.to_dict(), "path": prefix + path, "category": "sensor"},
         )
+
+
+def _rule_rows(
+    result: Comparison,
+    repo: Path,
+    prefix: str,
+    found: dict[str, list[code_rules.Hit]],
+    before: dict[str, Path],
+    cfg: sensors.SensorConfig,
+) -> None:
+    for path, hits in sorted(found.items()):
+        if cfg.ignores(path):
+            continue
+        data = (repo / path).read_bytes()
+        was = before[path].read_text("utf-8", "replace") if path in before else None
+        where = code_rules.change(was, data.decode())
+        for hit in (
+            *code_rules.faults(hits, where),
+            *comments.faults(path, data, hits, where),
+        ):
+            if hit.rule in cfg.disabled_rules:
+                continue
+            row = sensors.SensorFinding(
+                hit.rule, prefix + path, hit.first, hit.says, hit.fix
+            )
+            result.new.append({**row.to_dict(), "category": "sensor"})
+            if hit.rule == comments.RULE:
+                result.comments.setdefault(repo, {}).setdefault(path, []).append(hit)
 
 
 REAL: Final = ("--select=E9,F63,F7,F82",)
@@ -562,8 +603,6 @@ def compare(
                         prior,
                         Review(review.repo, ruleset, State(strict=True), {}, None),
                     )
-                    # An explicitly stricter caller may add observations without
-                    # duplicating the repository's existing findings.
                     for dest, observations in (
                         (result.new, extra.new),
                         (result.older, extra.older),
@@ -592,6 +631,7 @@ def compare(
                         }
                     )
             scanned = True
+            found = code_rules.scan(repo, selected) if include_sensors else {}
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
                 marked = {
@@ -601,6 +641,7 @@ def compare(
                     name: ref
                     for name, ref in prior.items()
                     if name in marked
+                    or name in found
                     or name.endswith(
                         (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash")
                     )
@@ -617,10 +658,11 @@ def compare(
                         _sensor_rows(parent, list(aliases), cfg, prefix, aliases),
                         _sensor_rows(repo, selected, cfg, prefix),
                     )
+                    before = {name: parent / ref.path for name, ref in source_prior.items()}  # fmt: skip
+                    _rule_rows(result, repo, prefix, found, before, cfg)
                 py = [p for p in selected if p.endswith(".py")]
                 tool = tools(repo, "ruff") if py else None
                 if tool:
-                    # One file that ruff cannot parse would leave it without an answer for all of them.
                     old = [
                         prior[p].path
                         for p in py
@@ -629,7 +671,6 @@ def compare(
                         and prior[p].path not in broken
                     ]
                     _configure(parent, repo, old)
-                    # Whoever doesn't use ruff has a form of their own. What cannot run is wrong everywhere.
                     only = () if needs.fits("ruff", repo) else REAL
                     if not only:
                         result.add(
@@ -656,7 +697,11 @@ def compare(
             HarnessError,
             subprocess.SubprocessError,
         ) as exc:
-            why = f": {exc}." if isinstance(exc, (CutHistory, Unreadable)) else ""
+            why = (
+                f": {exc}."
+                if isinstance(exc, (CutHistory, Unreadable, code_rules.BrokenRule))
+                else ""
+            )
             if isinstance(exc, HarnessError) and exc.code == "leak_git_failed":
                 why = f": {parity.unreadable(repo)}"
             if not scanned:

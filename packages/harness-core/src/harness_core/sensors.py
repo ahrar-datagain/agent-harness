@@ -10,6 +10,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.hardcoded_model_version: versioned model literals in harness packages.
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 - arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
+- arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
 path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
@@ -40,6 +41,7 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.hardcoded_model_version",
     "arch.broad_git_stage",
     "arch.conflict_marks",
+    "arch.comment",
 )
 
 _MODEL_VERSION = re.compile(
