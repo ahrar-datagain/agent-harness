@@ -232,10 +232,6 @@ def _merged(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def scan_merged_branches(workspace: Path) -> list[dict[str, Any]]:
-    return _merged(parity.leftovers_snapshot(paths.resolve(), workspace))
-
-
 def _remove_registered(
     root: Path,
     path: Path,

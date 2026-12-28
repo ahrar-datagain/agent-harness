@@ -7,14 +7,12 @@ Every location shown is made safe first: a path, member, ref or field segment th
 
 import bisect
 import hashlib
-import json
 import os
 import re
 import stat
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import BinaryIO, Final, cast, final
+from typing import BinaryIO, Final, final
 
 from . import media
 from .archive import ArchiveLimits, ArchiveRun, archive_kind, read_upto
@@ -466,108 +464,6 @@ def scan_text(
     sc.content(sink, "", first, read, substring=True, run=None)
     sc.emit(path, sink)
     return sc.result()
-
-
-type Json = Mapping[str, Json] | Sequence[Json] | str | int | float | bool | None
-
-
-@dataclass(slots=True, repr=False)
-class _Pointer:
-    """A shared component. Mark matched keys before rendering any descendant."""
-
-    parent: _Pointer | None
-    part: str
-    redacted: bool = False
-
-    def render(self) -> str:
-        parts: list[str] = []
-        node: _Pointer | None = self
-        while node is not None:
-            part = (
-                _REDACTED
-                if node.redacted
-                else node.part.replace("~", "~0").replace("/", "~1")
-            )
-            parts.append("/" + part)
-            node = node.parent
-        return "".join(reversed(parts))
-
-
-def _flatten(value: object) -> list[tuple[_Pointer | None, str, bool]]:
-    """Each pointer, unescaped field and whether this is the key itself."""
-    out: list[tuple[_Pointer | None, str, bool]] = []
-    stack: list[tuple[_Pointer | None, object]] = [(None, value)]
-    while stack:
-        pointer, item = stack.pop()
-        if isinstance(item, str):
-            out.append((pointer, item, False))
-        elif isinstance(item, bool) or item is None:
-            continue
-        elif isinstance(item, (int, float)):
-            out.append((pointer, str(item), False))
-        elif isinstance(item, Mapping):
-            mapping = cast(Mapping[object, object], item)
-            children: list[tuple[_Pointer, object]] = []
-            for key, child in mapping.items():
-                name = str(key)
-                child_pointer = _Pointer(pointer, name)
-                out.append((child_pointer, name, True))
-                children.append((child_pointer, child))
-            stack.extend(reversed(children))
-        elif isinstance(item, (list, tuple)):
-            items = cast(Sequence[object], item)
-            for i in reversed(range(len(items))):
-                stack.append((_Pointer(pointer, str(i)), items[i]))
-        else:
-            raise LeakError("leak_fields_bad_type", rule="G.2")
-    return out
-
-
-def scan_fields(rs: Ruleset, value: Json, *, path: str = "fields") -> ScanResult:
-    """Scan every key and string (or number) value of a JSON-like document in one pass over the joined fields
-    (G.3). Hits point at ``<path><JSON pointer>``, with the line and column inside that field."""
-    sc = Scanner(rs)
-    fields = _flatten(value)
-    if not fields:
-        return sc.result()
-    starts: list[int] = []
-    line = 1
-    for _, text, _ in fields:
-        starts.append(line)
-        line += text.count("\n") + 1
-    joined = "\n".join(text for _, text, _ in fields)
-    joint = Sink()
-    sc.segments(joint, "", segments(*str_reader(joined)), substring=True)
-    # Resolve each hit once, in field order. A matched key hides its entire
-    # component even when pointer escaping would change the matching text.
-    locations: dict[int, list[tuple[int, int, str]]] = {}
-    i = 0
-    for _, ln, col, pid in joint.items:
-        while i + 1 < len(starts) and starts[i + 1] <= ln:
-            i += 1
-        pointer, _, is_key = fields[i]
-        if is_key and pointer is not None:
-            pointer.redacted = True
-        locations.setdefault(i, []).append((ln - starts[i] + 1, col, pid))
-    out = Sink()
-    for index, hits in locations.items():
-        pointer, _, is_key = fields[index]
-        suffix = pointer.render() if pointer is not None else ""
-        if is_key:
-            suffix += "#key"
-        for ln, col, pid in hits:
-            out.add(suffix, ln, col, pid)
-    sc.emit(path, out)
-    return sc.result()
-
-
-def scan_json_text(rs: Ruleset, document: str, *, path: str = "fields") -> ScanResult:
-    """`scan_fields` over a JSON document given as text. Text that is not JSON is ``leak_fields_not_json``."""
-    try:
-        value: Json = json.loads(document)
-    except ValueError:  # its message can quote the document: never shown
-        raise LeakError("leak_fields_not_json", rule="G.2") from None
-    return scan_fields(rs, value, path=path)
 
 
 def regular_reader(path: str, flags: int) -> int:

@@ -55,19 +55,6 @@ still be current under lock. Acknowledgement never certifies evidence.
 For registration commands, exit 3 means
 unavailable, incomplete or unverified. Read all provider results.
 
-`harness stats` shows the most recent session with hook activity in the
-workspace. `harness stats --json` lists each retained session and hook
-under `hook_text`. Use `--all` to include other workspaces. One addition
-is one hook response with text, including any associated system message.
-The clock speaks after every step, so it has one row for each conversation
-and day, which counts how often it spoke and adds up its characters.
-When Scale cannot acquire its state lock, it stays quiet and records one
-`skipped_busy` event. A skip contributes zero additions and zero characters.
-The report estimates one token per four characters. Local telemetry
-stores a session digest and text length, omitting the message body.
-Output without a native ID is grouped as `unattributed`. A busy or
-unavailable telemetry store can leave a gap in these counts.
-
 To remove legacy scale commands, run the following. The listener keeps checking prompts and edits.
 
 ```sh

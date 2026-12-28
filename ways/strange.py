@@ -15,7 +15,7 @@ KINDS = {
     "no-git": ({"Makefile": "test:\n\ttrue\n", "main.c": "int main(void) { return 0; }\n"}, "main.c"),
 }  # fmt: skip
 MORE = {"main.go": "\nfunc main() {}\n", "shop.py": "import os\n"}
-STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-check FILE", "migration status", "migration next", "routes", "reach HEAD~1..HEAD")  # fmt: skip
+STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-check FILE", "migration status", "migration next", "reach HEAD~1..HEAD")  # fmt: skip
 
 
 def go(kind: str) -> None:

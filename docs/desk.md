@@ -524,12 +524,6 @@ helper leaves the result to its lead and reads it once at its own next step if i
 If the news is about a thread of this machine, ask `fresh` first and look once more whether it still holds. `wake` only looks
 whether the lead still rests.
 
-## Whether it helps
-
-`harness stats` has a part for each desk: how many messages an hour the lead got from agents before the first line and since,
-how many of them were out of date within 45 minutes, and how long the open ones waited until they were read. T3 keeps every
-message, so the time before is counted by the same rule.
-
 ## What it doesn't do
 
 It sends nothing by itself except [what wakes a lead that rests](#seen-from-outside), sorts no messages and stops nobody.

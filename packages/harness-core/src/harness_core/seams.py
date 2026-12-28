@@ -962,11 +962,3 @@ def text(found: Seams) -> str:
         "the reader of one piece alone could have found it. At the end, what you did not look at.",
     ]
     return "\n".join(said) + "\n"
-
-
-def order(repo: Path, start: str, end: str, lists: Sequence[str]) -> str:
-    """The finished order. Where nothing meets there is none: `look` says so, and why."""
-    found = look(repo, start, end, lists)
-    if not found.needed:
-        raise HarnessError("seams_nothing_meets")
-    return text(found)

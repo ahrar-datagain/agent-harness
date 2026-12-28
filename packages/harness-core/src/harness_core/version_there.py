@@ -31,7 +31,6 @@ HOME = Path(os.path.expanduser("~"))
 ACCOUNT = Path(pwd.getpwuid(os.getuid()).pw_dir)
 NOWHERE = "0" * 40
 KEPT = 5  # Program folders of before. Each has 60 MB.
-FOLDER = "harness-before"
 DOCTOR_S = 120
 AGAIN_S = 150
 HOUR_S = 3600

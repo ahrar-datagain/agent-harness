@@ -198,11 +198,6 @@ class CreateFields:
     labels: tuple[str, ...] = ()
     fields: tuple[tuple[str, str], ...] = ()
 
-    @property
-    def beyond_type_and_priority(self) -> bool:
-        """True when a build that only knows type and priority would drop part of this create."""
-        return bool(self.parent or self.assignee or self.labels or self.fields)
-
     def over(self, base: CreateFields) -> CreateFields:
         """This create with ``base`` filling what it leaves empty; a custom field is filled per id."""
         merged = dict(base.fields)

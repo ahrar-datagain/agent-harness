@@ -1,4 +1,4 @@
-"""CLI commands for harness stats (telemetry scoreboard) and harness eval."""
+"""The commands `work`, `lock`, `migration`, `consult` and `ui`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from harness_core import (
     consult,
     context_pack,
     desk,
-    evals_api,
     leak,
     locks,
     migration_giver,
@@ -30,10 +29,7 @@ from harness_core import (
     paths,
     radar,
     receipts,
-    routes,
     screen,
-    sensors,
-    telemetry,
     ui_proof,
     walks,
     watchdog,
@@ -53,291 +49,6 @@ def _resolve_ws(explicit: Path | None, config: paths.HarnessPaths) -> Path:
     if explicit is not None:
         return explicit.resolve()
     return radar.resolve_workspace()
-
-
-def run_stats(argv: Sequence[str]) -> int:
-    cli = argparse.ArgumentParser(
-        prog="harness stats",
-        description="Local telemetry scoreboard: verify-changed latency, land-check pass rate, and task throughput.",
-    )
-    cli.add_argument(
-        "--workspace",
-        type=Path,
-        help="Filter metrics to one workspace (omit with --all to aggregate everything).",
-    )
-    cli.add_argument(
-        "--all",
-        action="store_true",
-        help="Aggregate across all tracked workspaces.",
-    )
-    cli.add_argument(
-        "--days",
-        type=int,
-        default=14,
-        help="Lookback window in days (default: 14).",
-    )
-    cli.add_argument(
-        "--flaky",
-        action="store_true",
-        help="Show focused flaky-test quarantine and repeated-failure offenders.",
-    )
-    cli.add_argument("--json", action="store_true", help="Print JSON output.")
-    opts = cli.parse_args(list(argv))
-    config = paths.resolve()
-    ws = None if opts.all else _resolve_ws(opts.workspace, config)
-    if ws:
-        with workspace_policy.only_shows():
-            workspace_policy.location(ws)
-    summary = telemetry.summarize(config, workspace=ws, days=opts.days)
-    desks = [] if opts.flaky else desk.counts(config.state, opts.days, time.time())
-    summary["desks"] = desks
-    if opts.json:
-        if opts.flaky:
-            v = cast(dict[str, Any], summary["verify_changed"])
-            print(
-                json.dumps(
-                    {
-                        "scope": summary["scope"],
-                        "days": summary["days"],
-                        "flaky_steps": v.get("flaky_steps", []),
-                        "repeated_failures": v.get("repeated_failures", []),
-                        "flaky_retries": v.get("flaky_retries", {}),
-                    },
-                    indent=2,
-                )
-            )
-        else:
-            print(json.dumps(summary, indent=2))
-    elif opts.flaky:
-        print(telemetry.format_flaky_text(summary))
-    else:
-        print(telemetry.format_stats_text(summary))
-        print("".join(f"{line}\n" for line in desk.counted(desks, time.time())), end="")  # fmt: skip
-    return 0
-
-
-def run_eval(argv: Sequence[str]) -> int:
-    sub_common = argparse.ArgumentParser(add_help=False)
-    sub_common.add_argument(
-        "--workspace",
-        dest="sub_workspace",
-        type=Path,
-        default=None,
-        help="Workspace root.",
-    )
-    sub_common.add_argument(
-        "--file",
-        dest="sub_file",
-        type=Path,
-        default=None,
-        help="Explicit path to cases.json.",
-    )
-    sub_common.add_argument(
-        "--json",
-        dest="sub_json",
-        action="store_true",
-        default=False,
-        help="Print JSON output.",
-    )
-
-    cli = argparse.ArgumentParser(
-        prog="harness eval",
-        description="Run sensor calibration evals or capture real bug fixes into permanent regression cases.",
-    )
-    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
-    cli.add_argument(
-        "--file", type=Path, default=None, help="Explicit path to cases.json."
-    )
-    cli.add_argument(
-        "--json", action="store_true", default=False, help="Print JSON output."
-    )
-    sub = cli.add_subparsers(dest="action")
-
-    run_p = sub.add_parser(
-        "run", parents=[sub_common], help="Calibrate all sensor-backed eval cases."
-    )
-    run_p.add_argument(
-        "--score",
-        type=Path,
-        help="Optional JSON file mapping {case_id: response_text} to score rubrics.",
-    )
-
-    sub.add_parser(
-        "list",
-        parents=[sub_common],
-        help="List all registered regression/rubric eval cases.",
-    )
-
-    add_p = sub.add_parser(
-        "add-case",
-        parents=[sub_common],
-        help="Calibrate and save a new regression case (from files, strings, or --from-git-fix).",
-    )
-    add_p.add_argument(
-        "--id", required=True, help="Unique case ID (e.g. n1-invoice-batch)."
-    )
-    add_p.add_argument(
-        "--rule",
-        required=True,
-        choices=sensors.ALL_RULES,
-        help="Sensor rule expected to catch bad_code and pass good_code.",
-    )
-    add_p.add_argument(
-        "--filename",
-        help="Synthetic or relative filename (defaults to --from-git-fix path).",
-    )
-    add_p.add_argument(
-        "--from-git-fix",
-        help="Relative path of a fixed file in the workspace (HEAD=bad, working tree=good; or use --commit).",
-    )
-    add_p.add_argument(
-        "--commit",
-        default="",
-        help="Optional git commit SHA/ref for --from-git-fix (captures commit~1 as bad, commit as good).",
-    )
-    add_p.add_argument("--category", default="regression", help="Case category label.")
-    add_p.add_argument("--bad-file", type=Path, help="File containing buggy code.")
-    add_p.add_argument("--good-file", type=Path, help="File containing fixed code.")
-    add_p.add_argument("--bad-code", help="Inline buggy snippet.")
-    add_p.add_argument("--good-code", help="Inline fixed snippet.")
-    add_p.add_argument(
-        "--prompt", default="", help="Short description of the real incident."
-    )
-    add_p.add_argument(
-        "--replace",
-        action="store_true",
-        help="Overwrite an existing case with the same --id.",
-    )
-
-    opts = cli.parse_args(list(argv))
-    config = paths.resolve()
-    ws_arg = getattr(opts, "sub_workspace", None) or opts.workspace
-    file_arg = getattr(opts, "sub_file", None) or opts.file
-    as_json = bool(opts.json or getattr(opts, "sub_json", False))
-    ws = _resolve_ws(ws_arg, config)
-    action = opts.action or "run"
-    cases_path = evals_api.resolve_cases_path(
-        ws,
-        explicit=file_arg,
-        config=config,
-        for_write=(action == "add-case"),
-    )
-
-    if action == "list":
-        cases = evals_api.load_cases(cases_path)
-        if as_json:
-            print(
-                json.dumps(
-                    {
-                        "path": str(cases_path),
-                        "total": len(cases),
-                        "cases": [
-                            {
-                                "id": c.get("id"),
-                                "category": c.get("category", ""),
-                                "sensor_rule": c.get("sensor_rule", ""),
-                                "filename": c.get("filename", ""),
-                            }
-                            for c in cases
-                        ],
-                    },
-                    indent=2,
-                )
-            )
-        else:
-            print(f"Eval cases ({len(cases)} in {cases_path}):")
-            for c in cases:
-                rule = c.get("sensor_rule") or "rubric-only"
-                print(f"  - {c.get('id')} [{c.get('category', 'general')}] ({rule})")
-        return 0
-
-    if action == "add-case":
-        if opts.from_git_fix:
-            bad_code, good_code = evals_api.extract_git_fix_pair(
-                ws, opts.from_git_fix, commit=opts.commit
-            )
-            filename = opts.filename or opts.from_git_fix
-        else:
-            if opts.bad_file is not None:
-                bad_code = opts.bad_file.read_text(encoding="utf-8")
-            elif opts.bad_code is not None:
-                bad_code = opts.bad_code
-            else:
-                print("Provide --from-git-fix, --bad-file, or --bad-code.")
-                return 2
-            if opts.good_file is not None:
-                good_code = opts.good_file.read_text(encoding="utf-8")
-            elif opts.good_code is not None:
-                good_code = opts.good_code
-            else:
-                print("Provide --from-git-fix, --good-file, or --good-code.")
-                return 2
-            if not opts.filename:
-                print("Provide --filename when not using --from-git-fix.")
-                return 2
-            filename = opts.filename
-
-        res = evals_api.add_case(
-            cases_path,
-            case_id=opts.id,
-            rule=opts.rule,
-            filename=filename,
-            bad_code=bad_code,
-            good_code=good_code,
-            prompt=opts.prompt,
-            category=opts.category,
-            replace=opts.replace,
-        )
-        if as_json:
-            print(json.dumps(res, indent=2))
-        else:
-            cal = cast(dict[str, Any], res["calibration"])
-            if res["ok"]:
-                print(
-                    f"eval add-case: SAVED {opts.id} ({opts.rule}) -> {res['path']} "
-                    f"(calibrated RED+GREEN; total={res['total_cases']})"
-                )
-            else:
-                print(
-                    f"eval add-case: REJECTED {opts.id} — calibration failed "
-                    f"(caught_bad={cal['caught_bad']}, clean_good={cal['clean_good']})"
-                )
-        return 0 if res["ok"] else 3
-
-    # run
-    cases = evals_api.load_cases(cases_path)
-    score_file = getattr(opts, "score", None)
-    if score_file is not None:
-        raw = json.loads(score_file.read_text(encoding="utf-8"))
-        report = evals_api.score_responses(
-            cases, {str(k): str(v) for k, v in raw.items()}
-        )
-    else:
-        report = evals_api.calibrate_sensors(cases)
-    report["path"] = str(cases_path)
-    if as_json:
-        print(json.dumps(report, indent=2))
-    else:
-        status = "OK" if report["ok"] else "FAILED"
-        rate = (
-            f" — {report['passed']}/{report['checked']} ({report['pass_rate_pct']}%)"
-            if "pass_rate_pct" in report
-            else ""
-        )
-        print(
-            f"evals: {status} ({len(report['results'])} case(s){rate} from {cases_path})"
-        )
-        for row in report["results"]:
-            ok = row.get("passed", row.get("ok"))
-            detail = ""
-            if not ok and "caught_bad" in row:
-                detail = (
-                    f" [caught_bad={row['caught_bad']}, clean_good={row['clean_good']}]"
-                )
-            print(
-                f"  [{'ok' if ok else 'FAIL'}] {row['id']} ({row.get('rule', 'rubric')}){detail}"
-            )
-    return 0 if report["ok"] else 3
 
 
 def _split_csv(values: Sequence[str] | None) -> list[str]:
@@ -988,22 +699,22 @@ def _ticket_to_show(
 def _older_comments(
     status: colophon_tickets.ColophonStatus, ticket: str, cursor: str
 ) -> Iterator[dict[str, Any]]:
-    from harness_guardd import mcp, ticket_reader
-    from harness_tickets.contract import Problem
+    from harness_core import ticket_older
 
     try:
         policy = dict(
-            tenant=status.workspace_subdomain, **mcp.selected(Path(status.binary))
+            tenant=status.workspace_subdomain,
+            **ticket_older.selected(Path(status.binary)),
         )
-        with mcp.process(paths.resolve(), policy) as child:
-            reader = ticket_reader.StdioReader(child, time.monotonic() + 12)
-            if reader.who()["workspace"]["id"] != status.workspace_id:
+        with ticket_older.process(paths.resolve(), policy) as child:
+            reader = ticket_older.Client(child, time.monotonic() + 12)
+            if reader.call("whoami")["workspace"]["id"] != status.workspace_id:
                 raise HarnessError("colophon_workspace_mismatch")
             while cursor:
-                page = reader.page("comments", ticket, cursor)
+                page = reader.comments(ticket, cursor)
                 yield from page["comments"]
                 cursor = page["next"]
-    except Problem, KeyError, ValueError, OSError, TypeError:
+    except KeyError, ValueError, OSError, TypeError:
         raise HarnessError("work_ticket_check_history") from None
 
 
@@ -1151,12 +862,12 @@ def _run_work(
     subm_p.add_argument(
         "--reviewer-provider",
         default="",
-        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
+        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
     )
     subm_p.add_argument(
         "--reviewer-model",
         default="",
-        help="Rejected on author submit (self_review_rejected): independent reviewer must record verdicts via `harness consult --record-verdict`.",
+        help="Rejected on author submit (self_review_rejected): a verdict comes from the reader that `harness desk say --ready` brings.",
     )
     subm_p.add_argument("--note", default="")
     subm_p.add_argument("--strict", action="store_true")
@@ -1302,7 +1013,6 @@ def _run_work(
         )
         print(text.rstrip("\n"))
         return 0
-    # Before anything of these commands' own can end them.
     if action in ("start", "submit", "done", "sync"):
         work.acting(config, ws)
     if action in ("submit", "done"):
@@ -1310,7 +1020,6 @@ def _run_work(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
     if action in ("start", "submit", "done"):
-        # In doubt another folder may count as the workspace: an item started there is not found again later.
         workspace_policy.settled(ws)
     ruleset = (
         scan.ruleset(ws)
@@ -1471,7 +1180,6 @@ def _run_work(
             ),
         )
         if res.get("not_started"):
-            # Nothing was written, so this does not say that work was started.
             if as_json:
                 print(json.dumps(res, indent=2))
             else:
@@ -1518,7 +1226,6 @@ def _run_work(
             for col in res.get("radar_collisions", []):
                 print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
         if failure is not None:
-            # The same value-free line and exit status a refused create always had; the item is saved above.
             print(f"error code={failure['code']}", file=sys.stderr)
             return 1
         return 3 if res.get("radar_collisions") else 0
@@ -1666,12 +1373,10 @@ def _run_work(
             "unverified_close": opts.unverified_close,
             "unverified_reason": opts.unverified_reason,
             "allow_cross_thread": opts.allow_cross_thread,
-            # This command prints the decision to the person who ran it, below.
             "on_screen": True,
             "older": _older_comments,
             "ruleset": ruleset,
         }
-        # Before anything is closed. It stops nobody, and whoever closes it decides.
         donts = desk.donts(config.state, actor.thread_id, ws)
         for told in donts if not as_json else ():
             print(f"  [don't] {told}", flush=True)
@@ -1749,7 +1454,6 @@ def _run_work(
                 _print_ticket_warnings(res)
         return 0 if res["ok"] else 3
 
-    # status / list
     with workspace_policy.only_shows():
         res = work.status_work(
             config,
@@ -1815,80 +1519,6 @@ def _run_work(
     return 0
 
 
-def run_routes(argv: Sequence[str]) -> int:
-    cli = argparse.ArgumentParser(
-        prog="harness routes",
-        description="Zero-boot pure AST route, payload schema, and FE↔BE caller resolver (FastAPI/Starlette, Next.js App Router, Express/Hono; supports --ref).",
-    )
-    cli.add_argument(
-        "query",
-        nargs="?",
-        default="",
-        help="Optional substring filter matching path, handler, or file (same as --filter).",
-    )
-    cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
-    cli.add_argument("--repo", default="", help="Sub-repository name or relative path.")
-    cli.add_argument(
-        "--ref",
-        default="",
-        help="Optional git ref/SHA to scan via batched git ls-tree + cat-file (no checkout switch).",
-    )
-    cli.add_argument(
-        "--filter",
-        dest="filter_text",
-        default="",
-        help="Filter routes by path, handler, file, or HTTP method substring.",
-    )
-    cli.add_argument(
-        "--schema",
-        action="store_true",
-        help="Resolve Pydantic/dataclass/TypedDict/TypeScript request and response payload schemas (up to depth 3).",
-    )
-    cli.add_argument(
-        "--check-callers",
-        action="store_true",
-        help="Verify frontend API call sites against mounted backend routes across repos in the workspace.",
-    )
-    cli.add_argument(
-        "--base-ref",
-        default="",
-        help="Optional backend base ref for --check-callers to highlight routes removed since base-ref.",
-    )
-    cli.add_argument(
-        "--json", action="store_true", default=False, help="Print JSON output."
-    )
-    opts = cli.parse_args(list(argv))
-    config = paths.resolve()
-    ws = _resolve_ws(opts.workspace, config)
-
-    if opts.check_callers:
-        drift = routes.check_route_callers(
-            ws,
-            backend_repo=opts.repo,
-            ref=opts.ref,
-            base_ref=opts.base_ref,
-        )
-        if opts.json:
-            print(json.dumps(drift, indent=2))
-        else:
-            print(routes.format_caller_drift_text(drift))
-        return 0 if drift["ok"] else 3
-
-    flt = opts.filter_text or opts.query
-    report = routes.scan_routes(
-        ws,
-        repo_rel=opts.repo,
-        ref=opts.ref,
-        filter_text=flt,
-        include_schema=opts.schema,
-    )
-    if opts.json:
-        print(json.dumps(report, indent=2))
-    else:
-        print(routes.format_routes_text(report))
-    return 0
-
-
 @private_list.with_report
 def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(
@@ -1898,7 +1528,7 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "paths",
         nargs="*",
-        help="Optional target paths (default: the files of the item you name, or of your newest open item with --mode evaluate, else this thread's active Radar claims).",
+        help="Optional target paths (default: the files of the item you name, else this thread's active Radar claims).",
     )
     cli.add_argument("--workspace", type=Path, default=None, help="Workspace root.")
     cli.add_argument(
@@ -1910,9 +1540,9 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     )
     cli.add_argument(
         "--mode",
-        choices=("review", "second-opinion", "evaluate"),
+        choices=("review", "second-opinion"),
         default="review",
-        help="Consult mode (default: review; 'evaluate' reviews the item's own files, which is what `work done` counts).",
+        help="Consult mode (default: review).",
     )
     cli.add_argument(
         "--topic", default="", help="Short focus question or stuck symptom."
@@ -1956,31 +1586,13 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     cli.add_argument(
         "--work-id",
         default="",
-        help="Optional work item ID that the review/evaluation is about.",
+        help="Optional work item ID that the review is about.",
     )
     cli.add_argument(
         "--screenshots",
         action="append",
         help="Additional PNG screenshot path(s) to include in the multimodal review brief (repeatable or comma-separated).",
     )
-    cli.add_argument(
-        "--record-verdict",
-        choices=("pass", "changes_requested"),
-        default="",
-        help="Record a cross-provider review outcome receipt instead of generating a new consult brief.",
-    )
-    cli.add_argument("--reviewer-provider", default="")
-    cli.add_argument("--reviewer-model", default="")
-    cli.add_argument("--author-thread", default="")
-    cli.add_argument("--reviewer-thread", default="")
-    cli.add_argument(
-        "--reviewer-run-id",
-        default="",
-        help="Required with --dispatch-id: the ID of your own run (self-declared), not a thread ID.",
-    )
-    cli.add_argument("--dispatch-id", default="")
-    cli.add_argument("--require-independent", action="store_true")
-    cli.add_argument("--summary", default="")
     cli.add_argument(
         "--json", action="store_true", default=False, help="Print JSON output."
     )
@@ -1992,48 +1604,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
 
     workspace_policy.validate(ws)
     workspace_policy.settled(ws)
-    if opts.record_verdict:
-        if opts.since:
-            print("`--from` is for a new brief. A verdict is of the files as they are.")
-            return 2
-        if not opts.reviewer_provider:
-            print("Provide --reviewer-provider when using --record-verdict.")
-            return 2
-        rec = consult.record_review_outcome(
-            config,
-            ws,
-            actor,
-            raw_paths=names,
-            author_provider=opts.author_provider,
-            reviewer_provider=opts.reviewer_provider,
-            reviewer_model=opts.reviewer_model,
-            verdict=opts.record_verdict,
-            summary=opts.summary,
-            author_thread=opts.author_thread,
-            reviewer_thread=opts.reviewer_thread,
-            reviewer_run_id=opts.reviewer_run_id,
-            dispatch_id=opts.dispatch_id,
-            require_independent=opts.require_independent,
-        )
-        if opts.json:
-            print(json.dumps(rec, indent=2))
-        else:
-            if rec["cross_provider"]:
-                cross = "cross-provider"
-            elif (
-                rec["author_provider"]
-                and rec["reviewer_provider"]
-                and rec["author_provider"] != rec["reviewer_provider"]
-            ):
-                cross = "advisory/unassigned"
-            else:
-                cross = "SAME-PROVIDER"
-            print(
-                f"Recorded review {rec['review_id']} ({rec['verdict']}, {cross}: "
-                f"author={rec['author_provider']} -> reviewer={rec['reviewer_provider']})"
-            )
-        return 0
-
     extra_context_parts: list[str] = []
     if opts.context.strip():
         extra_context_parts.append(opts.context.strip())
@@ -2076,7 +1646,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
                             "ok": False,
                             "code": exc.code,
                             "hint": exc.hint,
-                            "excluded_families": exc.detail,
                         }
                     )
                 )
@@ -2112,9 +1681,6 @@ def run_consult(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
             print(f"  Dispatch ID: {packet['dispatch_id']}")
         if sel.get("warning"):
             print(f"  [warning] {sel['warning']}")
-        for_item = cast(dict[str, Any] | None, packet.get("item_evaluation"))
-        if for_item and for_item["note"]:
-            print(f"  [evaluation] {for_item['note']}")
         if packet["high_risk_paths"]:
             print(f"  High-risk paths: {', '.join(packet['high_risk_paths'][:6])}")
         if ctx.get("active_work"):
@@ -2440,20 +2006,6 @@ def run_ui(argv: Sequence[str]) -> int:
             dispatch_id=opts.dispatch_id,
             require_independent=opts.require_independent,
             summary=opts.summary,
-        )
-        telemetry.record(
-            config,
-            ws,
-            actor,
-            "ui_visual_review",
-            ok=(opts.verdict == "pass"),
-            meta={
-                "visual_id": updated["visual_id"],
-                "verdict": opts.verdict,
-                "author_provider": updated["author_provider"],
-                "reviewer_provider": updated["reviewer_provider"],
-                "cross_provider": updated["cross_provider"],
-            },
         )
         if as_json:
             print(json.dumps(updated, indent=2))

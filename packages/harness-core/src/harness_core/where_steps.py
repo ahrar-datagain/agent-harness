@@ -210,7 +210,7 @@ def _goes(program: Program, i: int, said: str) -> int | None:
 
 
 def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
-    """Routes and pages, as `harness routes` finds them."""
+    """Routes and pages, as `routes` finds them."""
     around = _at(program)
     doors: list[_Door] = []
     for one in routes.scan_routes(repo, ref=commit)["routes"]:

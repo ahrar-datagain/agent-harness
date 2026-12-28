@@ -12,7 +12,7 @@ It never carries raw exception text, which can hold a value. A path under no kno
 machine for correlation but cannot be dictionary-checked anywhere else. Without the salt it is ``<path:redacted>``,
 never an unkeyed hash.
 
-`render`, `to_dict` and `value_free_main` never raise, whatever the state of the process or the exception. They never
+`render` and `value_free_main` never raise, whatever the state of the process or the exception. They never
 read an exception's message, ``args``, notes, cause or context.
 """
 
@@ -41,10 +41,8 @@ __all__ = [
     "Roots",
     "os_error",
     "path_key",
-    "path_key_status",
     "relativise",
     "render",
-    "to_dict",
     "value_free_main",
 ]
 
@@ -373,13 +371,6 @@ def path_key() -> bytes | None:
         return None
 
 
-def path_key_status(*, load: bool = True) -> KeyStatus:
-    """The last outcome of loading the path key (loading it first unless ``load=False``). Never raises."""
-    if load:
-        path_key()
-    return _key_status
-
-
 def _default_roots() -> Roots:
     try:
         return _harness_paths().roots()
@@ -531,23 +522,6 @@ def render(exc: BaseException, *, roots: Roots | None = None) -> str:
         )
     except BaseException:
         return _FALLBACK_LINE
-
-
-def to_dict(exc: BaseException, *, roots: Roots | None = None) -> dict[str, object]:
-    """The same fields as `render`, as a dict for ``doctor --json``. Paths are a list. Never raises."""
-    try:
-        result: dict[str, object] = {}
-        found_paths: list[str] = []
-        for name, value in _fields(exc, roots):
-            if name == "path":
-                found_paths.append(value)
-            else:
-                result[name] = value
-        if found_paths:
-            result["paths"] = found_paths
-        return result
-    except BaseException:
-        return {"code": "internal_error"}
 
 
 def _write(stream: TextIO | None, line: str) -> None:
