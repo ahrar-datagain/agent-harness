@@ -54,17 +54,27 @@ Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider.
 `/hooks`. No setup or repair grants trust. Disabled or edited entries require review.
 An older guard entry stays in place and is reported for review even after the new check is registered.
 The installer reads back the harness entry separately. Another shell hook stays in place and its behavior still needs review.
-If Codex cannot list its hooks, the adapter times out, or the settings are inaccessible or invalid, doctor reports the
-gap as unknown, even after registration. The receiver shows it on this inspection only. That alone does not trigger
-rollback. The probe passes a stash operation as text and requires the specific advice about a shared stash. It never
-runs that operation. A generic warning, a broken adapter, an edited managed entry or a settings change during the
-check still counts as a failure.
+If Codex cannot list its hooks or the settings are inaccessible or invalid, doctor reports the gap as unknown, even
+after registration. This includes duplicate keys and non-finite numbers. Antigravity can include a `$schema` string.
+A broken neighbour gets a note and the other groups still get checked. The receiver shows these gaps on this
+inspection only. They alone do not trigger rollback.
 
-When upgrading from a release without this check, the installer verifies the two core wheels before registering the
-command. It records the predecessor and its wheel inventory digest under the private loss state. Restoring that exact
-release leaves the command dormant, even if the old receiver performs the rollback and the newer runtime is later
-removed. An active release missing its module still fails. The command and its approval stay the same across routine
-upgrades. A later registration drops evidence for rollback targets the receiver has retired.
+The probe creates a private Git repository with one untracked draft and a matching, invented T3 project.
+It passes `git clean -f -- draft` as text and requires the exact refusal for that file. Only Git's preview runs.
+After a timeout it tries once more. A valid reply on retry leaves a note about the delay. Two timeouts, a generic
+warning, a broken checkout inspection, an edited managed entry or a settings change during inspection count as failures.
+
+Before registering, the installer verifies the active core wheel and the retained rollback targets against their
+installed inventories. A missing or damaged earlier release gets a coverage note. The current check can still
+register. The private receipt holds only release IDs and digests of release records and wheel inventories.
+Restoring an exact verified release without the check leaves the command dormant, even after the newer runtime
+is removed. The active check does no inventory work on shell calls.
+
+A forward revert has a new release ID. On the first call the command checks the receiver's transition record,
+the installed wheel and its link through retained predecessors to a verified release. It records the new proof
+atomically. If an unobserved chain has already been retired, the command cannot establish that link and fails
+visibly. A missing active module, a broken import or a mismatched proof also fails. Later registrations and
+forward certifications prune retired targets. Routine upgrades preserve the command and its approval.
 
 `harness hooks loss status` checks the exact registration, version, matcher, timeout, other shell-capable pre-tool routes and Codex approval.
 No result there proves delivery to an existing session. Before release, exercise a harmless read, a warning and a prevented

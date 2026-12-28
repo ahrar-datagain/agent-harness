@@ -8,16 +8,19 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import redirect_stdout, suppress
+from contextlib import closing, redirect_stdout, suppress
 from functools import cache, partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Final, Literal, NamedTuple, cast
 
 from harness_core import compact as compact_core
 from harness_core import (
+    files,
     handed,
     listener,
     loss,
@@ -104,7 +107,7 @@ def native(event: str) -> str:
 def _command(argv: list[str]) -> str:
     # Only the fixed bootstrap may contain newlines, never a path or option.
     for i, word in enumerate(argv):
-        if not word.isprintable() and not (i == 5 and word == loss_rollback.START):
+        if not word.isprintable() and not (i == 5 and word == loss_rollback.start()):
             raise ValueError
     return shlex.join(argv)
 
@@ -117,7 +120,7 @@ def entry(
     load = f"from {module} import hook"
     start = f"import sys; sys.path.append(sys.argv[1]); {load}; hook()"
     if feature == "loss":
-        start = loss_rollback.START
+        start = loss_rollback.start()
     argv = [
         sys.executable,
         "-I",
@@ -288,7 +291,8 @@ def for_home(
     if approved_stay and is_codex:
         order = tuple(ev for ev in order if changes[ev].status != "outdated")
     if feature == "loss" and action == "add" and order and runtime:
-        loss_rollback.remember(config, Path(runtime[1]))
+        if gap := loss_rollback.remember(config, Path(runtime[1])):
+            print(gap)
     if action in ("add", "remove"):
         for ev in order:
             # Loss has one event. Keep the preflight snapshot across receipt
@@ -529,12 +533,41 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
     )
 
 
+def _checkout(home: Path, env: dict[str, str]) -> Path:
+    """One untracked edit in a private project. The hook reads only this Git and T3 state."""
+    from harness_core.leak import repository
+
+    folder = home / "project"
+    folder.mkdir()
+    with repository.within(loss.BUDGET):
+        repository.git(folder, "init", "-q", "--template=", "-b", "main", env=env)
+        repository.git(folder, "commit", "-qm", "First", "--allow-empty", env=env)
+    (folder / "draft").write_text("unsaved\n")
+    store = home / ".t3/userdata/statev2.sqlite"
+    store.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(store)) as db, db:
+        db.executescript("""
+            CREATE TABLE projection_projects (
+                project_id TEXT, workspace_root TEXT, archived_at TEXT,
+                deleted_at TEXT, tracked_folders_json TEXT);
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT, project_id TEXT, payload_json TEXT,
+                archived_at TEXT, deleted_at TEXT);
+        """)
+        db.execute("INSERT INTO projection_projects VALUES ('probe', ?, NULL, NULL, '[]')", (str(folder),))  # fmt: skip
+    return folder
+
+
+class _RepeatedTimeout(TimeoutError):
+    """Neither attempt at the same checkout reached a decision."""
+
+
 def _answers(spec: settings.Registration, acp: bool) -> bool | None:
-    """Only the real decision gives this advice. The input is never executed. None means the probe ran out of time."""
-    from harness_core import inbox
+    """Require the exact refusal for an invented loss. Only a successful retry proves slowness."""
+    from harness_core import content, inbox
     from harness_core.guard import discard
 
-    command = "git stash drop"
+    command = "git clean -f -- draft"
     payload: dict[str, Any] = (
         {
             "hookEventName": loss.EVENT,
@@ -547,38 +580,44 @@ def _answers(spec: settings.Registration, acp: bool) -> bool | None:
             "tool_input": {"command": command},
         }
     )
-
-    def advice(text: str) -> dict[str, Any]:
-        return {"reason": text} if acp else inbox.context(loss.EVENT, False, text)
-
+    late = (
+        {"reason": loss.TIMED_OUT}
+        if acp
+        else inbox.context(loss.EVENT, False, loss.TIMED_OUT)
+    )
     handler = spec.entry["hooks"][0]
-    with subprocess.Popen(
-        _argv(handler["command"]),
-        cwd="/",
-        env={
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith("GIT_") and not k.endswith("_PATHSPECS")
-        },
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    ) as proc:
-        try:
-            raw, _ = proc.communicate(
-                json.dumps(payload | {"cwd": "/"}).encode(), timeout=handler["timeout"]
-            )
-        except subprocess.TimeoutExpired:
-            return None
-        finally:
-            finish_group(proc)
-    if proc.returncode != 0:
-        return False
-    reply = json.loads(raw)
-    if reply == advice(loss.TIMED_OUT):
-        return None
-    return reply == advice(discard.STASH)
+    with TemporaryDirectory(prefix="harness-loss-") as temp:
+        home = Path(temp).resolve()
+        env = content.ENV | {"HOME": str(home)}
+        folder = _checkout(home, env)
+        expected = discard.Look(folder, False, 0)
+        expected.losses["untracked"].append("draft")
+        given = json.dumps(payload | {"cwd": str(folder)}).encode()
+        for attempt, limit_s in enumerate((handler["timeout"], ANSWER_S)):
+            with subprocess.Popen(
+                _argv(handler["command"]),
+                cwd=folder,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            ) as proc:
+                try:
+                    raw, _ = proc.communicate(given, timeout=limit_s)
+                except subprocess.TimeoutExpired:
+                    continue
+                finally:
+                    finish_group(proc)
+            if proc.returncode != 0:
+                return False
+            reply = json.loads(raw)
+            if reply == late:
+                continue
+            if reply != inbox.deny(acp, expected.report()):
+                return False
+            return None if attempt else True
+    raise _RepeatedTimeout
 
 
 def _reaches_shell(group: dict[str, Any], provider: str) -> bool:
@@ -690,13 +729,25 @@ def loss_check(
                         routes.small(provider, event, config.state, extra=True).entry,
                     ]
                 )
-        doc = json.loads(found.before or b"{}")
+        doc: dict[str, files.JSON] = json.loads(found.before or b"{}")
         containers = doc if acp else {"hooks": doc["hooks"]}
-        neighbour = False
+        neighbour = malformed = False
         for key, container in containers.items():
-            if container.get("enabled") is False:
+            if acp and key == "$schema" and isinstance(container, str):
                 continue
-            for group in container.get(event, []):
+            if not isinstance(container, dict):
+                malformed = True
+                continue
+            if container.get("enabled") is False or container.get("disabled") is True:
+                continue
+            groups = container.get(event, [])
+            if not isinstance(groups, list):
+                malformed = True
+                continue
+            for group in groups:
+                if not settings.valid_group(group, event, key):
+                    malformed = True
+                    continue
                 if key == spec.container and group == spec.entry:
                     continue
                 if (
@@ -707,6 +758,7 @@ def loss_check(
                     neighbour = True
         answer = says() if code else None
         answered = verify_adapter()
+        coverage = loss_rollback.remember(config, Path(runtime[1]), inspect_only=True)
         found.check_unchanged()
         if answer is not None:
             if answer.off:
@@ -735,18 +787,25 @@ def loss_check(
                     f"{label} shell check disabled, unseen or awaiting approval.",
                     "Review /hooks in Codex.",
                 )
+        notes: list[str] = []
         if not answered:
-            return check(
-                "unknown", f"{label} shell check adapter timed out.", show, note=True
-            )
+            notes.append("The adapter timed out and answered on retry.")
+        if coverage:
+            notes.append(coverage)
+        if malformed:
+            notes.append("Another hook entry is malformed.")
         if neighbour:
+            notes.append("There is an unverified pre-tool registration.")
+        if notes:
             return check(
                 "unknown",
-                f"{label} shell check registered alongside an unverified pre-tool registration.",
-                "Review its scope and blocking behavior.",
+                f"{label} shell check registered. {' '.join(notes)}",
+                "Review its scope and blocking behavior." if neighbour else show,
                 note=True,
             )
-    except (*PROBLEMS, TypeError, KeyError, AttributeError):
+    except _RepeatedTimeout:
+        return check("unknown", f"{label} shell check adapter timed out twice.", show)
+    except (*PROBLEMS, TypeError, KeyError, AttributeError, sqlite3.Error):
         return check("unknown", f"{label} shell check cannot be verified.", show)
     return check(
         "ok",

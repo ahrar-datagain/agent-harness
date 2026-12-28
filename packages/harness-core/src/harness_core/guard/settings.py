@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
 from harness_core import files
 from harness_core.errors import HarnessError
@@ -54,12 +54,12 @@ def record_path(path: Path, state: Path) -> Path:
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(items)
     if len(result) != len(items):
-        raise ValueError
+        raise Invalid
     return result
 
 
 def _invalid(_: str) -> None:
-    raise ValueError
+    raise Invalid
 
 
 def compact(data: object) -> str:
@@ -343,6 +343,21 @@ def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], ou
     return new
 
 
+def valid_group(
+    group: files.JSON, event: str, container: str
+) -> TypeGuard[dict[str, files.JSON]]:
+    """The editor needs all groups readable. Inspection can still check healthy neighbours."""
+    if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
+        return False
+    handlers = _handlers(group, event, container)
+    return isinstance(handlers, list) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("type"), str)
+        and (item["type"] != "command" or isinstance(item.get("command"), str))
+        for item in handlers
+    )
+
+
 def _validate(
     root: files.JSON, event: str, container: str
 ) -> list[dict[str, files.JSON]]:
@@ -363,21 +378,8 @@ def _validate(
         raise ValueError
     checked: list[dict[str, files.JSON]] = []
     for group in groups:
-        if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
+        if not valid_group(group, event, container):
             raise ValueError
-        handlers = _handlers(group, event, container)
-        if not isinstance(handlers, list):
-            raise ValueError
-        for item in handlers:
-            if (
-                not isinstance(item, dict)
-                or not isinstance(item.get("type"), str)
-                or (
-                    item["type"] == "command"
-                    and not isinstance(item.get("command"), str)
-                )
-            ):
-                raise ValueError
         checked.append(group)
     return checked
 
@@ -439,7 +441,7 @@ def plan(
         # A truncated document can still contain every byte of a managed
         # entry. It cannot tell us that the command itself was edited.
         raise Invalid from exc
-    except Edited:
+    except Invalid, Edited:
         raise
     except ValueError as exc:
         hooks: files.JSON = root.get(container)
