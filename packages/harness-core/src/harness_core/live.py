@@ -1055,6 +1055,7 @@ class Go:
         return worse, unsure
 
     def _worse(self, one: Run, before: Look) -> tuple[dict[str, str], str]:
+        """What is worse with this version. A place to which somebody has sent another one by hand says nothing about it."""
         now = self._now_live(one)
         if not now:
             return {}, "Nobody could see whether it still runs."
@@ -1064,7 +1065,10 @@ class Go:
         one.places, one.away = now.places, now.away
         its = _looks(self.root, self.how, one, self._log(one))
         one.steps = its.steps
-        bad |= {x: said for x, said in its.bad.items() if x not in before.bad}
+        by_hand = {
+            name for name, at in now.places.items() if at not in (one.old, one.new)
+        }
+        bad |= {x: said for x, said in its.bad.items() if x not in before.bad and _of_place(said, now.places) not in by_hand}  # fmt: skip
         return bad, its.unsure
 
     def _place_by_place(self, one: Run, worse: Mapping[str, str]) -> bool:
