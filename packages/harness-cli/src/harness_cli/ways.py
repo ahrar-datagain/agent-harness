@@ -6,13 +6,21 @@ import json
 import signal
 import sys
 import textwrap
-import time
 from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
 
-from harness_core import calm_git, handed, paths, screen, ways, ways_first, ways_found
+from harness_core import (
+    calm_git,
+    handed,
+    paths,
+    screen,
+    ways,
+    ways_first,
+    ways_found,
+    words,
+)
 from harness_core.errors import HarnessError
 from harness_core.run_service import Stop
 
@@ -114,7 +122,7 @@ def _last(root: Path, *, as_json: bool) -> int:
         return 0
     for name, command in named.ways.items():
         if one := last.get(name):
-            when = time.strftime("%d %b %H:%M", time.localtime(float(str(one["at"]))))
+            when = words.told_at(float(str(one["at"])))
             _say(name, str(one["state"]), f"{when}, {str(one['new'])[:9]}" + (f" · {one['said']}" if one["said"] else ""), [])  # fmt: skip
         else:
             _say(name, "not gone yet", command, [])

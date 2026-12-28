@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from harness_cli import board as board_cli
-from harness_cli import graph, reach, readings, words
+from harness_cli import graph, reach, readings, rule_tries, words
 from harness_core import (
     board,
     desk,
@@ -82,7 +82,12 @@ MORE: tuple[Callable[[Any], Mapping[str, Does]], ...] = (
 """Subcommands of other files. Each adds its own to the parser and returns what they do: given what was typed, the state, the
 thread and the time, they return the answer for `--json` and its lines."""
 type Next = Callable[[Path, Address, str, Mapping[str, str], float], Said]
-READY: tuple[Next, ...] = (readings.looked, readings.answer, reach.beside)
+READY: tuple[Next, ...] = (
+    readings.looked,
+    readings.answer,
+    reach.beside,
+    rule_tries.asks,
+)
 """What follows from a line that is ready, said by other files. Each gets the state, the thread, the unit, the line and the
 time, and returns something for `--json` and its lines. With `reader` in it one has the piece first, so the lead is not
 woken for it yet."""

@@ -632,6 +632,11 @@ def _seconds(at: str) -> float:
     return 0.0
 
 
+def told_at(at: float, how: str = "%-d %b %H:%M") -> str:
+    """A moment in the owner's own time, and which zone that is."""
+    return datetime.fromtimestamp(at, UTC).astimezone(zone()).strftime(f"{how} %Z")
+
+
 def _stamp(when: float) -> str:
     """As T3 writes a time, so that both can be compared as they stand."""
     then = datetime.fromtimestamp(when, UTC)

@@ -17,6 +17,7 @@ from harness_core import (
     disk_night,
     disk_shm,
     paths,
+    words,
 )
 from harness_core.errors import HarnessError, render
 
@@ -193,7 +194,7 @@ def _show(
     age = (now - last["at"]) / disk.HOUR
     old = f", {age / 24:.0f} days ago" if age >= 48 else ""
     print(
-        f"Looked at {datetime.fromtimestamp(last['at']):%-d %b %H:%M}{old}: "
+        f"Looked at {words.told_at(last['at'])}{old}: "
         f"{last['files']:,} files in {last['took']:.0f} s"
     )
     rows = [row for row in last["owners"] if row["size"] >= _LEAST]
@@ -282,7 +283,7 @@ def _cleaners(config: paths.HarnessPaths, now: float) -> None:
     if rows:
         print("\nWho cleans up")
     for name, row in rows:
-        when = f"{datetime.fromtimestamp(row['at']):%-d %b %H:%M}"
+        when = words.told_at(row["at"])
         ever = (
             f", removed something last on {datetime.fromtimestamp(row['removed_at']):%-d %b}"
             if row["removed_at"]

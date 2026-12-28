@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from harness_core import paths, screen
+from harness_core import paths, screen, words
 from harness_core.errors import HarnessError
 
 _WHY = {
@@ -175,7 +175,7 @@ def _halves(state: Path, name: str, since: float) -> tuple[dict[str, Any], str]:
     if not since and name not in compare.FOR_ALL:
         raise HarnessError("bench_no_since")
     found = compare.halves_of(state, name, since)
-    said, what = [f"Threads with {screen.name(name)} against those without it, since {datetime.fromtimestamp(since):%d %b %H:%M}"], ""  # fmt: skip
+    said, what = [f"Threads with {screen.name(name)} against those without it, since {words.told_at(since)}"], ""  # fmt: skip
     for one in found:
         if one.what != what:
             said.append(f"\n{(what := one.what).capitalize()}")
