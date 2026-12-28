@@ -40,6 +40,7 @@ _PASSES: Final = frozenset(
         "cores_in_use",
         "memory_in_use",
         "disk_in_use",
+        "disk_unavailable",
         "load_limit",
         "disk_wait_limit",
         "idle_limit",
@@ -146,6 +147,9 @@ def _estimate(
     cores, memory, disk = hint["ceiling"]
     if size.cores > cores or size.memory > memory or size.disk > disk:
         return Seen("room_too_large")
+    # An older observer knows only the guest disk. A missing limit makes _recent ask directly.
+    if size.disk > hint["disk_limit"]:
+        return Seen("room_disk_never_enough")
     free, spare, space = hint["free"]
     if not reason:
         if size.cores > free:

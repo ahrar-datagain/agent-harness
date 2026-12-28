@@ -79,6 +79,18 @@ when another login on the same host has no backing volume configured.
 If the mount is missing or unreadable, both numbers are unknown. The path
 stays on that machine.
 
+Before a job can start on the home filesystem, the receiver checks both
+the job's filesystem and the configured backing drive in bytes. It takes
+the smaller limit, allows for work already promised and the reserve, and
+checks again while a job waits. An unavailable mount gives
+`disk_unavailable`. A job on a separate filesystem uses that filesystem's
+own space. The direct and background probes use the actual work folder
+when known. An older probe without the disk limit triggers a direct look.
+
+The same local measurement limits the disk space advertised for a new
+thread. The receiver checks free space again before accepting a start.
+This cannot grant permission to host a thread or run a check.
+
 The command asks every name in `[machines]`, even one that takes no runs from
 this checkout. Only the [helpers allowed here](#allow-a-machine) get a
 receiver bundle. For an inventory host whose helper has no checkouts, the

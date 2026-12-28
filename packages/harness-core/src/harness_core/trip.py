@@ -1223,7 +1223,9 @@ def _answer(
                     machine_sample.tend(config)
                     measured = machine_sample.cached(config)
             try:
-                view = Room(config).view(hint=True, sample=measured if due else None)
+                view = Room(config).view(
+                    hint=True, sample=measured if due else None, folder=own
+                )
             except HarnessError as error:
                 view = {"obstacle": error.code}
                 measured.pop("fits", None)
@@ -1248,6 +1250,7 @@ def _answer(
                 Size(*job["look"]),
                 job["can"],
                 table=job.get("table") is True,
+                folder=own,
             )
             if "host" in view:
                 view["sent_at"] = time.time()

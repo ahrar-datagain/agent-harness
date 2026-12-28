@@ -621,13 +621,25 @@ def admit(
         all_ = neighbours_list.placement(db)
     if not here or (expected and expected != here) or not all_.offers.get(here):
         raise Stays("the receiving machine cannot verify its offer")
-    rules = places_files.rules(config)
+    try:
+        rules = places_files.rules(config)
+    except HarnessError as error:
+        raise Stays("the receiving machine cannot read host.toml") from error
     if not rules.take and not reading:
         raise Stays("it takes no agents of others")
+    sample = dict(all_.offers[here].get("host", {}))
+    disk = neighbours_place.disk_room(config, sample=sample)
+    if disk < 0:
+        raise Stays("the receiving machine cannot measure the backing volume")
     said = all_.offers[here] = (
         all_.offers[here]
         | _local_limits(config)
-        | {"reader_slots": rules.reader_slots, "takes": rules.take}
+        | {
+            "reader_slots": rules.reader_slots,
+            "takes": rules.take,
+            "disk": disk,
+            "host": sample,
+        }
     )
     if why := neighbours_place.resources(all_, here, now):
         raise Stays(why)

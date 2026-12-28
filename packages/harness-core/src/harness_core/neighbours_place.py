@@ -164,6 +164,36 @@ def _taken(config: HarnessPaths) -> Row:
     return {"takes": False, "last": False}
 
 
+def disk_room(config: HarnessPaths, *, sample: Row | None = None) -> int:
+    """Whole GiB available for a start. Never round a nearly full backing drive up across a threshold."""
+    from harness_core import host, machine_sample
+
+    # On arrival replace just the local disk reading, even if the drive
+    # was removed from the settings since the last machine report.
+    if sample is not None:
+        for key in ("disk_backed", "disk_free_gb", "disk_total_gb"):
+            sample.pop(key, None)
+    try:
+        volume, _ = host.machine_volume(host.settings(config))
+        disk = os.statvfs(config.home)
+    except HarnessError, OSError:
+        # Preserve the projects and usage readings while refusing new starts.
+        return -1
+    if volume is not None:
+        if sample is not None:
+            sample["disk_backed"] = True
+        drive = machine_sample.backing_space(volume)
+        if drive is None:
+            return -1
+        if drive.f_bavail * drive.f_frsize < disk.f_bavail * disk.f_frsize:
+            disk = drive
+    free = disk.f_bavail * disk.f_frsize
+    if sample is not None:
+        sample["disk_free_gb"] = free / _GIB
+        sample["disk_total_gb"] = disk.f_blocks * disk.f_frsize / _GIB
+    return free // _GIB
+
+
 def offer(
     config: HarnessPaths,
     projects: Iterable[tuple[str, str]],
@@ -203,14 +233,13 @@ def offer(
             base, server = "origin/" + base, False
         about = {"id": id_, "base": base, "server": server, **_oldest(checks[base])}
         found.append({**about, "repos": sorted(filter(None, repos))})
-    disk = os.statvfs(Path.home())
     catalog = Catalog()
     ready = catalog.ready()
     has: Row = {
         # Rounded, so that not every look says something new.
         "busy": round(_busy() / 5) * 5,
         "memory": _memory(),
-        "disk": disk.f_bavail * disk.f_frsize // _GIB,
+        "disk": disk_room(config),
         "projects": found,
         "providers": ready,
         "links": links,
@@ -366,7 +395,17 @@ def resources(all_: World, id_: str, now: float) -> str:
         return "the processor count is unknown"
     if 0 <= said["memory"] < MEMORY_GB:
         return f"only {said['memory']} GB of memory free"
-    return f"only {said['disk']} GB of disk free" if said["disk"] < DISK_GB else ""
+    disk = said["disk"]
+    # Older senders may know the backing drive only in the host sample.
+    measured = said.get("host", {})
+    if measured.get("disk_backed"):
+        free = measured.get("disk_free_gb")
+        if free is None:
+            return "the backing volume cannot be measured"
+        disk = min(disk, free)
+    if disk < 0:
+        return "the backing volume cannot be measured"
+    return f"only {disk:g} GiB of disk free" if disk < DISK_GB else ""
 
 
 def _machines(

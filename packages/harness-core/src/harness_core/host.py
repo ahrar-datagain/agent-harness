@@ -83,21 +83,31 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
 def machine_settings(config: paths.HarnessPaths) -> tuple[Path | None, dict[str, Any]]:
     """Keep the local mount path separate from the limits that other machines see."""
     tables = settings(config)
+    volume, pairs = machine_volume(tables)
+    return volume, _cutoffs(tables.get("room", {}), pairs)
+
+
+def machine_volume(tables: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
+    """Validate the drive in the settings already read for this decision."""
     custom: object = tables.get("machine_table", {})
     if not isinstance(custom, dict):
-        return None, {"cutoff_error": "machine_table must be a table"}
-    pairs = cast(dict[str, Any], custom)
+        raise _invalid("machine_table_must_be_a_table")
+    pairs = dict(cast(dict[str, Any], custom))
     volume = None
     if "backing_volume" in pairs:
-        path = pairs.pop("backing_volume")
-        if (
-            not isinstance(path, str)
-            or not path.isprintable()
-            or not Path(path).is_absolute()
-        ):
-            raise _invalid("invalid_machine_table_backing_volume")
-        volume = Path(path)
-    return volume, _cutoffs(tables.get("room", {}), pairs)
+        volume = backing_volume(pairs.pop("backing_volume"))
+    return volume, pairs
+
+
+def backing_volume(path: object) -> Path:
+    """Validate the local mount name without loading the table's thresholds."""
+    if (
+        not isinstance(path, str)
+        or not path.isprintable()
+        or not Path(path).is_absolute()
+    ):
+        raise _invalid("invalid_machine_table_backing_volume")
+    return Path(path)
 
 
 def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:

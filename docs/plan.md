@@ -692,6 +692,8 @@ The newest first. One or two lines each: what happened, and what follows for the
 
 - **27 Dec, 19:11.** One host can have several logins. Combine their active work, retain each login's provider
   reading and use the tighter of their capacity estimates. A helper's alias must never displace the host's own name.
+- **27 Dec, 19:22.** A probe of the state folder can give the opposite answer to a check in the job's folder.
+  Probe the same filesystem at selection and at admission. Apply a backing drive only to the volume it backs.
 
 - **27 Dec, 18:33.** A run can still use the idle processors and free memory it was promised.
   Subtract only the unused part of that promise. Size agents and runs as alternatives against the same remaining space.
