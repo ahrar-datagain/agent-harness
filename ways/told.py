@@ -137,6 +137,34 @@ try:
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
+    # Somebody lands, and people look at the page of the project. This Colophon only keeps what is sent to it.
+    page = HOME / "page"
+    page.mkdir()
+    (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)
+    colophon = HOME / ".local/bin/colophon"
+    colophon.write_text(f'''#!{sys.executable}
+import shutil, sys
+match sys.argv[1:]:
+    case ["help", *_]: print("colophon project view put KEY KIND --file FILE")
+    case ["project", "view", "put", _, kind, "--file", file, *_]: print("{{}}", shutil.copy(file, {str(page)!r} + "/" + kind) and "")
+    case ["issue", "list", *_]: print("[]")
+    case _: sys.exit("no answer")
+''')  # fmt: skip
+    colophon.chmod(0o755)
+    ENV["HARNESS_COLOPHON_BIN"] = str(colophon)
+    paths.resolve().leak_denylist.write_text("A name that nobody may read\n")
+    git("switch", "-qc", "taxes", "origin/main")
+    (SHOP / ".harness.toml").write_text('[work]\nproject = "SHOP"\n')
+    (SHOP / "src/taxes.py").write_text('"""Taxes on a bill."""\n\nfrom bills import bill\n\n\ndef tax(n: int) -> int:\n    return bill(n) // 5\n')  # fmt: skip
+    git("add", "--", ".harness.toml", "src/taxes.py")
+    git("commit", "-qm", "Taxes")
+    git("push", "-q", "origin", "HEAD:main")
+    harness("page", "where", "--parts")
+    for _ in range(2):
+        harness("page", "desk", "graph", "--send")
+    there = {one.name: json.loads(one.read_text()) for one in page.iterdir()}
+    drawn = [subprocess.run(["git", "log", "-1", "--format=%s", commit], cwd=SHOP, env=ENV, capture_output=True, text=True).stdout.strip() for commit in there.get("map", {}).get("commits", {}).values()]  # fmt: skip
+    note("page", f"On the page: {', '.join(sorted(there)) or 'nothing'}\nIts map is of: {', '.join(drawn) or 'nothing'}\nIts work: {', '.join(sorted(one['name'] for one in there.get('work', {}).get('units', []))) or 'nothing'}")  # fmt: skip
     note("errors", errors.read_text() or "none")
 finally:
     os.killpg(runs.pid, signal.SIGTERM)
