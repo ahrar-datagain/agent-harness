@@ -1,4 +1,4 @@
-"""A change is looked at before it's committed: a good one passes, a swallowed error, a query in a loop and a key are found."""
+"""A change is looked at before it's committed: a good one passes, a swallowed error, a query in a loop, a key and an excuse in a comment are found."""
 
 from invented import SHOP, git, harness, shop
 
@@ -19,3 +19,8 @@ git("commit", "-qm", "Orders")
 harness("3-keys", "leak", "scan", "--range", "origin/main..HEAD")
 harness("4-reach", "reach", "origin/main..HEAD")
 harness("5-routes", "routes")
+(SHOP / "src/wait.py").write_text(
+    "def total(n: int) -> int:\n    # Wait a little, the other side is slow today.\n    return n  # noqa: RET504\n"
+)
+harness("6-comments", "verify-changed", "src/wait.py")
+harness("6-comments", "verify-changed", "--fix", "src/wait.py")

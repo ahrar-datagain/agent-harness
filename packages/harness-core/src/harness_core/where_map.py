@@ -88,6 +88,13 @@ def _says(text: str) -> str:
     return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
 
 
+def reads(path: str, text: str) -> set[int]:
+    """The lines on which the map reads a remark: the first of the file, and the one right above each place."""
+    first = next((m for rule in _FIRST if (m := rule.match(text[:3000]))), None)
+    top = {text.count("\n", 0, first.start(1)) + 1} if first else set[int]()
+    return top | {a - 1 for _, at in reach.read(path, text).places for a, _ in at}
+
+
 def _name(db: sqlite3.Connection, names: Iterable[str]) -> dict[str, int]:
     """The number of each name. They stay in `asked` until somebody counts (`_count`)."""
     db.execute(

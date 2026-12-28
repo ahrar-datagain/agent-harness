@@ -956,7 +956,7 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--fix",
         action="store_true",
-        help="Auto-format only the target files before checking.",
+        help="Delete the comments that arch.comment names, then auto-format only the target files.",
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
@@ -1052,7 +1052,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             if not step["ok"] and step["output"]:
                 for ln in str(step["output"]).splitlines()[:15]:
                     print(f"    {ln}")
-        # Beside a step that says it itself nobody needs it twice.
         if report["status"] == "untested" and not opts.no_tests and (said := needs.tests_of(ws, report["targets"])):  # fmt: skip
             print(f"  {said}")
     if not report["targets"]:
