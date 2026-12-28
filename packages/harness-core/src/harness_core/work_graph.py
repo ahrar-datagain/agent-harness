@@ -266,14 +266,10 @@ class Look:
         self._collect()
         self.builds = {who for who, _ in self.hands}
         self.files = _files(state)
-        # Who has changed something that isn't on the published line yet.
         self.holds = {threads.follow(world.moves, who) for (id_, _), by in (self.files.changes if self.files else {}).items() if id_ in self.repos for who in by}  # fmt: skip
         self.above: dict[str, list[str]] = {}
-        # The commits of its own that each hand-in has, and where they are.
         self.own: dict[str, tuple[str, Path, list[str]]] = {}
-        # Hand-ins that name what was the tip of the line before them: they bring no commit, and are done when somebody says so.
         self.bare: set[str] = set()
-        # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
         self.unconfirmed: dict[tuple[Address, str], str] = {}
         self.read_in: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
@@ -283,14 +279,10 @@ class Look:
         self.old: list[str] = []
         self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
         self.landed: set[str] = set()
-        # On the line, but not in what runs.
         self.goes: set[str] = set()
-        # On the line where nobody can say here what runs.
         self.unseen: set[str] = set()
         self.came: dict[str, Came] = {}
-        # What runs had it and has taken it out again.
         self.back: set[str] = set()
-        # What went into a later hand-in of the same thread.
         self.went_in: set[str] = set()
         self._git()
 
@@ -755,7 +747,6 @@ class Look:
         if lead and (not read or read.state == readings.VOID):
             read = self._earlier(who.address, lead, unit, hand) or read
         one.round = read.round if read else 0
-        # A reading has the time at which it began. Its verdict came later.
         said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
             self.unconfirmed.pop((who.address, hand.tip), None)
@@ -769,7 +760,6 @@ class Look:
             reader = self.world.now(read.reader) if read.reader[1] else None
             works = reader and self.how(reader) == "running"
             one.state = READING
-            # T3 records the start on the reader's machine. The hand-in and verdict use the writer's clock.
             machine = read.reader[0]
             shift = (
                 self.world.readings[machine][0]
@@ -806,7 +796,6 @@ class Look:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
             elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
-                # Nobody has named a reader there, so whoever gave the work looks at it.
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
@@ -828,7 +817,6 @@ class Look:
                     self._hold(one, READER, hand.began, whom, does)
         one = self._asked(one, self.asks.get(who.address, ()), only=unit)
         if possible := self.unconfirmed.get((who.address, hand.tip)):
-            # A viewer may see only the next step. Naming another reader could lift a real hold.
             role, contact = ("The writer", who.address) if open_ else ("The lead", whom)
             doubt = f"the hand-in repository is unconfirmed, so {possible}"
             step = f"{doubt}. {role} can confirm which repository it came from."
@@ -843,7 +831,6 @@ class Look:
                     "confirms the repository of this hand-in",
                 )
             else:
-                # A separate question or stop still comes first.
                 if one.held and one.held.cause == STOPPED:
                     one.next, one.by = "readers are stopped", self.called(whom)
                     one.held = one.held._replace(

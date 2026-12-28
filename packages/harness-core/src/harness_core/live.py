@@ -673,13 +673,11 @@ class Go:
 
     def __init__(self, root: Path, by: str, *, by_hand: bool = False, unseen: bool = False) -> None:  # fmt: skip
         self.config, self.root = paths.resolve(), root
-        # `unseen`: whoever calls it has looked themselves, and sends it even if nobody can go its main ways.
         self.by, self.by_hand, self.unseen = by, by_hand, unseen
         self.how = plan(root)
         self.folder = store(self.config, root).parent
         self.sleep: Callable[[float], None] = time.sleep
         self.clock: Callable[[], float] = time.monotonic
-        # What is live, as it was seen before anything was done.
         self.now: Seen | None = None
         self.stop = Stop()
 
@@ -820,13 +818,11 @@ class Go:
         found = ready(self.config, self.root, self.how, old.commit, now, self.by_hand)
         if asked and not self.by_hand and self._still(asked, found):
             found = found._replace(commit=asked.new)
-        # What came after it is looked at while this one is watched, and holds up nothing. By hand all goes that is there now.
         its = {found.commit} if self.by_hand or not found.commit else {*between(self.root, old.commit, found.commit)}  # fmt: skip
         ahead = next((x for x in reversed(follows) if x.new in its), None)
         self._drops(ahead)
         if ahead and ahead.new != found.commit:
             found = found._replace(commit=ahead.new)
-            # The look of the minute has seen the newest one and would take it for done.
             (self.folder / _LOOKED).unlink(missing_ok=True)
         if not found.commit:
             return None
@@ -838,7 +834,6 @@ class Go:
         tried = _tried(runs(self.config, self.root), found.commit)
         if tried and not self.by_hand and not (tried.unsure and now - tried.ended >= AWAY_S):  # fmt: skip
             return None
-        # The same one again, so that a night without an answer is one line and not fifty.
         again = tried if tried and tried.unsure else None
         one = asked or ahead or again or _run(self.root, old.commit, found.commit, now)
         one.old, one.places, one.away = old.commit, old.places, old.away
@@ -994,7 +989,6 @@ class Go:
             self._says(one, f"It has been going out for {LATE_S // 60} minutes and doesn't run yet. {self._last(one)}")  # fmt: skip
 
         said = call(self.how.put, self.root, self._env(one), self.how.limit_s, self._log(one), late, leaves=True)  # fmt: skip
-        # A command can end before what it has started is there.
         wait = max(30.0, min(LATE_S, LATE_S - (self.clock() - began))) if said.code == 0 else 0  # fmt: skip
         until = self.clock() + wait
         while not (there := self._there(one)) and self.clock() < until:
@@ -1100,7 +1094,6 @@ class Go:
 
     def _goes_back(self, one: Run, why: Sequence[str], place: str) -> None:
         one.why = " ".join(why)
-        # What was to follow has all of it, so it goes with it.
         self._drops()
         if others := self._by_others(one):
             self._end(one, NOT_OUT)
@@ -1150,7 +1143,6 @@ class Go:
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
                 there = self._now_live(one)
                 if not there or place in there.away:
-                    # Gone again in the middle. It is asked again.
                     continue
                 now.places[place] = there.places.get(place, "")
                 if now.places[place] != want:
@@ -1186,7 +1178,6 @@ class Go:
         state = self.config.state
         if not who_hears.matter(state, self._part(one), "LIVE", said, folder=self.root):
             print(f"Nobody could be told: {said}", file=sys.stderr)
-        # Whoever wrote it is found in T3. Without that the lead knows it all the same.
         with suppress(*neighbours.broken(), TimeoutError):
             if not (here := threads.machine()):
                 return
@@ -1223,7 +1214,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
 
     config = paths.resolve()
     for root in {*older.repositories(state).values()}:
-        # One project that is broken takes nothing from the others.
         with suppress(HarnessError, OSError):
             if how := _brings(config, root):
                 # harness: allow-loop-io a small file for each repository, and more only where it has the table
@@ -1241,6 +1231,7 @@ def _brings(config: paths.HarnessPaths, root: Path) -> Plan | None:
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:  # fmt: skip
+    """Begin where something has changed. While somebody is at work this look doesn't count, because they may end without taking what is new."""
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
     # harness: allow-loop-io one question is open at a time
@@ -1249,16 +1240,13 @@ def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, no
             _hears(config, root, world, one)
     open_ = [one for one in runs(config, root) if one.state in OPEN]
     signs = {"tip": _line(root, how), "words": max((w.at for w in who_read.known(config.state, now)[0]), default=0), "yes": [one.id for one in open_ if one.yes]}  # fmt: skip
-    # Whatever is open and not asked is being done now, or broke off. Whoever begins finds out which.
     stuck = [one for one in open_ if one.state != ASKS and now - one.at > LATE_S]
-    # What was looked at after it and didn't go out takes nothing from the one that is live.
     later = any(one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in [x for x in runs(config, root) if x.seen_at][-1:])  # fmt: skip
     unsure = any(one.state == NOT_OUT and one.unsure for one in runs(config, root)[-1:])
     asks_s = AWAY_S if unsure or _owed(how, runs(config, root)) else 3600
     if before.get("signs") == signs and not stuck and not later and now - before.get("at", 0) < asks_s:  # fmt: skip
         return
     if busy(last.with_name("one.lock")):
-        # Whoever is at work may end without taking what is new. So this look doesn't count, and the next one asks again.
         if not busy(last.with_name(_NEXT_LOCK)) and coming(config, root, how, now):
             begin(root, ahead=True)
         return
@@ -1287,7 +1275,6 @@ def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
         with suppress(OSError, subprocess.SubprocessError):
             if not subprocess.run([manager, "--user", "--quiet", "--collect", *unit, *names, "--", *call_], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20).returncode:  # fmt: skip
                 return
-    # Of two at once the second ends by itself, and the first takes what is new when it has finished.
     processes.apart(call_)
 
 
@@ -1303,7 +1290,6 @@ def cut(root: Path, base: str, tip: str, found: Collection[str]) -> str:
     files_ = {file for its in all_.values() for file in its}
     bad = set[str]()
     for one in found:
-        # A reader often leaves out the folders in front.
         named = {file for file in files_ for at in _NAMED.findall(one) if file == at or file.endswith(f"/{at}")}  # fmt: skip
         if not named:
             return ""
@@ -1401,7 +1387,6 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)  # fmt: skip
     way = [one for one in (going, follows) if one]
     back = next((one for one in reversed(all_) if one.state in (BACK, NO_WAY, NOT_OUT)), None)  # fmt: skip
-    # What is on its way already isn't ready once more. Only what came after it is.
     goes = between(root, old, way[-1].new) if way and old else {}
     more = [one for one in found.commits if one not in goes]
     where = [f"{name} has {at[:9]}" for name, at in its.places.items() if at != old]

@@ -66,12 +66,10 @@ def run(argv: Sequence[str]) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.action == "go" and args.unseen and args.by_itself:
-        # What runs by itself has looked at nothing.
         parser.error("--unseen is only for whoever has looked themselves")
     config, root = paths.resolve(), _root(args.workspace)
     if not workspace_policy.load_section(root, live.SECTION):
         print(json.dumps({"live": None}) if args.json else _BEGIN)
-        # Whoever asked for more than a look got nothing.
         return 2 if args.action and not getattr(args, "by_itself", False) else 0
     if args.action == "go":
         return _go(
@@ -102,7 +100,6 @@ def _go(config: paths.HarnessPaths, root: Path, *, by_itself: bool, ahead: bool,
         print(f"This project goes live from {on}: `harness handed run --on {how.on or 'MACHINE'} -- harness live go`.", file=sys.stderr)  # fmt: skip
         return 3
     by = "by itself" if by_itself else _me()
-    # It watches what it brings out, and that can be the harness: then its own files are exchanged while it runs.
     stays.load("harness_core", "harness_cli")
     try:
         if lands:

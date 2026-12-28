@@ -65,11 +65,12 @@ class Said(NamedTuple):
 
 
 class Piece(NamedTuple):
+    """What was handed in as one commit, by one or by several (`lines`). `why` it isn't going, and of what `kind` that is if its writer can do
+    something about it."""
+
     tip: str
-    # More than one if two have handed in the same commit.
     lines: list[desk.Line]
     title: str = ""
-    # Why it isn't going, and of what kind that is if its writer can do something about it.
     why: str = ""
     kind: str = ""
 
@@ -79,10 +80,10 @@ class Piece(NamedTuple):
 
 
 def said(state: Path, now: float) -> Said:
+    """All that is known now. A verdict is known here before the look has taken it for a word of its reader."""
     world = desk.world(state, threads.machine())
     reads = readings.known(state, world, now, {x.tip for x in world.lines if x.ready and x.tip})  # fmt: skip
     words, _ = who_read.known(state, now)
-    # A verdict is known here before the look has taken it for a word of its reader.
     there = {x.place for x in words}
     words += [
         who_read.Word(f"reading {x.id}", 1, 0, x.unit, x.state == readings.GO, (f"{x.base}..{x.tip}" if x.base else x.tip,), x.ended or x.when, x.reader, x.model)
@@ -96,10 +97,11 @@ def _some(names: Sequence[str]) -> str:
 
 
 class Lands:
+    """The main line of one project, and what may go there. A line that lies at a remote moves by a pull request, and not here."""
+
     def __init__(self, config: paths.HarnessPaths, root: Path) -> None:
         self.state, self.root, self.how = config.state, root, live.plan(root)
         self.folder = live.store(config, root).parent
-        # A line that lies at a remote moves by a pull request, and not here.
         self.ref = f"refs/heads/{self.how.line}" if self.how.line else ""
         self.kept = cast(Row, files.read_state(self.folder / _KEPT, default={}))
 
@@ -109,8 +111,6 @@ class Lands:
 
     def line(self) -> str:
         return who_has.commits_of(self.root, [self.ref])[0] if self.ref else ""
-
-    # --- what may go
 
     def handed(self, its: Said, line: str) -> list[Piece]:
         """What is handed in, not dealt with, and not on the line yet, the oldest first. What lay there before this program began stays
@@ -161,8 +161,6 @@ class Lands:
             found.append(one._replace(title=new[one.tip].title, why=why, kind=kind))
         return found
 
-    # --- one state after the other
-
     def all(self) -> None:
         """Put on the line what may go there, and then what got its yes meanwhile. Another one at work does it as well."""
         try:
@@ -175,7 +173,8 @@ class Lands:
                 raise
 
     def one(self) -> bool:
-        """The next state with all that is ready. False if nothing more can go now."""
+        """The next state with all that is ready. False if nothing more can go now. What was red is looked at again once its writer has
+        handed it in once more."""
         if not (line := self.line()):
             return False
         its = said(self.state, time.time())
@@ -184,7 +183,6 @@ class Lands:
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
         self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
-        # What was red is looked at again once its writer has handed it in once more.
         red = [x for x in handed if (was := back.get(x.tip)) and was[1] == _RED and x.lines[-1].when <= was[0]]  # fmt: skip
         found = self.judged(its, line, [x for x in handed if x not in red])
         good = [x for x in found if not x.why]
@@ -275,11 +273,9 @@ class Lands:
             self.keeps(green=new)
         return " ".join(wrong), late
 
-    # --- the moment
-
     def _moves(self, line: str, new: str, picked: Sequence[Piece]) -> bool:
         """Judge by all that was said until now, and move the line while nobody can say anything more. True if it went, or if something
-        has changed and has to be looked at anew."""
+        has changed and has to be looked at anew. If people never stop saying something, the look of the next minute begins once more."""
         tips, state = {x.tip for x in picked}, self.state
         # harness: allow-loop-io five times at most, and mostly once
         for _ in range(_TRIES):
@@ -299,7 +295,6 @@ class Lands:
             if not refused:
                 live.begin(self.root)
             return not refused
-        # The look of the next minute begins anew.
         (self.folder / _LOOKED).unlink(missing_ok=True)
         return False
 
@@ -330,6 +325,11 @@ def since(config: paths.HarnessPaths, root: Path) -> float:
     return float("inf")
 
 
+def _steady(why: str) -> str:
+    """Without what stands behind the colon: since when, which is another text each minute."""
+    return why.partition(":")[0]
+
+
 def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     """Once a minute, from the look that runs anyway. It begins where the line is new, or where something was handed in or said."""
     it = Lands(config, root)
@@ -338,8 +338,7 @@ def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
     if "since" not in it.kept:
         it.keeps(since=now)
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))  # fmt: skip
-    # Behind the colon stands since when, and that is another one each minute.
-    signs = [f"{x.tip} {(read := its.reads.of(x.tip)) and read.state} {it.held(its, x).partition(':')[0]}" for x in it.handed(its, line)]  # fmt: skip
+    signs = [f"{x.tip} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in it.handed(its, line)]  # fmt: skip
     signs += [line, str(len(its.words))] if signs else []
     if (before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):  # fmt: skip
         files.atomic_write(it.folder / _LOOKED, json.dumps({"signs": signs, "at": now}).encode())  # fmt: skip

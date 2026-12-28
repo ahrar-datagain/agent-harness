@@ -985,7 +985,6 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     old = [one for one in world.asks if one.sender == mine and not one.over]
     if not why and not old:
         return True
-    # In the home folder lie all projects, so that says nothing.
     repos = desk.works_in(folder) if why and folder and folder != Path.home() else ()
     to = to or belongs(world, repos, about)
     if len(old) == 1 and (old[0].text, old[0].lead) == (why, to):

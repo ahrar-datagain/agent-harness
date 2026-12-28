@@ -101,7 +101,6 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
         own, model = one.reader[1] == one.thread, f"{one.provider} {one.model}".strip()
         new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]  # fmt: skip
     with migration_view.writing(state, at, also=_DDL) as db:
-        # What an unfinished look has left comes once more, and one of our readings too. Only what is new is told to the others.
         had = db.execute("SELECT count(*) FROM read_words").fetchone()
         db.executemany("INSERT OR IGNORE INTO read_words VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
         news = had != db.execute("SELECT count(*) FROM read_words").fetchone()
@@ -291,9 +290,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     ends = {x for w in words for one in w.ids for x in one.split("..")}
     have |= _here(state, repo, ends, now)
     above, _ = parity.history(repo, [*have], below)
-    # Whatever isn't in this repository any more has a bit as well: a word can name it, and a commit can say that it came from it.
     bit = {x: 1 << n for n, x in enumerate([*reversed(above), *(about.keys() - above.keys())])}  # fmt: skip
-    # What lies below each commit, what of it is on its own line and wasn't merged in, and the commits right outside, which `below` has.
     under, line, ends_at = dict[str, int](), dict[str, int](), dict[str, set[str]]()
     for x in reversed(above):
         under[x], ends_at[x] = bit[x], set[str]()
@@ -324,16 +321,13 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
     every = 0
     for its, unclear in names.values():
         every |= its | unclear
-    # The same change under another ID. Only commits with one title are compared, because each comparison costs time.
     titles: dict[str, list[str]] = defaultdict(list)
     for x, one in _about(repo, [x for x in above if bit[x] & every]).items():
         titles[one.title].append(x)
     came = {c: _came(c, about) for c in commits}
     twins = {c: [x for x in {*came[c], *titles[about[c].title]} - {c} if bit[x] & every] for c in commits}  # fmt: skip
-    # Of a range only its ends are in `have`. What lies between them is here as well, and most of a piece does.
     patch = _patches(state, repo, {x for c, its in twins.items() for x in (c, *its) if its and (x in have or x in above)}, now)  # fmt: skip
     same = {c: [c, *(x for x in its if patch.get(x) and patch.get(x) == patch.get(c))] for c, its in twins.items()}  # fmt: skip
-    # What is in this version, under whatever ID.
     inside = 0
     for c, its in same.items():
         inside |= under[c] | sum(bit[x] for x in its)
@@ -348,7 +342,6 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         found = {w: way for w, (its, _) in names.items() for x, way in reversed(ways.items()) if bit[x] & its}  # fmt: skip
         found |= {w: "the end of a range that doesn't begin below it" for w, (_, end) in names.items() if w not in found and any(bit[x] & end for x in ways)}  # fmt: skip
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
-        # Two pieces can have one name. So a repair has to lie on top of what was refused.
         upon = {w for w in laid if any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
         out[c] = _decided(found, yes, upon, lets_in)._replace(title=title)
     return out

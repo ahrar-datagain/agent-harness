@@ -26,12 +26,11 @@ def commit(name: str) -> str:
 
 
 runs.write_text(commit("main"))
-# No service of this machine is to begin anything for an invented home. So what begins by itself is an ordinary program.
-none = HOME / "bin/systemd-run"
-none.parent.mkdir()
-none.write_text("#!/bin/sh\nexit 1\n")
-none.chmod(0o755)
-ENV["PATH"] = f"{none.parent}:{os.environ['PATH']}"
+no_service_begins = HOME / "bin/systemd-run"
+no_service_begins.parent.mkdir()
+no_service_begins.write_text("#!/bin/sh\nexit 1\n")
+no_service_begins.chmod(0o755)
+ENV["PATH"] = f"{no_service_begins.parent}:{os.environ['PATH']}"
 config = paths.resolve()
 neighbours_look.ALL_S = 0
 
