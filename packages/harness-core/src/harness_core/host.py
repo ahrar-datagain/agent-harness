@@ -80,17 +80,35 @@ def settings(config: paths.HarnessPaths) -> dict[str, Any]:
     return found
 
 
-def machine_cutoffs(config: paths.HarnessPaths) -> dict[str, Any]:
+def machine_settings(config: paths.HarnessPaths) -> tuple[Path | None, dict[str, Any]]:
+    """Keep the local mount path separate from the limits that other machines see."""
+    tables = settings(config)
+    custom: object = tables.get("machine_table", {})
+    if not isinstance(custom, dict):
+        return None, {"cutoff_error": "machine_table must be a table"}
+    pairs = cast(dict[str, Any], custom)
+    volume = None
+    if "backing_volume" in pairs:
+        path = pairs.pop("backing_volume")
+        if (
+            not isinstance(path, str)
+            or not path.isprintable()
+            or not Path(path).is_absolute()
+        ):
+            raise _invalid("invalid_machine_table_backing_volume")
+        volume = Path(path)
+    return volume, _cutoffs(tables.get("room", {}), pairs)
+
+
+def _cutoffs(room: object, custom: dict[str, Any]) -> dict[str, Any]:
     """Partly, then full. CPU and waits rise, free GiB falls. Only a table reads these settings."""
     from harness_core import listener_cost
 
     try:
         raw = tomllib.loads(Path(__file__).with_name("machine_sample.toml").read_text())
-        settings_ = settings(config)
-    except HarnessError, OSError, ValueError:
+    except OSError, ValueError:
         return {"cutoff_error": "cannot read machine thresholds"}
     raw["t3_main"][1] = listener_cost.T3_BUSY
-    room = settings_.get("room", {})
     if not isinstance(room, dict):
         return {"cutoff_error": "invalid room settings"}
     # Use the whole host, not the CPU subset of a particular worker pool.
@@ -110,10 +128,7 @@ def machine_cutoffs(config: paths.HarnessPaths) -> dict[str, Any]:
             raw[field] = [partly * reserve / full, reserve]
         except OverflowError:
             return {"cutoff_error": f"invalid room.{setting}"}
-    custom: object = settings_.get("machine_table", {})
-    if not isinstance(custom, dict):
-        return {"cutoff_error": "machine_table must be a table"}
-    for key, pair in cast(dict[str, Any], custom).items():
+    for key, pair in custom.items():
         if key not in raw:
             return {"cutoff_error": "unknown machine_table setting"}
         raw[key] = pair

@@ -173,7 +173,7 @@ def offer(
 ) -> tuple[Row, dict[str, str], list[str]]:
     """What this machine has for new work, what the repositories of its projects are called on every machine, and those of
     which nobody can say it. One that has just failed is not asked again for that."""
-    from harness_core import limits_read, listener_cost, roster_advice
+    from harness_core import limits_read, listener_cost, machine_share, roster_advice
     from harness_core.catalog import Catalog
 
     known: dict[str, str] = {}
@@ -219,6 +219,7 @@ def offer(
         **_taken(config),
         **listener_cost.pressure(config.state),
         **limits_read.said(catalog, ready, state=config.state),
+        **machine_share.local(config),
     }
     return has, known, [git for git in all_ if git not in known]
 

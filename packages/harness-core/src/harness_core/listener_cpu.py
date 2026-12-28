@@ -173,12 +173,20 @@ def at_event(
     return f"This step used {seconds:.1f} CPU seconds. Keep this machine for light work. Run heavy commands elsewhere with `{run}`."
 
 
+def busiest(
+    state: Path, now: float, most: int, *, wait: float = 1
+) -> list[tuple[str, float]] | None:
+    """CPU seconds charged in the last hour, or None without a store."""
+    ask = """SELECT thread, sum(seconds) AS used FROM spent INDEXED BY by_time
+             WHERE at > ? AND at <= ? GROUP BY thread ORDER BY used DESC, thread LIMIT ?"""
+    file = listener_cost.folder(state) / "commands.sqlite3"
+    with migration_view.opened(file, wait) as db:
+        return db.execute(ask, (now - HOUR, now, most)).fetchall() if db else None
+
+
 def top(state: Path, now: float) -> list[dict[str, Any]]:
     """Only resolve the five names when somebody asks to see them."""
-    ask = """SELECT thread, sum(seconds) AS used FROM spent WHERE at > ? AND at <= ?
-             GROUP BY thread ORDER BY used DESC, thread LIMIT 5"""
-    with migration_view.opened(listener_cost.folder(state) / "commands.sqlite3") as db:
-        rows = db.execute(ask, (now - HOUR, now)).fetchall() if db else []
+    rows = busiest(state, now, 5)
     if not rows:
         return []
     names: dict[str, str] = {}

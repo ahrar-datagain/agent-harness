@@ -1,7 +1,7 @@
 """Whole-host readings independent of run permissions. Missing counters stay absent.
 
-The CLI table needs cores, cpu_pct, memory_free_gb, disk_free_gb and disk_wait.
-Missing pressure measurements do not imply an idle machine. A shared boot
+The CLI table needs CPU, memory, space and I/O measurements. Where wait
+accounting is unavailable, the disk rates still have to be known. A shared boot
 identity groups distinct logins to one kernel.
 """
 
@@ -14,7 +14,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import files, host, listener_cost, paths
+from harness_core import _directories, files, host, listener_cost, paths
 from harness_core.errors import HarnessError
 
 type Row = dict[str, Any]
@@ -70,6 +70,95 @@ def _linux(home: Path, row: Row, ticks: Row) -> None:
         ticks["net"] = [incoming, outgoing]
 
 
+def _mac_io(ticks: Row) -> None:
+    """Read block-driver statistics directly, avoiding mounted APFS volumes that share a disk."""
+    import ctypes as ct
+
+    io = ct.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+    cf = ct.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    # Core Foundation strings use UTF-8 and the counts are signed 64-bit numbers.
+    utf8, signed64 = 0x08000100, 4
+    ptr = ct.c_void_p
+    io.IOServiceMatching.restype = ptr
+    io.IORegistryEntryCreateCFProperty.restype = ptr
+    cf.CFStringCreateWithCString.restype = ptr
+    cf.CFDictionaryGetValue.restype = ptr
+    cf.CFNumberGetValue.restype = ct.c_ubyte
+    cf.CFGetTypeID.restype = ct.c_ulong
+    cf.CFNumberGetTypeID.restype = ct.c_ulong
+    cf.CFDictionaryGetTypeID.restype = ct.c_ulong
+    cf.CFRelease.restype = None
+    iterator = ct.c_uint32()
+    driver = io.IOServiceMatching(b"IOBlockStorageDriver")
+    if not driver or io.IOServiceGetMatchingServices(
+        0, ptr(driver), ct.byref(iterator)
+    ):
+        return
+    devices: list[int] = []
+    read = written = count = ns = 0
+    keys: list[ct.c_void_p] = []
+    try:
+        for text in (
+            b"Statistics",
+            b"Bytes (Read)",
+            b"Bytes (Write)",
+            b"Operations (Read)",
+            b"Operations (Write)",
+            b"Total Time (Read)",
+            b"Total Time (Write)",
+        ):
+            raw = cf.CFStringCreateWithCString(None, text, utf8)
+            if not raw:
+                return
+            keys.append(ptr(raw))
+        while service := io.IOIteratorNext(iterator):
+            try:
+                number = ct.c_uint64()
+                if io.IORegistryEntryGetRegistryEntryID(service, ct.byref(number)):
+                    continue
+                stats = io.IORegistryEntryCreateCFProperty(service, keys[0], None, 0)
+                if not stats:
+                    continue
+                try:
+                    if cf.CFGetTypeID(ptr(stats)) != cf.CFDictionaryGetTypeID():
+                        continue
+                    values: list[int] = []
+                    for key in keys[1:]:
+                        value = cf.CFDictionaryGetValue(ptr(stats), key)
+                        if (
+                            not value
+                            or cf.CFGetTypeID(ptr(value)) != cf.CFNumberGetTypeID()
+                        ):
+                            break
+                        n = ct.c_int64()
+                        if (
+                            not cf.CFNumberGetValue(ptr(value), signed64, ct.byref(n))
+                            or n.value < 0
+                        ):
+                            break
+                        values.append(n.value)
+                    # Disk images can lack one or more counters. The
+                    # device set is compared before taking a delta.
+                    if len(values) != len(keys) - 1:
+                        continue
+                    devices.append(number.value)
+                    read += values[0]
+                    written += values[1]
+                    count += values[2] + values[3]
+                    ns += values[4] + values[5]
+                finally:
+                    cf.CFRelease(ptr(stats))
+            finally:
+                io.IOObjectRelease(service)
+    finally:
+        io.IOObjectRelease(iterator)
+        for key in keys:
+            cf.CFRelease(key)
+    if devices:
+        ticks["device"] = sorted(devices)
+        ticks["disk"] = [read, written, count, ns / 1_000_000]
+
+
 def _mac(row: Row, ticks: Row) -> None:
     """Use the same Mach counters as vm_stat and iostat. Do not start subprocesses."""
     import ctypes as ct
@@ -104,18 +193,26 @@ def _mac(row: Row, ticks: Row) -> None:
         lib.mach_port_deallocate(ct.c_uint32.in_dll(lib, "mach_task_self_"), port)
 
 
+def _space(space: os.statvfs_result) -> Row:
+    return {
+        "disk_free_gb": round(space.f_bavail * space.f_frsize / _GIB, 2),
+        "disk_total_gb": round(space.f_blocks * space.f_frsize / _GIB, 2),
+    }
+
+
 def _read(home: Path) -> Row:
     row: Row = {"cores": os.cpu_count() or 1, "at": time.time()}
     ticks: Row = {"clock": time.monotonic()}
     with suppress(OSError):
         row["load"] = round(os.getloadavg()[0], 2)
     with suppress(OSError):
-        space = os.statvfs(home)
-        row["disk_free_gb"] = round(space.f_bavail * space.f_frsize / _GIB, 2)
-        row["disk_total_gb"] = round(space.f_blocks * space.f_frsize / _GIB, 2)
+        row.update(_space(os.statvfs(home)))
     if sys.platform == "darwin":
+        row["disk_wait_supported"] = False
         with suppress(*_MISSING, AttributeError):
             _mac(row, ticks)
+        with suppress(*_MISSING, AttributeError):
+            _mac_io(ticks)
     elif sys.platform == "linux":
         _linux(home, row, ticks)
     if boot := ticks.pop("boot", b""):
@@ -135,7 +232,10 @@ def _rates(previous: Row, current: Row) -> None:
     if previous.get("row", {}).get("id") != row.get("id"):
         return
     old, new = previous.get("ticks", {}), current["ticks"]
-    dt = new["clock"] - old.get("clock", new["clock"])
+    clock = old.get("clock")
+    if type(clock) not in (int, float):
+        return
+    dt = new["clock"] - clock
     if not 0 < dt < STALE:
         return
     with suppress(*_MISSING):
@@ -176,6 +276,58 @@ def tend(config: paths.HarnessPaths) -> None:
     files.atomic_write(folder / _STATE, json.dumps(current).encode(), durable=False)
 
 
+def _backing(volume: Path) -> Row:
+    """Check and measure the same open mount, never the directory left when it is unmounted."""
+    with suppress(OSError, HarnessError):
+        with _directories.directory(volume) as fd:
+            here, parent = os.fstat(fd), os.stat("..", dir_fd=fd)
+            if here.st_dev != parent.st_dev or os.path.samestat(here, parent):
+                return _space(os.fstatvfs(fd))
+    return {}
+
+
+def _report(config: paths.HarnessPaths, sample: Row) -> Row:
+    """Recheck the backing volume even with a cached guest reading. Either can run out first."""
+    row: Row = dict(sample["row"])
+    try:
+        volume, limits = host.machine_settings(config)
+    except HarnessError as error:
+        row.pop("disk_free_gb", None)
+        row.pop("disk_total_gb", None)
+        # The run manager may be unavailable before it can report the settings error.
+        return row | {"host_error": error.code, "cutoff_error": str(error)}
+    if volume is not None:
+        row["disk_backed"] = True
+        backing = _backing(volume)
+        if not backing or type(row.get("disk_free_gb")) not in (int, float):
+            row.pop("disk_free_gb", None)
+            row.pop("disk_total_gb", None)
+        elif backing["disk_free_gb"] < row["disk_free_gb"]:
+            row.update(backing)
+    return row | limits
+
+
+def received(view: Row, now: float) -> Row:
+    """Put a direct reply on our clock before caching it. Keep the age of each reading, even on a reused connection."""
+    sent = view.pop("sent_at", None)
+    if type(sent) in (int, float) and 0 < sent < 1e11:
+        for part, key in (("host", "at"), ("t3", "t3_at")):
+            source = view.get(part, {})
+            if type(source) is not dict:
+                continue
+            at = cast(Row, source).get(key, 0)
+            if type(at) in (int, float) and 0 < at < 1e11:
+                source[key] = now - (sent - at)
+    return view
+
+
+def cached(config: paths.HarnessPaths) -> Row:
+    """The latest measurement for the ordinary exchange. No cold-start delay or extra probe."""
+    if sample := _last(config.state):
+        return _report(config, sample)
+    return {}
+
+
 def report(config: paths.HarnessPaths) -> Row:
     """At a cold start only, take two readings for the explicit command. The listener never waits."""
     sample = _last(config.state)
@@ -184,4 +336,4 @@ def report(config: paths.HarnessPaths) -> Row:
         time.sleep(0.2)
         sample = _read(config.home)
         _rates(before, sample)
-    return {**sample["row"], **host.machine_cutoffs(config)}
+    return _report(config, sample)

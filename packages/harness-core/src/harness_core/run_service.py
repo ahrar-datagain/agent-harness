@@ -369,17 +369,55 @@ class UserServices:
             raise HarnessError("room_no_manager", detail={"reason": "not_reachable"})
         return done.stdout
 
-    def runs(self) -> list[Run]:
-        """Every run of this room, in one call however many there are. Also those that the manager does not list."""
-        # Looked up before the manager is asked. So one that starts meanwhile is listed.
+    def _groups(self) -> list[str]:
         prefix = f"harness-run-{self.place}-"
         try:
-            names = [x for x in os.listdir(_CGROUPS + _SLICE) if x.startswith(prefix)]
+            return [x for x in os.listdir(_CGROUPS + _SLICE) if x.startswith(prefix)]
         except FileNotFoundError:
-            names = []  # Nothing has ever been started in there.
+            return []  # Nothing has ever been started in there.
         except OSError:
             why = {"reason": "groups_not_readable"}
             raise HarnessError("room_no_manager", detail=why) from None
+
+    def activity(self, now: float) -> list[tuple[str, float | None]]:
+        """Populated groups in this room and seconds since systemd wrote their unit, without calling the manager.
+
+        Only for display. Admission still needs the manager's list, including starts with no group yet.
+        """
+        folder = Path(self.env["XDG_RUNTIME_DIR"]) / "systemd/transient"
+        found: list[tuple[str, float | None]] = []
+        for unit in self._groups():
+            if not _UNIT.fullmatch(unit):
+                continue
+            inside = somebody(unit)
+            if inside is None:
+                raise HarnessError(
+                    "room_no_manager", detail={"reason": "groups_not_readable"}
+                )
+            if not inside:
+                continue
+            label, age = "", None
+            try:
+                # harness: allow-loop-io one small file per occupied service, bounded by this room's places
+                with (folder / unit).open("rb") as stream:
+                    made = os.fstat(stream.fileno()).st_mtime
+                    age = now - made if 0 < made <= now else None
+                    line = next(
+                        row for row in stream if row.startswith(b"Description=")
+                    )
+                note = json.loads(line.removeprefix(b"Description="))
+                if note["v"] == 1:
+                    label = note["label"] or note["for"]
+            except OSError, StopIteration, ValueError, TypeError, KeyError:
+                # A service can end between the two reads. Never use its ID as a label.
+                label = ""
+            found.append((label, age))
+        return found
+
+    def runs(self) -> list[Run]:
+        """Every run of this room, in one call however many there are. Also those that the manager does not list."""
+        # Looked up before the manager is asked. So one that starts meanwhile is listed.
+        names = self._groups()
         out = self._call(
             "show",
             "--all",  # Also a service that is over while a process of it still lives.
@@ -704,6 +742,15 @@ def follow(
             removed = True
     with suppress(OSError):
         os.close(run.fd)
+    if said.cpu_us and said.peak_bytes and said.ran_s:
+        # Only the executing side sees this once, after any number of steps.
+        # A receiver without the observation module must still return its result.
+        with suppress(ImportError):
+            from harness_core.machine_history import record_run
+
+            record_run(
+                runs.parent, time.time(), said.cpu_us, said.ran_s, said.peak_bytes
+            )
     return replace(said, waited_s=waited, run=run.name, ended=ended, removed=removed)
 
 

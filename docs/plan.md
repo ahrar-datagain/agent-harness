@@ -690,6 +690,16 @@ begins gets the page of their role by itself, and what they hand in reaches the 
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **27 Dec, 19:11.** One host can have several logins. Combine their active work, retain each login's provider
+  reading and use the tighter of their capacity estimates. A helper's alias must never displace the host's own name.
+
+- **27 Dec, 18:33.** A run can still use the idle processors and free memory it was promised.
+  Subtract only the unused part of that promise. Size agents and runs as alternatives against the same remaining space.
+
+- **27 Dec, 18:00.** One login saw only 5 GiB free. A later reply from another login could not read its settings and hid the warning.
+  Keep the newest usable disk reading for the machine. If the backing drive itself is missing, space stays unknown.
+- **27 Dec, 17:14.** An inventory host appeared in the version list and vanished from the machine table because no project could send it a checkout.
+  A host can report its measurements without accepting work. Use its installed command and leave its permissions alone.
 - **27 Dec, 16:30.** Two pieces were each read, green and right. Put together they would have kept the listener from starting on every machine: one had brought two new parts, and the other a list in which every part must stand. The walk of
   the main ways on both together found it in four minutes. Follows: what is tried is the version that goes out, never each piece alone.
 - **27 Dec, 15:56.** Every message to an agent in the middle of its work began with a sentence that told it to hold on to the older order where the two differed. The person had said in November that new words don't cancel old

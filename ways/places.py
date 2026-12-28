@@ -8,6 +8,8 @@ shop()
 # Before handing out work, see the emptiest machines and what holds each one up.
 harness("0-machines", "machines")
 harness("0-machines", "machines", "--details")
+harness("0-machines", "machines", "--json")
+harness("0-machines", "machines", "--sample")
 one, two = "mcp:first", "mcp:second"
 harness("1-start", "work", "start", "Prices with tax", "--offline", "--files", "src/prices.py", me=one)  # fmt: skip
 # Who came first is told by the second.

@@ -188,11 +188,7 @@ def _helpers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     said if it gives no answer in two looks one after the other. One that gets no runs by itself is asked only for its version."""
     from harness_core import versions
 
-    def host(row: Mapping[str, Any]) -> str:
-        return str(row["ssh"]).rpartition("@")[2]
-
-    heard = {host(row) for row in machines.load(config).values()}
-    rows = {name: row for name, row in machines.load(config, "helpers").items() if host(row) not in heard}  # fmt: skip
+    rows = machines.only_helpers(config)
     kept, new = versions.helpers(config), dict[str, dict[str, Any]]()
     with ThreadPoolExecutor(max(1, len(rows))) as pool:
         there = dict(zip(rows, pool.map(_answers, rows.values()), strict=True))

@@ -1582,17 +1582,28 @@ def still(graph: Graph, me: Address, most: int = LINES) -> list[str]:
 # ---- As data ------------------------------------------------------------------------------------------------------------
 
 
-def public(texts: Collection[str]) -> dict[str, str]:
+def public(
+    texts: Collection[str], *, config: paths.HarnessPaths | None = None
+) -> dict[str, str]:
     """These texts without the words that have a private name or a key in them. All in one look, however many they are, and a text that is
     still not fit to be seen after that isn't among them."""
     from harness_core import leak
 
-    rules = leak.Ruleset.local(leak.Denylist.load_optional(paths.resolve().leak_denylist))  # fmt: skip
+    private = leak.Denylist.load_optional((config or paths.resolve()).leak_denylist)
+    rules = leak.Ruleset.local(private)
 
     def bad(its: Sequence[str]) -> set[str]:
         hits = leak.scan_text(rules, "\n".join(its)).hits
         # What is about the whole of it belongs to no line, and then nothing of it goes out.
-        return {*its} if any(not 0 < hit.line <= len(its) for hit in hits) else {its[hit.line - 1] for hit in hits}  # fmt: skip
+        if any(not 0 < hit.line <= len(its) for hit in hits):
+            return set(its)
+        rejected = {its[hit.line - 1] for hit in hits}
+        # Each field stands alone on the page. A pattern anchored to the
+        # start or end of a field can miss it in the middle of the batch.
+        if private:
+            for _, pattern in private.regexes():
+                rejected.update(text for text in its if pattern.search(text))
+        return rejected
 
     its = {text: threads.one_line(text, 1000) for text in dict.fromkeys(texts) if text}
     if not (odd := bad([*its.values()])):

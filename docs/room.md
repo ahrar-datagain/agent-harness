@@ -7,9 +7,11 @@ share a machine need not ask each other for a turn.
 
 `harness machines` lists the emptiest machines first. Read **Why** for the
 measurement that decided the state. **Runs** shows how many heavy commands
-are running or what holds them up. An idle machine can have runs paused,
-no `[room]` settings (`unset`), or no service manager. The table grants no
-permission to send a job or a checkout.
+are running and how many are waiting. An idle machine can have runs paused,
+no `[room]` settings (`unset`), or no service manager. A peer that answers
+with an invalid `[room]` or unreadable `host.toml` keeps its available
+measurements. Use `--details` to see the error. The table grants no permission
+to send a job or a checkout.
 
 | State | What the machine reported |
 | --- | --- |
@@ -22,10 +24,16 @@ CPU is the percentage used across the whole machine, including processors
 outside the set reserved for runs. RAM and disk show available GiB. I/O is
 the percentage of the last minute in which at least one task waited for I/O.
 CPU and memory waits can also decide the state where the kernel measures them.
-A question mark means unknown. Missing CPU use or core count, RAM, disk
-space or I/O wait prevents an `empty` reading. T3 and the other waits
-contribute when known. The command reuses the listener's latest reading.
+A question mark means unknown. An `empty` reading needs CPU use and core count,
+RAM, free disk and I/O wait. On systems without I/O wait accounting, both
+disk rates must be known instead. They measure throughput and never supply
+a wait percentage. T3 and the other waits contribute when known. A measured
+limit takes priority in **Why** over a missing reading.
+The command reuses the listener's latest reading.
 If it has no recent CPU reading, it measures the host twice, 0.2 seconds apart.
+Direct replies carry their sender's time so a difference between clocks
+does not change a reading's age. Older reports up to one sampling interval
+ahead count as just received.
 
 | Measurement | Partly | Full |
 | --- | ---: | ---: |
@@ -61,22 +69,115 @@ state favour the machine with more room before the next limit. These settings
 change only the report. The rules for [starting runs](#what-a-machine-gives)
 and [placing agents](neighbours.md) still apply.
 
+**Virtual disks.** If a virtual disk can grow beyond the free space on its
+[backing volume](https://learn.microsoft.com/en-us/windows/wsl/disk-space),
+set `backing_volume = "/mount"` in `[machine_table]` on that machine.
+Replace `/mount` with the absolute mount point of the volume holding the
+virtual disk. The table uses whichever has less space available and the
+total for that same volume. A limit reported by one login also counts
+when another login on the same host has no backing volume configured.
+If the mount is missing or unreadable, both numbers are unknown. The path
+stays on that machine.
+
 The command asks every name in `[machines]`, even one that takes no runs from
-this checkout, and only the [helpers allowed here](#allow-a-machine). Names
+this checkout. Only the [helpers allowed here](#allow-a-machine) get a
+receiver bundle. For an inventory host whose helper has no checkouts, the
+command asks the **installed** `harness machines --sample` for its numbers.
+That command reads only the local host and never sends a job or queries
+another machine. `view only` also marks a helper known through another
+machine's recent measurement. This does not give it a route for jobs. Names
 that report the same machine identity for this boot share a row. Without
 that identity each name stands alone. The latest host reading counts, with
-the tightest limits of the answering accounts. Different run statuses are
-separated by `/`. Each account keeps its own permissions.
+the tightest limits of the answering accounts. If one login cannot read its
+settings, use the most recent unexpired disk reading from another login.
+A missing configured backing volume makes disk space unknown on the whole row.
+**Runs** lists one entry per name in the same order.
+For example, `3 (9 waiting)/1` means three active and
+nine waiting under the first name and one active under the second. Names
+can refer to the same manager, so do not add their counts. Each account
+keeps its own permissions.
+
+Separate T3 logins on the same host contribute their agent counts and
+their three busiest threads to one host summary. The details identify each
+login's provider readings by its machine label. A direct run list replaces
+only the corresponding manager's last report. Other logins keep their
+recent runs. If a reinstall reuses a label, a current reading wins. If
+neither has a current reading, the most recent contact wins. A helper
+observed under another name never renames a host reached directly.
 
 - `harness machines --details` adds disk and network rates, disk latency,
-  each name's runs, waiting list, pause, warnings, setup instructions,
-  trip counts and [versions](release-check.md#which-version-is-where).
+  free and total space, each name's runs, waiting list, pause, warnings,
+  setup instructions, trip counts and [versions](release-check.md#which-version-is-where).
+  On a Mac the disk counters come from the storage drivers. The system
+  supplies no equivalent of the Linux I/O wait percentage, so that stays unknown.
 - `harness machines --json` keeps schema 1 and its `machines` list by name,
   `trips`, `unknown` and `versions`. The additional `table` is the same ordered
   list as in the terminal. Each row includes `aliases`, `state`, `reason`,
   the time `at` in Unix seconds and numeric measurements, with `null` for unknown.
   The `host` reading in each answer is separate from `machine`, which describes
   the processors available to runs.
+
+**Who is using the machine.** The Agents column counts active threads.
+In the details, `agents` splits them by provider. The three busiest threads
+use CPU seconds from completed Claude commands in the last hour. This
+measurement covers only those commands. Heavy runs show elapsed time,
+from the manager when asked directly and from the unit's timestamp otherwise.
+An unknown duration stays unknown. Missing observations show a question
+mark or `unknown`. A measured idle section says `none`.
+
+Provider states in the details and in `table[].activity` are for planning.
+They use the same model limits and reset times as placement. A full provider
+has no model with room. An empty one has all its measured allowance left.
+Incomplete readings do not count as free. The display sends no warning.
+
+**What still fits.** The last column shows two alternatives that use the
+same headroom. For example, `3 or 8` means about three more agents or one
+run using eight cores. The estimates never reserve a place. The receiving
+machine still decides whether a particular request can start.
+
+Each machine keeps the highs from occupied ten-minute intervals for up
+to seven days. One busy interval gets one vote regardless of how many
+commands ended in it. The 90th percentile of CPU use and of resident memory
+size an agent. A run uses its service's peak memory per busy core, with at
+least one core in that calculation. The details give the interval counts.
+A measurement skipped while another update is in progress gets no vote.
+
+The listener samples one active Linux Claude process in rotation. Its CPU
+time includes children it waited for. Its memory covers that process alone.
+There is no estimate for a machine with no applicable measurements. A
+question mark marks an unknown value. A measured zero means no more fit.
+When several logins supply estimates for a host, the table shows the
+smallest count they agree is available for each alternative. If any current
+login lacks an estimate, the table leaves that alternative unknown. Missing
+limits or an unmeasured backing drive also leave the estimate unknown.
+The direct view accounts for limits, work already promised and the
+processors available to the run manager. The shared list omits an estimate
+when it cannot measure those reservations. The `fits` fields in the shared
+view give the alternatives separately as `agents` and `cores`.
+
+**The shared list.** The existing look adds the latest sample and activity
+once a minute. Run observers and explicit table requests contribute helper
+readings without a second polling loop. Five minutes without a reading makes
+the machine `away`. In the project view, `machine_table.public` uses the
+same calculation and the machine labels from the work graph. A successful
+read with no machines produces an empty table. A missing, busy or unreadable
+list produces no view. In both cases the sender leaves the previous table
+on the page. When the list cannot be read, `harness machines` still shows
+direct answers and warns that helpers, agent counts and provider availability
+may be missing. The JSON output includes that warning in `unknown`.
+If a single report is unreadable, the other machines keep their readings.
+Without a current sample, that machine shows as `away` on the project page
+with an explanation that its report could not be read.
+
+The project table uses a configured machine name when one is available.
+If the only name is a hostname with capitals, dots or other characters
+outside the machine naming rules, the table shows a stable `host-` code
+until the machine gets a usable name. The code grants no route for work.
+
+The project sender checks every text field before sending, including machine
+identifiers. A private identifier becomes a stable code. Only measurements,
+agent counts and filtered run names and elapsed times enter this view. It
+omits private provider status, thread names, addresses and unknown values.
 
 **T3** shows the share of one processor used by the server's main thread over the last two to three
 minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.

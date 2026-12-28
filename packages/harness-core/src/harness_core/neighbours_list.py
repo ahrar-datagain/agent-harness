@@ -43,6 +43,8 @@ NEW: Final = (
     "which desk messages follow a writer and which address one recipient",
     "the project and repositories of a former desk or moved thread still named in a report",
     "the repository, unit, lead and time of an open hand-in before its commit is here",
+    "host samples, observed helpers and activity beside the offer of room",
+    "estimated extra agents or run cores and occupied intervals behind each estimate",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -269,6 +271,7 @@ def _ref(said: object) -> str:
 
 def _offer(said: Any) -> Row:
     """What a machine has for new work. In another form it says nothing: the threads there count all the same."""
+    from harness_core import machine_share
 
     def project(one: Row) -> Row:
         return {
@@ -306,6 +309,7 @@ def _offer(said: Any) -> Row:
             ),
             "reader_slots": _number(said.get("reader_slots", 0)),
             "fresh": _fresh_targets(said.get("fresh", {})),
+            **machine_share.clean(said),
         }
     return {}
 
@@ -1156,6 +1160,9 @@ def active(db: Any) -> World:
 
 def _by_our_clock(offer: Row, shift: float) -> Row:
     """T3 checked on the peer's clock. Reset times come from the provider. Cached rows stay untouched."""
+    from harness_core import machine_share
+
+    offer = machine_share.shifted(offer, shift)
     if shift and offer.get("t3_at"):
         offer = offer | {"t3_at": offer["t3_at"] + shift}
     if shift and (read := offer.get("read")):
@@ -1170,7 +1177,9 @@ def placement(db: Any) -> World:
     """Only offers and active threads. Starting work needs no repository history or overlap search."""
     rows = db.execute("SELECT id, name, first, heard FROM machines")
     known = World({m: (name, first, heard) for m, name, first, heard in rows})
-    for part in parts(db, THREADS):
+    reports, bad = _read(db, THREADS)
+    known.unread = {machine: [errors[THREADS]] for machine, errors in bad.items()}
+    for part in reports:
         if part.machine in known.machines:
             known.offers[part.machine] = _by_our_clock(part.said["offer"], part.shift)
             known.people.update(

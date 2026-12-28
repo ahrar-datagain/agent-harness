@@ -83,6 +83,16 @@ def _folder(config: paths.HarnessPaths) -> Path:
     return config.state / "room" / "watch"
 
 
+def observed_host(config: paths.HarnessPaths, machine: Machine) -> object:
+    """The existing observer's latest host reading. Asking here never opens or prolongs a connection."""
+    path = _folder(config) / _key(machine)
+    try:
+        _, report = json.loads(path.read_bytes())
+        return report.get("host") if report else None
+    except OSError, ValueError, AttributeError, TypeError:
+        return None
+
+
 def _recent(
     machines: Mapping[str, Machine],
     size: Size,

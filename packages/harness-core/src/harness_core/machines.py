@@ -150,6 +150,17 @@ def _rows(table: object) -> dict[str, Any]:
     return cast(dict[str, Any], table) if isinstance(table, dict) else {}
 
 
+def only_helpers(config: paths.HarnessPaths) -> dict[str, Mapping[str, Any]]:
+    """Machines outside the shared list. Another login on a known host is not another helper."""
+
+    def host_name(row: Mapping[str, Any]) -> str:
+        return str(row["ssh"]).rpartition("@")[2]
+
+    normal, extra = _tables(host.settings(config))
+    known = {host_name(row) for row in normal.values()}
+    return {name: row for name, row in extra.items() if host_name(row) not in known}
+
+
 def helpers(config: paths.HarnessPaths, repo: Path) -> dict[str, Mapping[str, Any]]:
     """The machines in `[helpers.NAME]` that may run work of this checkout. For any other one they do not exist.
 

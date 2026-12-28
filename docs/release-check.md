@@ -524,7 +524,7 @@ alone. `harness doctor --fix` also creates and repairs release placements, as
 
 ## Which version is where
 
-`harness machines` ends with each machine and each account that is known to have the harness: its version, since when, and why
+`harness machines --details` ends with each machine and each account that is known to have the harness: its version, since when, and why
 the next one was refused. For one that sleeps it is what was known last, and when it was heard. On 26 December 2026 a laptop had
 refused each version for five hours, a second account on a server had got none since the day before, and both were found by chance.
 

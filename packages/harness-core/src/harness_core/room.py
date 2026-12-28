@@ -63,7 +63,7 @@ WHY: Final = {
     "idle_limit": "too few cores were idle over the last minute",
     "minute_unknown": "the last minute is not measured yet",
     "settings_invalid": "host.toml is not valid at this moment",
-    "run_unknown": "nobody can say what one of the runs takes. `harness machines` says which, and what ends it",
+    "run_unknown": "nobody can say what one of the runs takes. `harness machines --details` says which, and what ends it",
 }
 """What a run waits for, in words, by the reason that it hears."""
 WINDOW_S: Final = 0.5
@@ -287,18 +287,28 @@ def look(
 ) -> dict[str, Any]:
     """What `harness machines` shows of the machine it runs on. `obstacle` is what is in the way of this size."""
     # Others see it here, also of a machine on which nobody ever begins a session.
-    full = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
+    full: dict[str, Any] = {"disk": disk_said.told(config, keep=False), "checks": listener_cost.said(config.state), "t3": listener_cost.pressure(config.state, readers=True)}  # fmt: skip
     if table:
         from harness_core import machine_sample
 
         full["host"] = machine_sample.report(config)
     try:
-        return Room(config, needs=needs).view(size) | full
+        return Room(config, needs=needs).view(size, sample=full.get("host")) | full
     except HarnessError as error:
+        if table and error.code in ("room_settings_invalid", "host_settings_invalid"):
+            return {
+                "unreachable": error.code,
+                "obstacle": error.code,
+                "room_error": str(error),
+            } | full
         if table and error.code == "room_no_manager":
             return {"unreachable": error.code, "obstacle": error.code} | full
         if error.code != "room_not_set":
             raise
+        if table:
+            from harness_core import machine_fit
+
+            machine_fit.attach(config, full["host"])
         return {"not_set": proposal(config), "obstacle": error.code} | full
 
 
@@ -410,6 +420,17 @@ def _coming(held: Sequence[Run]) -> int:
     return sum(max(0, run.size.memory - run.resident) for run in held)
 
 
+def _unused(held: Sequence[Run], before: Reading, now: Reading) -> float:
+    """What was promised but has not yet appeared in the measured CPU usage."""
+    span = now.at - before.at
+    expected = 0.0
+    for run in held:
+        used = now.usage.get(run.unit, 0) - before.usage.get(run.unit, 0)
+        rate = used / 1e9 / span if run.unit in before.usage else 0.0
+        expected += max(0.0, run.size.cores - rate)
+    return expected
+
+
 def obstacle(
     ask: Size,
     limits: Ceiling,
@@ -449,11 +470,7 @@ def obstacle(
     span = now.at - before.at
     if not WINDOW_S <= span <= STALE_S:
         return "measuring"
-    expected = 0.0
-    for run in held:
-        used = now.usage.get(run.unit, 0) - before.usage.get(run.unit, 0)
-        rate = used / 1e9 / span if run.unit in before.usage else 0.0
-        expected += max(0.0, run.size.cores - rate)
+    expected = _unused(held, before, now)
     if idle_cores(before, now) - expected < min(ask.cores, now.cpus - NOISE):
         return "cores_in_use"
     # Last, because it may be unknown, and what is in use right now is known all the same.
@@ -873,7 +890,62 @@ class Room:
                 held.append(begin(self.services, self.runs, ask, stop))
             return reason, before
 
-    def view(self, size: Size = LEAST, *, hint: bool = False) -> dict[str, Any]:
+    def _estimate(
+        self,
+        sample: dict[str, Any],
+        held: Sequence[Run],
+        before: Reading,
+        now: Reading,
+        minute: float | None,
+        reason: str,
+    ) -> None:
+        """Use this look's manager data. Do not ask it again or reserve anything."""
+        from harness_core import machine_fit
+
+        if (
+            any(run.unknown for run in held)
+            or not WINDOW_S <= now.at - before.at <= STALE_S
+        ):
+            return
+        limits = self.limits
+        promised = _unused(held, before, now)
+        memory = limits.keep_memory + _coming(held)
+        available = min(
+            limits.size.cores - sum(run.size.cores for run in held),
+            idle_cores(before, now) - promised,
+            limits.max_load
+            - now.load
+            - sum(run.size.cores * math.exp(-run.age / 60) for run in held),
+        )
+        if limits.keep_idle and minute is not None:
+            unseen = sum(run.size.cores * max(0.0, 1 - run.age / 60) for run in held)
+            available = min(available, minute - unseen - limits.keep_idle)
+        machine_fit.attach(
+            self.config,
+            sample,
+            promised=promised + limits.keep_idle,
+            reserved=memory,
+            run_cores=None
+            if reason == "minute_unknown"
+            else 0
+            if reason
+            else max(0.0, available),
+            run_bytes=max(
+                0,
+                min(
+                    now.memory - memory,
+                    limits.size.memory - sum(run.size.memory for run in held),
+                ),
+            ),
+        )
+
+    def view(
+        self,
+        size: Size = LEAST,
+        *,
+        hint: bool = False,
+        sample: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """What `harness machines` shows. One call to the manager, two looks at the machine."""
         runs = self.services.runs()
         now = self.read(self.folder, runs)
@@ -904,6 +976,8 @@ class Room:
         reason = first or obstacle(
             size, self.limits, runs, before, now, minute, reserved
         )
+        if sample:
+            self._estimate(sample, held, before, now, minute, reason)
         if hint:
             # A hint ranks machines for any size. Only _decide can grant a place, with the actual tools and filesystem.
             ceiling = self.limits.size

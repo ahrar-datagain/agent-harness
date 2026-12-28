@@ -48,6 +48,7 @@ from harness_core import (
     disk_said,
     files,
     fs,
+    machine_sample,
     parts,
     paths,
     results,
@@ -134,6 +135,8 @@ CODE: Final = (
     "fs",
     "host",
     "listener_cost",
+    "machine_fit",
+    "machine_history",
     "machine_sample",
     "parts",
     "paths",
@@ -640,6 +643,7 @@ def look(
     with _connected(machine, Stop(), prints=2) as line:
         line.send(b"j", json.dumps(job).encode())
         kind, said = line.receive(_REPLY_S)
+        received = time.time()
         if kind == b"r":
             # Whoever leaves now ends it before it has removed its folder. But nobody waits long for a disk that hangs.
             with suppress(Gone):
@@ -648,7 +652,7 @@ def look(
         view = json.loads(said)
         if kind != b"r" or type(view["obstacle"]) is not str:
             raise ValueError
-    return view
+    return machine_sample.received(view, received) if table else view
 
 
 @contextmanager
@@ -664,7 +668,7 @@ def watching(machine: Machine, stop: Stop) -> Generator[Callable[[], dict[str, A
                 answer = json.loads(body)
                 if kind != b"?" or type(answer["obstacle"]) is not str:
                     raise ValueError
-                return answer
+                return machine_sample.received(answer, time.time())
 
         try:
             yield ask
@@ -1205,12 +1209,28 @@ def _answer(
     line.silence = job["silence"]
     if job.get("watch"):
         kept.set()
+        config = paths.resolve()
+        measured: dict[str, Any] = {}
+        again = 0.0
+        view: dict[str, Any]
         # No job, store or content on this connection. Heartbeats alone cannot keep the watcher alive.
         while (kind := line.receive(SILENCE_S)[0]) == b"?":
+            due = time.monotonic() >= again
+            if due:
+                again = time.monotonic() + machine_sample.PERIOD
+                measured = {}
+                with suppress(HarnessError, OSError, ValueError):
+                    machine_sample.tend(config)
+                    measured = machine_sample.cached(config)
             try:
-                view = Room(paths.resolve()).view(hint=True)
+                view = Room(config).view(hint=True, sample=measured if due else None)
             except HarnessError as error:
                 view = {"obstacle": error.code}
+                measured.pop("fits", None)
+                measured.pop("intervals", None)
+            if measured:
+                view["host"] = measured
+                view["sent_at"] = time.time()
             view["observer"] = own.name
             line.send(b"?", json.dumps(view).encode())
         if kind != b"k":
@@ -1223,12 +1243,15 @@ def _answer(
             tools.first(
                 [tools.find(paths.resolve(), name) for name in job["tools"]], "/usr/bin"
             )
-            return look_here(
+            view = look_here(
                 paths.resolve(),
                 Size(*job["look"]),
                 job["can"],
                 table=job.get("table") is True,
             )
+            if "host" in view:
+                view["sent_at"] = time.time()
+            return view
         except HarnessError as error:
             # A Mac gives nothing to runs, and its disk can be full all the same.
             full = disk_said.told(paths.resolve(), keep=False)

@@ -1,7 +1,7 @@
 # One listener for all hooks
 
 `harness listener` shows availability, time per step and cost by part, and `harness listener texts` [what each of our texts costs](#what-changes-nothing-goes-by-itself)
-and [with how much a conversation begins](#what-a-conversation-begins-with). `harness doctor` and `harness machines` include the average.
+and [with how much a conversation begins](#what-a-conversation-begins-with). `harness doctor` and `harness machines --details` include the average.
 The installed harness starts `harness-listener.service` on Linux or `agent-harness.listener` on macOS.
 Workers share loaded code and reopen replaced stores. Only local requests with the user's key reach them.
 

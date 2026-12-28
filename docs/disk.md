@@ -82,7 +82,7 @@ what T3 wants for its next update (it copies its database first: 1.05 times the 
 
 - **First at the start of every session on that machine, if somebody has to act now.** Then the line asks the session to tell its user.
   What is only `Soon` stands in `harness brief`, and once on the desk of whoever leads the machines. It comes on top of the ten lines of a brief, so nothing else is cut off for it.
-- **On all other machines in `harness machines`,** also of a machine that gives nothing to runs, such as a Mac.
+- **On all other machines in `harness machines --details`,** also of a machine that gives nothing to runs, such as a Mac.
 - **At the start of sessions on the other machines,** if somebody has to act now and no session on that machine was told so for a
   day. Only whoever works in the main folder of a project is told, and only they count: a session in a worktree and a helper
   answer whoever has sent them, who can be on another machine. A thread that only goes on has heard nothing. If T3 can't be

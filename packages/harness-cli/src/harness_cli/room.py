@@ -71,7 +71,7 @@ _ENDED = {
     "machine_not_for_this_checkout": "not for this checkout",
     "machine_settings_changed": "host.toml has changed meanwhile, so the content was not sent",
     "content_differs": "what arrived, or what the build made of it, is not the commit",
-    "room_not_set": "that machine has no [room] yet, see `harness machines`",
+    "room_not_set": "that machine has no [room] yet, see `harness machines --details`",
     "room_too_large": "it asks for more than that machine gives to runs",
     "room_too_few_processors": "it asks for more cores than it may use there",
     "room_disk_never_enough": "the whole disk there is too small for it",
@@ -90,7 +90,7 @@ _ENDED = {
     "group_elsewhere": "the machine puts runs where they cannot be seen, so none can be held",
 }
 _NOT_SET = {
-    "room_not_set": "this machine has not said what runs may take. `harness machines` shows the lines for host.toml, --set-up writes a new one",
+    "room_not_set": "this machine has not said what runs may take. `harness machines --details` shows the lines for host.toml, --set-up writes a new one",
     "machines_not_set": "nothing goes with --on until host.toml has a [machines]. An empty one is enough for `here`",
 }
 _SAID = {
@@ -207,7 +207,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--wait", type=_seconds, default=3600.0, metavar="TIME", help="default 1h"
     )
-    parser.add_argument("--label", default="", help="shown by `harness machines`")
+    parser.add_argument(
+        "--label", default="", help="shown by `harness machines --details`"
+    )
     parser.add_argument(
         "--report", type=Path, metavar="FILE", help="a new file for the outcome as JSON"
     )
@@ -609,7 +611,7 @@ def _travel(
     if came.back:
         _say(f"what it has left in $HARNESS_OUT did not come back ({came.back})")
     if came.cleaning:
-        _say(f"cleanup pending for {came.outcome.run}. See harness machines")
+        _say(f"cleanup pending for {came.outcome.run}. See harness machines --details")
     elif not came.outcome.removed:
         _say("no word that its folder there was removed. The next run there clears it.")
     return came.outcome, {
@@ -816,6 +818,8 @@ def _finish(done: Outcome) -> int:
 
 
 def machines(argv: Sequence[str]) -> int:
+    from harness_core import machine_share
+
     parser = argparse.ArgumentParser(
         prog="harness machines",
         description="Show the emptiest machines first and the measurement behind each state.",
@@ -830,6 +834,11 @@ def machines(argv: Sequence[str]) -> int:
         action="store_true",
         help="also show each name's runs, queue, pause, warnings, settings and versions",
     )
+    output.add_argument(
+        "--sample",
+        action="store_true",
+        help="only this host's measurements as JSON, without querying any other machine",
+    )
     parser.add_argument(
         "--set-up",
         action="store_true",
@@ -837,6 +846,14 @@ def machines(argv: Sequence[str]) -> int:
     )
     args = parser.parse_args(argv)
     config = paths.resolve()
+    if args.sample:
+        from harness_core import machine_sample
+
+        if args.set_up:
+            parser.error("--sample cannot be combined with --set-up")
+        sample = machine_table.sample(machine_sample.report(config))
+        print(json.dumps(sample | {"sent_at": time.time()}))
+        return 0
     if args.set_up:
         room.set_up(config)
     others = dict(machines_.load(config))
@@ -852,11 +869,15 @@ def machines(argv: Sequence[str]) -> int:
         asked = {
             name: pool.submit(_look, machine) for name, machine in destinations.items()
         }
+        # Hosts set up for versions alone. No job is allowed, even in this checkout.
+        for name, row in machines_.only_helpers(config).items():
+            if not row["checkouts"] and name not in asked:
+                asked[name] = pool.submit(machine_share.sample_only, row)
         views = {machines_.HERE: room.look(config, table=True)}
         views |= {name: answer.result() for name, answer in asked.items()}
     now = time.time()
-    table = machine_table.rows(views, now)
     unknown = machines_.unknown(config)
+    table = machine_share.details(config, views, now, warnings=unknown)
     if not args.json:
         _table(table)
         if not (args.details or args.set_up):
@@ -873,13 +894,28 @@ def machines(argv: Sequence[str]) -> int:
         said = {"schema": 1, "machines": rows, "trips": ends, "unknown": unknown, "versions": has, "table": table}  # fmt: skip
         print(json.dumps(said))
         return 0
+    from harness_core import machine_activity
+
+    active = [
+        f"{row['name']} — {machine_activity.render(row['activity'])}"
+        for row in table
+        if row.get("activity")
+    ]
+    if active:
+        print(*active, sep="\n", end="\n\n")
     for name, view in views.items():
-        if others:
+        if len(views) > 1:
             print(f"--- {name}")
         if sample := view.get("host"):
+            if (problem := sample.get("cutoff_error")) and problem != view.get(
+                "room_error"
+            ):
+                print(problem)
             _host(sample)
-        if "unreachable" in view and "host" in view:
-            print(f"Runs unavailable: {view['unreachable']}")
+        if view.get("obstacle") == "observation_only":
+            print("Measurements only. No checkout can send runs here.")
+        elif "unreachable" in view and "host" in view:
+            print(f"Runs unavailable: {view.get('room_error', view['unreachable'])}")
         elif "unreachable" in view:
             print(f"No answer: {view['unreachable']}")
         elif "not_set" in view:
@@ -916,9 +952,11 @@ def _table(table: Sequence[machine_table.Row]) -> None:
     def number(value: float | None) -> str:
         return "?" if value is None else f"{value:.2f}".rstrip("0").rstrip(".")
 
-    lines = [["Machine", "State", "CPU%", "Cores", "RAM free", "Disk free", "I/O%", "T3%", "WAL MiB", "Runs", "Why"]]  # fmt: skip
+    lines = [["Machine", "State", "CPU%", "Cores", "RAM free", "Disk free", "I/O%", "T3%", "WAL MiB", "Agents", "Runs", "Why", "More agents or run cores"]]  # fmt: skip
     for row in table:
         wal = row["t3_wal"]
+        agents = row.get("activity", {}).get("agents")
+        fit = row.get("fits", {})
         lines.append(
             [
                 ",".join(row["aliases"]),
@@ -930,32 +968,43 @@ def _table(table: Sequence[machine_table.Row]) -> None:
                 number(row["disk_wait"]),
                 number(row["t3_main"]),
                 number(wal / (1 << 20) if wal is not None else None),
+                number(sum(agents.values())) if agents is not None else "?",
                 row["runs"],
                 row["reason"],
+                f"{fit.get('agents', '?')} or {fit.get('cores', '?')}",
             ]
         )
     widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
     for line in lines:
         print(
             "  ".join(
-                cell.rjust(width) if 2 <= i <= 8 else cell.ljust(width)
+                cell.rjust(width) if 2 <= i <= 9 else cell.ljust(width)
                 for i, (cell, width) in enumerate(zip(line, widths, strict=True))
             ).rstrip()
         )
     print("Free space in GiB. I/O is time stalled in the last minute. ? means unknown.")
+    if any(row.get("fits") for row in table):
+        print(
+            "Estimates use up to seven days of measured demand. Agent measurements cover Linux Claude processes only."
+        )
+    if any(len(row["aliases"]) > 1 for row in table):
+        print("Runs follow the machine names in order, separated by /.")
 
 
 def _host(sample: Mapping[str, Any]) -> None:
     """Additional host counters, also where there is no run manager."""
+    if intervals := sample.get("intervals"):
+        counts = ", ".join(f"{k} {n}" for k, n in intervals.items())
+        print(f"Occupied ten-minute intervals used for the estimates ({counts}).")
 
     def value(key: str, divisor: int = 1) -> str:
         raw = sample.get(key)
         return "?" if raw is None else f"{raw / divisor:.4g}"
 
-    if problem := sample.get("cutoff_error"):
-        print(problem)
     print(
-        f"Host: {value('idle_cores')} cores idle, load {value('load')}, "
+        f"Host: {value('idle_cores')} of {value('cores')} cores idle, load {value('load')}, "
+        f"RAM {value('memory_free_gb')} of {value('memory_total_gb')} GiB free, "
+        f"disk {value('disk_free_gb')} of {value('disk_total_gb')} GiB free, "
         f"CPU wait {value('cpu_wait')}%, memory wait {value('memory_wait')}%"
     )
     print(

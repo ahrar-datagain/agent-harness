@@ -208,6 +208,7 @@ def tend(config: paths.HarnessPaths) -> None:
     """The listener's periodic look, even without a T3 client. Never wait in the front or a hook."""
     from harness_core import (
         listener_cost,
+        machine_fit,
         machine_sample,
         machines,
         migration_view,
@@ -234,6 +235,7 @@ def tend(config: paths.HarnessPaths) -> None:
             )
         if kept.get("here", {}).get("id", here) != here:
             return
+        machine_fit.observe(config, time.time())
         rules = places_files.rules(config)
         peers = machines.load(config)
         receives = rules.reader_slots or (rules.take and peers)
