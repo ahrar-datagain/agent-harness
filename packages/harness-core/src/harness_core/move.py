@@ -748,7 +748,11 @@ def look(
     machine, _ = target(config, name)
     now = seen(thread)
     folder = _may_go(now)
-    record["left"] = _held(config, thread, folder)
+    source = move_code.entry(folder, record)
+    root = source[0].root if source else folder
+    if source and root != folder and not move_there.same_place(now["root"], source[1]):
+        raise No("The linked checkout does not belong to this thread's project.")
+    record["left"] = _held(config, thread, root)
     if now["fork"]:
         record["left"].append(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
@@ -760,10 +764,18 @@ def look(
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
-    kind, repos = move_code.find(folder)
-    record["items"], keys = open_items(config, thread, folder, repos)
+    kind, repos = move_code.find(folder, source=source)
+    if "kind" in record and kind != record["kind"]:
+        raise No("The thread's folder changed during the scan. Try again.")
+    record["items"], keys = open_items(config, thread, root, repos)
+    if kind == "one":
+        if source is None:
+            raise No("A repository appeared in the thread's folder. Try again.")
+        record["checkout"] = move_code.registration(folder, source[0])
+    else:
+        source = None
     rows = move_code.each(
-        lambda one: move_code.describe(Path(one["path"]), kind),
+        lambda one: move_code.describe(Path(one["path"]), kind, source=source),
         [{"path": str(one)} for one in repos],
     )
     if card and any(one["open"] != one["commit"] for one in rows):
@@ -772,8 +784,8 @@ def look(
             f"There is open work in {names}. A move that waits for a person can't take it along. Commit it, then ask again."
         )
     project = _project_of(rows, kind)
-    record["loose"] = move_code.beside(kind, folder, project)
-    ids = _searched(record, folder)
+    record["loose"] = move_code.beside(kind, root, project)
+    ids = _searched(record, root)
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
@@ -801,6 +813,8 @@ def look(
         _stay(record, row, changed, why)
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))
+    if source:
+        move_code.unchanged(folder, source[0])
     there = ask(
         name,
         machine,
@@ -849,7 +863,7 @@ def look(
         "project": str(project),
         "project_there": there["project"],
         "project_id": there["project_id"] if kind == "one" else there["moved_id"],
-        "linked": move_code.linked(kind, folder, project),
+        "linked": move_code.linked(kind, root, project),
         "notice": now["going"].get("handoffId", ""),
         "label": _label(rows[0], record["move"]),
         "old": _old_paths(config, thread, folder),
@@ -872,6 +886,8 @@ def look(
         record[key] = [printable(one) for one in record[key]]
     for row in rows:
         row["home"] = str(_absolute(row["home"], there["home"]))
+    if source:
+        move_code.unchanged(folder, source[0])
     return cast(list[dict[str, Any]], there["repos"])
 
 
@@ -1079,6 +1095,7 @@ def send(
     config: paths.HarnessPaths, record: Record, have: Sequence[Mapping[str, Any]]
 ) -> None:
     """Bring everything there under names that nobody uses. If it fails, nothing of it stays, here or there."""
+    checkout = move_code.check(record)
     machine, _ = target(config, record["machine"])
     work = files.ensure_private_dir(
         config.state / "moves" / record["move"], base=config.state
@@ -1089,7 +1106,9 @@ def send(
         def pack(row: Mapping[str, Any]) -> tuple[int, int]:
             at: int = row["at"]
             area = move_code.area(record["move"], at)
-            return move_code.pack(repos[at], have[at], area, work / f"{at}.bundle")
+            return move_code.pack(
+                repos[at], have[at], area, work / f"{at}.bundle", checkout=checkout
+            )
 
         sizes = move_code.each(pack, [{"at": at} for at in range(len(repos))])
         parts = [work / f"{at}.bundle" for at, size in enumerate(sizes) if size[0]]
@@ -1108,6 +1127,7 @@ def send(
         listed = [(one.name, one.stat().st_size, _digest(one)) for one in parts]
         job = {"do": "prepare", "note": note, "parts": listed}
         # From here on something may lie there.
+        move_code.check(record)
         save(config, record, "sending")
         told = ask(record["machine"], machine, job, _blocks(parts), seconds=_CARRY_S)
         record["project_id"] = told["moved_id"] or record["project_id"]
@@ -1270,7 +1290,9 @@ def _leave(
 
 def _try(work: Callable[[], None], config: paths.HarnessPaths, record: Record) -> None:
     try:
+        move_code.check(record)
         work()
+        move_code.check(record)
     except Exception:
         _return(config, record)
         raise
@@ -1291,6 +1313,7 @@ def _hold(config: paths.HarnessPaths, record: Record) -> None:
     if why := _busy(now):
         raise move_code.Again(f"the thread is needed again: {why}.")
     _may_go(now)
+    move_code.check(record, folder=Path(now["folder"]))
     rows = move_code.each(
         lambda row: move_code.describe(Path(row["path"]), record["kind"]),
         record["repos"],
@@ -1491,16 +1514,13 @@ def _clear_there(config: paths.HarnessPaths, name: str, move: str) -> bool:
 
 
 def _thaw(record: Record, *, release: bool) -> list[str]:
+    if record.get("kind") == "one" or "checkout" in record:
+        return move_code.release(record) if release else []
     if "kind" not in record or not Path(record["folder"]).is_dir():
         return []
     if record.get("top"):
         move_code.uncover(Path(record["folder"]), record["note"], record["top"])
         record["top"] = None
-    if record["kind"] == "one":
-        # T3 took what was there at that moment, so nothing was held still and nothing can be newer.
-        if release:
-            move_code.let_go(Path(record["folder"]))
-        return []
     said = move_code.each(
         lambda row: move_code.thaw(row, release=release), record["repos"]
     )

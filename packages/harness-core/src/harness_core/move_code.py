@@ -9,14 +9,18 @@ back, from any point at which this was cut off.
 import json
 import os
 import re
+import select
 import shutil
+import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Final
 
 from harness_core import hidden_files, own_changes, parity
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import GIT_S, offline
 from harness_core.move_there import (
     AREA,
     KEPT,
@@ -31,6 +35,7 @@ from harness_core.move_there import (
     work_tree,
     worktrees,
 )
+from harness_core.processes import finish_group
 
 # What the scripts of 24 December 2026 left in the folders they moved.
 _OLD_NOTE: Final = ".t3-move"
@@ -66,23 +71,107 @@ _MADE_ON: Final = re.compile(r"(?:WIP on|On) (.+?): ")
 # How far back the history of a folder is searched for commits that nothing else holds.
 _REFLOG: Final = 500
 
+type Source = tuple[hidden_files.IndexStamp, Path]
+_CHANGED: Final = (
+    "The thread's checkout or its registration changed. Check the folder and try again."
+)
 
-def find(folder: Path) -> tuple[str, list[Path]]:
+
+def registration(folder: Path, stamp: hidden_files.IndexStamp) -> str:
+    """The same registration across a wait or restart. Files and the index get a fresh scan each time."""
+    stable = stamp._replace(directory=stamp.directory[-2:], index_key=())
+    return sha256(json.dumps([folder, stable], default=str).encode()).hexdigest()
+
+
+def entry(folder: Path, record: Mapping[str, Any]) -> Source | None:
+    """Only a link-free container can be explored without first proving a Git registration."""
+    if str(folder) != record.get("folder", str(folder)):
+        raise No(_CHANGED)
+    if "checkout" in record or record.get("kind") == "one":
+        return _source(folder, check(record))
+    try:
+        parity.checked_path(folder)
+    except parity.UnsafeCheckout:
+        # Only the moving proof can admit a link, including one earlier in the name.
+        return _source(folder)
+    return _source(folder) if os.path.lexists(folder / ".git") else None
+
+
+def check(
+    record: Mapping[str, Any], *, folder: Path | None = None
+) -> hidden_files.IndexStamp | None:
+    """Keep the first registration, even if another checkout stands on exactly the same commit."""
+    if record.get("kind") == "many" and "checkout" not in record:
+        return None
+    try:
+        at = Path(record["folder"])
+        (row,) = record["repos"]
+        before = _index(at)
+        if (
+            record.get("kind") != "one"
+            or (folder is not None and at != folder)
+            or row["path"] != str(before.root)
+            or before.folder == before.root / ".git"
+            or not before.index_key
+            or record.get("top")
+            or record["project"] != str(before.folder.parents[2])
+        ):
+            raise No(_CHANGED)
+        if "checkout" in record:
+            if record["checkout"] != registration(at, before):
+                raise No(_CHANGED)
+        else:
+            # Old records can prove only a physical path whose registration predates the request.
+            old = record["old"][-1]
+            evidence = (
+                at,
+                at / ".git",
+                before.folder / "gitdir",
+                before.folder / "HEAD",
+            )
+            if (
+                at != before.root
+                or old["path"] != str(at)
+                or old["real"] != str(at)
+                or not all(one.lstat().st_ctime <= record["at"] for one in evidence)
+            ):
+                raise No(_CHANGED)
+    except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+        raise No(_CHANGED) from exc
+    return before
+
+
+def find(folder: Path, *, source: Source | None = None) -> tuple[str, list[Path]]:
     """`one` repository, or a plain folder with `many`. A folder that has moved before has our small Git folder on top."""
+    at = folder
+    source = source or entry(at, {})
+    if source:
+        unchanged(folder, source[0])
+        folder = source[0].root
     if came := unfinished(folder):
         raise No(
             f"This thread came from {came['from']}, and its folder here is not complete yet. "
             f"First: `harness move finish {came['move']}`"
         )
-    below = sorted(one for one in folder.iterdir() if one.is_dir() and is_repo(one))
-    if not is_repo(folder):
+    below = sorted(
+        one
+        for one in folder.iterdir()
+        if one.is_dir(follow_symlinks=False) and is_repo(one)
+    )
+    if not source:
         if below:
             return "many", below
         raise No(
             f"There is no repository in {folder}, so there is nothing T3 could move."
         )
+    unchanged(at, source[0])
     holds = set(run_git(folder, "ls-files").splitlines())
+    unchanged(at, source[0])
     if below and holds <= {NOTE, _OLD_NOTE}:
+        if at != folder:
+            raise No(
+                "A linked folder around several repositories cannot be moved through an alias."
+            )
         return "many", below
     if holds and holds <= {NOTE, _OLD_NOTE}:
         raise No(
@@ -126,10 +215,17 @@ def _git_folder(repo: Path) -> Path:
     return Path(run_git(repo, "rev-parse", "--absolute-git-dir"))
 
 
-def _source(repo: Path) -> tuple[hidden_files.IndexStamp, Path]:
-    before = _index(repo)
+def unchanged(folder: Path, before: hidden_files.IndexStamp) -> None:
+    if _index(folder) != before:
+        raise No(_CHANGED)
+
+
+def _source(repo: Path, before: hidden_files.IndexStamp | None = None) -> Source:
+    before = before or _index(repo)
+    at = repo
     repo = before.root
     trees = worktrees(repo)
+    unchanged(at, before)
     home = Path(trees[0].removeprefix("worktree "))
     if trees.count(f"worktree {before.listed}") != 1 or (
         repo != home and before.folder.parent.parent != home / ".git"
@@ -138,9 +234,11 @@ def _source(repo: Path) -> tuple[hidden_files.IndexStamp, Path]:
     return before, home
 
 
-def describe(repo: Path, kind: str) -> dict[str, Any]:
+def describe(repo: Path, kind: str, *, source: Source | None = None) -> dict[str, Any]:
     """Where a repository stands and all that is open in it, as commits. Nothing in the checkout changes."""
-    before, home = _source(repo)
+    before, home = source or _source(repo)
+    if source:
+        unchanged(repo, before)
     repo = before.root
     if not is_repo(home):
         raise No(f"{repo.name}: its main folder is no checkout, so it can't go along.")
@@ -471,14 +569,24 @@ def _alone(
 
 
 def pack(
-    row: dict[str, Any], there: Mapping[str, Any], area: str, into: Path
+    row: dict[str, Any],
+    there: Mapping[str, Any],
+    area: str,
+    into: Path,
+    *,
+    checkout: hidden_files.IndexStamp | None = None,
 ) -> tuple[int, int]:
     """What the other machine lacks, as one file. Returns its size, which is 0 if nothing is missing, and that of a checkout.
 
     Commits that only the conversation or the notes name go along too, if no branch or name over there reaches them. That
     the commit itself lies there says nothing: without a name Git clears it away one day.
     """
-    repo = Path(row["path"])
+    # These commands use only shared objects and refs. Never rediscover their store
+    # through a checkout that could be replaced between making and dropping the refs.
+    repo = checkout.folder.parent.parent if checkout else Path(row["path"])
+    store = parity.checked_path(repo).lstat() if checkout else None
+    if checkout:
+        unchanged(checkout.root, checkout)
     asked = "".join(f"{one}\n" for one in there["refs"])
     seen = run_git(repo, "cat-file", "--batch-check", data=asked).splitlines()
     known = [
@@ -503,13 +611,35 @@ def pack(
     size = sum(int(one) for one in files.split() if one.isdecimal())
     if not run_git(repo, "rev-list", "--max-count=1", "--stdin", data=line):
         return 0, size
-    names = "".join(f"update {area}/{key} {one}\n" for key, one in wanted.items())
-    run_git(repo, "update-ref", "--stdin", data=names)
+
+    def same_store() -> None:
+        if store is None or not os.path.samestat(
+            store, parity.checked_path(repo).lstat()
+        ):
+            raise No(_CHANGED)
+
+    def temporary(action: str) -> None:
+        names = "".join(f"{action} {area}/{key} {one}\n" for key, one in wanted.items())
+        if not checkout:
+            run_git(repo, "update-ref", "--stdin", data=names)
+            return
+        try:
+            _update(repo, names, same_store)
+        except (No, OSError, HarnessError, subprocess.TimeoutExpired) as exc:
+            raise No(
+                "Could not confirm the original Git store or its temporary refs. "
+                f"Check {area} in the original repository before retrying."
+            ) from exc
+
+    temporary("create" if checkout else "update")
     try:
         line = "".join(f"{area}/{key}\n" for key in wanted) + "".join(known)
         run_git(repo, "bundle", "create", "--quiet", str(into), "--stdin", data=line)
     finally:
-        drop(repo, area)
+        if checkout:
+            temporary("delete")
+        else:
+            drop(repo, area)
     return into.stat().st_size, size
 
 
@@ -581,11 +711,104 @@ def thaw(row: Mapping[str, Any], *, release: bool) -> str:
     return ""
 
 
-def let_go(repo: Path) -> None:
+def release(record: Mapping[str, Any]) -> list[str]:
+    """After departure, uncertainty keeps the branch here. It must not prevent arrival."""
+    try:
+        before = check(record)
+        if not before:
+            raise No(_CHANGED)
+        at = Path(record["folder"])
+        _source(at, before)
+        let_go(before.root, checked=(at, before, record["repos"][0]))
+    except No, OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired:
+        return [
+            "Could not confirm release of the original checkout. Check its folder and branch with "
+            "`git worktree list` before detaching it by hand."
+        ]
+    return []
+
+
+def let_go(
+    repo: Path,
+    *,
+    checked: tuple[Path, hidden_files.IndexStamp, Mapping[str, Any]] | None = None,
+) -> None:
     """The folder stays on its commit, and its branch is free to move forward when the thread comes back."""
+    if checked:
+        unchanged(checked[0], checked[1])
+        repo = checked[1].folder
     head = run_git(repo, "rev-parse", "HEAD")
-    if run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False):
-        run_git(repo, "update-ref", "--no-deref", "HEAD", head, head)
+    branch = run_git(repo, "symbolic-ref", "--quiet", "HEAD", check=False)
+    if checked is None:
+        if branch:
+            run_git(repo, "update-ref", "--no-deref", "HEAD", head, head)
+        return
+    at, before, row = checked
+    if not branch and not row["branch"]:
+        return
+    if branch != f"refs/heads/{row['branch']}" or head != row["commit"]:
+        raise No(_CHANGED)
+    _update(
+        before.folder,
+        f"update HEAD {head} {head}\n",
+        lambda: unchanged(at, before),
+        lock_head=True,
+    )
+
+
+def _update(
+    folder: Path, updates: str, check: Callable[[], None], *, lock_head: bool = False
+) -> None:
+    """Git has entered the original folder before it receives any instructions.
+
+    Shared temporary refs have unique names and expected values. For HEAD, even a new
+    branch at the same commit matters, so check the registration again under Git's lock.
+    """
+    command = [
+        "git",
+        "--git-dir=.",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "update-ref",
+        "--no-deref",
+        "--stdin",
+    ]
+    clean = offline({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    with subprocess.Popen(
+        command,
+        cwd=folder,
+        env=clean,
+        start_new_session=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=0,
+    ) as git:
+        try:
+            check()
+            if not lock_head:
+                git.communicate(updates.encode(), timeout=GIT_S)
+                if git.returncode:
+                    raise No(_CHANGED)
+                return
+            assert git.stdin and git.stdout
+            git.stdin.write(f"start\n{updates}prepare\n".encode())
+            for answer in (b"start: ok\n", b"prepare: ok\n"):
+                if (
+                    not select.select([git.stdout], [], [], GIT_S)[0]
+                    or git.stdout.readline() != answer
+                ):
+                    raise No(_CHANGED)
+            try:
+                check()
+            except BaseException:
+                git.communicate(b"abort\n", timeout=GIT_S)
+                raise
+            out, _ = git.communicate(b"commit\n", timeout=GIT_S)
+            if git.returncode or out != b"commit: ok\n":
+                raise No(_CHANGED)
+        finally:
+            finish_group(git)
 
 
 def _back(repo: Path, row: Mapping[str, Any]) -> None:
