@@ -43,6 +43,14 @@ class Edited(ValueError):
     """We cannot prove that the registration is still ours."""
 
 
+class Invalid(ValueError):
+    """The settings were malformed before we could identify a managed entry."""
+
+
+def record_path(path: Path, state: Path) -> Path:
+    return state / ("registration-" + digest(os.fsencode(path)) + ".json")
+
+
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(items)
     if len(result) != len(items):
@@ -151,7 +159,16 @@ class Change:
 
     @property
     def record(self) -> Path:
-        return self.state / ("registration-" + digest(os.fsencode(self.path)) + ".json")
+        return record_path(self.path, self.state)
+
+    def check_unchanged(self) -> None:
+        info, raw = _snapshot(self.path)
+        if (
+            raw != self.before
+            or self.info
+            and (not info or tree.key(self.info) != tree.key(info))
+        ):
+            raise ValueError
 
     def splice(
         self, text: str, start: int, end: int, value: str, *, delete: bool = False
@@ -183,13 +200,7 @@ class Change:
                 receipt["vacant"] = digest(self.before)
 
         def check() -> None:
-            info, raw = _snapshot(self.path)
-            if (
-                raw != self.before
-                or self.info
-                and (not info or tree.key(self.info) != tree.key(info))
-            ):
-                raise ValueError
+            self.check_unchanged()
             # The receipt contains structural metadata and digests, never settings text.
             # Persist it before exchange so an interruption never strands an unowned hook.
             if receipt and files.read_state(self.record) != receipt:
@@ -391,18 +402,25 @@ def plan(
 ) -> Change:
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
-    text = (raw or b"").decode("utf-8-sig")
-    bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
-    blank = not text.strip(" \t\r\n")
-    root: dict[str, Any] = (
-        {}
-        if blank
-        else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
-    )
     event, container = registration.event, registration.container
-    groups = _validate(root, event, container)
-    if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
-        raise ValueError
+    try:
+        text = (raw or b"").decode("utf-8-sig")
+        bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
+        blank = not text.strip(" \t\r\n")
+        root: dict[str, Any] = (
+            {}
+            if blank
+            else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
+        )
+        groups = _validate(root, event, container)
+        if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
+            raise ValueError
+    except Edited:
+        raise
+    except ValueError as exc:
+        if any(marker.encode() in (raw or b"") for marker in registration.markers):
+            raise
+        raise Invalid from exc
     text = bom + text
     codex = container == "hooks" and path.name == "hooks.json"
     if codex and bom:
