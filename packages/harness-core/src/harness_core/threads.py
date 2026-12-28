@@ -105,6 +105,14 @@ CURRENT_STATE: Final = f"CASE WHEN {_ASKED} THEN 'waiting' ELSE r.status END"
 RUNNING: Final = "running"
 REQUESTED: Final = frozenset(("queued", "preparing", "starting"))
 """For reporting, a requested turn has yet to begin. Placement reserves its own room."""
+HANGS: Final = "hangs"
+_HANGS_S: Final = 3600
+
+
+def stands(state: str, last: float, now: float) -> str:
+    """The same state, or that the thread hangs: its turn was asked for and has not begun in an hour. Nobody reads anything there. On 27
+    December 2026 one began to hang, and in 36 hours other agents wrote it 38 messages."""
+    return HANGS if state in REQUESTED and now - last > _HANGS_S else state
 
 
 def _which(of: str) -> str:
@@ -129,6 +137,7 @@ DEPARTED: Final = f"""{_json("t", "handoff.state")} IS 'departed'"""
 OPEN_THREAD: Final = f"""{_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
     AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
 _OPEN: Final = _which(f"{DEPARTED} OR {OPEN_THREAD}")
+_NAMED: Final = _which("t.thread_id IN (SELECT value FROM json_each(?))")
 _SHUT: Final = f"""
     SELECT t.thread_id FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
      WHERE {DEPARTED} OR NOT ({OPEN_THREAD})
@@ -423,14 +432,20 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
 
 def over(names: Collection[str]) -> set[str]:
     """In which of these threads of this machine nobody works any more: somebody has settled, archived, deleted or stopped it, it has left,
-    or it is a child that has done its task. One that T3 has only put to rest goes on with the next message, and of one that T3 doesn't
-    have here nobody knows it."""
-    asked, functions = json.dumps([*names]), ("coalesce", "json_extract", "json_valid")
-    columns = {_THREADS: _COLUMNS[_THREADS]}
-    with t3_runs.table_reader(columns, {}, functions=functions) as db:
+    it is a child that has done its task, or it hangs. One that T3 has only put to rest goes on with the next message, and of one that T3
+    doesn't have here nobody knows it."""
+    asked = json.dumps([*names])
+    functions = ("coalesce", "json_extract", "json_valid", "max")
+    with t3_runs.table_reader(
+        _COLUMNS, _INDEXES, functions=functions, queries=("open",)
+    ) as db:
         shut = {name for (name,) in db.execute(_SHUT, (asked,))}
+        rows = db.execute(_NAMED, (asked,)).fetchall()
+    some = [_thread(row, json.loads(row[4] or "[null, null, null, null]")) for row in rows]  # fmt: skip
+    hang = {one.id for one in some if stands(one.state, one.last, time.time()) == HANGS}
     stopped = {name for name, rest in rests(names).items() if rest.at}
-    return shut - {one.id for one in put_to_rest(shut) if not one.finished} | stopped
+    rest = {one.id for one in put_to_rest(shut) if not one.finished}
+    return shut - rest | stopped | hang
 
 
 PERSON: Final = "person"

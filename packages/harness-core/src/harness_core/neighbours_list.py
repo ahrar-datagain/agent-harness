@@ -1282,7 +1282,7 @@ def world(db: Any, here: str) -> tuple[World, Found]:
 def _world(
     machines: Mapping[str, tuple[str, float, float]], rows: Iterable[Part]
 ) -> World:
-    all_ = World({**machines})
+    all_, now = World({**machines}), time.time()
     repos: list[tuple[str, float, Row]] = []
     for machine, name, _, shift, said in rows:
         if name == HANDED:
@@ -1291,7 +1291,9 @@ def _world(
             repos += [(machine, shift, said)] if said.get("id") else []
             continue
         for id_, row in said["threads"].items():
-            all_.people[machine, id_] = {**row, "last": row["last"] + shift}
+            last = row["last"] + shift
+            state = threads.stands(row["state"], last, now)
+            all_.people[machine, id_] = {**row, "last": last, "state": state}
         all_.moved |= {(machine, old): address(to) for old, to in said["moved"].items()}
         for pair, when in said["heard"].items():
             to, _, sender = pair.partition("\t")
@@ -1308,9 +1310,7 @@ def _world(
         for id_, (n, at, held) in queued.get("of", {}).items():
             left = id_ in queued.get("left", ())
             all_.waits[machine, id_] = n, at + shift, bool(held), left
-    # What one machine knows to be published is published for all of them.
     done = {(said["id"], key) for _, _, said in repos for key in said["published"]}
-    # A commit that several say they made belongs to the one that did it first, also between machines.
     first: dict[tuple[str, str], tuple[float, Address]] = {}
     ranges: list[tuple[str, str, str, Address, float, int, int]] = []
     made: list[tuple[str, Address, str, float, Row]] = []

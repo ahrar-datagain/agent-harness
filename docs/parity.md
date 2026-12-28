@@ -101,7 +101,8 @@ branch that a repository with Git's `reftable` format is on.
 
 A current Radar claim indicates a lease for a path in one checkout. It
 does not establish that a process is running. It ends at once if somebody
-settles, archives or stops the thread, or if a child has done its task. The
+settles, archives or stops the thread, if a child has done its task, or if
+its turn was asked for an hour ago and never began. The
 last holder is still named beside a changed file. A thread that T3 has only
 put to rest keeps its claims until the lease runs out. An old claim without checkout
 identity cannot account for two copies of the same file. Age is estimated
