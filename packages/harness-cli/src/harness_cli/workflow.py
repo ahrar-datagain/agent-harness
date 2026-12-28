@@ -2228,6 +2228,13 @@ def run_ui(argv: Sequence[str]) -> int:
         help="PNG of that route. All pictures of one change go into one call: only the newest call counts.",
     )
     att_p.add_argument(
+        "--before",
+        action="append",
+        default=[],
+        metavar="PNG",
+        help="What that page looked like before the change. Once for each --image, in the same order. For a page that didn't exist: --before nothing.",
+    )
+    att_p.add_argument(
         "--spec-image",
         type=Path,
         default=None,
@@ -2266,6 +2273,20 @@ def run_ui(argv: Sequence[str]) -> int:
     )
     pub_p.add_argument(
         "--check", action="store_true", help="Show what would go out. Send nothing."
+    )
+    pub_p.add_argument(
+        "--shows",
+        action="append",
+        default=[],
+        metavar="KEY:OUTCOME",
+        help="Pin this version to an outcome on the ticket. Give at least eight letters of its ID. Repeat for each outcome.",
+    )
+    pub_p.add_argument(
+        "--ran",
+        action="append",
+        default=[],
+        metavar="COMMIT",
+        help="The commit that ran, as written on the page. Repeat for each build.",
     )
     pub_p.add_argument(
         "--anyone-with-the-link-can-open-it",
@@ -2326,6 +2347,7 @@ def run_ui(argv: Sequence[str]) -> int:
     opts = cli.parse_args(list(argv))
     if opts.action == "publish":
         given = [opts.folder, opts.subject, opts.check, opts.everyone]
+        given += [opts.shows, opts.ran]
         given += [opts.pictures_show_data_of, opts.every_picture_looked_at_by]
         if opts.due and any(given):
             pub_p.error(
@@ -2333,7 +2355,6 @@ def run_ui(argv: Sequence[str]) -> int:
             )
         if not opts.due and not (opts.folder and opts.subject):
             pub_p.error("a walk needs FOLDER and --subject NAME")
-        # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
         os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
     named = getattr(opts, "sub_workspace", None) or opts.workspace
@@ -2370,11 +2391,18 @@ def run_ui(argv: Sequence[str]) -> int:
         author = consult.detect_author_provider()
         if len(opts.route) != len(opts.image):
             cli.error("Name one --route for each --image, in the same order.")
+        if opts.before and len(opts.before) != len(opts.image):
+            cli.error(
+                "Name one --before for each --image, in the same order. For a page that didn't exist: --before nothing."
+            )
         res = ui_proof.attach_visual_proof(
             config,
             ws,
             actor,
             pictures=list(zip(opts.route, opts.image, strict=True)),
+            before=[
+                None if old == ui_proof.NOTHING else Path(old) for old in opts.before
+            ],
             spec_image_path=opts.spec_image,
             compare_image_path=opts.compare_image,
             base_url=opts.base_url,
@@ -2435,7 +2463,6 @@ def run_ui(argv: Sequence[str]) -> int:
 
     if action == "publish":
         say = list[str]().append if as_json else partial(print, flush=True)
-        # Up to its last word, so that a signal cuts off nothing that this says.
         with listening() as stopping:
             if opts.due:
                 done = walks.due(config, ws, say, stopping)
@@ -2446,6 +2473,8 @@ def run_ui(argv: Sequence[str]) -> int:
                         *(config, ws, *asked),
                         whose=opts.pictures_show_data_of,
                         who=opts.every_picture_looked_at_by,
+                        shows=tuple(opts.shows),
+                        ran=tuple(opts.ran),
                         say=say,
                         stopping=stopping,
                     )
@@ -2454,7 +2483,6 @@ def run_ui(argv: Sequence[str]) -> int:
                 print(json.dumps(done, indent=2), flush=True)
         return 0 if done["state"] in ("proven", "checked", "looked") else 3
 
-    # status
     rcpt_arg = str(getattr(opts, "receipt", "") or "")
     if rcpt_arg.startswith("walk-"):
         walk = receipts.latest_walk(config, ws, rcpt_arg.removeprefix("walk-"))

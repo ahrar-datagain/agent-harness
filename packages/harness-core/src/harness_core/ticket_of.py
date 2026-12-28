@@ -11,16 +11,21 @@ along, and an old title doesn't hold them back."""
 import json
 import re
 import sqlite3
+import time
+import uuid
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from harness_core import (
     desk,
     migration_view,
+    neighbours,
     neighbours_list,
     paths,
+    receipts,
     t3_runs,
     threads,
     work,
@@ -54,6 +59,8 @@ _MANY: Final = 2000
 _KEPT_S: Final = 60 * 86_400
 _KEYS: Final = "\tkeys"
 _PAGES: Final = "\tpages"
+_WALKS: Final = "\twalks"
+_CONFLICTS: Final = "\twalk_conflicts"
 _COMMITS: Final = "\tcommits"
 _LINK: Final = 500
 _ALONE: Final = r"(?!\s*(?:,|/|\.\.|…|–|-|and\b|or\b|to\b)\s*(?:and\s+|or\s+)?(?:[A-Z][A-Z0-9]+-)?\d)"
@@ -272,17 +279,26 @@ def _began(config: paths.HarnessPaths, open_: Collection[threads.Thread]) -> dic
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
-    """What this machine tells the others. `heard` are the projects that another machine has named. Without a project in Colophon
-    nothing is read and nothing is said."""
+    """What this machine tells the others. A named walk may precede the first list of projects."""
     known = _all(config.state)
     own: list[str] = known.get(_KEYS, {}).get("keys", [])
     keys = {*own, *heard}
+    pages = {"pages": known.get(_PAGES, {}), "walks": known.get(_WALKS, {})}
+    if pages["walks"]:
+        # Report only our own pages, with all the builds known for their exact versions.
+        _, builds = _observations(config.state, known)
+        for versions in pages["walks"].values():
+            for version, page in versions.items():
+                runs = builds.get((page["site_id"], version), {})
+                page["ran"] = sorted(
+                    [repo, oid] for repo, ids in runs.items() for oid in ids
+                )
     if not keys:
-        return {}
+        return pages if pages["walks"] else {}
     said: Row = {
         "threads": look(config, open_, keys, now),
         "keys": own,
-        "pages": known.get(_PAGES, {}),
+        **pages,
         # harness: allow-loop-io one small file for each thread that a ticket has started
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
@@ -346,17 +362,201 @@ def handed(state: Path, thread: str, title: str, now: float) -> None:
         neighbours_list.keep_all(db, now, {_COMMITS: {**its, thread: [named[1], now]}})
 
 
-def published(state: Path, thread: str, link: str, now: float) -> None:
-    """This thread has just published a page. It belongs to what has come out of its ticket."""
-    if not (ticket := of(state, thread).ticket):
-        return
+def walk_id(ticket: str, site: str, outcome: str, first: str = "") -> str:
+    """One ID from the first version on a pin until unlink. Older pins had no first version."""
+    name = f"harness ticket\n{ticket}\n{site}\n{outcome}"
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name + (f"\n{first}" if first else "")))
+
+
+def walk_pin(
+    ticket: str,
+    site: str,
+    version: str,
+    outcome: str,
+    at: int,
+    when: float,
+    first: str = "",
+    *,
+    published_at: float | None = None,
+) -> Row:
+    """The publisher's clock identifies the declaration. Colophon's clock dates the page."""
+    named = datetime.fromtimestamp(when, UTC)
+    purpose = f"Walk for {ticket} at ticket version {at}, named {named:%Y-%m-%d %H:%M:%S.%f} UTC."
+    if published_at is not None:
+        stamp = datetime.fromtimestamp(published_at, UTC).replace(tzinfo=None)
+        purpose += f" Page published {stamp} UTC."
+    return dict(
+        id=walk_id(ticket, site, outcome, first),
+        site_id=site,
+        version_id=version,
+        path="index.html",
+        work_id=outcome,
+        purpose=purpose,
+    )
+
+
+def _told(state: Path) -> list[tuple[float, Row]]:
+    with neighbours.opened(state) as db:
+        parts = neighbours_list.parts(db, neighbours_list.THREADS) if db else []
+    return [(p.shift, p.said.get("tickets", {})) for p in parts]
+
+
+type _Pins = dict[tuple[str, str, str], tuple[float, str, str]]
+type _Builds = dict[tuple[str, str], dict[str, set[str]]]
+
+
+def _observations(state: Path, known: Row) -> tuple[_Pins, _Builds]:
+    """The latest declarations, and the builds seen on each version across machines."""
+    builds: _Builds = {}
+    pins: _Pins = {}
+    active: set[tuple[str, str]] = set()
+    local = {"walks": known.get(_WALKS, {})}
+    for shift, said in [(0.0, local), *_told(state)]:
+        for ticket, versions in said.get("walks", {}).items():
+            for version, page in versions.items():
+                key = page["site_id"], version
+                if page["shows"]:
+                    active.add(key)
+                # Another machine's last list may still name the previous version of this pin.
+                for outcome, (_, _, when) in page["shows"].items():
+                    pin = ticket, outcome, page["site_id"]
+                    first = page.get("pins", {}).get(outcome, "")
+                    last = pins.get(pin)
+                    if not last or when + shift > last[0]:
+                        pins[pin] = when + shift, first, version
+                    elif when + shift == last[0] and (first, version) != last[1:]:
+                        pins[pin] = last[0], first, ""  # No agreed version.
+                for repo, commit in page["ran"]:
+                    builds.setdefault(key, {}).setdefault(repo, set()).add(commit)
+    # Moving one ticket can remove the only report of a conflicting build.
+    # Remember the disagreement only while a pin still names that site version.
+    before = {tuple(row) for row in known.get(_CONFLICTS, {}).get("ran", ())}
+    for site, version, repo, oid in before:
+        if (site, version) in active:
+            builds.setdefault((site, version), {}).setdefault(repo, set()).add(oid)
+    conflicts = {
+        (site, version, repo, oid)
+        for site, version in active
+        for repo, ids in builds.get((site, version), {}).items()
+        if len(ids) > 1
+        for oid in ids
+    }
+    if conflicts != before:
+        with migration_view.writing(state, store(state)) as db:
+            # Preserve additions made since this snapshot.
+            last = migration_view.kept(db, _CONFLICTS).get(_CONFLICTS, {})
+            added = {tuple(row) for row in last.get("ran", ())} - before
+            neighbours_list.keep_all(
+                db, time.time(), {_CONFLICTS: {"ran": sorted(conflicts | added)}}
+            )
+    return pins, builds
+
+
+def walk_runs(state: Path) -> dict[tuple[str, str, str, str, str], set[str]]:
+    """Declared builds by ticket, outcome, artifact, page version and repository.
+
+    No build gives an empty repository and set. Keep conflicts and let Colophon check the pin still exists.
+    """
+    pins, builds = _observations(state, _all(state))
+    return {
+        (ticket, outcome, walk_id(ticket, site, outcome, first), version, repo): ids
+        for (ticket, outcome, site), (_, first, version) in pins.items()
+        if version
+        for repo, ids in builds.get((site, version), {"": set[str]()}).items()
+    }
+
+
+def published(
+    state: Path, thread: str, link: str, now: float, proof: Row | None = None
+) -> set[str]:
+    """Keep the old pairs and the facts of the proven version together. Return tickets with no known writer."""
+    proof = proof or {}
+    if proof and (proof["state"] != "proven" or proof["link"] != link):
+        raise ValueError("Only a proven walk can be noted for the ticket.")
+    kept = _all(state)
+    shows: dict[str, dict[str, Row]] = {}
+    for one in proof.get("shows", []):
+        shows.setdefault(one["ticket"], {})[one["outcome"]] = one
+    tickets = set(shows) or {_of(kept, thread).ticket} - {""}
     with migration_view.writing(state, store(state)) as db:
-        row = db.execute("SELECT said FROM kept WHERE name = ?", (_PAGES,)).fetchone()
-        before: Row = json.loads(row[0]) if row else {}
+        rows = db.execute(
+            "SELECT name, said FROM kept WHERE name IN (?, ?)", (_PAGES, _WALKS)
+        )
+        saved = {name: json.loads(said) for name, said in rows}
+        before: Row = saved.get(_PAGES, {})
         pages = {key: its for key, its in before.items() if now - its[-1][1] < _KEPT_S}
-        its = [one for one in pages.get(ticket, []) if one[0] != link]
-        pages[ticket] = [*its, [link, now]][-PAGES:]
-        neighbours_list.keep_all(db, now, {_PAGES: pages})
+        walks: Row = saved.get(_WALKS, {})
+        same: dict[str, Row] = {}
+        if proof:
+            same = {
+                key: prior
+                for key, versions in walks.items()
+                if (prior := versions.get(proof["version_id"]))
+                and prior["site_id"] == proof["site_id"]
+            }
+            if not shows:
+                # A recheck belongs to the named tickets even outside their threads.
+                tickets = {
+                    key for key, prior in same.items() if prior["shows"]
+                } or tickets
+        if not tickets and not same:
+            return set()
+        for ticket in tickets:
+            # Only a first report can advance a general link. A repeated --shows
+            # still has its own declaration time below.
+            if ticket in same:
+                # Its old pair may have aged out while the version is still known.
+                pages.setdefault(ticket, [[link, same[ticket]["at"]]])
+            else:
+                its = [one for one in pages.get(ticket, []) if one[0] != link]
+                pages[ticket] = [*its, [link, now]][-PAGES:]
+            if proof:
+                versions = walks.setdefault(ticket, {})
+                if proof["version_id"] in versions and ticket not in same:
+                    raise ValueError(
+                        "Two sites claim the same page version on this ticket."
+                    )
+                page = versions.setdefault(
+                    proof["version_id"], {"at": now, "shows": {}, "ran": []}
+                )
+                page.update(link=link, site_id=proof["site_id"], named=bool(shows or page["shows"]))  # fmt: skip
+                # The report and each declaration have their own clocks. The version's clock is Colophon's.
+                if proof.get("published_at") is not None:
+                    page["published_at"] = proof["published_at"]
+                same[ticket] = page
+                named = shows.get(ticket, {})
+                for outcome, one in named.items():
+                    page["shows"][outcome] = [one["version"], one["words"], now]
+                    if first := one.get("pin_version"):
+                        page.setdefault("pins", {})[outcome] = first
+                # Only explicitly named outcomes move. The receipts keep the history.
+                for old in versions.values():
+                    if old is not page and old["site_id"] == page["site_id"]:
+                        old["shows"] = {i: s for i, s in old["shows"].items() if i not in named}  # fmt: skip
+                        if "pins" in old:
+                            old["pins"] = {i: p for i, p in old["pins"].items() if i in old["shows"]}  # fmt: skip
+                recent = dict(pages[ticket])
+                walks[ticket] = {
+                    v: p
+                    for v, p in versions.items()
+                    if p["shows"]
+                    or (not p["named"] and p["at"] == recent.get(p["link"]))
+                }
+        # Build evidence belongs to the version. Don't renew another ticket's declaration.
+        if same:
+            receipts.share_walk_builds(same.values(), proof.get("ran", ()))
+        neighbours_list.keep_all(db, now, {_PAGES: pages, _WALKS: walks})
+    if not shows:
+        return set()
+    known = {one.get("ticket") for one in kept.values()}
+    if tickets - known:
+        known.update(
+            one["ticket"]
+            for _, said in _told(state)
+            for one in said.get("threads", {}).values()
+            if not one["helps"]
+        )
+    return tickets - known
 
 
 def _of(kept: Row, thread: str) -> Of:
@@ -403,6 +603,20 @@ def plain(said: Any, text: Any, id_: Any, time_: Any) -> Row:
         "pages": {
             text(30)(key): [[text(_LINK)(link), time_(at)] for link, at in its[-PAGES:]]
             for key, its in said.get("pages", {}).items()
+        },
+        "walks": {
+            id_(key): {
+                id_(version): {
+                    "link": text(_LINK)(p["link"]), "site_id": id_(p["site_id"]),
+                    "at": time_(p["at"]), "named": bool(p["named"]),
+                    "published_at": time_(p["published_at"]) if p.get("published_at") is not None else None,
+                    "shows": {id_(i): [int(v), id_(words), time_(at)] for i, (v, words, at) in p["shows"].items()},
+                    "pins": {id_(i): id_(first) for i, first in p.get("pins", {}).items() if i in p["shows"]},
+                    "ran": [[id_(repo), id_(oid)] for repo, oid in p["ran"] if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", oid)],
+                }
+                for version, p in versions.items()
+            }
+            for key, versions in said.get("walks", {}).items()
         },
         "orders": {id_(thread): _lines(order) for thread, order in said.get("orders", {}).items()},
         "rests": {

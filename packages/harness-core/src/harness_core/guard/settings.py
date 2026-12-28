@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 
 from harness_core import files
 from harness_core.errors import HarnessError
@@ -43,15 +43,23 @@ class Edited(ValueError):
     """We cannot prove that the registration is still ours."""
 
 
+class Invalid(ValueError):
+    """The settings were malformed before we could identify a managed entry."""
+
+
+def record_path(path: Path, state: Path) -> Path:
+    return state / ("registration-" + digest(os.fsencode(path)) + ".json")
+
+
 def _unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(items)
     if len(result) != len(items):
-        raise ValueError
+        raise Invalid
     return result
 
 
 def _invalid(_: str) -> None:
-    raise ValueError
+    raise Invalid
 
 
 def compact(data: object) -> str:
@@ -151,7 +159,16 @@ class Change:
 
     @property
     def record(self) -> Path:
-        return self.state / ("registration-" + digest(os.fsencode(self.path)) + ".json")
+        return record_path(self.path, self.state)
+
+    def check_unchanged(self) -> None:
+        info, raw = _snapshot(self.path)
+        if (
+            raw != self.before
+            or self.info
+            and (not info or tree.key(self.info) != tree.key(info))
+        ):
+            raise ValueError
 
     def splice(
         self, text: str, start: int, end: int, value: str, *, delete: bool = False
@@ -183,13 +200,7 @@ class Change:
                 receipt["vacant"] = digest(self.before)
 
         def check() -> None:
-            info, raw = _snapshot(self.path)
-            if (
-                raw != self.before
-                or self.info
-                and (not info or tree.key(self.info) != tree.key(info))
-            ):
-                raise ValueError
+            self.check_unchanged()
             # The receipt contains structural metadata and digests, never settings text.
             # Persist it before exchange so an interruption never strands an unowned hook.
             if receipt and files.read_state(self.record) != receipt:
@@ -332,6 +343,21 @@ def keep_in(path: Path, state: Path, keys: Sequence[str], add: Sequence[str], ou
     return new
 
 
+def valid_group(
+    group: files.JSON, event: str, container: str
+) -> TypeGuard[dict[str, files.JSON]]:
+    """The editor needs all groups readable. Inspection can still check healthy neighbours."""
+    if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
+        return False
+    handlers = _handlers(group, event, container)
+    return isinstance(handlers, list) and all(
+        isinstance(item, dict)
+        and isinstance(item.get("type"), str)
+        and (item["type"] != "command" or isinstance(item.get("command"), str))
+        for item in handlers
+    )
+
+
 def _validate(
     root: files.JSON, event: str, container: str
 ) -> list[dict[str, files.JSON]]:
@@ -352,21 +378,8 @@ def _validate(
         raise ValueError
     checked: list[dict[str, files.JSON]] = []
     for group in groups:
-        if not isinstance(group, dict) or not isinstance(group.get("matcher", ""), str):
+        if not valid_group(group, event, container):
             raise ValueError
-        handlers = _handlers(group, event, container)
-        if not isinstance(handlers, list):
-            raise ValueError
-        for item in handlers:
-            if (
-                not isinstance(item, dict)
-                or not isinstance(item.get("type"), str)
-                or (
-                    item["type"] == "command"
-                    and not isinstance(item.get("command"), str)
-                )
-            ):
-                raise ValueError
         checked.append(group)
     return checked
 
@@ -381,6 +394,23 @@ class Registration:
     container: str = "hooks"
     append_only: bool = False
 
+    def indexes(self, groups: Sequence[files.JSON]) -> list[int]:
+        return [
+            i
+            for i, group in enumerate(groups)
+            if any(marker in compact(group) for marker in self.markers)
+        ]
+
+
+def _occupied(record: files.JSON, count: int) -> bool:
+    """Even without a marker, an occupied registration slot can identify an edit."""
+    return (
+        isinstance(record, dict)
+        and "vacant" not in record
+        and type(slot := record.get("slot")) is int
+        and 0 <= slot < count
+    )
+
 
 def plan(
     path: Path,
@@ -391,18 +421,48 @@ def plan(
 ) -> Change:
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
-    text = (raw or b"").decode("utf-8-sig")
-    bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
-    blank = not text.strip(" \t\r\n")
-    root: dict[str, Any] = (
-        {}
-        if blank
-        else json.loads(text, object_pairs_hook=_unique, parse_constant=_invalid)
-    )
     event, container = registration.event, registration.container
-    groups = _validate(root, event, container)
-    if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
-        raise ValueError
+    root: dict[str, Any] = {}
+    try:
+        text = (raw or b"").decode("utf-8-sig")
+        bom = "\ufeff" if raw and raw.startswith(b"\xef\xbb\xbf") else ""
+        blank = not text.strip(" \t\r\n")
+        if not blank:
+            parsed: files.JSON = json.loads(
+                text, object_pairs_hook=_unique, parse_constant=_invalid
+            )
+            if not isinstance(parsed, dict):
+                raise ValueError
+            root = parsed
+        groups = _validate(root, event, container)
+        if "disableAllHooks" in root and type(root["disableAllHooks"]) is not bool:
+            raise ValueError
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as exc:
+        # A truncated document can still contain every byte of a managed
+        # entry. It cannot tell us that the command itself was edited.
+        raise Invalid from exc
+    except Invalid, Edited:
+        raise
+    except ValueError as exc:
+        hooks: files.JSON = root.get(container)
+        rows = hooks.get(event) if isinstance(hooks, dict) else None
+        if isinstance(rows, list):
+            # A malformed sibling need not have changed our command. A
+            # readable change to our own group still needs review.
+            marked = registration.indexes(rows)
+            if marked:
+                if (
+                    len(marked) == 1
+                    and (container == "hooks" or len(rows) == 1)
+                    and compact(rows[marked[0]]) == compact(registration.entry)
+                ):
+                    raise Invalid from exc
+                raise Edited from exc
+            if _occupied(files.read_state(change.record), len(rows)):
+                raise Edited from exc
+        if any(marker.encode() in (raw or b"") for marker in registration.markers):
+            raise
+        raise Invalid from exc
     text = bom + text
     codex = container == "hooks" and path.name == "hooks.json"
     if codex and bom:
@@ -415,11 +475,7 @@ def plan(
     record = files.read_state(change.record)
     if not isinstance(record, dict):
         raise ValueError
-    indexes = [
-        i
-        for i, g in enumerate(groups)
-        if any(marker in compact(g) for marker in registration.markers)
-    ]
+    indexes = registration.indexes(groups)
     if len(indexes) > 1 or (container != "hooks" and len(indexes) != len(groups)):
         raise Edited
     # Keep the existing ownership checks for receipts written before phases.
@@ -558,12 +614,7 @@ def plan(
             json.loads(change.after)
         return change
 
-    if (
-        record
-        and "vacant" not in record
-        and type(slot) is int
-        and 0 <= slot < len(groups)
-    ):
+    if _occupied(record, len(groups)):
         # The marker and import may both have been edited out of an installed command.
         raise Edited
     if remove:

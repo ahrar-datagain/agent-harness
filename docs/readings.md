@@ -245,6 +245,7 @@ harness older mended 3fa1b2c4 --commit COMMIT   # its commit has no line `Mends:
 harness older group 3fa1b2c4 77b0c1d2 --new "Cancelled orders still count" --cause "The count reads the old state"
 harness older group 3fa1b2c4 --to EX-24         # into a ticket that is there
 harness older add FILE                          # a report that no reader has said here
+harness older rule RULE.yml                     # whether a rule would have seen what your last commit repairs
 ```
 
 A file for `add` can hold the findings alone, or one group: `# NAME` at the top, with `Cause:` and `Ticket:` below it.

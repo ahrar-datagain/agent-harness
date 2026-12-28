@@ -18,6 +18,7 @@ from harness_core import (
     move_rest,
     move_there,
     paths,
+    words,
 )
 from harness_core.errors import HarnessError
 from harness_core.move_there import No, printable
@@ -473,7 +474,7 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
 
 def _row(one: Mapping[str, Any], old: str) -> None:
     title = one.get("title") or one["thread"]
-    when = time.strftime("%d %b %H:%M", time.localtime(one["at"]))
+    when = words.told_at(one["at"])
     match one["stage"]:
         case "done":
             said = f"is on {one['machine']}: {move.address(one)}\n    old address {one['thread']}"
@@ -489,7 +490,7 @@ def _row(one: Mapping[str, Any], old: str) -> None:
         for what in one.get("newer") or ():
             said += f"\n    {printable(what)}"
     print(f"{when}  {one['move']}  {title} {said}".rstrip())
-    if old and old not in said:  # Or the reason has it already.
+    if old and old not in said:
         print(f"    {old}")
 
 
