@@ -129,6 +129,10 @@ DEPARTED: Final = f"""{_json("t", "handoff.state")} IS 'departed'"""
 OPEN_THREAD: Final = f"""{_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
     AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
 _OPEN: Final = _which(f"{DEPARTED} OR {OPEN_THREAD}")
+_SHUT: Final = f"""
+    SELECT t.thread_id FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
+     WHERE {DEPARTED} OR NOT ({OPEN_THREAD})
+"""
 _HEARD: Final = f"""
     SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,
            {_json("m", "linkedSender.environmentId")} machine, max(m.updated_at)
@@ -415,6 +419,18 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
                 one = one._replace(state=WAITS, moving=True)
             found.append(one)
         return found
+
+
+def over(names: Collection[str]) -> set[str]:
+    """In which of these threads of this machine nobody works any more: somebody has settled, archived, deleted or stopped it, it has left,
+    or it is a child that has done its task. One that T3 has only put to rest goes on with the next message, and of one that T3 doesn't
+    have here nobody knows it."""
+    asked, functions = json.dumps([*names]), ("coalesce", "json_extract", "json_valid")
+    columns = {_THREADS: _COLUMNS[_THREADS]}
+    with t3_runs.table_reader(columns, {}, functions=functions) as db:
+        shut = {name for (name,) in db.execute(_SHUT, (asked,))}
+    stopped = {name for name, rest in rests(names).items() if rest.at}
+    return shut - {one.id for one in put_to_rest(shut) if not one.finished} | stopped
 
 
 PERSON: Final = "person"
