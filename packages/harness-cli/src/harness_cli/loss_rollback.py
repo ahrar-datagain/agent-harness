@@ -57,16 +57,43 @@ class _Wheel(NamedTuple):
     release: bytes
     inventory: bytes
     stable: bytes
+    artifact: bytes
+
+    def legacy(self, issuer: str) -> tuple[str, str]:
+        """The first reader requires the raw RECORD. The next accepts either."""
+        prefix = issuer.encode() + self.release
+        return (
+            hashlib.sha256(prefix + self.inventory).hexdigest(),
+            hashlib.sha256(prefix + self.stable).hexdigest(),
+        )
+
+    def seal(self, issuer: str, digest: str) -> str:
+        """Bind the frozen reader's pair to the artifact in the same atomic write."""
+        return hashlib.sha256(
+            issuer.encode() + digest.encode() + self.artifact
+        ).hexdigest()
+
+
+def _unique(items: list[tuple[str, files.JSON]]) -> dict[str, files.JSON]:
+    fields = dict(items)
+    if len(fields) != len(items):
+        raise ValueError("duplicate_field")
+    return fields
+
+
+def _row(name: str, content: bytes) -> bytes:
+    value = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=")
+    return name.encode() + b",sha256=" + value + f",{len(content)}\n".encode()
 
 
 def _wheel(site: Path) -> _Wheel:
     """The stable prefix can name a different release after either move."""
     raw = tree.read(site.parents[2] / "release.json")
-    release: files.JSON = json.loads(raw)
+    release: files.JSON = json.loads(raw, object_pairs_hook=_unique)
     if not isinstance(release, dict):
         raise ValueError("invalid_release")
     revision = release.get("installed_revision")
-    previous = release.get("previous_revision")
+    previous = release.pop("previous_revision", None)
     if (
         not isinstance(revision, str)
         or not installation.REVISION.fullmatch(revision)
@@ -80,27 +107,48 @@ def _wheel(site: Path) -> _Wheel:
     # Reinstalling the identical package after a failed swap gives uv's
     # cache a fresh timestamp. Verify its exact row before excluding the time.
     stable = inventory
-    name = f"{record.parent.name}/uv_cache.json,"
-    if name.encode() in inventory:
+    name = f"{record.parent.name}/uv_cache.json"
+    if name.encode() + b"," in inventory:
         raw_cache = tree.read(record.parent / "uv_cache.json")
-        digest = base64.urlsafe_b64encode(hashlib.sha256(raw_cache).digest()).rstrip(
-            b"="
-        )
-        row = name.encode() + b"sha256=" + digest + f",{len(raw_cache)}\n".encode()
+        row = _row(name, raw_cache)
         if inventory.splitlines(keepends=True).count(row) != 1:
             raise ValueError("invalid_cache_record")
-        cache: files.JSON = json.loads(raw_cache)
+        cache: files.JSON = json.loads(raw_cache, object_pairs_hook=_unique)
         if not isinstance(cache, dict):
             raise ValueError("invalid_cache")
         cache.pop("timestamp", None)
         stable = inventory.replace(
-            row, name.encode() + json.dumps(cache, sort_keys=True).encode() + b"\n"
+            row,
+            name.encode()
+            + b","
+            + json.dumps(cache, sort_keys=True, allow_nan=False).encode()
+            + b"\n",
         )
     feature = b"harness_core/loss.py," in inventory
     for name in ("loss.py", "guard/discard.py", "guard/operation.py"):
-        if (site / "harness_core" / name).is_file() != feature:
+        module = site / "harness_core" / name
+        if module.is_file() != feature:
             raise ValueError("inconsistent_core")
-    return _Wheel(revision, previous, feature, raw, inventory, stable)
+        if (
+            feature
+            and inventory.count(_row(f"harness_core/{name}", tree.read(module))) != 1
+        ):
+            raise ValueError("inconsistent_core")
+    # The receiver writes previous_revision at take time. Everything else
+    # in the release record, including the full installed ID, belongs to the build.
+    identity = json.dumps(release, sort_keys=True, allow_nan=False).encode()
+    artifact = hashlib.sha256(identity + stable).digest()
+    return _Wheel(revision, previous, feature, raw, inventory, stable, artifact)
+
+
+def _verify(site: Path, wheel: _Wheel) -> None:
+    if _inventory(site, loss=wheel.feature) != wheel.inventory or _wheel(site) != wheel:
+        raise ValueError("wheel_changed")
+
+
+def _before(site: Path, revision: str) -> Path:
+    data = site.parents[4]
+    return data / f"runtime-before-{revision[:8]}" / site.relative_to(data / "runtime")
 
 
 def _certify(
@@ -108,14 +156,28 @@ def _certify(
     site: Path,
     wheel: _Wheel,
     issuer: str = "",
+    *,
+    active: bool = False,
+    cached_only: bool = False,
 ) -> bool:
-    """Only feature wheels certify themselves. Never replace a mismatched receipt."""
+    """Upgrade only exact legacy evidence. A changed pair needs a proven retake."""
     revision = wheel.revision
+    key = f"artifact:{revision}"
+    digest = None
     if revision in proofs:
         pair = proofs[revision]
-        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str):
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not isinstance(pair[0], str)
+            or not isinstance(pair[1], str)
+        ):
             raise ValueError("invalid_proof")
-        issuer = pair[0]
+        issuer, digest = pair[0], pair[1]
+        if key in proofs and proofs[key] != wheel.seal(issuer, digest):
+            raise ValueError("wheel_changed")
+    elif key in proofs:
+        raise ValueError("missing_proof")
     elif not issuer:
         return False
     if (
@@ -123,83 +185,107 @@ def _certify(
         or (issuer == revision) != wheel.feature
     ):
         raise ValueError("wrong_release")
-    digest = hashlib.sha256(issuer.encode() + wheel.release + wheel.stable)
-    proof: files.JSON = [issuer, digest.hexdigest()]
-    if revision in proofs:
-        # Earlier receipts bound the unmodified RECORD including that time.
-        original = hashlib.sha256(issuer.encode() + wheel.release + wheel.inventory)
-        if proofs[revision] not in (proof, [issuer, original.hexdigest()]):
-            raise ValueError("wheel_changed")
-    else:
-        inventory = _inventory(site, loss=wheel.feature)
-        if inventory != wheel.inventory or wheel != _wheel(site):
-            raise ValueError("wheel_changed")
-        proofs[revision] = proof
+    raw, stable = wheel.legacy(issuer)
+    if key in proofs and digest in (raw, stable):
+        return True
+    if cached_only:
+        return False
+    retake = digest is not None and digest not in (raw, stable)
+    if retake and not active:
+        raise ValueError("wheel_changed")
+    if active and (retake or digest is None):
+        # take leaves the previous copy of this same ID beside runtime.
+        # A legacy digest cannot be normalized after the fact. Match it
+        # against that actual copy, never a guessed predecessor or time.
+        shadow = _before(site, revision)
+        if (retake and key not in proofs) or shadow.parents[3].exists():
+            earlier = _wheel(shadow)
+            if earlier.artifact != wheel.artifact:
+                raise ValueError("wheel_changed")
+            if digest is None and earlier.previous != wheel.previous:
+                raise ValueError("missing_proof")
+            if retake and key not in proofs and digest not in earlier.legacy(issuer):
+                raise ValueError("wheel_changed")
+            _verify(shadow, earlier)
+    _verify(site, wheel)
+    if retake:
+        _transition(proofs, site, wheel)
+    digest = stable if wheel.feature else raw
+    proofs[revision] = [issuer, digest]
+    proofs[key] = wheel.seal(issuer, digest)
     return True
 
 
 def _retained(data: Path, active: str, proofs: files.JSON) -> dict[str, files.JSON]:
     if not isinstance(proofs, dict):
         raise ValueError("invalid_rollback_record")
-    return {
-        key: value
-        for key, value in proofs.items()
-        if installation.REVISION.fullmatch(key)
-        and (key == active or (data / f"runtime-before-{key[:8]}").is_dir())
-    }
+    kept: dict[str, files.JSON] = {}
+    for key, value in proofs.items():
+        revision = key.removeprefix("artifact:")
+        if not installation.REVISION.fullmatch(revision):
+            raise ValueError("invalid_rollback_record")
+        if revision == active or (data / f"runtime-before-{revision[:8]}").is_dir():
+            kept[key] = value
+    return kept
 
 
-def _restored(site: Path, state: Path) -> None:
-    """An old receiver knows nothing about this hook. It does record each transition."""
-    target = _wheel(site)
-    revision, previous = target.revision, target.previous
-    if target.feature:
-        raise ValueError("missing_active_module")
-    path = state / "rollback.json"
-    proofs = files.read_state(path, base=state)
-    if isinstance(proofs, dict) and _certify(proofs, site, target):
-        return
-
-    # A forward revert has a new ID. It must follow a release we certified.
-    # An intervening no-loss release may never have received a shell call.
+def _transition(proofs: dict[str, files.JSON], site: Path, target: _Wheel) -> None:
+    """Require the receiver's actual edge and an intact chain back to a known wheel."""
     data = site.parents[4]
 
-    def transition() -> None:
+    def check() -> None:
         came = files.read_state(data / ".came.json", base=data)
         if (
-            not previous
+            not target.previous
             or not isinstance(came, dict)
-            or came.get("commit") != revision
-            or came.get("old") != previous
+            or came.get("commit") != target.revision
+            or came.get("old") != target.previous
             or _wheel(site) != target
         ):
             raise ValueError("unverified_transition")
 
+    check()
+    # An intervening no-loss release may never have received a shell call.
+    pending: dict[str, tuple[Path, _Wheel]] = {}
+    parent = target.previous
+    while parent and parent != target.revision and parent not in pending:
+        old = _before(site, parent)
+        wheel = _wheel(old)
+        if wheel.revision != parent:
+            raise ValueError("wrong_predecessor")
+        if _certify(proofs, old, wheel):
+            _verify(old, wheel)
+            break
+        if wheel.feature:
+            raise ValueError("unverified_feature")
+        pending[parent] = old, wheel
+        parent = wheel.previous
+    else:
+        raise ValueError("unknown_predecessor")
+    for folder, wheel in reversed(pending.values()):
+        _certify(proofs, folder, wheel, parent)
+    if target.revision not in proofs:
+        _certify(proofs, site, target, parent, active=True)
+    check()
+
+
+def _restored(site: Path, state: Path) -> None:
+    """Old receivers do not know the hook, but record each transition."""
+    target = _wheel(site)
+    revision = target.revision
+    if target.feature:
+        raise ValueError("missing_active_module")
+    path = state / "rollback.json"
+    proofs = files.read_state(path, base=state)
+    if isinstance(proofs, dict) and _certify(proofs, site, target, cached_only=True):
+        return
+
     def advance(current: files.JSON) -> files.JSON:
-        transition()
-        kept = _retained(data, revision, current)
-        pending: dict[str, tuple[Path, _Wheel]] = {revision: (site, target)}
-        parent = previous
-        while parent and parent not in pending:
-            old = (
-                data
-                / f"runtime-before-{parent[:8]}"
-                / site.relative_to(data / "runtime")
-            )
-            wheel = _wheel(old)
-            if wheel.revision != parent:
-                raise ValueError("wrong_predecessor")
-            if _certify(kept, old, wheel):
-                break
-            if wheel.feature:
-                raise ValueError("unverified_feature")
-            pending[parent] = old, wheel
-            parent = wheel.previous
-        else:
-            raise ValueError("unknown_predecessor")
-        for folder, wheel in reversed(pending.values()):
-            _certify(kept, folder, wheel, parent)
-        transition()
+        kept = _retained(site.parents[4], revision, current)
+        if _wheel(site) != target:
+            raise ValueError("release_changed")
+        if not _certify(kept, site, target, active=True):
+            _transition(kept, site, target)
         return kept
 
     files.update_state(path, advance, timeout_s=3)
@@ -214,7 +300,19 @@ def start() -> str:
 
     verify = "\n".join(
         getsource(fn)
-        for fn in (_inventory, _Wheel, _wheel, _certify, _retained, _restored)
+        for fn in (
+            _inventory,
+            _Wheel,
+            _unique,
+            _row,
+            _wheel,
+            _verify,
+            _before,
+            _certify,
+            _retained,
+            _transition,
+            _restored,
+        )
     )
     return (
         """import sys
@@ -258,7 +356,9 @@ def remember(
         if active.revision != revision or not active.feature:
             raise ValueError("release_changed")
         kept = _retained(data, revision, proofs)
-        if not _certify(kept, site, active, "" if inspect_only else revision):
+        if not _certify(
+            kept, site, active, "" if inspect_only else revision, active=True
+        ):
             raise ValueError("missing_active_proof")
         previous = active.previous
         found = False
@@ -271,6 +371,12 @@ def remember(
                     old[:8] == previous[:8] and old != previous
                 ):
                     raise ValueError("wrong_target")
+                if old == revision:
+                    # A retake leaves this shadow until the next swap. It
+                    # cannot be selected by back or supersede the active proof.
+                    if wheel.artifact != active.artifact:
+                        raise ValueError("wrong_target")
+                    continue
                 found |= old == previous
                 issuer = old if wheel.feature else revision
                 if not _certify(kept, earlier, wheel, "" if inspect_only else issuer):

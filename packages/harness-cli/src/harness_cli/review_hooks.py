@@ -237,6 +237,30 @@ def events_for(feature: Feature, acp: bool, is_codex: bool = False) -> tuple[str
     return scale.ACP_EVENTS if acp else scale.EVENTS
 
 
+def _rollback(config: paths.HarnessPaths, library: str, *, inspect_only: bool) -> str:
+    """Report a fixed reason without exposing a path, settings or exception text."""
+    try:
+        return loss_rollback.remember(config, Path(library), inspect_only=inspect_only)
+    except ValueError as exc:
+        reasons = {
+            "wheel_changed": "The installed wheel differs from its rollback receipt.",
+            "inconsistent_core": "The installed shell check differs from its inventory.",
+            "inconsistent_record": "The installed wheel fails its inventory check.",
+            "unverified_transition": "The release transition cannot be verified.",
+            "missing_active_proof": "The active release has no rollback receipt.",
+            "missing_proof": "A rollback receipt is incomplete.",
+            "invalid_proof": "A rollback receipt is invalid.",
+        }
+        reason = reasons.get(str(exc), "The release or rollback evidence is invalid.")
+    except OSError, HarnessError, RecursionError:
+        reason = "The release or rollback evidence is inaccessible."
+    raise _RollbackError(reason) from None
+
+
+class _RollbackError(ValueError):
+    """A value-free registration or inspection failure."""
+
+
 def for_home(
     feature: Feature,
     build: Builder,
@@ -291,8 +315,12 @@ def for_home(
     if approved_stay and is_codex:
         order = tuple(ev for ev in order if changes[ev].status != "outdated")
     if feature == "loss" and action == "add" and order and runtime:
-        if gap := loss_rollback.remember(config, Path(runtime[1])):
-            print(gap)
+        try:
+            if gap := _rollback(config, runtime[1], inspect_only=False):
+                print(gap)
+        except _RollbackError as exc:
+            print(exc)
+            return False
     if action in ("add", "remove"):
         for ev in order:
             # Loss has one event. Keep the preflight snapshot across receipt
@@ -593,9 +621,18 @@ def _answers(spec: settings.Registration, acp: bool) -> bool | None:
         expected = discard.Look(folder, False, 0)
         expected.losses["untracked"].append("draft")
         given = json.dumps(payload | {"cwd": str(folder)}).encode()
+        argv = _argv(handler["command"])
         for attempt, limit_s in enumerate((handler["timeout"], ANSWER_S)):
+            if attempt:
+                # The provider's three-second alarm would cut the longer
+                # diagnostic short too. Only this private child gets more time.
+                argv[5] = (
+                    "import sys; sys.path.append(sys.argv[1]); "
+                    "from harness_core import loss; "
+                    f"loss.BUDGET = {ANSWER_S!r}; loss.hook()"
+                )
             with subprocess.Popen(
-                _argv(handler["command"]),
+                argv,
                 cwd=folder,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -758,7 +795,7 @@ def loss_check(
                     neighbour = True
         answer = says() if code else None
         answered = verify_adapter()
-        coverage = loss_rollback.remember(config, Path(runtime[1]), inspect_only=True)
+        coverage = _rollback(config, runtime[1], inspect_only=True)
         found.check_unchanged()
         if answer is not None:
             if answer.off:
@@ -805,6 +842,8 @@ def loss_check(
             )
     except _RepeatedTimeout:
         return check("unknown", f"{label} shell check adapter timed out twice.", show)
+    except _RollbackError as exc:
+        return check("unknown", f"{label} shell check cannot be verified. {exc}", show)
     except (*PROBLEMS, TypeError, KeyError, AttributeError, sqlite3.Error):
         return check("unknown", f"{label} shell check cannot be verified.", show)
     return check(
