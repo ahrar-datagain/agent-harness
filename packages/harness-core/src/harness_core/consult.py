@@ -1280,23 +1280,19 @@ def build_consult_packet(
 ) -> dict[str, Any]:
     """Select opposite-provider reviewer target + build a context-rich, architecture-grounded brief & `delegate_task` payload.
 
-    The change it shows begins after the commit `since`, or else where the branch began."""
+    The change it shows begins after the commit `since`, or else where the branch began.
+
+    `scan_lines` is what the leak check reads: the brief, with only the paths masked that the harness itself put in,
+    which would otherwise count as `path.home`. The brief as it goes out is read a second time for all else."""
     ws = workspace.resolve()
     policy = load_policy(ws)
-    # An evaluation is the review of an item's own files. That is what a close counts.
     evaluates = mode == "evaluate"
     if evaluates:
         mode = "review"
 
-    # The one item this is about, chosen before anything is read of it: its files, its
-    # producers and what is said of a pass are all of that item.
-    # It is the one the caller names. Else it is the
-    # newest of the caller's open items, and for a code review the one its paths belong to.
     def item_of(wid: str) -> dict[str, Any] | None:
         return work.read_item(config, ws, actor, wid) if wid else None
 
-    # Read once: an item closed between two reads would be the newest in one of them and
-    # missing in the other.
     mine = work.open_items_for_thread(config, ws, actor.thread_id)
     named = bool(work_id.strip()) or evaluates
     by_paths = mode == "review" and not named
@@ -1324,7 +1320,6 @@ def build_consult_packet(
             scope |= given
         targets = sorted(scope)
     elif own_files:
-        # What the caller holds or changed can be another item's, or a part of this one's.
         targets = sorted(own_files)
     else:
         claims, _ = radar.active_claims(config, ws)
@@ -1340,7 +1335,6 @@ def build_consult_packet(
     review_ctx["active_work"] = active_work
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
-    # Share one snapshot across code and visual dispatches.
     fp_targets_vis = list(targets)
     if include_visual or targets:
         if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
@@ -1376,8 +1370,6 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-    # The routing scope can be broader than the exact fingerprint a receipt
-    # certifies. Never narrow away auto-discovered visual paths or work files.
     routing_paths = set(fp_targets_vis)
     if its_item:
         routing_paths.update(its_item.get("files", ()))
@@ -1398,11 +1390,6 @@ def build_consult_packet(
             exclusions_suffice=exclusions_suffice,
         )
 
-    # A code review counts as an item's evaluation only when its reviewer is an
-    # independent judge of that item. The close asks the item's producers; so does
-    # the router, so that a review is not sent to a reviewer whose pass cannot count.
-    # A review of screenshots evaluates no item, whoever gives it: the item's producers
-    # have no say in who looks at them.
     pictures = bool(force_visual or visual_receipt_id.strip())
     judged = its_item if mode == "review" else None
     item_judges = (
@@ -1469,9 +1456,6 @@ def build_consult_packet(
             leak_hits.extend(exc.hits)
 
     is_second_opinion = mode == "second-opinion"
-    # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
-    # path header lines mask `str(ws)` / verified PNG paths to prevent `path.home` self-blocking on
-    # `/Users/<user>/...` hosts, while EVERY user/repo/diff/commit/context/DOM line stays 100% unmasked).
     brief_lines: list[str] = []
     scan_lines: list[str] = []
     ws_str = str(review_ctx["workspace_root"])
@@ -1527,7 +1511,6 @@ def build_consult_packet(
         _add_line(clean_context)
 
     if not review_packet_text:
-        # The packet says all of this itself.
         _add_line("")
         _add_line("## Codebase & Architecture Access (Read Before Judging)")
         _add_line(
@@ -1589,8 +1572,6 @@ def build_consult_packet(
 
     if review_packet_text:
         _add_line("")
-        # Mask ONLY the two exact harness-generated workspace header lines shared with `radar.build_review_packet`
-        # (and strictly BEFORE any diff fence) so rendering and leak screening can never drift!
         in_diff = False
         header_mask_map = dict(radar.review_packet_workspace_headers(ws))
         for pkt_ln in review_packet_text.split("\n"):
@@ -1605,7 +1586,6 @@ def build_consult_packet(
             f"\n(Diff/context omitted: {len(leak_hits)} leak hit(s) detected — fix leaks before sharing.)"
         )
 
-    # Multimodal Visual Proof & Design Fidelity section (automatically populated for UI changes or explicit screenshots).
     visual_ctx: dict[str, Any] = {
         "visual_id": "",
         "screenshots": [],
@@ -1663,7 +1643,6 @@ def build_consult_packet(
                         if v_rec is not None:
                             break
             elif force_visual:
-                # Only match clean HEAD tree SHA when there are ZERO dirty UI files!
                 for r in radar.discover_repos(ws):
                     h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
                     if h_tree:
@@ -1692,7 +1671,13 @@ def build_consult_packet(
                         cast(list[dict[str, Any]], cap.get("screenshots", [])),
                         key=lambda s: kind_order.get(str(s.get("kind", "")), 9),
                     )
+                    old = next(
+                        (str(s["path"]) for s in c_shots if s.get("kind") == "before"),
+                        str(cap.get("before", "")),
+                    )
                     for s in c_shots:
+                        if s.get("kind") == "before":
+                            continue
                         sp = str(s.get("path", "")).strip()
                         if (
                             sp
@@ -1708,6 +1693,11 @@ def build_consult_packet(
                                     "viewport": str(s.get("viewport", "")),
                                     "path": sp,
                                 }
+                                | (
+                                    {"before": old}
+                                    if old and s.get("kind") == "fold"
+                                    else {}
+                                )
                             )
         for raw_sp in screenshot_paths:
             p = Path(raw_sp).expanduser()
@@ -1760,9 +1750,21 @@ def build_consult_packet(
                         tag = f"{se['route']} · {tag}"
                     if se["viewport"]:
                         tag = f"{tag} ({se['viewport']})"
+                    old = se.get("before", "")
+                    pair = (
+                        ""
+                        if not old
+                        else ". This page is new: there was NOTHING BEFORE the change"
+                        if old == ui_proof.NOTHING
+                        else ". That is AFTER the change. BEFORE it: `{}`"
+                    )
                     _add_line(
-                        f"  - `{tag}`: `{se['path']}`",
-                        scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`",
+                        f"  - `{tag}`: `{se['path']}`{pair.format(old)}",
+                        scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`{pair.format('<VISUAL_PROOF_PNG>')}",
+                    )
+                if any("before" in se for se in shot_entries):
+                    _add_line(
+                        "- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only."
                     )
                 if len(shot_entries) > 16:
                     extra_n = len(shot_entries) - 16
@@ -1826,8 +1828,6 @@ def build_consult_packet(
             )
 
     dispatch_record: dict[str, Any] | None = None
-    # Screen every command argument with the rest of the brief. Only the
-    # harness-generated ID is appended after the leak gate has passed.
     dispatch_fields: dict[str, Any] | None = None
     command: list[str] = []
     outcomes = "pass or fail"
@@ -1927,10 +1927,6 @@ def build_consult_packet(
             f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
         )
 
-    # Full outbound leak gate:
-    # 1. Scan `delegate_title` and `brief_for_scan` with ALL patterns (including `path.home`).
-    # 2. Also scan the unmasked `brief` with ALL non-`path.home` patterns (secrets + denylist)
-    #    so nothing secret or denylisted can ever hide inside a masked path!
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
     for field_name, field_text, ignore_home in (
         ("consult-title", delegate_title, False),

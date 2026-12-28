@@ -9,6 +9,11 @@ build, data size and conditions. Finished pictures cannot tell when someone pres
 Write down which build you walked, as the page itself says it. For a reader who has to see the changed pages, or a check with
 `harness land-check --require-visual`, hand the pictures in with `harness ui attach --route ROUTE --image PNG`, one pair for each page.
 
+**Take the old picture too, before you change the page:** `--before PNG`, once for each `--image` and in the same order. For a page that
+didn't exist say `--before nothing`. It lies beside the new one in the same receipt, as a picture of the kind `before`, or as
+`"before": "nothing"`. Whoever reads gets both, and each says which it is. The verdict and the landing check are about the new one only,
+so the old one may have another size, and without it all is as it was. If it can't be read as a PNG, nothing is kept.
+
 One command takes the folder of a finished walk, publishes it as one page, reads every file back and says which files
 may be deleted here.
 

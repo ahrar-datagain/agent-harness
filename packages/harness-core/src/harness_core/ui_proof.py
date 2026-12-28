@@ -1360,12 +1360,26 @@ def _resolve_repo_for_capture(
     return ws, receipts.canonical_repo_key(ws, ws)
 
 
+NOTHING: Final = "nothing"
+"""What stands for the old picture of a screen that didn't exist."""
+
+
+def _picture(given: Path) -> tuple[Path, int, int]:
+    """A PNG that is there and can be read whole, with its width and height."""
+    source = given.expanduser()
+    if source.is_symlink() or not source.is_file():
+        raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
+    _, _, width, height = _sha256_file(source)
+    return source, width, height
+
+
 def attach_visual_proof(
     config: paths.HarnessPaths,
     workspace: Path,
     actor: radar.Actor,
     *,
     pictures: Sequence[tuple[str, Path]],
+    before: Sequence[Path | None] = (),
     spec_image_path: Path | None = None,
     compare_image_path: Path | None = None,
     base_url: str = "",
@@ -1378,11 +1392,18 @@ def attach_visual_proof(
 ) -> dict[str, Any]:
     """Keep PNG screenshots of default routes, `(route, image)` each, as one receipt for this tree.
 
-    One receipt holds them all: a gate reads the newest one only.
+    One receipt holds them all: a gate reads the newest one only. `before` has the old picture of
+    each, in the same order, and None for a screen that didn't exist. No gate asks for those.
     """
     ws = workspace.resolve()
     if len(pictures) != 1 and (spec_image_path or compare_image_path or viewport):
         raise HarnessError("one_picture_only", detail={"pictures": len(pictures)})
+    if before and len(before) != len(pictures):
+        raise HarnessError(
+            "one_before_for_each_picture",
+            detail={"pictures": len(pictures), "before": len(before)},
+        )
+    olds = [_picture(old)[0] if old else None for old in before]
     taken: list[tuple[str, Path, str]] = []
     for route, image in pictures:
         if "?" in route:
@@ -1390,11 +1411,7 @@ def attach_visual_proof(
                 "query_param_not_allowed_on_default_route",
                 detail={"route": route},
             )
-        source = image.expanduser()
-        if source.is_symlink() or not source.is_file():
-            raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
-        # Validates the full decodable PNG before anything is written.
-        _, _, width, height = _sha256_file(source)
+        source, width, height = _picture(image)
         size = f"{width}x{height}"
         if viewport.strip():
             wanted = parse_viewport(viewport)
@@ -1445,6 +1462,7 @@ def attach_visual_proof(
         shots: list[dict[str, Any]] = []
         for kind, given in (
             ("fold", source),
+            ("before", olds[at] if olds else None),
             ("spec", spec_image_path.expanduser() if spec_image_path else None),
             (
                 "compare",
@@ -1482,6 +1500,7 @@ def attach_visual_proof(
                 }
             )
         url = f"{eff_base.rstrip('/')}{route}" if eff_base else route
+        is_new = olds and olds[at] is None
         captures.append(
             {
                 "source": "attached",
@@ -1502,6 +1521,7 @@ def attach_visual_proof(
                 "spec_status": "attached" if spec_image_path else "",
                 "screenshots": shots,
                 "ok": True,
+                **({"before": NOTHING} if is_new else {}),
             }
         )
     spec_refs = (
@@ -1877,6 +1897,8 @@ def format_visual_receipt_text(rec: Mapping[str, Any] | None, *, repo: str = "")
             lines.append(
                 f"      {shot['kind']}: {shot['path']} ({shot.get('width', 0)}x{shot.get('height', 0)}, sha256={str(shot.get('sha256', ''))[:12]})"
             )
+        if cap.get("before") == NOTHING:
+            lines.append("      before: nothing, this screen is new")
     return "\n".join(lines)
 
 

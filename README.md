@@ -235,7 +235,7 @@ and never keep an agent from working.
 | Command | What it offers |
 | --- | --- |
 | `harness ui routes` | Which pages a change affects. `--specs` names the design page that belongs to each |
-| `harness ui attach` | Hands in pictures of these pages, so that the reader sees them: `harness consult --visual` sends them along |
+| `harness ui attach` | Hands in pictures of these pages, so that the reader sees them: `harness consult --visual` sends them along. `--before` adds what each looked like before |
 | `harness ui publish` | Puts a finished walk with its pictures and videos on a page, reads every file back, and says which local copies can go |
 
 ### Putting it together
