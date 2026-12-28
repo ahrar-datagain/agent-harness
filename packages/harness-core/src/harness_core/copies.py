@@ -42,6 +42,7 @@ from harness_core import (
     copies_text,
     credential_text,
     files,
+    hidden_files,
     machines,
     migration_map,
     open_file,
@@ -835,6 +836,16 @@ class _Repo:
     def _loose(self, at: Path, one: Open) -> tuple[File, int, float]:
         """One file as it lies in the folder, its size, and when it was changed."""
         out = File(OPEN, one.how, "", "", OUT, "", copies_allowed.safe(one.path))
+        if one.how == copies_pieces.UNCHECKED:
+            # The name or kind can rule a file out even when Git cannot tell whether it changed.
+            why = copies_allowed.why_not(one.path, one.mode, False, bool(one.before))
+            # An inaccessible path with a picture's name might be a link.
+            uncertain = why.endswith(copies_allowed.KIND) and not (
+                at / one.path
+            ).is_file(follow_symlinks=False)
+            if not why or why.endswith(copies_allowed.LOOSE) or uncertain:
+                why = hidden_files.NOT_COMPARED
+            return out._replace(why=why), 0, 0
         if one.stands is not None:
             # Its own work is a matter of its own. Here counts the commit that it stands on.
             why = copies_allowed.why_not(one.path, PART, False)

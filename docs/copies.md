@@ -29,7 +29,7 @@ not in the copy is in two groups, and they are never counted together:
 
 | Group | What is in it |
 | --- | --- |
-| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a password that was cut out, a secret in a name, a new text file or changed rows of data that are in no commit yet and are therefore held back, a server that has moved on without a fetch here |
+| **Somebody should look at this** | a repository or folder that could not be read or is gone, what Git has lost, a file over the limit, a text that cannot be read, a marked file listed as `not compared` that would otherwise go in, a password that was cut out, a secret in a name, a new text file or changed rows of data that are in no commit yet and are therefore held back, a server that has moved on without a fetch here |
 | **Never goes in by rule** | pictures, PDFs, office files, archives, recordings, fonts, databases, other binary files, files named like a secret, and of a submodule all but its commit |
 
 Of the first group the list names every reason. The second is one line with a number. Then come:
@@ -44,6 +44,11 @@ Files that may hold a password are in the copy and count beside all that.
 
 `MISSING.txt` beside it has the name of every single file that is not in the copy or not as it is, with the reason and the
 pieces that lack it. In each repository those that somebody has to look at stand first.
+
+If Git cannot read a folder, it can leave out files without knowing their names. The copy keeps the files Git could
+list and reports the incomplete scan in both lists, in the piece and when bringing it back. Keep the originals.
+Run `git status -uall` in the affected checkout to see the warning, check access and run `harness copies write` again.
+Only a new scan can detect a warning that an older version missed.
 
 Each piece of work has a text in `pieces/`: what it is about, the thread that works on it, its commits, its files, and the
 lines that changed. It says at the top whether it is complete.
@@ -151,6 +156,20 @@ servers of its submodules too. A repository inside another one that is no submod
 A file that somebody told Git not to look at (`git update-index --skip-worktree` or `--assume-unchanged`) counts as open when it
 differs, although `git status` says nothing about it. The mark stays as it is.
 
+`not compared` means the harness could not tell whether a marked file changed. It lists a marked path this way if
+it cannot check the file type, for example because it cannot enter the folder. A name like `link.png` alone cannot
+tell it whether the file is a picture or a symbolic link.
+
+If Git's comparison fails, the harness sets aside marked regular files with a required Git filter and tries the others
+once more. Git can still compare a symbolic link by its target, even when the filter for PNG files is missing.
+
+For each file set aside, the copy keeps any staged version the rules allow and leaves out the version in the working
+folder. `MISSING.txt` names it and says why.
+
+Files that always stay out by name or kind, such as `.env` and PDFs, still count under **Never goes in by rule**.
+For the others, check that the account running the copy can reach the file and use any required filter, then run
+`harness copies write` again. Until Git can compare them, they count among the things that need a look.
+
 What Git ignores isn't looked at. Repositories that no project in T3 knows are named if they lie beside one that is known, and
 not copied.
 
@@ -226,7 +245,8 @@ both lists name it. Of old states they also say which ones are lost.
 ## What it costs
 
 Reading changes nothing in a repository. For each one Git is asked a fixed number of times, however many files there are, twice more
-for each checkout, up to three times more for one in which Git was told not to look at some files, and once more for every 200 branches and for every 16 MB of changed text. Only new versions of files are read:
+for each checkout, up to five times more for marked files, and once more for every 200 branches and for every 16 MB of changed text.
+If a required filter fails, Git is asked about filters and retries the comparison once. Only new versions of files are read:
 about 10 MB in a second.
 
 Measured on 27 December 2026 on a busy machine with 29 repositories, 1,048 pieces of unfinished work and a copy of 3 GB: the first run

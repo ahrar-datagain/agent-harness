@@ -316,23 +316,23 @@ def ignored(row: Mapping[str, Any], where: str) -> tuple[list[str], list[str]]:
     ]
 
 
-def unshown(row: Mapping[str, Any]) -> list[str]:
-    """The files here whose changes Git was told not to show. So nothing that looks for open work finds them, and they stay."""
+def unshown(row: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """Marked files that changed and those Git could not compare. Both stay here."""
     repo = Path(row["path"])
     these = hidden_files.marked(
         repo, own_changes.ask(repo, *hidden_files.LISTED).split("\0")
     )
     marks = {*these.skipped, *these.assumed}
     if not marks:
-        return []
+        return [], []
     asked = ("diff", "--name-only", "-z", "--no-ext-diff", "--ignore-submodules=all")
-    with hidden_files.shown(repo, these) as env:
-        changed = own_changes.ask(repo, *asked, env=env).split("\0")
-    return [
+    changed, unknown = hidden_files.ask(repo, these, *asked)
+    found = [
         one
-        for one in changed
+        for one in changed.split("\0")
         if one in marks and os.path.lexists(os.path.join(repo, one))
     ]
+    return found, sorted(unknown)
 
 
 def _spelled(name: str) -> str:

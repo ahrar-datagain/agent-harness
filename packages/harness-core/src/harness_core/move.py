@@ -35,6 +35,7 @@ from harness_core import (
     credential_text,
     desk,
     files,
+    hidden_files,
     host,
     locks,
     machines,
@@ -794,7 +795,9 @@ def look(
         secret = [one for one in alone if secret_files.by_path(one)]
         _stay(record, row, secret, "Git ignores it, and such files hold secrets")
     why = "Git was told not to look at it, so the version that Git knows went there"
-    for row, changed in zip(rows, move_code.each(move_code.unshown, rows), strict=True):
+    marked = move_code.each(move_code.unshown, rows)
+    for row, (changed, unknown) in zip(rows, marked, strict=True):
+        _stay(record, row, unknown, hidden_files.NOT_COMPARED)
         _stay(record, row, changed, why)
     for row in rows:
         row["home"] = there_as(config, Path(row["home"]))

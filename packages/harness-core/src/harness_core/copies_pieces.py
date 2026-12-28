@@ -12,9 +12,11 @@ Several branches can stand on commits that they share and that the server lacks.
 line, and each piece holds only what comes on top of it, so that a hundred branches do not repeat the same files.
 
 The number of Git's processes does not depend on how many commits or files there are. Each checkout costs two, for what Git
-knows in it and what is open, and up to three more if Git was told not to look at some files (`hidden_files.py`). Every
-`AT_ONCE` comparisons cost one, and whatever cannot be read costs a few, so that all the others can."""
+knows in it and what is open, and up to five more for marked files, including empty ones (`hidden_files.py`). A failed
+comparison can cost two questions about required filters and one retry. Every `AT_ONCE` comparisons cost one, and
+whatever cannot be read costs a few, so that all the others can."""
 
+import errno
 import hashlib
 import os
 import re
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from harness_core import hidden_files, own_changes, parity
-from harness_core.copies_allowed import PART
+from harness_core.copies_allowed import NAMED, PART, why_not
 from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
 from harness_core.leak.repository import OID, git, lines, within
@@ -98,6 +100,7 @@ NEW: Final = "new"
 CHANGED: Final = "changed"
 GONE: Final = "deleted"
 CONFLICT: Final = "in conflict"
+UNCHECKED: Final = "not compared"
 
 
 @dataclass
@@ -388,6 +391,45 @@ def _walk(
     return found, edge, set()
 
 
+_SYSTEM_ERRORS: Final = frozenset(map(os.strerror, errno.errorcode))
+
+
+def _incomplete(warned: Sequence[str], rows: Sequence[str]) -> bool:
+    """Git can skip a folder or a tracked file and still exit successfully. Filters can also print ordinary progress."""
+    failed: set[str] = set()
+    for line in warned:
+        if folder := re.fullmatch(
+            r"warning: could not open directory '(.+/)': .+", line
+        ):
+            # Ask about a file inside. A directory called images.pdf can contain code.
+            path = folder[1] + "file.py"
+        elif access := re.fullmatch(r"warning: unable to access '(.+)': .+", line):
+            path = access[1]
+        elif line.startswith(
+            ("warning: could not open directory", "warning: unable to access")
+        ):
+            # A newline in a name can split the warning. Don't rule out a partial name.
+            return True
+        else:
+            # For a tracked file Git can give just its name and the system error.
+            name, separator, reason = line.rpartition(": ")
+            if separator and reason in _SYSTEM_ERRORS:
+                failed.add(name)
+            continue
+        if why_not(path, "", False) != NAMED:
+            return True
+    if failed:
+        for row in rows:
+            path = row.partition("\t")[2]
+            if (
+                path
+                and path.rpartition("\n")[2] in failed
+                and why_not(path, "", False) != NAMED
+            ):
+                return True
+    return False
+
+
 def _open(checkout: Checkout) -> None:
     """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
     at = checkout.at
@@ -396,16 +438,27 @@ def _open(checkout: Checkout) -> None:
     parts = (row.partition("\t")[2] for row in rows if row[2:].startswith(PART))
     checkout.inside = [at / one for one in parts if os.path.lexists(at / one / ".git")]
     how = "status", "--porcelain=v2", "-z", "-uall", "--no-renames"
-    with hidden_files.shown(at, hidden_files.marked(at, rows)) as env:
-        raw = own_changes.ask(at, *how, "--ignore-submodules=dirty", env=env)
-    found: dict[str, Open] = {}
+    warned: list[str] = []
+    raw, unknown = hidden_files.ask(
+        at,
+        hidden_files.marked(at, rows),
+        *how,
+        "--ignore-submodules=dirty",
+        warned=warned,
+    )
+    if _incomplete(warned, rows):
+        # Keep every row Git did return. Its diagnostics can contain private names.
+        checkout.trouble = "Git could not list all open files. Keep the originals and check folder access"
+    found = {path: Open(path, UNCHECKED) for path in sorted(unknown)}
     for row in raw.split("\0"):
         match row[:1]:
             case "1":
                 _, xy, _, was, staged, mode, before, oid, path = row.split(" ", 8)
                 how = GONE if mode == _NOBODY else CHANGED if before.strip("0") else NEW
                 then = (was, before) if before.strip("0") else ("", "")
-                twice = "." not in xy and staged != _NOBODY
+                if path in unknown:
+                    how = UNCHECKED
+                twice = ("." not in xy or path in unknown) and staged != _NOBODY
                 also = (staged, oid) if twice else ("", "")
                 stands = _head(checkout.at / path) if mode == PART else None
                 found[path] = Open(path, how, *then, *also, stands)
