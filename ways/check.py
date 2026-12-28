@@ -31,7 +31,7 @@ git("commit", "-qm", "Wait for the other side")
 git("commit", "-qm", "Wait for nothing", "--", "src/nap.py")
 RULE = SHOP.parent / "nap.yml"
 RULE.write_text(
-    "id: no-fixed-wait\nlanguage: python\nmessage: A fixed wait hides what it waits for.\nrule: {pattern: time.sleep($N)}\n"
+    "id: no-fixed-wait\nlanguage: python\nmessage: A fixed wait hides what it waits for.\nnote: Wait for the thing itself.\nrule: {pattern: time.sleep($N)}\n"
 )
 harness("7-rule", "older", "rule", str(RULE))
 harness("7-rule", "older", "rule", str(RULE), "--looked", "0")

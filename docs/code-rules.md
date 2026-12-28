@@ -40,6 +40,7 @@ harness older rule RULE.yml --looked 14 --wrong src/a.py:12        # you have lo
 
 The program takes the version before the repair and the one with it, and refuses a rule that
 
+- has no `note` that says what to do instead,
 - is silent on the version before,
 - is still red on lines that the repair has changed,
 - sees something else than the known fault, in another file,

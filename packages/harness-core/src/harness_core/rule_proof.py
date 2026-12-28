@@ -16,6 +16,7 @@ MOST_WRONG: Final = 10
 """One wrong hit in so many is allowed."""
 MOST_S: Final = 1.0
 _ID: Final = re.compile(r"^id:[ \t]*(['\"]?)([a-z0-9][a-z0-9._-]*)\1[ \t]*$", re.M)
+_NOTE: Final = re.compile(r"^note:[ \t]*\S", re.M)
 _HEAD: Final = "# Proven on "
 
 
@@ -40,12 +41,15 @@ def _lines(found: Found) -> dict[str, str]:
 
 
 def name(rule: Path) -> str:
-    ids = {found[1] for found in _ID.findall(rule.read_text("utf-8"))}
+    text = rule.read_text("utf-8")
+    ids = {found[1] for found in _ID.findall(text)}
     if len(ids) != 1 or (id_ := ids.pop()).startswith(code_rules.PART):
         raise Refused(
             "A file holds one rule under one `id` of small letters, digits, dots and"
             f" dashes, which doesn't begin with `{code_rules.PART}`."
         )
+    if len(_NOTE.findall(text)) < len(_ID.findall(text)):
+        raise Refused("Say in `note` what to do instead. Whoever meets the rule reads it.")  # fmt: skip
     return id_
 
 
