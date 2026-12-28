@@ -240,6 +240,9 @@ class Read(NamedTuple):
     at: float
 
 
+type _HandIn = tuple[str, Address, float, str]
+
+
 @dataclass
 class Known:
     """What all machines have said about readings, as far as it is known here."""
@@ -252,6 +255,8 @@ class Known:
     stops: list[Stop] = field(default_factory=list[Stop])
     # By commit, why no reader is at a hand-in and when one begins.
     waits: dict[str, str] = field(default_factory=dict[str, str])
+    # Open hand-ins by writer and full tip. Keep disagreeing reports across a move, in either order.
+    repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])  # fmt: skip
 
     def of(self, tip: str, writer: Address | None = None) -> Reading | None:
         """The reading of this commit that counts, or else the last one that ended without a verdict. With a `writer` only what was begun
@@ -362,6 +367,16 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             ask = "SELECT tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
+            # Repeating the hand-in updates about.said, but keeps the original queue time.
+            ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
+                            json_extract(about, '$.piece.repo') AS repo
+                     FROM reading_hands WHERE over = 0 AND json_valid(about)
+                       AND (json_type(about, '$.piece.tip') IS NULL OR json_extract(about, '$.piece.tip') = tip)"""
+            found["repositories"] = [
+                dict(row)
+                for row in db.execute(ask)
+                if isinstance(row["repo"], str) and isinstance(row["said"], int | float)
+            ]
     return found
 
 
@@ -386,6 +401,21 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
         who, when = (machine, row["who"]), row["at"] + shift
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
     known.waits |= {row["tip"]: row["why"] for row in said.get("waits", ())}
+    world = known.world
+    if (
+        machine in world.unread
+        or machine != world.here
+        and world.at - world.listed.get(machine, world.at) > neighbours.SILENT_S
+    ):
+        return
+    for row in said.get("repositories", ()):
+        if not {"unit", "lead", "said"} <= row.keys():
+            continue
+        writer = threads.follow(world.moves, (machine, row["thread"]))
+        lead = world.now(neighbours.address(row["lead"]))
+        known.repositories.setdefault((writer, row["tip"]), set()).add(
+            (row["unit"], lead, row["said"] + shift, row["repo"])
+        )
 
 
 def known(state: Path, world: World, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Known:  # fmt: skip

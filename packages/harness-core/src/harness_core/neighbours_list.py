@@ -42,6 +42,7 @@ NEW: Final = (
     "who received reports of an open or moved thread before its latest line",
     "which desk messages follow a writer and which address one recipient",
     "the project and repositories of a former desk or moved thread still named in a report",
+    "the repository, unit, lead and time of an open hand-in before its commit is here",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -541,6 +542,14 @@ def _readings(said: Any) -> Row:
     def wait(row: Row) -> Row:
         return {"tip": _id(row["tip"]), "why": _texts(400)(row["why"])}
 
+    def repository(row: Row) -> Row:
+        return {
+            **{key: _id(row[key]) for key in ("thread", "tip", "repo")},
+            "unit": _texts(160)(row["unit"]),
+            "lead": _addresses(row["lead"]),
+            "said": _time(row["said"]),
+        }
+
     with suppress(*ODD):
         return {
             "readings": _those(said["readings"], one),
@@ -548,6 +557,7 @@ def _readings(said: Any) -> Row:
             "stops": _those(said["stops"], stop),
             # A machine with an older harness says nothing of hand-ins without a reader.
             "waits": _those(said.get("waits", []), wait),
+            "repositories": _those(said.get("repositories", []), repository),
         }
     return {}
 

@@ -273,6 +273,7 @@ class Look:
         self.bare: set[str] = set()
         # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
+        self.unconfirmed: set[tuple[Address, str]] = set()
         self.closed: dict[Address, str] | None = None
         self.old: list[str] = []
         self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
@@ -694,6 +695,31 @@ class Look:
         if hand.tip in self.own:
             repo, _, commits = self.own[hand.tip]
             older = older | set(commits)
+        elif hand.tip in self.missing and not repo:
+            # Only the writer's open hand-in can put a missing commit in one of several repositories.
+            key = writer, hand.tip
+            reports = self.reads.repositories.get(key, set())
+            possible = self.repos.intersection(repos)
+            if len(reports) == 1:
+                name, chief, when, first = next(iter(reports))
+                if (name, chief, when) == (unit, lead, hand.when) and first in possible:
+                    repo = first
+            if not repo:
+                if any(
+                    readings.still_reading(
+                        self.reads, writer, lead, unit, first, hand.tip, (), hand.when
+                    )
+                    for first in possible
+                ):
+                    self.unconfirmed.add(key)
+                return None
+        if hand.tip in self.missing:
+            # A previous fix under this writer's name does not prove ancestry across repositories.
+            older = {
+                tip
+                for tip in older
+                if (prior := self.reads.of(tip)) and prior.repo == repo
+            }
         return readings.still_reading(
             self.reads, writer, lead, unit, repo, hand.tip, older, hand.when
         )
@@ -1150,6 +1176,14 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
         graph.trouble.append(f"Was live and was taken back: {_some([name for name, _ in graph.back], 8)}")  # fmt: skip
     if missing := [unit.name for unit in graph.units if not unit.now and unit.tip in its.missing]:  # fmt: skip
         graph.trouble.append(f"Whether these have landed can't be seen on this machine, it doesn't have their commits: {_some(missing, 8)}")  # fmt: skip
+    if unsure := [
+        unit.name
+        for unit in graph.units
+        if (unit.who.address, unit.tip) in its.unconfirmed
+    ]:
+        graph.trouble.append(
+            f"An earlier reading or repair may still apply. The repository of the hand-in is unconfirmed for {_some(unsure, 8)}."
+        )
     machines = {unit.who.address[0] for unit in graph.units}
     graph.trouble += [f"{world.told.get(one, (one,))[0]}: {why}" for one in sorted(machines) if (why := world.machines.get(one))]  # fmt: skip
     return graph
