@@ -564,7 +564,8 @@ def lacking(state: Row) -> dict[str, Lacks]:
     """Everything of the open work that is not in the copy, or not as it is, and that somebody has to look at, by repository.
     This makes the copy incomplete, and nothing else does."""
     found: dict[str, Lacks] = {
-        name: dict.fromkeys(repo["trouble"], 1) | pressing(repo["lacks"])
+        repo.get("excluded", name): dict.fromkeys(repo["trouble"], 1)
+        | ({} if repo.get("excluded") else pressing(repo["lacks"]))
         for name, repo in state["repos"].items()
     }
     found |= {name: {said: 1} for name, said in _not_copied(state).items()}
@@ -614,12 +615,15 @@ def summary(state: Row) -> str:
     """The first lines of the list. Whoever reads no further knows whether something is missing."""
     attention = lacking(state)
     left = number(attention)
-    repos = [repo["pieces"] for repo in state["repos"].values() if repo["pieces"]]
+    live = {
+        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
+    }
+    repos = [repo["pieces"] for repo in live.values() if repo["pieces"]]
     pieces = [piece for these in repos for piece in these.values()]
     open_ = sum(bool(one["open"]) for one in pieces)
     text = f"Unfinished work on {state['machine']}, copied on {moment(state['at']).strip()}\n"
     never: Counter[str] = Counter()
-    for repo in state["repos"].values():
+    for repo in live.values():
         never.update(by_rule(repo["lacks"]))
     out = f"{many(never.total(), 'file')} that never {'goes' if never.total() == 1 else 'go'} in by rule: "
     out += _some(counted(never), 4, "other kind")
@@ -630,6 +634,12 @@ def summary(state: Row) -> str:
             PRIVATE in reason for reasons_ in attention.values() for reason in reasons_
         ):
             text += f"{PRIVATE}.\n"
+        if any(
+            "retained" in piece
+            for repo in state["repos"].values()
+            for piece in repo["pieces"].values()
+        ):
+            text += f"Earlier work was retained where the new copy was uncertain. See {LIST} for coverage.\n"
         text += f"It also lacks {out}.\n\n" if never else "\n"
     elif never:
         text += f"Everything is in it but {out}.\n\n"
@@ -639,14 +649,12 @@ def summary(state: Row) -> str:
     if open_:
         text += f" {many(open_, 'piece has', 'pieces have')} files that are in no commit yet."
     text += "\nUnfinished is what the server does not have."
-    text += _how_old(state)
-    gone = [one for repo in state["repos"].values() for one in repo["gone"].values()]
+    text += _how_old(state | {"repos": live})
+    gone = [one for repo in live.values() for one in repo["gone"].values()]
     if part := sum(bool(_short_of(one)) for one in gone):
         text += f"\nOf {many(len(gone), 'piece')} that {'is' if len(gone) == 1 else 'are'} no longer on this machine, "
         text += f"{many(part, 'lacks', 'lack')} something. They stand further below."
-    if kept := sum(
-        sum(pressing(one["kept"]).values()) for one in state["repos"].values()
-    ):
+    if kept := sum(sum(pressing(one["kept"]).values()) for one in live.values()):
         text += f"\nOf the old states that projects keep {many(kept, 'file needs', 'files need')} a look. They stand further below too."
     return text
 
@@ -654,7 +662,9 @@ def summary(state: Row) -> str:
 def listing(state: Row) -> str:
     """The list that somebody reads first."""
     now = state["at"]
-    repos: dict[str, Row] = state["repos"]
+    repos: dict[str, Row] = {
+        name: repo for name, repo in state["repos"].items() if not repo.get("excluded")
+    }
     text = summary(state) + "\n"
     if left := lacking(state):
         text += _left(left)
@@ -681,7 +691,7 @@ def listing(state: Row) -> str:
         if shared := repo["shared"]:
             text += _wrapped(f"What many of them share: {_lacks(shared)}", 6)
         text += _pieces(pieces, now)
-    text += _old(repos) + _gone(repos) + _about(state)
+    text += _old(repos) + _gone(repos) + _about(state | {"repos": repos})
     return text
 
 
@@ -840,8 +850,11 @@ def every(state: Row, found: Mapping[str, Mapping[Missing, Sequence[str]]]) -> s
     text += f"{LIST} says the same in numbers.\n"
     may = ""
     for name, repo in state["repos"].items():
-        its = sorted(found[name].items(), key=lambda one: (one[0].reason in _RULE, one))
         said = [f"  {one}\n" for one in repo["trouble"]]
+        if masked := repo.get("excluded"):
+            text += f"\n{masked}\n{''.join(said)}"
+            continue
+        its = sorted(found[name].items(), key=lambda one: (one[0].reason in _RULE, one))
         for it, who in its:
             path = f"{quoted(it.path)}: " if it.path else ""
             if it.reason:

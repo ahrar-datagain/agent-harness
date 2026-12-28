@@ -66,15 +66,32 @@ def _pointer(path: Path, keys: list[tuple[int, ...]], prefix: str = "") -> Path:
 
 
 def _location(at: Path) -> tuple[Path, tuple[int, ...]]:
-    """Only the last component of the registered name can be a link. Never scan through it."""
-    parity.checked_path(at.parent)
-    info = at.lstat()
-    if stat.S_ISLNK(info.st_mode):
-        root = parity.checked_path(at.parent / at.readlink())
-        if tree.key(at.lstat()) != tree.key(info):
-            raise parity.UnsafeCheckout(at)
-        return root, tree.key(info)
-    return parity.checked_path(at), ()
+    """One link in Git's name is allowed only if its backlink proves the same alias.
+    Check the target and the remaining components separately. Never run Git through the link."""
+    if not at.is_absolute():
+        raise parity.UnsafeCheckout(at)
+    root = Path(at.anchor)
+    alias: tuple[int, ...] = ()
+    for name in at.parts[1:]:
+        if name == "..":
+            if alias:
+                raise parity.UnsafeCheckout(at)
+            root = root.parent
+            continue
+        part = root / name
+        info = part.lstat()
+        if stat.S_ISLNK(info.st_mode):
+            if alias:
+                raise parity.UnsafeCheckout(part)
+            alias = tree.key(info)
+            root = parity.checked_path(root / part.readlink())
+            if tree.key(part.lstat()) != alias:
+                raise parity.UnsafeCheckout(part)
+        elif stat.S_ISDIR(info.st_mode):
+            root = part
+        else:
+            raise parity.UnsafeCheckout(part)
+    return root, alias
 
 
 def index_stamp(
@@ -102,31 +119,35 @@ def index_stamp(
         if parity.checked_path(folder / _pointer(folder / "commondir", keys)) != store:
             raise parity.UnsafeCheckout(folder)
         back = _pointer(folder / "gitdir", keys)
-        registered = parity.checked_path(folder / back.parent.parent) / back.parent.name
+        target, link = _location(folder / back.parent)
+        registered = Path(os.path.abspath(folder / back.parent))
         # Git expands a relative backlink to the physical name in 'worktree list'.
         listed = registered if back.is_absolute() else root
         if back.name != ".git" or at not in (
             (registered, root) if moving else (listed,)
         ):
             raise parity.UnsafeCheckout(back)
-        if registered == root:
+        if target != root or (alias and alias != link):
+            raise parity.UnsafeCheckout(registered)
+        if not link:
             parity.checked_checkout(root, main=main)
         else:
             if not (main or moving):
                 raise parity.UnsafeCheckout(registered)
-            target, link = _location(registered)
-            if target != root or not link or (alias and alias != link):
-                raise parity.UnsafeCheckout(registered)
             keys.append(link)
             for part in ("HEAD", "index", "config.worktree", "logs"):
                 parity.checked_path(folder / part, allow_missing=True)
-        for path in (store, folder):
+        # Creating another slot changes the directory timestamps without changing this registration.
+        for path in (store, folder.parent, folder):
             info = path.lstat()
             keys.append((info.st_dev, info.st_ino))
-        keys.append(tree.key(folder.parent.lstat()))
-        keys.append(tree.key((folder / "HEAD").lstat()))
     elif main or root != at or (moving and folder != dot):
         raise parity.UnsafeCheckout(dot)
+    else:
+        info = folder.lstat()
+        keys.append((info.st_dev, info.st_ino))
+    head = parity.checked_path(folder / "HEAD")
+    keys.append(tree.key(head.lstat()))
     if tree.key(root.lstat()) != directory:
         raise parity.UnsafeCheckout(root)
     try:

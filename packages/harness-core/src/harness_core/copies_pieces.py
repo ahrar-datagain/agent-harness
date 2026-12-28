@@ -32,6 +32,7 @@ from harness_core.errors import HarnessError
 from harness_core.leak.model import LeakError
 from harness_core.leak.repository import OID, git, lines, within
 from harness_core.move_there import SCAN_SETTINGS, scan_problem
+from harness_core.skills import tree
 
 SHARED: Final = 5
 """A commit on which so many branches stand belongs to the common line and to none of them."""
@@ -101,6 +102,9 @@ GONE: Final = "deleted"
 CONFLICT: Final = "in conflict"
 UNCHECKED: Final = "not compared"
 PRIVATE: Final = "Private submodule work excluded by name. Keep the originals"
+UNCERTAIN: Final = (
+    "Ownership of a private folder could not be verified. Keep the originals"
+)
 
 
 def private_part(path: str) -> bool:
@@ -120,6 +124,8 @@ class Checkout:
     inside: list[Path] = field(default_factory=list[Path])
     """The submodules that are checked out in it."""
     stamp: hidden_files.IndexStamp | None = None
+    index: bytes = b""
+    """The listed entries, independent of the stat cache that git status refreshes."""
 
     @property
     def root(self) -> Path:
@@ -129,16 +135,50 @@ class Checkout:
         if why not in self.trouble:
             self.trouble = ". ".join(filter(None, (self.trouble, why)))
 
-    def unchanged(self, main: Path) -> bool:
+    def unchanged(self, main: Path, *, scanning: bool = False) -> bool:
         """A piece can be written some time after Git listed the open files."""
         if not self.stamp:
             return True
+        before = self.stamp
+        owner = main if self.at != main else None
         try:
-            now = hidden_files.index_stamp(self.at, main=main)
+            now = hidden_files.index_stamp(self.at, main=owner)
+            if now == before:
+                return True
+            # Top-level entries and the index stat cache can change without replacing the checkout.
+            # Ask Git once more, but only in the same verified directory and registration.
+            if (
+                before.directory[-2:] == now.directory[-2:]
+                and before._replace(directory=now.directory, index_key=now.index_key)
+                == now
+            ):
+                again = Checkout(self.at, self.head, self.branch, stamp=now)
+                with within(STATUS_S):
+                    _open(again)
+                if now == hidden_files.index_stamp(self.at, main=owner):
+                    same = self.index == again.index and self.trouble == again.trouble
+                    if scanning:
+                        # A new top-level file can be added to the scan. A layer that
+                        # disappeared during the retry must not silently erase the earlier copy.
+                        lost = not set(self.files).issubset(again.files)
+                        self.stamp, self.index = now, again.index
+                        self.files, self.inside = again.files, again.inside
+                        if again.trouble:
+                            self.incomplete(again.trouble)
+                        if not same or lost:
+                            self.incomplete(
+                                "Open work or the index changed during the scan. Keep the originals and try again"
+                            )
+                        return True
+                    if (
+                        same
+                        and self.files == again.files
+                        and self.inside == again.inside
+                    ):
+                        self.stamp = now
+                        return True
         except HarnessError, OSError, ValueError:
-            now = None
-        if now == self.stamp:
-            return True
+            self.incomplete("The checkout could not be checked again")
         self.incomplete(
             "The checkout or its index changed. Keep the originals and try again"
         )
@@ -482,13 +522,85 @@ def _removed_parts(at: Path, head: str, warned: list[str]) -> dict[str, str]:
     }
 
 
+def _former(at: Path, head: str, paths: set[str]) -> set[str]:
+    """A committed deletion leaves no entry in HEAD or the index. Ask only about candidate names,
+    without entering any of the directories or reading their files."""
+    if not head or not paths:
+        return set()
+    how = "--literal-pathspecs", "log", "--raw", "-m", "--full-history", "--format="
+    how += "--no-ext-diff", "--no-textconv", "--no-show-signature"
+    how += "--no-renames", "--diff-filter=DT", "--no-abbrev", "-z", head, "--"
+    warned: list[str] = []
+    raw = own_changes.ask(at, *how, *sorted(paths), warned=warned)
+    deleted, end = _rows(raw, 0)
+    if end != len(raw) or warned or parity.history_cut(at):
+        raise failed("eof")
+    return {one.path for one in deleted if one.was == PART and one.path in paths}
+
+
+def ownership(at: Path, paths: set[str]) -> tuple[hidden_files.IndexStamp, set[str]]:
+    """Distinguish independent repositories from private gitlinks before opening a child's Git folder."""
+    before = hidden_files.index_stamp(at)
+    warned: list[str] = []
+    listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
+    parts = {
+        row.partition("\t")[2] for row in listed.split("\0") if row[2:].startswith(PART)
+    }
+    head = own_changes.ask(at, "rev-parse", "--verify", "HEAD", warned=warned).strip()
+    parts.update(_removed_parts(at, head, warned))
+    parts.update(_former(at, head, paths - parts))
+    if warned or before != hidden_files.index_stamp(at):
+        raise parity.UnsafeCheckout(at)
+    return before, paths & parts
+
+
+def _outside(checkout: Checkout, rows: Sequence[str]) -> list[str]:
+    """Even an untracked repository's gitfile can be opened by status. Keep private
+    directories out of that traversal. Independent repositories have their own scan."""
+    at = checkout.root
+    try:
+        with tree.directory(at) as folder, os.scandir(folder) as entries:
+            names = {
+                entry.name
+                for entry in entries
+                if entry.is_dir(follow_symlinks=False) and private_part(entry.name)
+            }
+    except PermissionError:
+        # Git may still be able to compare a tracked file by name.
+        checkout.incomplete("The folder could not be listed. Keep the originals")
+        return []
+    if not names:
+        return []
+    names.difference_update(row.partition("\t")[2].partition("/")[0] for row in rows)
+    try:
+        hidden = _former(at, checkout.head, names)
+    except HarnessError, OSError, ValueError:
+        checkout.incomplete(UNCERTAIN)
+        hidden = names
+    else:
+        if hidden:
+            checkout.incomplete(PRIVATE)
+        for name in names - hidden:
+            dot = at / name / ".git"
+            if os.path.lexists(dot):
+                hidden.add(name)
+                if not dot.is_dir(follow_symlinks=False) or (
+                    checkout.stamp and checkout.stamp.folder != at / ".git"
+                ):
+                    checkout.incomplete(UNCERTAIN)
+    return [f":(exclude,top,literal){name}" for name in sorted(hidden)]
+
+
 def _open(checkout: Checkout) -> None:
     """The files of a folder that are in no commit yet, and the submodules that are checked out in it."""
     at = checkout.root
     warned: list[str] = []
-    rows = own_changes.ask(at, *hidden_files.LISTED, warned=warned).split("\0")
+    listed = own_changes.ask(at, *hidden_files.LISTED, warned=warned)
+    checkout.index = hashlib.sha256(os.fsencode(listed)).digest()
+    rows = listed.split("\0")
     parts = {row.partition("\t")[2] for row in rows if row[2:].startswith(PART)}
     removed = _removed_parts(at, checkout.head, warned)
+    outside = _outside(checkout, rows)
     private = {path for path in parts if private_part(path)} | removed.keys()
     if private:
         checkout.incomplete(PRIVATE)
@@ -502,6 +614,8 @@ def _open(checkout: Checkout) -> None:
         *(word for setting in SCAN_SETTINGS for word in ("-c", setting)),
         *status,
         "--ignore-submodules=dirty",
+        "--",
+        *outside,
         rows=rows,
         warned=warned,
         skip=uncertain | private,
@@ -572,6 +686,20 @@ def _open(checkout: Checkout) -> None:
         if (one.was == PART or one.path.endswith("/"))
         and private_part(one.path.rstrip("/"))
     )
+    # A removed module with no .git of its own shows up as ordinary loose files.
+    candidates = {
+        str(parent)
+        for one in found.values()
+        if one.how == NEW
+        for parent in Path(one.path).parents
+        if parent.name and private_part(str(parent))
+    } - private
+    if candidates:
+        try:
+            private.update(_former(at, checkout.head, candidates))
+        except HarnessError, OSError, ValueError:
+            private.update(candidates)
+            checkout.incomplete(UNCERTAIN)
     if not private:
         checkout.files = list(found.values())
         return
@@ -603,28 +731,55 @@ def _checkouts(repo: Path) -> list[Checkout]:
             if names[Path(row["worktree"])] != 1:
                 raise parity.UnsafeCheckout(at)
             main = repo if at != repo and store.name == ".git" else None
-            before = hidden_files.index_stamp(at, main=main)
-            if main:
-                one.stamp = before
+            before = one.stamp = hidden_files.index_stamp(at, main=main)
             busy = (
                 said for name, said in _BUSY.items() if (before.folder / name).exists()
             )
             one.busy = next(busy, "")
             with within(STATUS_S):
                 _open(one)
-            if not main and before != hidden_files.index_stamp(at):
-                one.incomplete(
-                    "Git's index changed during the scan. Keep the originals and try again"
-                )
+            one.unchanged(repo, scanning=True)
         except (HarnessError, OSError, ValueError) as exc:
             one.incomplete(
                 "the folder is gone"
-                if isinstance(exc, FileNotFoundError)
+                if isinstance(exc, FileNotFoundError) and not os.path.lexists(at)
                 else _why(exc)
             )
-        if one.stamp:
-            one.unchanged(repo)
+            one.inside.clear()
+            one.files.clear()
+            one.stamp = None
     return found
+
+
+def recheck(work: Work) -> str:
+    """Recheck all registrations in one question. An added slot leaves the other checkouts intact."""
+    first = work.folders[0]
+    store = first.stamp.folder if first.stamp else work.repo / ".git"
+    try:
+        rows = parity.worktrees(work.repo if store.name == ".git" else store)
+    except HarnessError, OSError, ValueError:
+        rows = []
+    current = Counter(
+        (
+            work.repo if Path(row["worktree"]) == store else Path(row["worktree"]),
+            row.get("HEAD", "").strip("0") and row["HEAD"],
+            row.get("branch", "").removeprefix(_HEADS),
+        )
+        for row in rows
+    )
+    changed = "The checkout list changed or could not be verified. Keep the originals and try again"
+    trouble = ""
+    for one in work.folders:
+        key = one.at, one.head, one.branch
+        if current[key] != 1:
+            one.incomplete(changed)
+            one.inside.clear()
+            trouble = changed
+        else:
+            del current[key]
+            if not one.unchanged(work.repo):
+                trouble = one.trouble
+    return changed if current else trouble
 
 
 def _why(exc: Exception) -> str:
@@ -800,6 +955,13 @@ def read(
     alone: list[Checkout] = []
     for one in folders:
         if one.branch in heads and one.branch not in by_branch:
+            if one.head != heads[one.branch]:
+                one.incomplete(
+                    "The branch changed during the scan. Keep the originals and try again"
+                )
+                one.files.clear()
+                one.inside.clear()
+                one.stamp = None
             by_branch[one.branch] = one
         else:
             alone.append(one)
