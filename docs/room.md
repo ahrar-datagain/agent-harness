@@ -131,6 +131,8 @@ the provider is `unknown`. If one of the host's current logins lacks a
 count, that total stays unknown. A measured zero still counts as zero.
 When a known T3 login answers directly without a current shared report
 for this boot, `harness machines` warns and leaves both totals unknown.
+This includes a T3 login listed here as a `view only` helper. A helper
+without a T3 entry in the shared list leaves both totals alone.
 An expired report alone does not keep a retired login in the sum.
 Turn state alone says nothing about CPU usage.
 Only completed Claude commands in the last hour contribute CPU seconds

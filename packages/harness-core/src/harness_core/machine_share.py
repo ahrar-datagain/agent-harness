@@ -328,6 +328,8 @@ def details(
     for label, view in shared.items():
         if view.get("report_unreadable") and warnings is not None:
             warnings.append(f"Could not read the shared report from {label}.")
+        # The shared list identifies T3 logins. A direct measurement can
+        # confirm one even when this checkout cannot send it runs.
         if "t3" not in view and "activity" not in view:
             continue
         direct_view = views.get(machines.HERE if view.get("here") else label, {})
@@ -335,13 +337,7 @@ def details(
         direct_id = host.get("id") if machine_table.current_at(host, now) else None
         sample = view["host"]
         identity = sample.get("id") if machine_table.current_at(sample, now) else None
-        if (
-            direct_id
-            and direct_id != identity
-            and direct_view.get("obstacle") != "observation_only"
-        ):
-            # This login answered on this boot. Its missing counts must
-            # participate in the same completeness check as a partial report.
+        if direct_id and direct_id != identity:
             known.setdefault(direct_id, {})[label] = {}
             if warnings is not None and not view.get("report_unreadable"):
                 warnings.append(
