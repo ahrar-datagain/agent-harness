@@ -464,7 +464,6 @@ def _desk(said: Any) -> Row:
             "kind": str(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
-            # A machine with an older harness doesn't say these.
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
             "word": None if row.get("word") is None else bool(row["word"]),
             "ways": _those(row.get("ways", []), _way),
@@ -489,7 +488,6 @@ def _desk(said: Any) -> Row:
 
     def led(both: Any) -> tuple[str, list[Any]]:
         what, (lead, at) = both
-        # Nobody, if a person has begun it.
         return _id(what), [_addresses(lead) if lead != "" else "", _time(at)]
 
     def left(both: Any) -> tuple[str, float]:
@@ -503,6 +501,7 @@ def _desk(said: Any) -> Row:
             "stops": _those(said.get("stops", []), stop),
             "heirs": _those(said.get("heirs", []), heir),
             "past": _those(said.get("past", []), past),
+            "spoke": _those(said.get("spoke", []), past),
             "origins": _those(said.get("origins", []), origin),
             "led": dict(_those([*said.get("led", {}).items()], led)),
             "left": dict(_those([*said.get("left", {}).items()], left)),

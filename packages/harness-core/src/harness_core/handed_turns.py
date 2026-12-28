@@ -16,7 +16,7 @@ import re
 import sqlite3
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,11 +70,12 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
 _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")
 }
-# What T3 itself has brought to this thread: how the first turn of one ended that it had launched.
-_BROUGHT: Final = f"""
-    SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+_CAME: Final = f"""
+    SELECT m.updated_at, coalesce(json_extract(m.payload_json, '$.linkedSender.threadId'), json_extract(m.payload_json, '$.senderThreadId')) sender,
+           CASE json_extract(m.payload_json, '$.creationSource') WHEN 'server' THEN json_extract(m.payload_json, '$.text') END told
+      FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND json_valid(m.payload_json)
-       AND json_extract(m.payload_json, '$.creationSource') = 'server'
+       AND coalesce(sender, told) IS NOT NULL
 """
 
 
@@ -530,21 +531,50 @@ def everywhere(
 # ---- Whoever began it hears it ------------------------------------------------------------------------------------------
 
 
-_TITLE: Final = re.compile(r"Delegated task '(.+?)' \[")
+_TOLD: Final = re.compile(r"""^Delegated task "(.+?)" \[\w+\](?: in child thread (\S+))?|^The thread you launched, .+ threadId ([^\s.]+)""", re.M)  # fmt: skip
+"""How T3 words that a helper has ended, and what it said. One message can bring several of them."""
 
 
-def _brought(thread: str, since_: float) -> list[str]:
-    """The titles of the threads of which T3 has told this one how they ended, as far as it writes them out."""
+class _Came(NamedTuple):
+    """What a thread has got since then: from which thread, or T3's own word on one, by its ID or else only by its title."""
+
+    at: float
+    thread: str
+    title: str = ""
+    by_t3: bool = False
+
+
+def _came(thread: str, since_: float) -> list[_Came]:
     begin = datetime.fromtimestamp(since_, UTC).isoformat()[:19]
     with (
         suppress(OSError, sqlite3.Error, HarnessError),
         t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=("json_extract", "json_valid")
+            _COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "coalesce")
         ) as db,  # fmt: skip
     ):
-        texts = [threads.one_line(row[0], 600) for row in db.execute(_BROUGHT, (thread, begin))]  # fmt: skip
-        return [found[1] for text in texts if (found := _TITLE.match(text))]
+        found: list[_Came] = []
+        for at, sender, told_ in db.execute(_CAME, (thread, begin)):
+            if not told_:
+                found.append(_Came(_time(at), str(sender)))
+            for title, child, launched in _TOLD.findall(told_ or ""):
+                name = threads.one_line(title, LOOKED_AT)
+                found.append(_Came(_time(at), child or launched, name, True))
+        return found
     return []
+
+
+def _has_come(came: Iterable[_Came], turn: Turn, who: Address) -> bool:
+    """Whether the helper has written during this turn or later, or T3 has brought what the turn said."""
+    began = max(turn.began, turn.wrote) or turn.ended - threads.HEARD_S
+    return any(
+        one.at >= (turn.ended - 60 if one.by_t3 else began)
+        and (
+            one.thread in (turn.who[1], who[1])
+            or not one.thread
+            and _same(turn.title, one.title)
+        )  # fmt: skip
+        for one in came
+    )
 
 
 def _same(title: str, brought: str) -> bool:
@@ -617,6 +647,8 @@ def _replies(found: World) -> dict[Address, list[tuple[float, Address]]]:
         for (to, sender), when in board.heard.items():
             replies[found.now(sender)].append((when, (board.here, to)))
         asks = (ask for ask in board.asks if ask.kind in desk.KINDS)
+        for when, sender, to in board.spoke:
+            replies[found.now(sender)].append((when, who_hears.whose(board, to)))
         for one in (*board.lines, *asks):
             to = one.original or one.lead
             recipient = (
@@ -874,7 +906,6 @@ def silent(
 ) -> tuple[list[Turn], float]:
     """Those of them that have not said a word to it since then, the oldest first. And in how many seconds the next one
     counts, whose message may still be on its way. 0 if there is none."""
-    # Whoever looks from outside has put it on the desk as stuck.
     stuck = {
         found.now(ask.sender): ask.when
         for ask in found.board.asks
@@ -884,10 +915,10 @@ def silent(
         return [], 0.0
     known = history(found)
     soon = 0.0
-    brought: list[str] | None = None
+    came: list[_Came] | None = None
 
     def ready(group: list[tuple[str, Turn]]) -> Iterator[Turn]:
-        nonlocal soon, brought
+        nonlocal soon, came
         for turn in candidates(found, mine, now, group, at_step=at_step):
             at = stuck.get(found.now(turn.who))
             if at is not None and (
@@ -912,16 +943,13 @@ def silent(
                 or earlier_receipt(found, turn)
             ):
                 continue
-            if not turn.run and not problem(turn):
-                # A title alone cannot prove that a later failure was reported.
-                if brought is None:
-                    brought = _brought(mine[1], turn.ended - 60)
-                if any(_same(turn.title, name) for name in brought):
+            if not problem(turn):
+                if came is None:
+                    came = _came(mine[1], now - 2 * handed.OLD_S)
+                if _has_come(came, turn, found.now(turn.who)):
                     continue
             yield turn
 
-    # Reserve a few slots for older ordinary results even if failures keep
-    # arriving. Page only after filtering, so no blocked prefix hides a run.
     problems = ready(known.problems)
     new = list(itertools.islice(problems, handed.MOST - handed.SHOWN))
     new.extend(itertools.islice(ready(known.ordinary), handed.MOST - len(new)))
