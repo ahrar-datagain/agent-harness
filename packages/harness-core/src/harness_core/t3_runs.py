@@ -120,7 +120,7 @@ def _source() -> tuple[Path, os.stat_result]:
 
 
 @contextmanager
-def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25) -> Generator[sqlite3.Connection]:  # fmt: skip
+def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25, *, stable: bool = False) -> Generator[sqlite3.Connection]:  # fmt: skip
     path, info = _source()
     with files.connection(
         path,
@@ -149,19 +149,28 @@ def _open(columns: _Columns, indexes: _Indexes, wait: float = 0.25) -> Generator
             _fits.add(shape)
         # Initialize the built-in virtual table before denying DDL.
         db.execute("PRAGMA main.table_info(json_each)")
+        stamp = db.execute("PRAGMA data_version").fetchone()[0] if stable else None
         yield db
         db.set_authorizer(None)
         db.rollback()
+        if stable:
+            # In WAL mode the same connection sees a newer data_version only
+            # after ending its snapshot. File replacement needs a separate check.
+            current = db.execute("PRAGMA data_version").fetchone()[0]
+            if current != stamp or not os.path.samestat(info, _source()[1]):
+                raise HarnessError("t3_run_source_changed")
         db.set_authorizer(_deny)
 
 
 @contextmanager
-def reader(*, ledger: bool = False) -> Generator[sqlite3.Connection]:
+def reader(
+    *, ledger: bool = False, stable: bool = False
+) -> Generator[sqlite3.Connection]:
     """Deny even allowlisted columns outside the adapter's fixed statements."""
     columns, indexes = (
         (_SYNC_COLUMNS, _SYNC_INDEXES) if ledger else (_COLUMNS, _INDEXES)
     )
-    with _open(columns, indexes) as db:
+    with _open(columns, indexes, stable=stable) as db:
         if ledger:
             _check_sync(db)
         db.set_authorizer(_deny)
@@ -246,13 +255,13 @@ def _field(row: str, path: str) -> str:
       WHEN {row}.payload_json IS NOT NULL THEN '' END"""
 
 
-def _turn(field: str) -> str:
+def _turn(field: str, *, second: bool = False) -> str:
     # Mirrors T3's latestProviderTurnForAttempt. A later turn without a
     # reported model invalidates the previous turn's model for this lookup.
     return f"""(SELECT {field}
        FROM {_TURNS} p INDEXED BY {_TURNS}_attempt_idx
       WHERE p.run_attempt_id={_field("r", "$.activeAttemptId")}
-        AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1)"""
+        AND p.thread_id=r.thread_id ORDER BY p.ordinal DESC LIMIT 1{" OFFSET 1" if second else ""})"""
 
 
 _MODEL = f"""
@@ -615,14 +624,15 @@ WORK: Final = (
 )
 # Only the selected option's scalar value leaves SQLite. Both T3 encodings
 # (legacy object and an array of id/value pairs) are accepted.
+_EFFORT = f"""FROM json_each({_WHOLE},'$.modelSelection.options') o
+         WHERE CASE WHEN typeof(o.key)='text' THEN o.key
+                    WHEN o.type='object' THEN json_extract(o.value,'$.id') END
+               IN (SELECT value FROM json_each(?2))"""
 _ROWS = f"""
 SELECT r.run_id, r.thread_id, r.ordinal, {_field("t", "$.lineage.parentThreadId")},
        workspace_digest(t.project_id), {_MODEL}, {_turn(_LISTED)},
        (SELECT CASE o.type WHEN 'object' THEN json_extract(o.value,'$.value') ELSE o.value END
-          FROM json_each({_WHOLE},'$.modelSelection.options') o
-         WHERE CASE WHEN typeof(o.key)='text' THEN o.key
-                    WHEN o.type='object' THEN json_extract(o.value,'$.id') END
-               IN (SELECT value FROM json_each(?2)) LIMIT 1),
+          {_EFFORT} LIMIT 1),
        r.requested_at,{_field("r", "$.startedAt")},r.completed_at,r.status,
        json_type({_WHOLE},'$.startedAt'),json_type({_WHOLE},'$.modelSelection.options'),
        CASE r.status WHEN 'failed' THEN EXISTS(SELECT 1 FROM {_ERRORS} w
@@ -806,9 +816,12 @@ def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
 
 
 def _collect(
-    db: sqlite3.Connection, ids: set[str]
+    db: sqlite3.Connection, ids: set[str], *, proof: bool = False
 ) -> tuple[list[tuple[Any, ...]], list[tuple[str | None, str | None, int | None]]]:
     failures = _failures(db, list(ids))
+    if proof and not all(failures.values()):
+        # Sync treats a missing failure as "other". It cannot certify a replacement.
+        raise HarnessError("t3_run_failure_missing")
     db.row_factory = sqlite3.Row
     data = db.execute(_ROWS, (json.dumps(list(ids)), json.dumps(sorted(EFFORT_IDS))))
     rows: list[tuple[Any, ...]] = []
@@ -830,6 +843,68 @@ def _collect(
                 )
             )
     return rows, rejected
+
+
+def _all_runs(
+    db: sqlite3.Connection, size: int, until: float
+) -> Generator[list[tuple[Any, ...]]]:
+    """Include runs on both sides of every sync cursor, even before the first sync's floor."""
+    keys = db.execute(f"SELECT run_id FROM {_RUNS} ORDER BY run_id COLLATE BINARY")
+    previous = ""
+    for page in batched(keys, size):
+        if time.monotonic() >= until:
+            raise TimeoutError
+        ids = [row[0] for row in page]
+        if not all(isinstance(key, str) and _ID.fullmatch(key) for key in ids):
+            raise HarnessError("t3_run_unreadable")
+        distinct = set(ids)
+        if previous == ids[0] or len(distinct) != len(ids):
+            raise HarnessError("t3_run_ambiguous")
+        previous = ids[-1]
+        rows, rejected = _collect(db, distinct, proof=True)
+        rows.sort(key=lambda row: row[0])
+        if rejected or [row[0] for row in rows] != ids:
+            raise HarnessError("t3_run_unreadable")
+        yield rows
+
+
+@contextmanager
+def history(
+    *, salt: bytes, high: int, migration: int, size: int, until: float
+) -> Generator[tuple[str, Generator[list[tuple[Any, ...]]]]]:
+    """One restricted snapshot. Check for concurrent commits after releasing the read lock."""
+    host = source_id(salt)
+    try:
+        with reader(ledger=True, stable=True) as db, deadline(db, until):
+            _prepare(db, salt)
+            if host != source_id(salt):
+                raise HarnessError("t3_run_source_changed")
+            found = db.execute(
+                "SELECT max(migration_id) FROM effect_sql_migrations"
+            ).fetchone()[0]
+            if found != migration:
+                raise HarnessError("t3_run_migration_changed")
+            if db.execute(f"SELECT max(rowid) FROM {_RUNS}").fetchone()[0] != high:
+                raise HarnessError("t3_run_cursor_changed")
+            # The two LIMIT 1 lookups in _ROWS must each have only one possible answer.
+            if db.execute(
+                f"""SELECT 1 FROM {_RUNS} r WHERE (SELECT count(*) {_EFFORT})>1 OR
+                    {_turn("p.ordinal")}={_turn("p.ordinal", second=True)} LIMIT 1""",
+                (None, json.dumps(sorted(EFFORT_IDS))),
+            ).fetchone():
+                raise HarnessError("t3_run_ambiguous")
+            yield host, _all_runs(db, size, until)
+        if time.monotonic() >= until:
+            raise TimeoutError
+    except TimeoutError:
+        raise
+    except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError) as exc:
+        if getattr(exc, "sqlite_errorcode", 0) in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            raise HarnessError("t3_run_locked") from None
+        raise HarnessError("t3_run_schema") from None
 
 
 def latest_finished(key: str, salt: bytes) -> list[tuple[Any, ...]]:

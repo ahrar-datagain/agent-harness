@@ -10,8 +10,56 @@ drained, and advice reads nothing until then. The same happens after an older
 build has run `sync` on the same store, whether or not that build knows the
 mark. A stored run that T3 no longer returns is corrected from the names kept
 here. Annotations are never changed by a recheck.
-If the host database is replaced, use a separate harness state directory.
 There is no background job. Advice reads only committed evidence.
+
+## When T3's database was replaced
+
+Ordinary sync and upgrade still stop at `t3_run_source_changed`. If you expect
+an exact copy, run `harness roster reconcile` **from a terminal before the
+first new T3 run on the replacement**. Asking a T3 agent there to do it adds
+a run that prevents a match. Keep both stores quiet through `--apply`.
+
+The first command checks the whole history without changing the binding.
+The answer, also available with `--json`, gives only the result, a count on
+success and what to do next.
+
+Each run must have one settled counterpart in both stores, with the same
+identity, workspace, attempt, times, model and answer evidence, status and stop.
+The source must still have the recorded migration and highest row ID so the
+saved cursor stays usable. The check also covers runs before the first sync
+window. An extra run anywhere, even a genuine new one, prevents proof. So do
+pending pages, refusals, retired detail, a receipt whose run is missing,
+uncertain answers and obsolete reading rules.
+
+Even an identical copy can lack the evidence needed for a match.
+
+- A run cancelled before it started has no start time.
+- A run with an answer needs the turn's list of models that answered.
+  The last model name alone is insufficient.
+- A failure with no answer needs the original failure record and evidence
+  that the model did no work. After two days T3 may have removed the steps,
+  so an older unanswered failure prevents a match.
+
+The check establishes agreement of recorded facts at that time. It cannot
+establish where a file came from.
+
+If all runs match, `harness roster reconcile --apply` repeats the entire
+check and changes only the binding. It preserves judgments, receipts,
+the last sync time and any recorded failure. Only a successful
+`harness roster sync` refreshes the record. An older complete record can
+match and still be too old for version decisions.
+
+If either store changes during the check, retry when both are quiet.
+On the original bound file, use `harness roster sync` for new runs or
+outdated reading rules. Repeat until all pages are complete. If T3 is
+missing, there is nothing to import. If the ledger is missing, read-only
+or damaged, check the harness state directory and its permissions.
+
+If a replacement cannot be proved to match, keep the original ledger.
+Use a separate harness state directory for a different history. There is
+no merge or force option.
+
+## Recording work
 
 Sync and report show the number of child threads with finished work and no
 annotations in the window. T3 does not persist a structured task role. Declare

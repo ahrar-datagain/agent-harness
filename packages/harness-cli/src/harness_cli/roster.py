@@ -180,7 +180,7 @@ def _render(result: Report) -> None:
 
 
 def run(argv: Sequence[str]) -> int:
-    if argv and argv[0] in ("sync", "choice", "handback", "outcome", "report"):
+    if argv and argv[0] in roster_runs.ACTIONS:
         return roster_runs.run(argv)
     if argv and argv[0] in roster_versions.ACTIONS:
         return roster_versions.run(argv)
@@ -188,7 +188,7 @@ def run(argv: Sequence[str]) -> int:
         prog="harness roster",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Run records: sync, choice, handback, outcome, report. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")

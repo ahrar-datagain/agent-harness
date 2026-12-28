@@ -10,6 +10,7 @@ import time
 from collections.abc import Generator, Sequence
 from contextlib import closing, contextmanager
 from datetime import datetime
+from itertools import batched, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +134,7 @@ def db_path() -> Path:
     return paths.resolve().state / "selection.sqlite3"
 
 
-def _safe(path: Path) -> None:
+def _safe(path: Path) -> os.stat_result:
     info = path.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
@@ -142,6 +143,7 @@ def _safe(path: Path) -> None:
         or stat.S_IMODE(info.st_mode) & ~0o600
     ):
         raise HarnessError("selection_unsafe")
+    return info
 
 
 def require_writable() -> None:
@@ -151,7 +153,7 @@ def require_writable() -> None:
 
 @contextmanager
 def store(
-    *, write: bool = False, create: bool = False, wait: float = 2
+    *, write: bool = False, create: bool = False, wait: float = 2, binding: bool = False
 ) -> Generator[sqlite3.Connection]:
     """One transaction. `wait` is how long another session may keep this one waiting."""
     path = db_path()
@@ -161,15 +163,15 @@ def store(
         if create:
             files.ensure_private_dir(path.parent)
             os.close(files.open_private_append(path))
-        _safe(path)
+        info = _safe(path)
         with closing(
             sqlite3.connect(
-                path.as_uri() + "?mode=rw",
+                path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
                 uri=True,
                 timeout=wait,
                 isolation_level=None,
             )
-            if write
+            if write or binding
             else files.open_sqlite(path, timeout=wait, isolation_level=None)
         ) as db:
             db.row_factory = sqlite3.Row
@@ -191,10 +193,24 @@ def store(
                     db.execute(statement)
             elif version != 1:
                 raise HarnessError("selection_schema")
-            if write:
+            if write and not binding:
                 _add_columns(db)
+            if binding and not os.path.samestat(info, _safe(path)):
+                raise HarnessError("selection_changed")
+            stamp = (
+                db.execute("PRAGMA data_version").fetchone()[0]
+                if binding and not write
+                else None
+            )
             yield db
+            if binding and not os.path.samestat(info, _safe(path)):
+                raise HarnessError("selection_changed")
             db.execute("COMMIT")
+            if (
+                stamp is not None
+                and db.execute("PRAGMA data_version").fetchone()[0] != stamp
+            ):
+                raise HarnessError("selection_changed")
     except FileNotFoundError:
         raise HarnessError("selection_missing") from None
     except (sqlite3.Error, OSError, OverflowError) as exc:
@@ -501,13 +517,16 @@ def _follows_rules(state: sqlite3.Row) -> bool:
     )
 
 
+_RECORDED = """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
+          configured_model,executed_model,line,effort,requested_at,started_at,
+          completed_at,status,stop_class,answered,attempt FROM runs"""
+
+
 def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
     """Recheck runs from the names kept here, for those of which T3 says nothing that counts (`_merge`)."""
     rows = db.execute(
-        """SELECT run_id,thread_id,ordinal,parent_thread_id,workspace_hash,instance,
-          configured_model,executed_model,line,effort,requested_at,started_at,
-          completed_at,status,stop_class,answered,attempt FROM runs
-        WHERE run_id IN (SELECT value FROM json_each(?)) AND line IS NOT NULL""",
+        _RECORDED
+        + " WHERE run_id IN (SELECT value FROM json_each(?)) AND line IS NOT NULL",
         (json.dumps(runs),),
     )
     # A run without a line stays without one. The list that said so is gone.
@@ -515,6 +534,128 @@ def _stored(db: sqlite3.Connection, runs: list[str]) -> list[tuple[Any, ...]]:
         (*row[:7], *catalog.credited(row[6], row[7]), *row[9:])
         for row in map(tuple, rows)
     ]
+
+
+def _whole(db: sqlite3.Connection, now: float) -> sqlite3.Row:
+    """Require the evidence itself. A recent sync is neither necessary nor sufficient."""
+    if db.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type IN ('trigger','view')"
+    ).fetchone():
+        raise HarnessError("selection_schema")
+    state = _ready(db)
+    if (
+        not {"complete", "stop_rules", "rows_not_accepted"} <= set(state.keys())
+        or not set(_ADDED) <= {r[1] for r in db.execute("PRAGMA table_info(runs)")}
+        or not _has(db, "ended")
+        or not _has(db, "refused")
+    ):
+        raise HarnessError("selection_schema")
+    if not _follows_rules(state):
+        raise HarnessError("selection_rules_changed")
+    if (
+        not state["synced"]
+        or not 0 < state["floor"] <= state["synced"] <= now
+        or state["complete"] != state["synced"]
+    ):
+        raise HarnessError("selection_invalid_sync_time")
+    if (
+        state["id"] != 1
+        or db.execute("SELECT 1 FROM state WHERE id<>1").fetchone()
+        or not isinstance(state["salt"], bytes)
+        or len(state["salt"]) != 32
+        or not re.fullmatch("[0-9a-f]{64}", state["host"])
+        or state["before"]
+        or state["refresh"]
+        or state["rows_not_accepted"]
+        or not state["high"]
+        or state["high"] < 1
+        or not state["migration"]
+        or state["migration"] < 1
+        or not db.execute("SELECT 1 FROM runs LIMIT 1").fetchone()
+    ):
+        raise HarnessError("selection_incomplete")
+    if (
+        state["retired_at"]
+        or state["retired_key"]
+        or db.execute("SELECT 1 FROM monthly LIMIT 1").fetchone()
+    ):
+        raise HarnessError("selection_retired")
+    if db.execute("SELECT 1 FROM refused LIMIT 1").fetchone():
+        raise HarnessError("selection_refused")
+    # Even if both sides lost the same run, a surviving reference disproves completeness.
+    if (
+        _has(db, "run_facts")
+        and db.execute(
+            "SELECT 1 FROM run_facts WHERE run_id IS NULL OR run_id NOT IN (SELECT run_id FROM runs) LIMIT 1"
+        ).fetchone()
+    ):
+        raise HarnessError("selection_incomplete")
+    if db.execute("""SELECT 1 FROM ended WHERE run_id NOT IN (SELECT run_id FROM runs)
+          UNION ALL SELECT 1 FROM runs WHERE closed_by NOT IN (SELECT run_id FROM runs)
+          LIMIT 1""").fetchone():
+        raise HarnessError("selection_incomplete")
+    if db.execute("""SELECT 1 FROM runs GROUP BY thread_id,ordinal HAVING count(*)>1
+          UNION ALL SELECT 1 FROM runs GROUP BY attempt HAVING count(*)>1
+          UNION ALL SELECT 1 FROM runs WHERE thread_id=parent_thread_id
+            OR run_id IN (SELECT thread_id FROM runs)
+          LIMIT 1""").fetchone():
+        raise HarnessError("selection_ambiguous")
+    # An old empty answer may mean that T3 has already deleted the steps. Never
+    # reconstruct it from the saved answer as a refresh of the original file can.
+    if db.execute(
+        """SELECT 1 FROM runs WHERE workspace_hash IS NULL OR attempt IS NULL
+          OR started_at IS NULL OR completed_at IS NULL OR requested_at<?
+          OR started_at<requested_at OR completed_at<started_at OR completed_at>?
+          OR stop_class IS NULL OR answered IS NULL OR version IS NOT lower(configured_model)
+          OR (answered='[]' AND (status<>'failed' OR completed_at<?))
+          OR (answered<>'[]' AND (executed_model IS NULL OR line IS NULL)) LIMIT 1""",
+        (state["floor"], now, now - STEPS_KEPT_DAYS * DAY),
+    ).fetchone():
+        raise HarnessError("selection_unsettled")
+    return state
+
+
+def reconcile(*, apply: bool = False) -> dict[str, Any]:
+    """Prove the complete run history anew. Only the explicit writer may change the binding."""
+    until = elapsed() + 60
+    with store(write=apply, binding=True, wait=0.25) as db:
+        try:
+            with t3_runs.deadline(db, until):
+                state = _whole(db, now_seconds())
+                saved = db.execute(_RECORDED + " ORDER BY run_id COLLATE BINARY")
+                count = 0
+                with t3_runs.history(
+                    salt=state["salt"],
+                    high=state["high"],
+                    migration=state["migration"],
+                    size=PAGE_SIZE,
+                    until=until,
+                ) as (host, pages):
+                    for rows, recorded in zip_longest(pages, batched(saved, PAGE_SIZE)):
+                        if (
+                            not rows
+                            or not recorded
+                            or rows != [tuple(row) for row in recorded]
+                        ):
+                            raise HarnessError("selection_history_differs")
+                        count += len(rows)
+                    if not count:
+                        raise HarnessError("selection_history_differs")
+                    changed = state["host"] != host
+                    if apply and changed:
+                        db.execute(
+                            "UPDATE state SET host=? WHERE id=1 AND host=?",
+                            (host, state["host"]),
+                        )
+                        if db.total_changes != 1:
+                            raise HarnessError("selection_changed")
+        except TimeoutError:
+            raise HarnessError("selection_timeout") from None
+        except IndexError, TypeError, ValueError:
+            raise HarnessError("selection_schema") from None
+    return dict(
+        runs=count, matched=True, already_bound=not changed, applied=apply and changed
+    )
 
 
 def sync(*, size: int = PAGE_SIZE, extra: float = 0) -> dict[str, Any]:

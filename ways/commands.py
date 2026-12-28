@@ -1,6 +1,12 @@
 """Each command of the harness is used once, from beginning to end, in an invented project. Whoever adds a command adds it here."""
 
+import json
+import shutil
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import UTC, datetime
+from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, shop, t3
 
@@ -36,6 +42,32 @@ def go(name: str) -> None:
     for words in STEPS[name]:
         harness(name, *words.split())
 
+
+def reconcile() -> None:
+    """Replace a quiet file before anybody starts another run."""
+    from invented import ENV, ROOT, put
+
+    home = SHOP.parent / "quiet"
+    source = home / "userdata/statev2.sqlite"
+    source.parent.mkdir(parents=True)
+    now = datetime.now(UTC).isoformat()
+    run = {"startedAt": now, "activeAttemptId": "attempt", "modelSelection": {"instanceId": "local", "model": "alpha"}}  # fmt: skip
+    turn = {"model": "alpha", "turnTokenUsage": {"models": ["alpha"]}}
+    with closing(sqlite3.connect(source)) as db, db:
+        db.executescript((ROOT / "ways/t3_tables.sql").read_text())
+        put(db, "effect_sql_migrations", migration_id=164, name="runs")
+        put(db, "orchestration_v2_projection_threads", thread_id="prices", project_id="shop", payload_json="{}")  # fmt: skip
+        put(db, "orchestration_v2_projection_runs", run_id="one", thread_id="prices", ordinal=1, status="completed", requested_at=now, completed_at=now, payload_json=json.dumps(run))  # fmt: skip
+        put(db, "orchestration_v2_projection_provider_turns", provider_turn_id="turn", thread_id="prices", run_attempt_id="attempt", ordinal=1, status="completed", payload_json=json.dumps(turn))  # fmt: skip
+    with patch.dict(ENV, T3CODE_HOME=str(home), XDG_STATE_HOME=str(home / "state")):
+        harness("reconcile", "roster", "sync")
+        shutil.copyfile(source, source.with_suffix(".copy")).replace(source)
+        harness("reconcile", "roster", "reconcile")
+        harness("reconcile", "roster", "reconcile", "--apply", "--json")
+        harness("reconcile", "roster", "sync")
+
+
+reconcile()
 
 # Each of these is one person's hour. They don't need one another.
 with ThreadPoolExecutor() as beside:
