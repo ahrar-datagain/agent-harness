@@ -212,7 +212,8 @@ def _place(
     doubt: Path | None = None,
 ) -> Store:
     """The one place that says what a folder is to a caller. ``root`` is the resolved folder of all projects. ``doubt`` is
-    what is in doubt about ``checkout`` already."""
+    what is in doubt about ``checkout`` already: nobody gets its notes, so nobody asks it for its rules, and those of its
+    neighbours go on. Rules of another project with the same folder can only take readers away."""
     folder = root / name / "memory"
     present = False
     if not unclear:
@@ -224,11 +225,11 @@ def _place(
             unclear = _UNSAFE.get(str(why), "")
             if not unclear:
                 raise
-    # This checkout's rules first. Those of another project with the same folder can only take readers away.
     named, closed = owners.of(name)
     mains = [main for main, _ in named]
     known = list(dict.fromkeys([checkout, *mains] if checkout else mains))
-    rules = [_rules(path, own=path == checkout) for path in known] or [MemoryPolicy()]
+    asked = [path for path in known if path != doubt]
+    rules = [_rules(path, own=path == checkout) for path in asked] or [MemoryPolicy()]
     doubt = doubt or closed or (checkout and workspace_policy.doubt(checkout))
     kind = "unknown"
     for main, at in named:

@@ -247,11 +247,7 @@ def _all_lead_on(folder: Path) -> None:
 def _repositories(folder: Path) -> list[tuple[Path, OSError | None]]:
     from harness_core import radar
 
-    return [
-        (Path(entry), error)
-        for entry, error in radar.git_children(folder)
-        if not isinstance(error, PermissionError) or is_own(entry)
-    ]
+    return radar.own_children(folder)
 
 
 def _says(folder: Path, owner: Path) -> tuple[bool, Path | None]:

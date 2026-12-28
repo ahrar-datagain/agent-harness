@@ -990,6 +990,8 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print(f"{inventory['count']} source file(s) with no selected tests")
             for name in inventory["unmapped"]:
                 print(f"  {name}")
+            for repo in inventory["unread"]:
+                print(f"NOT READ: {repo}. Its files are missing here.")
             print(inventory["limitations"])
         return 0
     actor = radar.current_actor()

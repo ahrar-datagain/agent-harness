@@ -1160,7 +1160,9 @@ class _Places(NamedTuple):
 def _projects(
     folder: Path, skipped: dict[Path, str] | None = None, checked: Proofs | None = None
 ) -> list[Path]:
-    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project."""
+    """The main folders visible to copies. A staged deletion can make a gitlink look like a separate project. Only a repository with its own
+    `.git` folder proves that it is one: a gitfile may still point into the parent's modules after a removal. A folder that nobody can list
+    stands for itself: the list says that it could not be read, and what was copied of it stays."""
 
     candidates: dict[Path, set[str]] = defaultdict(set)
 
@@ -1172,10 +1174,11 @@ def _projects(
                     return True
         return False
 
-    found = [
-        git.parent if git.name == ".git" else repo
-        for repo, git in own_changes.checkouts(folder, exclude=excluded)
-    ]
+    try:
+        inside = own_changes.checkouts(folder, exclude=excluded)
+    except HarnessError:
+        return [folder]
+    found = [git.parent if git.name == ".git" else repo for repo, git in inside]
     for parent, names in candidates.items():
         try:
             owner, excluded_names = copies_pieces.ownership(parent, names)
@@ -1185,8 +1188,6 @@ def _projects(
             child = parent / name
             if owner and name not in excluded_names:
                 try:
-                    # Only a self-contained repository proves independence. A gitfile may
-                    # still point into the parent's modules after a removal.
                     dot = parity.checked_path(child / ".git")
                     if not dot.is_dir():
                         raise parity.UnsafeCheckout(dot)

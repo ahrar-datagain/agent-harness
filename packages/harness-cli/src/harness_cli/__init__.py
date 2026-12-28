@@ -191,27 +191,32 @@ def _dispatch(argv: Sequence[str]) -> int:
     handler = getattr(command, function, None)
     if not callable(handler):
         raise HarnessError(argv[0] + "_unavailable")
-    if module in {
+    scoped = module in {
         "harness_cli.radar",
         "harness_cli.workflow",
         "harness_cli.onboarding",
         "harness_cli.leak",
-    }:
+    }
+    try:
+        if scoped:
+            from harness_core import workspace_policy
+
+            with workspace_policy.command_scope():
+                result = handler(argv[1:])
+        else:
+            result = handler(argv[1:])
+    except HarnessError as exc:
         from harness_core import workspace_policy
 
-        with workspace_policy.command_scope():
-            try:
-                result = handler(argv[1:])
-            except workspace_policy.InDoubt as exc:
-                told = {"ok": False, "code": exc.code, "folder": exc.name}
-                print(
-                    json.dumps({**told, "message": exc.said})
-                    if "--json" in argv
-                    else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
-                )
-                return 3
-    else:
-        result = handler(argv[1:])
+        if not isinstance(exc, workspace_policy.InDoubt):
+            raise
+        told = {"ok": False, "code": exc.code, "folder": exc.name}
+        print(
+            json.dumps({**told, "message": exc.said})
+            if "--json" in argv
+            else f"{argv[0]}: BLOCKED ({exc.code}). {exc.said}"
+        )
+        return 3
     if type(result) is not int:
         raise HarnessError("command_status_invalid")
     return result

@@ -9,6 +9,7 @@ Designed for shared-checkout multi-agent autonomy:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -686,7 +687,39 @@ def around(workspace: Path) -> Around | None:
     return Around(main.parent, main.name + "/", (main / ".git").exists())
 
 
+def is_there(path: Path) -> bool:
+    """As `Path.exists`, but what lies in a closed folder isn't taken for deleted: that folder is refused by its name."""
+    try:
+        path.stat()
+    except FileNotFoundError, NotADirectoryError, ValueError:
+        return False
+    except OSError as exc:
+        if exc.errno == errno.ENAMETOOLONG or os.path.lexists(path):
+            return False
+        raise _closed(next(filter(os.path.lexists, path.parents))) from None
+    return True
+
+
+def _closed(folder: Path) -> HarnessError:
+    from harness_core import workspace_policy
+
+    return workspace_policy.InDoubt(folder)
+
+
+def own_children(folder: Path) -> list[tuple[Path, OSError | None]]:
+    """The repositories in a folder, and why nobody can look into one of them. One that belongs to another user and is closed to
+    this one is no checkout of this one, such as the files of a database."""
+    from harness_core import workspace_policy
+
+    return [
+        (Path(entry), error)
+        for entry, error in git_children(folder)
+        if not isinstance(error, PermissionError) or workspace_policy.is_own(entry)
+    ]
+
+
 def _child_git_repos(root: Path) -> list[Path]:
+    """Those that can be looked into. Only for the guess whose folder this is."""
     try:
         found = git_children(root)
     except OSError:
@@ -701,15 +734,23 @@ def _child_git_repos(root: Path) -> list[Path]:
 
 
 def discover_repos(workspace: Path) -> list[Path]:
-    """Return workspace itself (if git) plus any direct child git repositories."""
+    """The workspace itself, if it is a repository, and those directly in it. One that can't be looked into is among them, so
+    that whoever asks something of it names it or refuses (`parity.apart`). A folder that can't be listed is refused."""
     root = workspace.resolve()
-    found: list[Path] = []
-    if (root / ".git").exists():
-        found.append(root)
-    for child in _child_git_repos(root):
-        if child not in found:
-            found.append(child)
-    return found
+    if not is_there(root):
+        return []
+    found = [root] if (root / ".git").exists() else []
+    try:
+        inside = own_children(root)
+    except NotADirectoryError:
+        return found
+    except OSError:
+        raise _closed(root) from None
+    return found + [
+        repo
+        for repo, closed in inside
+        if repo.name not in _SKIP_DIRS and (closed or (repo / ".git").exists())
+    ]
 
 
 def led_out(path: str) -> str:
@@ -2296,7 +2337,8 @@ def land_check(
 ) -> dict[str, Any]:
     """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
 
-    The claims of the threads in `on_behalf_of` stop nothing: the check is made for them.
+    The claims of the threads in `on_behalf_of` stop nothing: the check is made for them. A directly observed native-only
+    claim can be mine. Two holders that the comparison left apart still collide, even in my own check.
     """
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
@@ -2340,7 +2382,7 @@ def land_check(
     missing: list[str] = []
     existing: list[str] = []
     for t in targets:
-        if (ws / t).exists():
+        if is_there(ws / t):
             existing.append(t)
         else:
             missing.append(t)
@@ -2936,7 +2978,11 @@ def _recent_shell_dirty_paths(
     own_ids = actor_ids(actor)
     peer_claimed = {c.path for c in claims if c.thread_id not in own_ids}
     recent: list[tuple[float, str]] = []
-    for repo in _all_repo_statuses(ws, directories=True):
+    try:
+        repos = _all_repo_statuses(ws, directories=True)
+    except HarnessError:
+        return []
+    for repo in repos:
         for entry in repo.dirty:
             if entry.path in peer_claimed:
                 continue

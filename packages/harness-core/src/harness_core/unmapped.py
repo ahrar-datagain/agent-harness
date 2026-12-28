@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from harness_core import (
+    parity,
     paths,
     radar,
     verify,
@@ -82,20 +83,24 @@ def is_source(path: Path, declared: set[str]) -> bool:
 
 @workspace_policy.only_shows()
 def inventory(ws: Path) -> dict[str, Any]:
-    """Report source files for which the normal selector finds no tests."""
+    """Report source files for which the normal selector finds no tests, and the repositories that can't be read."""
     policy = verify_policy.load(ws)
     declared = declared_tests(policy)
-    missing: list[str] = []
-    for repo in radar.discover_repos(ws) or [ws]:
+
+    def untested(repo: Path) -> list[str]:
         sources = [
             path.as_posix()
             for path in _files(repo, SOURCE_SUFFIXES)
             if is_source((repo / path).relative_to(ws), declared)
         ]
-        missing.extend(verify.select_tests(ws, repo, sources, policy).untested)
+        return verify.select_tests(ws, repo, sources, policy).untested
+
+    found, broken = parity.apart(radar.discover_repos(ws) or [ws], untested)
+    missing = [name for names in found.values() for name in names]
     return {
         "count": len(missing),
         "unmapped": sorted(missing),
+        "unread": [str(repo) for repo in broken],
         "limitations": LIMITATIONS,
     }
 
