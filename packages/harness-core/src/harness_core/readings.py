@@ -1459,7 +1459,7 @@ def _next(its: Known, one: Reading) -> str:
         return f"{one.unit}, {commit}, counts as not read: {one.why}. Nobody begins in its place by itself. Say {again} for the next reader."
     if one.state == VOID:
         what = "It is asked for one once more" if one.why in (NOTHING, NAMELESS) and one.reader[1].startswith(OURS) else "Another reader begins"  # fmt: skip
-        return f"{one.unit}, {commit}, counts as not read: {one.why}. {what} by itself within two minutes, and there is nothing for you to do."
+        return f"{one.unit}, {commit}, counts as not read: {one.why}. {what} by itself, within two minutes if one has room, and there is nothing for you to do."
     # The whole answer is read where it stands. This has to fit into one step.
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"

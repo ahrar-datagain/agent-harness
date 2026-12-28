@@ -761,7 +761,12 @@ def _until(seconds: float) -> str:
 
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
+    from harness_core import readings
+
     for row in said.get("stops", ()):
+        # Another one takes the place of a reader of ours by itself. An older harness reports it, and nobody has to wake it.
+        if row["thread"].startswith(readings.OURS):
+            continue
         resets, when = row["resets"] and row["resets"] + shift, row["at"] + shift
         left = resets - world.at if resets else 0
         said_, again = row["text"], AGAIN if left < 0 else ""
