@@ -3,7 +3,7 @@
 Keep this file short (~100 lines). Put deep specs in `docs/` and enforce recurring
 invariants mechanically in `sensors.py` and `verify-changed`.
 
-**What gets built next, and why:** [docs/plan.md](docs/plan.md). Each piece there has a ticket. A new part of the harness has to answer
+**What gets built next, and why:** [docs/plan.md](docs/plan.md), one page. A new part of the harness has to answer
 its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is built for one project only.
 
 ## Core Principles

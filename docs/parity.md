@@ -340,6 +340,7 @@ The look [every minute](neighbours.md) finds it, on the machine that [brings the
 2. **Nobody holds it:** no no, wherever it was said, no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
    their lead or its reader that isn't heard could have one, so it waits for that too.
 3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own.
+   Where `merge=union` in `.gitattributes` hid a clash and brought back what one side had taken out, that is one.
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
    release doesn't check the same tree again. The main ways decide after that whether it goes out.
 

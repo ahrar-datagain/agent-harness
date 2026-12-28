@@ -221,14 +221,28 @@ class Lands:
         at, picked, clashes = line, list[Piece](), list[Piece]()
         # harness: allow-loop-io each is laid upon the one before
         for one in pieces:
-            how, tree, *stuck = self._git("merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--no-messages", data=f"{at} {one.tip}\n").split("\0")  # fmt: skip
-            if how == "1":
+            tree, *stuck = self._merged(at, one.tip)
+            if not stuck and not (stuck := self._undone(at, one.tip, tree)):
                 at = one.tip if self._git("merge-base", at, one.tip) == at else self._commits(tree, at, one)  # fmt: skip
                 picked.append(one)
             elif at == line:
-                files_ = _some([*dict.fromkeys(filter(None, stuck))])
+                files_ = _some([*dict.fromkeys(stuck)])
                 clashes.append(one._replace(kind=_CLASH, why=f"it clashes with today's main line in {files_}"))  # fmt: skip
         return at, picked, clashes
+
+    def _merged(self, line: str, tip: str, *words: str) -> list[str]:
+        """The joined tree, and the files that clash."""
+        said = self._git(*words, "merge-tree", "--write-tree", "--stdin", "-z", "--name-only", "--no-messages", data=f"{line} {tip}\n")  # fmt: skip
+        return [x for x in said.split("\0")[1:] if x]
+
+    def _undone(self, line: str, tip: str, tree: str) -> list[str]:
+        """The files in which only `merge=union` hid a clash, and Git brought back what one side had taken out or changed. Where both only
+        added something, the piece adds as much to the line as it does by itself."""
+        if not (hid := self._merged(line, tip, "-c", "merge.union.driver=git merge-file -q %A %O %B")[1:]):  # fmt: skip
+            return []
+        before = self._git("merge-base", line, tip)
+        its, now = ({*self._git("diff-tree", "-r", "--numstat", *x, "--", *hid).split("\n")} for x in ((before, tip), (line, tree)))  # fmt: skip
+        return sorted({x.split("\t")[-1] for x in its ^ now if x})
 
     def _commits(self, tree: str, line: str, one: Piece) -> str:
         """The same pieces on the same line are the same commit again, so its check holds. It only repeats what the piece says of itself: any
