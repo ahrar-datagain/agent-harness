@@ -202,8 +202,10 @@ def version_said(config: paths.HarnessPaths) -> str:
         return f"out of {Path(__file__).resolve().parent}, which is not an installed version{there}"
     if not found.revision:
         return f"installed, but its commit is not known ({found.reason})"
+    from harness_core import words
+
     since = (found.prefix / "release.json").stat().st_mtime
-    return f"{found.revision[:12]}, installed {time.strftime('%Y-%m-%d %H:%M', time.localtime(since))}"
+    return f"{found.revision[:12]}, installed {words.told_at(since, '%Y-%m-%d %H:%M')}"
 
 
 def finished(config: paths.HarnessPaths) -> Path:

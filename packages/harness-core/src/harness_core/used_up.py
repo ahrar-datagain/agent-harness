@@ -9,7 +9,6 @@ import os
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, NamedTuple, Required, TypedDict, cast
 
@@ -136,20 +135,16 @@ def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week
     kept = {**kept, "of": before | {name: one.percent for name, one in all_.items()}}
     last = max((at for at, _ in kept.get("was", [])), default=0.0)
     says = {name: one for name, one in all_.items() if one.at > last}
-    # On a machine where nobody works T3 can have an old number. So those count that had the highest one.
     if not says or before and all(before.get(name, -1) < top - _FELL for name in says):
         return kept
     percent, read = max(says.values())
     if percent < top - _FELL:
-        # Only one of them has switched, or its harness is older and doesn't say that its number is an old one.
         if any(one.percent >= top - _FELL for one in all_.values()):
             return kept
-        # Another account with the same week, or it began again before its time.
         kept = {"until": until, "of": {name: one.percent for name, one in says.items()}}
     was = [*kept.get("was", [])]
     if not was or read - was[-1][0] > HOUR_S / 4:
         was.append([read, percent])
-    # The pace of the last hour, so from the youngest reading that is as old as that.
     while len(was) > 1 and read - was[1][0] >= _LOOK_S:
         del was[0]
     ago, more = read - was[0][0], percent - was[0][1]
@@ -160,7 +155,6 @@ def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week
         ends = max(now, read + (100 - percent) * ago / more)
     kept = {**kept, "was": was}
     near, soon = ends - now <= _SOON_S, ends < until
-    # It was wrong, and much is left.
     if (
         "ends" in kept
         and percent < _MUCH
@@ -169,16 +163,16 @@ def _account(key: str, kept: _Week, all_: dict[str, _Said], now: float) -> _Week
     ):
         del kept["ends"], kept["text"]
     lines = kept.get("lines", int("text" in kept))
-    # The second one if it comes much earlier than was said. An hour with more work than the last is no news.
     again = lines == 1 and near and kept.get("ends", until) - now > _SOON_S
     if not soon or not (lines == 0 and (near or percent >= _MUCH) or again):
         return kept
     provider, window = key.rpartition("/")[0].split("/", 1)
+    from harness_core import words
+
     whose, names = _NAMES.get(provider, provider), sorted(kept["of"])
     whose += "" if window in _ALL_MODELS else f" ({window})"
-    # A line on a desk has 300 letters, and the longest one still has to say when it begins again.
     where = ", ".join(names[:2]) + f" and {len(names) - 2} more" * (len(names) > 2)
-    pace = f" at about {datetime.fromtimestamp(ends).astimezone():%-d %b %H:%M} at this pace ({percent:.0f} % at {datetime.fromtimestamp(read):%H:%M})"  # fmt: skip
+    pace = f" at about {words.told_at(ends)} at this pace ({percent:.0f} % at {words.told_at(read, '%H:%M')})"  # fmt: skip
     text = f"The {whose} account of {where} is used up{pace if percent < _ALL else ''}. It begins again on {day(until)}."  # fmt: skip
     return {**kept, "ends": ends, "text": text, "lines": lines + 1}
 

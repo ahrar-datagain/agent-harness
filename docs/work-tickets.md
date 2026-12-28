@@ -406,7 +406,7 @@ no model has a part in it. It is taken from what agents say and do anyway. It is
 | An agent says something with `harness desk say` | What it said, what it waits for, what is next. A question or an obstacle at once, all else like a step |
 | It hands in | Finished, how it was tried, what is not done, what is different from the order. At once |
 | A reader has read it | Who and when, and each finding as a point. What the next verdict doesn't name again gets its tick. At once |
-| A walk is published with `harness ui publish`, or the hand-in links a page | Among its outputs. A newer version of the page takes the place of the older one |
+| A walk is published with `harness ui publish`, or the hand-in links a page | A general output follows the latest version. [`--shows KEY:OUTCOME`](walks.md#which-outcome-the-walk-shows) pins the version that showed each outcome. Only another walk naming it moves that pin |
 | It runs | Live, since when and as which version. If nothing else is open there, the ticket closes |
 | Somebody presses Stop on its thread | "Stopped since", by whom (its lead, a person or another agent), and the reason they gave |
 | Its thread is put to rest until a day in T3 | "Rests until" that day |

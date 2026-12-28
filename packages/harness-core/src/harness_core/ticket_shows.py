@@ -149,6 +149,7 @@ class Facts(NamedTuple):
     pause: Said | None = None
     # Whether a machine can't say right now how its threads are, for instance while its T3 begins again. Then none of them is closed.
     unseen: bool = False
+    declarations: Sequence[tuple[str, str, float]] = ()
 
 
 class Point(NamedTuple):
@@ -171,12 +172,15 @@ class Want(NamedTuple):
     comment: str
     name: str = ""
     pages: Sequence[tuple[str, float]] = ()
+    declarations: Sequence[tuple[str, str, float]] = ()
 
     @property
     def soon(self) -> str:
-        blocks = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]  # fmt: skip
+        blocks: list[object] = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]  # fmt: skip
         if self.stage in (WANTED, MARKED):
             blocks.append(self.fields["update"])
+        if self.declarations:
+            blocks.append(self.declarations)
         return neighbours_list.digest([self.stage, *blocks])
 
     @property
@@ -366,6 +370,7 @@ def shows(facts: Facts, now: float) -> Want:
         first,
         facts.who[-1].name if facts.who else "",
         facts.pages,
+        facts.declarations,
     )
 
 

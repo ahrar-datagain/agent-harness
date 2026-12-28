@@ -53,15 +53,21 @@ def _ask(
     )
 
 
-def scan(repo: Path, files: Sequence[str]) -> dict[str, list[Hit]]:
+def rules(repo: Path) -> list[Path]:
+    return [*sorted(RULES.glob("*.y*ml")), *sorted((repo / OWN).glob("*.y*ml"))]
+
+
+def scan(
+    repo: Path, files: Sequence[str], only: Sequence[Path] | None = None
+) -> dict[str, list[Hit]]:
     """All that the rules find in these files, in one pass."""
-    rules = [*sorted(RULES.glob("*.y*ml")), *sorted((repo / OWN).glob("*.y*ml"))]
+    asked = rules(repo) if only is None else only
     found: dict[str, list[Hit]] = {}
     if not files:
         return found
-    done = _ask(repo, rules, files)
+    done = _ask(repo, asked, files)
     if done.returncode not in (0, 1):
-        for one in rules:
+        for one in asked:
             alone = _ask(repo, [one], files[:1])
             if alone.returncode not in (0, 1):
                 why = [line for line in alone.stderr.splitlines() if "error:" in line]

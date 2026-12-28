@@ -55,6 +55,7 @@ a folder gets a new one every few minutes, a branch of a remote goes when it is 
 _BLOCK: Final = ("commits", "made_on", "on", "under", "said", "sent", "more_sent")
 ANSWER_S: Final = 30.0
 """How long an answer may take, from the first knock on. An ordinary one takes three or four seconds."""
+GIT_S: Final = 120.0
 
 
 class _Asks:
@@ -385,14 +386,18 @@ def _git(repo: Path, *words: str) -> subprocess.CompletedProcess[str]:
     """A question to Git here, without a replaced commit and without anything that it would fetch for it."""
     clean = {k: v for k, v in offline().items() if not k.startswith("GIT_")}
     names = ("GIT_NO_REPLACE_OBJECTS", "GIT_NO_LAZY_FETCH")
-    return subprocess.run(
-        ["git", "-C", str(repo), *words],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        errors="replace",
-        env=clean | dict.fromkeys(names, "1") | {"LC_ALL": "C"},
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(repo), *words],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=clean | dict.fromkeys(names, "1") | {"LC_ALL": "C"},
+            timeout=GIT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError("shared_git_too_long", detail={"step": words[0]}) from None
 
 
 def _whole(repo: Path, commit: str) -> bool:

@@ -90,9 +90,11 @@ def day(when: float) -> str:
 
 
 def moment(when: float) -> str:
+    from harness_core import words
+
     if not when:
-        return f"{'no date':18}"
-    return f"{day(when)}, {time.strftime('%H:%M', time.localtime(when))}"
+        return f"{'no date':22}"
+    return words.told_at(when, "%e %b %Y, %H:%M")
 
 
 def many(number: int, one: str, more: str = "") -> str:

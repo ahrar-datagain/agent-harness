@@ -55,6 +55,12 @@ def _closed(key: str) -> str:
 def _show(config: paths.HarnessPaths, key: str, now: float) -> int:
     world = desk.world(config.state, threads.machine())
     kept = ticket_writer.kept(config.state)
+    for page in kept.get(key, {}).get("pages", {}).values():
+        if why := page.get("refused"):
+            outcome = f" for outcome {page['outcome']}" if page.get("outcome") else ""
+            print(
+                f"Page version {page['refused_version']}{outcome} was not linked to {key}. {why}"
+            )
     of = ticket_facts.remembers(world, {})
     facts = ticket_facts.gather(config.state, world, of, kept, now)
     if key not in facts:

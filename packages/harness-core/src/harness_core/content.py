@@ -27,18 +27,24 @@ ENV: Final = {
     **{f"GIT_{who}_DATE": "2000-01-01T00:00:00Z" for who in ("AUTHOR", "COMMITTER")},
 }
 
+LONGEST_S: Final = 600.0
+
 
 def git(
     folder: Path, *argv: str, source: IO[bytes] | None = None, data: bytes = b""
 ) -> bytes:
-    done = subprocess.run(
-        ["git", "-C", folder, *argv],
-        env=ENV,
-        stdin=source,
-        input=None if source else data,
-        capture_output=True,
-        check=False,
-    )
+    try:
+        done = subprocess.run(
+            ["git", "-C", folder, *argv],
+            env=ENV,
+            stdin=source,
+            input=None if source else data,
+            capture_output=True,
+            check=False,
+            timeout=LONGEST_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise HarnessError("content_git_too_long", detail={"step": argv[0]}) from None
     if done.returncode:
         raise HarnessError("content_git_failed", detail={"step": argv[0]})
     return done.stdout

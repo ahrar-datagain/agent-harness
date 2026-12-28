@@ -1,0 +1,18 @@
+# Proven on 841c52f80d79, 29 Dec 2026 IST: 3 hits before it, 0 in the code of that day, 0 wrong.
+id: git-helper-without-limit
+language: python
+message: This helper runs whatever Git command it is given, and waits for it without end.
+note: Give it a `timeout`, and say it as an error of its own when that is over.
+files: ["packages/*/src/**"]
+rule:
+  any:
+    - pattern: subprocess.run([$$$BEFORE, *$MORE], $$$REST)
+    - pattern: subprocess.check_output([$$$BEFORE, *$MORE], $$$REST)
+  regex: '^subprocess\.\w+\(\s*\[\s*"git"'
+  not:
+    has:
+      kind: argument_list
+      has:
+        any:
+          - {kind: keyword_argument, regex: '^timeout'}
+          - {kind: dictionary_splat}

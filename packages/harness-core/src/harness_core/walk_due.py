@@ -1,7 +1,7 @@
 """Which old walks at Colophon may go. This only reads and names them: it deletes nothing.
 
-A version is due when Colophon published it more than 14 days ago and a newer one is live that came back
-whole. The subject is the site: its id is in our record, and no name is ever compared. A recording in the
+A version is due when Colophon published it more than 14 days ago, no walk declared it as proof of an outcome
+and a newer version is live that came back whole. The site ID identifies the subject. A recording in the
 bucket is due when only versions that are due, or gone already, ever showed it. Colophon lists the files of
 the live version only, so which version showed what comes from our record. Where that has a gap, no recording
 is named.
@@ -52,16 +52,20 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
     if not site:
         return found | {"why": "Its page is not in this workspace at Colophon."}
     found["url"] = site["url"]
-    proven = {row["version_id"]: row for row in rows if row["state"] == "proven"}
+    proven = {row["version_id"] for row in rows if row["state"] == "proven"}
     if (live := site["live_version_id"]) not in proven:
         why = "The live version is not one that was proven from here, so nothing is called due."
         return found | {"why": why}
     # By Colophon's clock at both ends. This machine's may be wrong.
     before = parsedate_to_datetime(service.date) - AGE
+    # A later declaration need not have reached the ticket. A repeat of the same
+    # version without --shows does not cancel its earlier declaration either.
+    pinned = {row["version_id"] for row in rows if row["state"] == "proven" and row.get("shows")}  # fmt: skip
     old = {
         one["id"]: one["created_at"]
         for one in site["versions"][len(site["versions"]) - number(site, live) + 1 :]
-        if datetime.fromisoformat(one["created_at"]) < before
+        if one["id"] not in pinned
+        and datetime.fromisoformat(one["created_at"]) < before
     }
     found |= {"before": before, "live": number(site, live)}
     found["versions"] = [
@@ -70,7 +74,8 @@ def _one(service: Service, subject: str, rows: Rows) -> dict[str, Any]:
     ]
     stay = [one["id"] for one in site["versions"] if one["id"] not in old]
     # Those of the newest run stay too: it may be going on right now.
-    in_use = _shown([*(proven[one] for one in stay if one in proven), rows[-1]])
+    kept = set(stay)
+    in_use = _shown([row for row in rows if row["state"] == "proven" and row["version_id"] in kept] + [rows[-1]])  # fmt: skip
     named = _shown(rows)
     left = {one: named[one] for one in named.keys() - in_use.keys()}
     unknown = [number(site, one) for one in reversed(stay) if one not in proven]
