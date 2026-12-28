@@ -531,11 +531,15 @@ def open_(state: Path, world: desk.World) -> list[Open]:
 
 
 def repositories(state: Path) -> dict[str, Path]:
+    """Every repository of the projects on this machine, those in which somebody works right now first. Of two checkouts of one repository
+    the one where somebody works counts."""
     with neighbours.opened(state) as db:
-        ids: dict[str, str] = (
-            migration_view.kept(db, "ids").get("ids", {}) if db else {}
-        )
-    return {repo: Path(git).parent for git, repo in ids.items()}
+        kept = migration_view.kept(db, "ids", "offer") if db else {}
+    works, has = (
+        {repo: Path(git).parent for git, repo in ids.items() if repo}
+        for ids in (kept.get("ids", {}), kept.get("offer", {}).get("ids", {}))
+    )
+    return works | {repo: at for repo, at in has.items() if repo not in works}
 
 
 def project(at: Path) -> str:
