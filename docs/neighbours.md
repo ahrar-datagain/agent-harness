@@ -216,8 +216,11 @@ Automatic placement and `harness work place` use the same capacity states
 as [the machine table](room.md#which-machine-has-room). The preview shows
 the state and reason in the terminal and as `state` and `reason` in JSON. Project permissions and provider limits
 still apply to each login, even if another login on the same host has room.
-When logins report the same boot identity, every current agent and pending
-start counts against the same processors. Reader slots remain per login.
+When logins report the same boot identity, the sender groups their current
+agents and the starts it has promised to any of them. A receiver sees its
+own login's reservations from all senders. Two logins on the same host
+have separate stores. A promise seen only by the other login is invisible
+until the running work is reported. Reader slots remain per login.
 An expired host sample supplies no load measurement. A current offer can
 still identify the host. Without an identity each destination stands alone.
 
@@ -227,15 +230,21 @@ with room, ahead of one known to be overloaded. It stays labelled
 `away`. A stale offer, a missing account limit or an unconfirmed project
 still disqualifies it. The receiver checks again before accepting. If it
 has become `full` since the sender chose it, ordinary and ticket starts
-try another choice, even when busy processors were allowed. If the sender
-already ranked that host as `full` and chose it anyway, the receiver can
-accept it. An independent reader already selected can also proceed. Project,
-account, reader slot, memory and disk requirements still apply in both cases.
+try another eligible choice, even when busy processors were allowed.
+When only one choice remains, the sender allows the same fallback as when
+it already knew the host was full. An independent reader already selected
+can also proceed. Project, account, reader slot, memory and disk requirements
+still apply. Permission to use busy processors remains separate.
 The preferred reader and machines marked `last` keep their order within that group.
-Then an `empty` machine comes before a `partly` used one. Within that state
-prefer complete readings. The limiting resource adjusts close choices by
-at most the local preference. Each reservation adds to projected load
-even while that reading is unchanged. A nearly exhausted account still
+An `empty` machine keeps its advantage while projected CPU use and free
+memory per start stay within the host's empty range. The table still shows
+the actual reading. The chooser adds the promised starts and the next one to
+measured CPU use, and compares that with the processor demand of active
+and promised agents. It divides available RAM among the promised starts
+and the next one. The 4 GiB start minimum divided by that share gives a
+relative memory load for ranking only. The larger of processor and memory
+load decides among comparable choices. Complete readings come first and
+the sampled limiting resource adjusts close choices. A nearly exhausted account still
 carries its usual penalty. A file holder can bring its
 machine forward within the chosen state. If all the offers predate the
 table, the previous preferences still decide. A named destination stays named.

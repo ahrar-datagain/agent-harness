@@ -690,6 +690,9 @@ begins gets the page of their role by itself, and what they hand in reaches the 
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **28 Dec, 21:15.** One idle reading sent twenty starts to eight cores while sixty-four cores got none.
+  Recalculate processor demand and free memory per promised start on each choice, including other logins on the host.
+
 - **27 Dec, 19:11.** One host can have several logins. Combine their active work, retain each login's provider
   reading and use the tighter of their capacity estimates. A helper's alias must never displace the host's own name.
 - **27 Dec, 19:22.** A probe of the state folder can give the opposite answer to a check in the job's folder.

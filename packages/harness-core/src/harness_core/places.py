@@ -154,6 +154,8 @@ def decide(
             if not here:
                 raise _Unknown("the caller's machine is unknown")
             all_ = neighbours_list.placement(db)
+            # A named call can get advice, but never makes a reservation.
+            pending = reservations(db, now).values() if named else ()
             if not all_.offers.get(route if named else here):
                 raise _Unknown("the requested machine has no current offer")
             if auto and (project := destination.get("projectId")):
@@ -185,7 +187,7 @@ def decide(
         order = _Order(call, strategy, route, worktree, parent, here, now, end)
         if not named:
             request["reservation"] = places_trip.key(now)
-        row = _place(config, order, thread, all_, ways, missing, request)
+        row = _place(config, order, thread, all_, ways, missing, request, pending)
     except _Unknown as no:
         if named or not here:
             return _unchanged(call, request, str(no))
@@ -452,6 +454,15 @@ def processor_counts(
         }
     )
     counts.update(row["to"] for row in pending)
+    return _on_hosts(ratings, counts)
+
+
+def promises(ratings: Mapping[str, Row], pending: Collection[Row]) -> Counter[str]:
+    """Only starts still reserved in this store. Running agents already use measured RAM."""
+    return _on_hosts(ratings, Counter(row["to"] for row in pending))
+
+
+def _on_hosts(ratings: Mapping[str, Row], counts: Counter[str]) -> Counter[str]:
     for machine, rating in ratings.items():
         aliases: list[str] = rating["aliases"]
         if len(aliases) > 1 and machine == aliases[0]:
@@ -506,6 +517,7 @@ def rank(
     amount: float,
     *,
     rating: Row,
+    pending: int = 0,
     preferred: bool = False,
     nearby: bool = False,
     measured: float = 0.0,
@@ -514,12 +526,35 @@ def rank(
     # its host sample has expired or its sender has not yet been upgraded.
     pressure = max(measured, load(said, count))
     state = rating["state"]
-    # The last sample is static during a burst. Bias otherwise close
-    # decisions by at most the local preference. Each reservation must
-    # increase the score even when a different resource limits the host.
-    # Once all choices are busy, the projected load already includes the
-    # burst. An earlier minute of idle processors must not win every start.
     over = pressure > BUSY
+    partly = state == "partly"
+    spare = said["memory"]
+    cores = rating.get("cores") or said.get("cores")
+    if state != "away" and cores:
+        # CPU use and processor wait measure different things. Running
+        # agents already contribute to measured use. Charge only promises
+        # and this start on top of it, across all logins of this host.
+        starts = pending + 1
+        cpu = max(
+            (rating.get("cpu_pct") or 0) / 100 + PER_AGENT * starts / cores,
+            PER_AGENT * (count + 1) / cores,
+        )
+        free = rating.get("memory_free_gb")
+        if free is None:
+            free = spare
+        # Compare equal shares of the available memory with the existing
+        # start floor. This is a ranking, never a new admission requirement.
+        spare = free / starts if free >= 0 else free
+        if spare >= 0:
+            memory = neighbours_place.MEMORY_GB / spare if spare else float("inf")
+            pressure = max(pressure, memory)
+        if state == "empty":
+            partly = (
+                cpu * 100 >= rating["cpu_partly"] or spare < rating["memory_partly"]
+            )
+        pressure = max(pressure, cpu)
+    # The sampled limiting resource breaks close calls. Busy processors
+    # already include the burst, so a previous idle state cannot win.
     tightness = 0.0 if over or state == "away" else rating["tightness"]
     bias = NEAR * (1 - 1 / (1 + tightness))
     cost = pressure + bias + 0.5 * (amount >= TIGHT)
@@ -529,10 +564,10 @@ def rank(
         state == "away",
         not preferred,
         bool(said.get("last")),
-        not over and state == "partly",
+        not over and partly,
         tightness == float("inf"),
         cost - (NEAR if nearby else 0),
-        -said["memory"],
+        -spare,
     )
 
 
@@ -562,7 +597,7 @@ class _Choice(NamedTuple):
     preferred: bool = False
     priority: int = 0
     pressure: float = 0.0
-    full: bool = False
+    allow_full: bool = False
 
 
 def _reserve(
@@ -587,6 +622,7 @@ def _reserve(
     # Group aliases and evaluate settings once, outside the reservation lock.
     if ratings is None:
         ratings = machine_table.by_destination(all_.offers, now)
+    runs = processor_counts(all_, now, ratings, runs)
     with neighbours.writing(config.state, 1) as db:
         held = reservations(db, now)
         prior = held.pop(key, None)
@@ -606,7 +642,7 @@ def _reserve(
                 raise Stays("this request already has a decision")
             if _previous(held.values(), request):
                 raise Stays("this request is still being placed")
-        runs = processor_counts(all_, now, ratings, runs, held.values())
+        pending = promises(ratings, held.values())
         if reading:
             readers.update(row["to"] for row in held.values() if row["reader"])
         offers: list[tuple[tuple[Rank, int, str], _Choice]] = []
@@ -621,9 +657,10 @@ def _reserve(
             if amount is None or amount >= (READER_LIMIT if reading else FULL):
                 continue
             near = bool(request and not request["auto"] and where == here)
+            count = runs[where] + pending[where]
             pressure = max(
                 one.pressure,
-                load(said, runs[where], helper_at=now if reading or helper else None),
+                load(said, count, helper_at=now if reading or helper else None),
             )
             over = pressure > BUSY
             if over:
@@ -643,9 +680,10 @@ def _reserve(
                 )
             order = rank(
                 said,
-                runs[where],
+                count,
                 amount,
                 rating=ratings[where],
+                pending=pending[where],
                 preferred=one.preferred,
                 nearby=near,
                 measured=pressure,
@@ -653,12 +691,17 @@ def _reserve(
             offers.append(
                 (
                     (order, one.priority, where),
-                    one._replace(pressure=pressure, full=order.full),
+                    one._replace(pressure=pressure, allow_full=order.full),
                 )
             )
         if not offers:
             raise Stays("no processor or reader place is free for this model")
         best = min(offers, key=lambda row: row[0])[1]
+        # With no eligible alternative, learning of a full host on arrival
+        # must give the same answer as knowing it before the trip. The
+        # receiver still checks every hard limit, including busy permission.
+        if not confirming and not reading and len(offers) == 1:
+            best = best._replace(allow_full=True)
         if (
             prior
             and not request
@@ -846,7 +889,7 @@ def remote_project(
             "reservation": key,
             "destination": best.machine,
             "allow_busy": True,
-            "allow_full": best.full,
+            "allow_full": best.allow_full,
             "target": target,
             "v": places_trip.ROOT,
             "branch": "",
@@ -1072,6 +1115,7 @@ def _place(
     ways: Mapping[str, str],
     missing: list[str],
     request: Row,
+    pending: Collection[Row] = (),
 ) -> Row:
     call, strategy, route, worktree, parent, here, now, end = order
     rules = places_files.rules(config)
@@ -1130,6 +1174,8 @@ def _place(
     ids = {*mine["repos"]}
     ratings = machine_table.by_destination(all_.offers, now)
     runs = processor_counts(all_, now, ratings, running(all_))
+    promised = promises(ratings, pending) if named else Counter[str]()
+    runs.update(promised)
     stores: dict[str, Path] = {}
     repos = places_trip.repositories(config, Path(folder), stores) if ids else {}
     peers = machines.load(config)
@@ -1214,6 +1260,7 @@ def _place(
                 runs[k],
                 used(offer, instance, name, now) or 0,
                 rating=ratings[k],
+                pending=promised[k],
                 measured=pressure(k),
             )
 
@@ -1340,7 +1387,7 @@ def _place(
                 starts,
                 request["reservation"],
                 allow_busy=over,
-                allow_full=choice.full,
+                allow_full=choice.allow_full,
             )
             line = _line(
                 all_,

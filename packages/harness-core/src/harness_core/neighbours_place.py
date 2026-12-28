@@ -424,7 +424,9 @@ def _machines(
     rows: list[Row] = []
     ranks: dict[str, places.Rank] = {}
     ratings = machine_table.by_destination(all_.offers, now)
-    counts = places.processor_counts(all_, now, ratings, places.running(all_), pending)
+    counts = places.processor_counts(all_, now, ratings, places.running(all_))
+    promised = places.promises(ratings, pending)
+    counts.update(promised)
     for id_, (name, *_) in all_.machines.items():
         said = all_.offers.get(id_, {})
         why = (excluded or {}).get(id_) or why_not(all_, id_, here, ids, now)
@@ -456,7 +458,11 @@ def _machines(
         state = rating.get("state", "away")
         if not why:
             ranks[id_] = places.rank(
-                said, counts[id_], min(able.values()), rating=rating
+                said,
+                counts[id_],
+                min(able.values()),
+                rating=rating,
+                pending=promised[id_],
             )
         rows.append(
             {

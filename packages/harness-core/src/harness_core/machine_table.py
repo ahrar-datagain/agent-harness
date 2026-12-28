@@ -373,6 +373,18 @@ def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
     result: dict[str, Row] = {}
     for fraction, row in _rated(views, now):
         rating = row | {"tightness": fraction}
+        if row["state"] == "empty":
+            # The table already checked these limits on every current login.
+            # A burst can use up the margin before the next host sample.
+            limits = [
+                sample["cutoffs"]
+                for name in row["aliases"]
+                if current_at(sample := views[name]["host"], now)
+            ]
+            rating["cpu_partly"] = min(limit["cpu_pct"][0] for limit in limits)
+            rating["memory_partly"] = max(
+                limit["memory_free_gb"][0] for limit in limits
+            )
         result.update(dict.fromkeys(row["aliases"], rating))
     return result
 
