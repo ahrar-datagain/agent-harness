@@ -318,8 +318,8 @@ def _rule_rows(
         if cfg.ignores(path):
             continue
         data = (repo / path).read_bytes()
-        was = before[path].read_text("utf-8", "replace") if path in before else None
-        where = code_rules.change(was, data.decode())
+        was = before[path].read_bytes().decode("utf-8", "replace") if path in before else None  # fmt: skip
+        where = code_rules.change(was, data.decode("utf-8", "replace"))
         for hit in (
             *code_rules.faults(hits, where),
             *comments.faults(path, data, hits, where),
@@ -632,6 +632,8 @@ def compare(
                     )
             scanned = True
             found = code_rules.scan(repo, selected) if include_sensors else {}
+            if include_sensors:
+                found = comments.unhidden(repo, selected, found)
             with tempfile.TemporaryDirectory(prefix="verify-parent-") as folder:
                 parent = Path(folder).resolve()
                 marked = {
