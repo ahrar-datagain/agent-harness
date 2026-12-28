@@ -1,4 +1,4 @@
-"""`harness numbers`: whether each project gets better, in four numbers, and which version of the harness made one worse."""
+"""`harness numbers`: four numbers and verified ticket deliveries for each project, this week against the week before."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ from harness_core import paths, screen
 _HELD = "This machine is held right now, so nothing was counted. The timer tries it again in 20 minutes."
 _EXAMPLES = """\
   harness numbers                                 this week against the week before, for all projects of all machines
-  harness numbers --project shop --json           one project as data, with each of its days
+  harness numbers --project shop --json           one project's days and both weeks of deliveries
   harness numbers why                             what has got worse, the versions that can have done it, three examples
   harness numbers did repaired "smaller changes"  somebody has acted on a number, so it stays
   harness numbers count                           count the days that are over now (each night does it)
@@ -50,13 +50,16 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
 
     found = table.data(config)
     if project:
-        found["projects"] = [one for one in found["projects"] if project.casefold() in one["project"].casefold()]  # fmt: skip
-        found["little"] = [one for one in found["little"] if project.casefold() in one.casefold()]  # fmt: skip
-        found["little_began"] = [one for one in found["little_began"] if project.casefold() in one["project"].casefold()]  # fmt: skip
+        wanted = project.casefold()
+        for key in ("projects", "little_began", "little_outcomes"):
+            found[key] = [
+                one for one in found[key] if wanted in one["project"].casefold()
+            ]
+        found["little"] = [one for one in found["little"] if wanted in one.casefold()]
         if not found["projects"] and not found["little"]:
             print(f"No project here has {screen.name(project)} in its name.", file=sys.stderr)  # fmt: skip
             return 1
-    print(json.dumps(screen.data(found), ensure_ascii=False) if as_json else table.text(found))  # fmt: skip
+    print(json.dumps(screen.data(found), ensure_ascii=False) if as_json else table.text(found, detail=bool(project)))  # fmt: skip
     return 0
 
 

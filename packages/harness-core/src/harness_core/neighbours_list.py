@@ -46,6 +46,7 @@ NEW: Final = (
     "host samples, observed helpers and activity beside the offer of room",
     "estimated extra agents or run cores and occupied intervals behind each estimate",
     "requested threads by provider, separate from running agents in machine activity",
+    "verified work, observed releases and token coverage for each project's nightly numbers",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -706,6 +707,7 @@ def _whose(said: Any) -> list[str]:
 
 def _numbers(said: Row) -> Row:
     """What a machine has counted, or nothing if it hasn't yet. An example is the ID of a thread, or of one or two commits."""
+    from harness_core.numbers import result_rows
 
     def day(key: str) -> str:
         if not _DAY.fullmatch(key):
@@ -735,12 +737,15 @@ def _numbers(said: Row) -> Row:
 
     if not said.get("until"):
         return {}
+    projects = _table(said["projects"], _id, project)
+    results = result_rows.checked(said.get("results"), projects, said["until"])
     return {
         **{key: day(said[key]) for key in ("until", "since")},
         # The first harnesses with this list say neither by which rule they count, nor since when they note what the sorting takes.
         "rule": _number(said.get("rule", 1)),
         "noted": day(said.get("noted", said["until"])),
-        "projects": _table(said["projects"], _id, project),
+        "projects": projects,
+        **({"results": results} if results else {}),
         "repos": _table(said["repos"], _id, repository),
         "examples": _table(
             said["examples"], _id, lambda one: _table(one, day, examples)

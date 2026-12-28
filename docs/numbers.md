@@ -1,15 +1,52 @@
-# Four numbers for each project
+# Four numbers and verified deliveries for each project
 
 Whether the harness helps isn't for an agent to say. `harness numbers` holds this week against the week before, for each project on all
-machines, and a version that makes something worse is found without a person having to notice it.
+machines. It also shows how many tickets passed their checks and went live. A version that makes one of the four numbers worse is found
+without a person having to notice it.
 
 ```sh
 harness numbers                                 # all projects of all machines
-harness numbers --project shop --json           # one of them as data, with each of its days
+harness numbers --project shop                  # include gaps even when no ticket has proof
+harness numbers --project shop --json           # days and both weeks of deliveries
 harness numbers why                             # what got worse, the versions that can have done it, three examples
 harness numbers did repaired "smaller changes"  # somebody has acted on a number
 harness numbers count                           # count now (each night does it at 00:20 and 03:20 UTC)
 ```
+
+## Verified ticket deliveries
+
+The nightly count follows a ticket through two steps. Each ticket counts once per step, even if several agents worked on it or the
+same evidence arrived from several machines.
+
+1. **Accepted** means the work passed its technical checks and an independent review of the same revisions. A desk hand-in can also
+   supply that proof when the agent skipped `harness work submit`. It counts in the week of technical acceptance.
+2. **Verified live** also needs a successful live check for every required revision. Delivery counts in the week when both steps were complete.
+   A close on Sunday and a final live check on Monday count in different weeks.
+
+This measures delivery. Whether a person accepted the result or it helped them is unknown. There is no score, verdict or alarm for tickets.
+The two weeks are the same seven finished UTC days and the seven just before them for every project. In each pair the newer week comes first.
+
+- **Per day** divides verified deliveries by seven. **Median hours** run from the recorded start of work to verified delivery.
+  The count alongside says how many deliveries had a known start. This is separate from the Git hours below.
+- **Tokens per delivery** divides all the project's tokens in that week by verified deliveries in that week. Failed, open and abandoned
+  work costs tokens too. This measures the cost of a week's output across the project. A single ticket may have taken more or less.
+- **Open, unconfirmed, failed, reopened, withdrawn and rolled back** appear separately. A later correction can change an earlier week.
+  Only recorded serious misses are known. Silence about them gives no assurance that none occurred.
+- **Verified via desk hand-in** (`via_handin`) counts verified tickets that relied on the desk for at least one piece.
+  Each counts once in the delivery week, even after several hand-ins. It is already included in the verified total.
+- **Live revisions without an accepted match** (`unlinked`) count once by repository and exact commit, in the week of the live sighting.
+  They earn no ticket credit. Even if the only known ticket was open, a release without a match leaves the week's delivery total
+  unknown. Deliveries with complete proof still appear in the observed count.
+
+`?` in the table and `null` in JSON mean unknown or undefined. Incomplete reports can show how many were seen while leaving the total
+unknown. An empty record alone cannot establish zero deliveries. A missing token count or a gap in a week's usage leaves its cost per delivery
+unknown, as does a week without a verified delivery. The table flags weeks that cannot be compared.
+
+The overview skips empty ticket lines. `--project` matches names without regard to case and shows the gaps even for a small project.
+In JSON each project has `outcomes` alongside `numbers`. Projects with too few cases for the four numbers have their own rows in
+`little_outcomes`, with `project`, `repos` and the same fields. `now` and `before` give each week's dates, counts, rates, `reasons` and
+`gaps`. `observed_accepted`, `observed_verified` and `observed_tokens` keep the known part when a total is unknown. `comparable` says
+whether the weeks can be compared. `user_accepted` and `impact` remain `null`.
 
 ## The four
 
@@ -51,8 +88,8 @@ knows it. The time of the commit alone would be wrong: a release of 300 changes 
 
 A program can't tell which wish a change belongs to. Orders quote sentences of a person that are weeks old, only a tenth of them
 quote a recent one, and T3 knows the thread of one commit in four. The time since the person's last message would even get better when
-they have to write more often. So the number is what can be known: from made to on the main line. Once a project says what is live
-(piece 7 of [the plan](plan.md#7-finished-means-live)), the end of it moves there.
+they have to write more often. So the number is what can be known: from made to on the main line. For tickets with a recorded start and
+live evidence, [delivery time](#verified-ticket-deliveries) covers the whole interval from that start.
 
 ### All projects together
 
@@ -121,8 +158,9 @@ A smaller change shows in the weeks, not in two days.
 
 ## Where it is kept
 
-- Each machine counts its own finished days (UTC) into `numbers/own.json` in the state folder: sums, IDs of threads and commits, and no word
-  of anybody. Six weeks stay. The last days are counted again, because a repair shows later. When the way of counting changes (`days.RULE`), all six weeks
+- Each machine counts its own finished days (UTC) into `numbers/own.json` in the state folder. It keeps sums, IDs of threads and commits,
+  and the evidence for delivery in `results`, without anyone's words. Six weeks stay. The last days are counted again, because a repair shows later.
+  Delivery evidence is refreshed for the full window so earlier corrections reach the table. When the way of counting changes (`days.RULE`), all six weeks
   are counted anew as soon as the version is there, and what a machine has counted by an older rule isn't held against ours.
 - The exchange between the machines takes that file along like everything else (`neighbours_list`, part `numbers`). There is no second store.
 - Two folders are the same project if they share more than half of their repositories, known by their first commit. Answers and

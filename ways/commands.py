@@ -2,7 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 
-from invented import SHOP, git, harness, shop, t3
+from invented import HOME, SHOP, git, harness, shop, t3
 
 STEPS = {
     "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work start shelf --offline --files src/prices.py", "work status", "radar threads"),  # fmt: skip
@@ -40,3 +40,12 @@ def go(name: str) -> None:
 # Each of these is one person's hour. They don't need one another.
 with ThreadPoolExecutor() as beside:
     list(beside.map(go, STEPS))
+
+# After seeing the first-use advice, the lead counts the finished days and reads the report.
+history = HOME / ".config/agent-harness/history.toml"
+history.parent.mkdir(parents=True, exist_ok=True)
+history.write_text('time_zone = "UTC"\nreaders = ["any"]\n')
+history.chmod(0o600)
+harness("numbers", "numbers", "count")
+harness("numbers", "numbers")
+harness("numbers", "numbers", "--json")

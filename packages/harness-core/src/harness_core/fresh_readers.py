@@ -147,6 +147,8 @@ def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by
     """All that a reader of this hand-in needs, so that one can begin without its writer. `wrote` are the providers that have surely
     written it, none if nobody can say that, and those that perhaps have. `may` is what the review policy of its repository says of
     each model."""
+    from .numbers import handins
+
     about = {
         "said": now,
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
@@ -155,6 +157,8 @@ def keeps(state: Path, mine: Address, lead: Address, unit: str, piece: Piece, by
         # Of a repository that several projects here have, the writer's own one counts.
         "project": threads.about(mine[1])[0],
     }  # fmt: skip
+    if binding := handins.bind(state, mine[1], unit, piece, now):
+        about["work"] = binding
     with readings.writing(state) as db:
         # Whatever was about to begin for an older commit of it is told that it is over. One that is being read is watched to its end.
         db.execute(
