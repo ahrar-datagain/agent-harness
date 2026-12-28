@@ -332,19 +332,34 @@ do not select any protected destination.
 
 ## Onto the line
 
-Git brings a change onto the line, and only the lead does it. In the root checkout:
+**What was handed in goes there by itself once its reader has said yes.** Nobody has to see the yes, merge the branch or start the release.
+The look [every minute](neighbours.md) finds it, on the machine that [brings the versions out](live.md), if all of this holds:
 
-```sh
-harness land-check PATH…                       # what the change would break, and whose files it meets
-git merge --ff-only BRANCH                     # nothing but this branch comes in, or Git refuses
-git push                                       # with the owner's authorization
-harness work done ITEM --sha COMMIT            # the item is judged by the commit that is on the line
-```
+1. **Our own reader has said yes to exactly this commit,** or [it needs none](readings.md#as-a-lead). Everything that it brings along has a yes as
+   well. A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
+2. **Nobody holds it:** no no, wherever it was said, no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
+   their lead or its reader that isn't heard could have one, so it waits for that too.
+3. **It joins today's main line without a clash.** A join that nobody had to change by hand needs no reading of its own.
+4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
+   release doesn't check the same tree again. The main ways decide after that whether it goes out.
 
-If Git refuses because the line has moved on, the writer merges the line into the branch, verifies again and
-hands in again. For work that came in as another commit, by a squash or a rebase, name the commit on the line. Until
-December 2026 a command of its own did all this in one go. Nobody used it, and no landing is written down any more:
-which branch holds a commit is asked of Git (`harness radar who --commit COMMIT`).
+What is ready together goes as one. If that is red, they go one by one.
+
+| What happens | Who hears it |
+| --- | --- |
+| It clashes, it is red, or it brings along what nobody has said yes to | Its writer, once, with the files or with what failed. If they rest they are woken. If they are gone, whoever is above them hears it |
+| Somebody says no while it is checked | It stays where it is, and everything is looked at anew |
+| The line moves meanwhile, also by hand | It is joined with the new state and checked again |
+| Somebody has open changes to the same files in the main checkout | The lead. Nothing of theirs is touched |
+| The line itself is red | `harness live` says so, and no writer gets it back |
+
+`harness live` says under "Waits" what has its yes and isn't on the line yet, and why. **You hold a piece?** `harness desk stop UNIT`, or a
+*don't* about it. **It was read by somebody whom you have asked yourself?** `harness desk plan --nobody --unit UNIT`. What was handed in before a machine began with this
+stays with its lead, until somebody hands it in once more.
+
+It needs a main line that is a branch of the checkout (`line = "main"` in `[live]`). Where one lies at a remote and moves by pull requests, you still do it.
+The item is closed by the commit on the line: `harness work done ITEM --sha COMMIT`. For work that came in as another commit, by a
+squash or a rebase, name that one. Which branch holds a commit is asked of Git (`harness radar who --commit COMMIT`).
 
 A submodule is a part of the repository whose index names it. It is not cleaned up or listed by
 itself, whatever its `.git` looks like. Paths in it still belong to it for `verify`, claims and

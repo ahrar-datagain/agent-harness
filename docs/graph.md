@@ -32,7 +32,7 @@ A piece of another project is found too. If several fit, they are named. If it i
 
 `harness desk graph --waits` is for a captain and for whoever leads the project. The cause that has cost the most hours stands first, and in it the
 piece that has waited the longest. **Behind each piece stands who can do something about it now.** That isn't always who gave the order: a question
-lies with whoever leads now, a ready commit with whoever puts it on the main line, and a piece that needs another one first with whoever is at that
+lies with whoever leads now, a ready commit that waits on the way to the main line with its lead, and a piece that needs another one first with whoever is at that
 one. The same stands in the data as `held` of each piece.
 
 | Cause | It waits since | Who can do something |
@@ -40,7 +40,7 @@ one. The same stands in the data as `held` of each piece.
 | `reader` nobody reads it yet | the first word of this commit | its lead names another reader |
 | `verdict` it is being read | the reader began | the reader, or the lead if the reader isn't at work |
 | `needs` another piece comes first | it was ready itself. Colophon doesn't say since when a ticket waits | whoever can do something about that other piece |
-| `landing` ready, and not on the main line | the verdict | its lead |
+| `landing` ready, and not on the main line | the verdict | nobody has to: it goes [by itself](parity.md#onto-the-line). If it stays, `harness live` tells its lead why |
 | `live` on the main line, and doesn't run yet | it came there | its lead |
 | `answer` it has asked whoever leads it, or says that it is stuck | the question | with whom the question lies now |
 | `person` a question or a click for the person | the question | the person, in its conversation |
@@ -61,7 +61,7 @@ for it says nowhere whose it is.
 | waits | It is handed in and nobody has it yet, its ticket needs another one first, its thread rests or was stopped, or a person has to answer. What for stands behind it |
 | reading | A reader has the commit. The round is the reader's |
 | repair | The reader said FIX. The writer repairs, and hands it in for the next round |
-| ready | The reader said GO, or nobody has to read it. Its lead puts it on the main line |
+| ready | The reader said GO, or nobody has to read it. It goes onto the main line by itself |
 | going live | It is on the main line, and doesn't run yet. Only where the project says how to see what runs (`seen` in `[live]`) |
 | stuck | Its last turn ended with an error, its account is empty, or it has said so itself |
 

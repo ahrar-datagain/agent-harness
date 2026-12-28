@@ -690,6 +690,8 @@ begins gets the page of their role by itself, and what they hand in reaches the 
 
 The newest first. One or two lines each: what happened, and what follows for the next piece.
 
+- **29 Dec, 05:00.** A rule that lands what has a yes was tried on that day's real hand-ins before it was written: 44 with a yes lay there from two days, 33 of them clashed, and 19 carried commits that a reader had refused or
+  nobody had read. Follows: try a rule on what lies there now, and say from when on it counts.
 - **28 Dec, 21:15.** One idle reading sent twenty starts to eight cores while sixty-four cores got none.
   Recalculate processor demand and free memory per promised start on each choice, including other logins on the host.
 

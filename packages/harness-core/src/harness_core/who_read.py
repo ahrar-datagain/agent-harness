@@ -86,14 +86,14 @@ def store(state: Path) -> Path:
 # ---- What is said here --------------------------------------------------------------------------------------------------
 
 
-def look(state: Path, here: str, now: float) -> None:
+def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
     """Take in what was said since the last look. A yes counts only in an answer of one's own. In a message to somebody it can be an
     order that shows what to say, or a line of somebody else. A no counts there too. Pages aren't read: nobody can tell whose one is."""
     at = store(state)
     with migration_view.opened(at) as db:
         kept: Row = migration_view.kept(db, "cursor") if db else {}
     before: Row = kept.get("cursor", {"at": now - older_read.WATCHED_S})
-    if 0 <= now - before["at"] < EACH_S:
+    if 0 <= now - before["at"] < EACH_S and not at_once:
         return
     texts, cursor = older_read.messages(here, before, now, ("READY",))
     new = _readings(state, before["at"] if kept else 0)
@@ -274,8 +274,10 @@ def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None
             db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
-def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float) -> dict[str, Answer]:  # fmt: skip
-    """Who has read each of these commits. A set of commits is a number here, with one bit for each."""
+def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str], words: Sequence[Word], now: float, *, lets_in: bool = False) -> dict[str, Answer]:  # fmt: skip
+    """Who has read each of these commits. A set of commits is a number here, with one bit for each. For whatever `lets_in` a commit by the
+    answer only a reader that the harness has asked says yes, because only there it is known that somebody else has written it. A line
+    that anybody can write still says no, and takes back a no of its own."""
     if short := {x for w in words for one in w.ids for x in one.split("..") if len(x) < 40}:  # fmt: skip
         full = dict(zip(short, who_has.commits_of(repo, [*short]), strict=True))
         words = [w._replace(ids=tuple("..".join(full.get(x) or x for x in one.split("..")) for one in w.ids)) for w in words]  # fmt: skip
@@ -348,7 +350,7 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
         yes = {w for w in found if w.yes and any(bit[x] & names[w][0] for x in same[c])}
         # Two pieces can have one name. So a repair has to lie on top of what was refused.
         upon = {w for w in laid if any(under.get(one.split("..")[-1], 0) & bit[x] for one in w.ids for x in ways)}  # fmt: skip
-        out[c] = _decided(found, yes, upon)._replace(title=title)
+        out[c] = _decided(found, yes, upon, lets_in)._replace(title=title)
     return out
 
 
@@ -361,25 +363,33 @@ def _came(commit: str, about: Mapping[str, _About]) -> list[str]:
     return [*found][1:]
 
 
-def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word]) -> Answer:  # fmt: skip
+def _decided(found: Mapping[Word, str], yes: Collection[Word], laid: Collection[Word], lets_in: bool) -> Answer:  # fmt: skip
     """A no ends only with a later yes of the same reader: to the same commit, or to the same piece, word for word, if it lies on top
-    of what was refused and all that it names is in this version."""
+    of what was refused and all that it names is in this version. If the harness has put another reader in their place, the word of that
+    one counts like theirs: it was given the points of the no and has answered them."""
     nos = [w for w in found if not w.yes]
     ends = [w for w in {*yes, *laid} if nos]
     repaired = {
-        no: next((w for w in ends if w.who == no.who and w.who[1] and w.at > no.at and (w in yes or w.unit == no.unit != "")), None)
+        no: next((w for w in ends if w.at > no.at and (w.who == no.who and w.who[1] and (w in yes or w.unit == no.unit != "") or _ours(w) and _ours(no) and w in laid and w.unit == no.unit != "")), None)
         for no in nos
     }  # fmt: skip
     if stands := [no for no, w in repaired.items() if w is None]:
         others = [w for w in found if w.yes]
         how = "a yes stands against it" if others else found[stands[-1]]
         return Answer(LOOK if others else NO, how, [stands[-1], *others[-1:]])
+    if lets_in and not any(_ours(w) for w in (*yes, *(w for w in repaired.values() if w))):  # fmt: skip
+        return Answer(NOBODY, "", [])
     if yes:
         last = max(yes, key=lambda w: w.at)
         return Answer(YES, found[last], [last, *(w for w in found if w is not last)])
     if nos:
         return Answer(YES, "a yes to its repair", [w for w in repaired.values() if w] + nos)  # fmt: skip
     return Answer(LOOK, next(iter(found.values())), [*found]) if found else Answer(NOBODY, "", [])  # fmt: skip
+
+
+def _ours(word: Word) -> bool:
+    """Whether it is the verdict of a reader that the harness has asked."""
+    return word.place.startswith("reading ")
 
 
 def clock(at: float) -> str:

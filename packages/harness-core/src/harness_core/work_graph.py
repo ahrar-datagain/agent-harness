@@ -24,8 +24,10 @@ from harness_core import (
     desk,
     files,
     goes_on,
+    landing,
     neighbours,
     neighbours_list,
+    older,
     older_git,
     parity,
     paths,
@@ -251,6 +253,7 @@ class Look:
         self.reads = readings.known(state, world, self.now)
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
+        self.lands = min((landing.since(paths.resolve(state_dir=str(state)), root) for id_, root in older.repositories(state).items() if id_ in self.repos), default=float("inf"))  # fmt: skip
         self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}  # fmt: skip
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip
@@ -795,13 +798,13 @@ class Look:
                 self._hold(one, SILENCE, max(said, who.last), whom, "wakes it for the repair", "it has to repair something, and nobody is at it")  # fmt: skip
         elif read and read.state == readings.GO:
             one.state, one.since = READY, said
-            one.next, one.by = "lands on the main line", self.called(whom)
-            self._hold(one, LANDING, one.since, whom, "puts it on the main line", "read and right")  # fmt: skip
+            one.next, one.by = "lands on the main line", self._puts(hand, whom)
+            self._hold(one, LANDING, one.since, whom, self._lands(hand), "read and right")  # fmt: skip
         else:
             plan = self.reads.plan(self.world.now(lead), unit) if lead else None
             if plan and not plan.target and not plan.joined:
-                one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self.called(whom)  # fmt: skip
-                self._hold(one, LANDING, hand.began, whom, "puts it on the main line", "nobody has to read it")  # fmt: skip
+                one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
+                self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
             elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
                 # Nobody has named a reader there, so whoever gave the work looks at it.
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
@@ -851,6 +854,12 @@ class Look:
                 if one.held:
                     one.held = one.held._replace(says=f"{one.held.says} · {doubt}")
         return one
+
+    def _puts(self, hand: _Hand, whom: Address | None) -> str:
+        return "the harness" if hand.when >= self.lands else self.called(whom)
+
+    def _lands(self, hand: _Hand) -> str:
+        return "sees in `harness live` what it waits for" if hand.when >= self.lands else "puts it on the main line"  # fmt: skip
 
     def _works(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         """What a thread has in hand now."""

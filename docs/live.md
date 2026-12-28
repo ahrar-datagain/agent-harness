@@ -21,7 +21,7 @@ look   = "make look"                                # prints a line for each thi
 quick  = "make lint"                                # whatever takes seconds and has to be right before anything is sent
 check  = "make check"                               # whatever takes minutes and has to be right. It runs beside the main ways
 yes    = "nobody"                                   # who says yes: nobody, the lead or a person. Without it: the lead
-read   = "each"                                     # each commit needs its reader's yes. "landed": what a lead lands is read
+read   = "each"                                     # each commit needs its reader's yes. "landed": what is on the line is read
 on     = "servername"                               # the machine that does it. Without it: the one with the commits of all
 line   = "main"                                     # the main line. Without it: the one that the repository names
 limit  = "30m"                                      # for `put`
@@ -34,8 +34,8 @@ wait for it, and `seen` still says whether it has arrived.
 ## What happens then
 
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
-   `aside` need none. Where only a lead lands work, and only what they have read, `read = "landed"` says so; a reader's no
-   stops it there too. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
+   `aside` need none. Where [only what has its yes comes onto the line](parity.md#onto-the-line), `read = "landed"` says so. A reader's no
+   stops it there too. Only our own reader's yes counts, here as well. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
    goes with the next one, all together.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.

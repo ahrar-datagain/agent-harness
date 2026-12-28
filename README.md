@@ -71,8 +71,8 @@ flowchart LR
 5. **Hand in.** `harness work submit` names the commit that is meant.
 6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
    reviewer finds goes back to the same writer.
-7. **Land.** Only the lead does this, one change at a time. `harness land-check PATH…` says what the change would break
-   and whose files it meets, and `git merge --ff-only BRANCH` [brings it onto the line](docs/parity.md#onto-the-line).
+7. **Land.** Once the reader has said yes, the change [goes onto the line by itself](docs/parity.md#onto-the-line), if it joins without a
+   clash and the full check is green on the joined state. Otherwise its writer hears why.
 8. **Release.** All that landed is checked together, on exactly the commit that goes out.
 9. **Walk through it.** For anything a person can see, an agent goes through the running product in a real browser
    and checks the promised results. `harness ui publish` turns the recording into a page.

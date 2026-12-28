@@ -12,8 +12,8 @@ from typing import Final, cast
 _GONE: Final[dict[tuple[str, ...], str]] = {
     ("ux",): "`harness ux` is gone: walk the page as the `walkthrough` skill says, and put the walk on Colophon with "
     "`harness ui publish FOLDER`.",
-    ("land",): "`harness land` is gone: check the change with `harness land-check PATHS`, bring it onto the line with "
-    "`git merge --ff-only`, and close its item with `harness work done ITEM --sha COMMIT`.",
+    ("land",): "`harness land` is gone: check the change with `harness land-check PATHS` and hand it in with `harness desk "
+    "say --ready`. Once its reader has said yes it goes onto the line by itself.",
     ("work", "land"): "`harness work land` is gone: `harness work done ITEM --sha COMMIT` closes an item by the commit "
     "that has landed.",
     ("work", "handoff"): "`harness work handoff` is gone: whoever leads in another thread's place runs `harness desk "

@@ -271,7 +271,10 @@ OWNER: Final = ""
 
 
 def _due(ask: Ask) -> float:
-    """When it has waited long enough. A message may still be on its way, which whoever asks sends as well."""
+    """When it has waited long enough. A message may still be on its way, which whoever asks sends as well. A piece that comes back from the
+    main line has none."""
+    if ask.sender[1].startswith(desk.LANDS):
+        return ask.when
     return ask.when + (desk.UNREAD_S if ask.kind in desk.KINDS else desk.STOOD_S)
 
 
