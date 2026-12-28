@@ -14,11 +14,16 @@ EVENT = "PreToolUse"
 VERSION = "v1"
 TOOLS = {"claude": "Bash", "codex": "Bash", "antigravity": "run_command"}
 UNAVAILABLE = "Uncommitted work could not be checked. Inspect the checkout and staged changes before proceeding."
+TIMED_OUT = "The check for uncommitted work timed out. Inspect the checkout and staged changes before proceeding."
 BUDGET = 3.0  # Leave room to report failure before the provider's five seconds.
 
 
+class _Deadline(Exception):
+    """Only the adapter's own timer, distinct from a failed operation."""
+
+
 def _late(_number: int, _frame: FrameType | None) -> None:
-    raise TimeoutError
+    raise _Deadline
 
 
 def _warn(acp: bool, text: str) -> inbox.Object:
@@ -74,7 +79,7 @@ def answer(provider: str, event: dict[str, Any], until: float) -> inbox.Object:
     except ValueError, IndexError, OSError, HarnessError:
         return _warn(acp, discard.UNKNOWN)
     if time.monotonic() >= until:
-        return _warn(acp, UNAVAILABLE)
+        return _warn(acp, TIMED_OUT)
     if verdict.refusal:
         return inbox.deny(acp, verdict.refusal)
     return _warn(acp, verdict.warning) if verdict.warning else {}
@@ -91,6 +96,8 @@ def hook() -> None:
         if sys.argv[2] != EVENT or sys.argv[-2] != VERSION or provider not in TOOLS:
             raise ValueError
         reply = answer(provider, json.load(sys.stdin.buffer), until)
+    except _Deadline:
+        reply = _warn(acp, TIMED_OUT)
     except Exception:
         # A broken dependency, a timeout and bad input are coverage gaps. No
         # diagnostics containing commands or file data go back to the model.

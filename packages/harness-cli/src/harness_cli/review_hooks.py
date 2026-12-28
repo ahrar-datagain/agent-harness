@@ -33,8 +33,9 @@ from harness_core.guard import codex, settings
 from harness_core.guard.settings import PROBLEMS, recovery_order
 from harness_core.installation import runs_from_installed
 from harness_core.processes import finish_group
+from harness_core.skills import tree
 
-from . import hooks
+from . import hooks, loss_rollback
 from .discovery import agent_home, locations
 from .probes import Check
 
@@ -100,6 +101,14 @@ def native(event: str) -> str:
     return "PostToolUse" if event == waiting.STEP else event
 
 
+def _command(argv: list[str]) -> str:
+    # Only the fixed bootstrap may contain newlines, never a path or option.
+    for i, word in enumerate(argv):
+        if not word.isprintable() and not (i == 5 and word == loss_rollback.START):
+            raise ValueError
+    return shlex.join(argv)
+
+
 def entry(
     feature: Feature, event: str, root: Path, is_codex: bool, acp: bool = False
 ) -> settings.Registration:
@@ -107,6 +116,8 @@ def entry(
     module = _MODULES[feature]
     load = f"from {module} import hook"
     start = f"import sys; sys.path.append(sys.argv[1]); {load}; hook()"
+    if feature == "loss":
+        start = loss_rollback.START
     argv = [
         sys.executable,
         "-I",
@@ -129,11 +140,9 @@ def entry(
         # Whose hook it is. It takes the file of a card away from whoever is to get no value, and nothing else tells it who
         # that is: Codex gives its hooks no sign of itself.
         argv.append(provider)
-    if not all(s.isprintable() for s in argv):
-        raise ValueError
     # Whatever runs after every step ends in the shell nearly always, before Python starts.
     gate = waiting.gate(root) if event in ("PostToolBatch", waiting.STEP) else ""
-    command = f"# {marker}\n{gate}exec " + shlex.join(argv)
+    command = f"# {marker}\n{gate}exec " + _command(argv)
     handler: dict[str, Any] = {
         "type": "command",
         "command": command,
@@ -204,9 +213,7 @@ def bind(
         header, body = handler["command"].split("\nexec ", 1)
         argv = shlex.split(body)
         argv[0], argv[6] = runtime
-        if not all(arg.isprintable() for arg in argv):
-            raise ValueError
-        handler["command"] = header + "\nexec " + shlex.join(argv)
+        handler["command"] = header + "\nexec " + _command(argv)
     return spec
 
 
@@ -280,9 +287,13 @@ def for_home(
         return True
     if approved_stay and is_codex:
         order = tuple(ev for ev in order if changes[ev].status != "outdated")
+    if feature == "loss" and action == "add" and order and runtime:
+        loss_rollback.remember(config, Path(runtime[1]))
     if action in ("add", "remove"):
         for ev in order:
-            change = plan(ev)
+            # Loss has one event. Keep the preflight snapshot across receipt
+            # preparation, including any disable or personal edit in between.
+            change = changes[ev] if feature == "loss" else plan(ev)
             if (
                 change.before != change.after
                 or change.planned_stage
@@ -518,12 +529,12 @@ def ask_codex(config: paths.HarnessPaths, home: Path) -> CodexHooks:
     )
 
 
-def _answers(spec: settings.Registration, acp: bool) -> bool:
-    """Run the freshly built command, never settings text. A dynamic path must reach the decision and give advice only."""
+def _answers(spec: settings.Registration, acp: bool) -> bool | None:
+    """Only the real decision gives this advice. The input is never executed. None means the probe ran out of time."""
     from harness_core import inbox
     from harness_core.guard import discard
 
-    command = 'git restore -- "$file"'
+    command = "git stash drop"
     payload: dict[str, Any] = (
         {
             "hookEventName": loss.EVENT,
@@ -536,15 +547,19 @@ def _answers(spec: settings.Registration, acp: bool) -> bool:
             "tool_input": {"command": command},
         }
     )
-    expected = (
-        {"reason": discard.UNKNOWN}
-        if acp
-        else inbox.context(loss.EVENT, False, discard.UNKNOWN)
-    )
+
+    def advice(text: str) -> dict[str, Any]:
+        return {"reason": text} if acp else inbox.context(loss.EVENT, False, text)
+
     handler = spec.entry["hooks"][0]
     with subprocess.Popen(
         _argv(handler["command"]),
         cwd="/",
+        env={
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("GIT_") and not k.endswith("_PATHSPECS")
+        },
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -554,9 +569,16 @@ def _answers(spec: settings.Registration, acp: bool) -> bool:
             raw, _ = proc.communicate(
                 json.dumps(payload | {"cwd": "/"}).encode(), timeout=handler["timeout"]
             )
+        except subprocess.TimeoutExpired:
+            return None
         finally:
             finish_group(proc)
-    return proc.returncode == 0 and json.loads(raw) == expected
+    if proc.returncode != 0:
+        return False
+    reply = json.loads(raw)
+    if reply == advice(loss.TIMED_OUT):
+        return None
+    return reply == advice(discard.STASH)
 
 
 def _reaches_shell(group: dict[str, Any], provider: str) -> bool:
@@ -585,21 +607,23 @@ def _registered(change: settings.Change) -> bool:
     )
 
 
-def _unavailable(path: Path, state: Path, exc: settings.Invalid | OSError) -> str:
-    """Only an initial settings problem with no registration record can predate the check."""
+def _unavailable(exc: settings.Invalid | OSError) -> str:
+    """An old registration receipt cannot establish that the file is readable today."""
     if isinstance(exc, settings.Invalid):
-        reason = "The settings are invalid."
-    elif isinstance(exc, settings.Unsafe):
-        reason = str(exc)
-    elif exc.errno in (errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM):
-        reason = "The settings directory or file is inaccessible."
-    else:
-        return ""
-    try:
-        settings.record_path(path, state).lstat()
-    except FileNotFoundError:
-        return reason
+        return "The settings are invalid."
+    if isinstance(exc, settings.Unsafe):
+        return str(exc)
+    if exc.errno in (errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM):
+        return "The settings directory or file is inaccessible."
     return ""
+
+
+def _identity(path: Path) -> tuple[int, ...] | int | None:
+    """Detect a replacement even if we couldn't parse the initial file."""
+    try:
+        return tree.key(path.lstat())
+    except OSError as exc:
+        return exc.errno
 
 
 def loss_check(
@@ -618,19 +642,26 @@ def loss_check(
     try:
         runtime = installed_runtime(config.home, "loss")
         spec = bind(entry("loss", event, state, code, acp), runtime)
+        module = Path(runtime[1], "harness_core/loss.py")
+        initial = _identity(path), _identity(module)
 
-        def verify_adapter() -> None:
-            if not _answers(spec, acp) or runtime != installed_runtime(
-                config.home, "loss"
+        def verify_adapter() -> bool:
+            answered = _answers(spec, acp)
+            if (
+                answered is False
+                or runtime != installed_runtime(config.home, "loss")
+                or initial != (_identity(path), _identity(module))
             ):
                 raise settings.Edited
+            return answered is True
 
         try:
             found = settings.plan(path, state / event, registration=spec)
         except (settings.Invalid, OSError) as exc:
-            if not (reason := _unavailable(path, state / event, exc)):
+            if not (reason := _unavailable(exc)):
                 raise
-            verify_adapter()
+            if not verify_adapter():
+                reason += " The adapter also timed out."
             return check(
                 "unknown",
                 f"{label} shell check cannot be verified. {reason}",
@@ -675,7 +706,7 @@ def loss_check(
                 ):
                     neighbour = True
         answer = says() if code else None
-        verify_adapter()
+        answered = verify_adapter()
         found.check_unchanged()
         if answer is not None:
             if answer.off:
@@ -704,6 +735,10 @@ def loss_check(
                     f"{label} shell check disabled, unseen or awaiting approval.",
                     "Review /hooks in Codex.",
                 )
+        if not answered:
+            return check(
+                "unknown", f"{label} shell check adapter timed out.", show, note=True
+            )
         if neighbour:
             return check(
                 "unknown",

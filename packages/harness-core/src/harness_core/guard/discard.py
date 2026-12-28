@@ -20,6 +20,7 @@ type Losses = dict[str, list[str]]
 
 UNKNOWN = "Cannot verify whether this Git operation would discard shared work. Inspect the checkout, staged changes and working files first."
 CHANGED = "The checkout or its contents changed during inspection. Check the current changes before proceeding."
+STASH = "All worktrees share the stash. Check git stash list and confirm which entries are safe to remove."
 
 
 class Verdict(NamedTuple):
@@ -778,9 +779,7 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
                     return Verdict(
                         "Forced removal can discard another writer's edits. Inspect the target worktree first."
                     )
-                return Verdict(
-                    "All worktrees share the stash. Check git stash list and confirm which entries are safe to remove."
-                )
+                return Verdict(STASH)
             fetched = False
             if args[:1] == ["fetch"] and rest and operation.transfer(args):
                 at, tail = rest[0]

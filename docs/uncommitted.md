@@ -54,9 +54,17 @@ Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider.
 `/hooks`. No setup or repair grants trust. Disabled or edited entries require review.
 An older guard entry stays in place and is reported for review even after the new check is registered.
 The installer reads back the harness entry separately. Another shell hook stays in place and its behavior still needs review.
-If Codex cannot list its hooks, or settings are linked, read-only, under version control or invalid before registration,
-doctor reports the gap as unknown. That alone does not trigger rollback. A broken adapter, an edited managed entry
-or a settings change during the check still counts as a failure.
+If Codex cannot list its hooks, the adapter times out, or the settings are inaccessible or invalid, doctor reports the
+gap as unknown, even after registration. The receiver shows it on this inspection only. That alone does not trigger
+rollback. The probe passes a stash operation as text and requires the specific advice about a shared stash. It never
+runs that operation. A generic warning, a broken adapter, an edited managed entry or a settings change during the
+check still counts as a failure.
+
+When upgrading from a release without this check, the installer verifies the two core wheels before registering the
+command. It records the predecessor and its wheel inventory digest under the private loss state. Restoring that exact
+release leaves the command dormant, even if the old receiver performs the rollback and the newer runtime is later
+removed. An active release missing its module still fails. The command and its approval stay the same across routine
+upgrades. A later registration drops evidence for rollback targets the receiver has retired.
 
 `harness hooks loss status` checks the exact registration, version, matcher, timeout, other shell-capable pre-tool routes and Codex approval.
 No result there proves delivery to an existing session. Before release, exercise a harmless read, a warning and a prevented
