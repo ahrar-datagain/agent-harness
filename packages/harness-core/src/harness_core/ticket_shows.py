@@ -83,7 +83,7 @@ def plain(text: str, hide: Collection[str] = (), of: Collection[str] = (), most:
 
 
 def _inner(text: str, hide: Collection[str]) -> bool:
-    return bool(_INNER.search(text)) or any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in hide if name)  # fmt: skip
+    return bool(_INNER.search(text)) or any(name in text and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text) for name in hide if name)  # fmt: skip
 
 
 def _begins(text: str, of: Collection[str]) -> str:

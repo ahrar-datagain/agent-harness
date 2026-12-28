@@ -17,23 +17,28 @@ _FIX: Final = "Say it with a name or a type, link it, or delete it: `harness ver
 _LINK: Final = re.compile(r"https?://\w")
 _TOOL: Final = re.compile(
     r"""(?:^[\s#/*{!]*|\s(?:\#|//)\s*)(?:
-    noqa\b | type:\s*ignore | (?:pyright|mypy|ruff|pylint|flake8|isort|yapf|ty|fmt|pragma|codespell|cspell|tslint):
-    | nosec\b | nosemgrep\b | harness:\ (?:allow-|commands-about) | -\*- | coding[:=] | %%
+    (?i:noqa|nosec|nosemgrep|nosonar|nopep8)\b | [\w-]+:\s*ignore\s*(?:\[|$) | type:\s*(?:ignore|\(.*\)\s*->|[\w.]+\[)
+    | (?:pyright|basedpyright|pyrefly|mypy|ruff|pylint|flake8|isort|yapf|ty|fmt|pragma|codespell|cspell|tslint|cython|vim):
+    | (?:gitleaks|checkov|trivy|rtl):\w | autoprefixer: | purgecss\ | harness:\ (?:allow-|commands-about) | -\*- | coding[:=] | %%
     | (?:eslint|oxlint|oxfmt|biome|stylelint|prettier|dprint|deno-lint|deno-fmt)-(?:disable|enable|ignore|env)
-    | eslint\ [\w@/-]+: | globals?\ [\w$]+(?:\s*[:,]|\s*\*/) | ast-grep-ignore:(?!.*arch\.comment)
+    | eslint\ [\w@/-]+: | globals?\ [\w$]+(?:\s*[:,]|\s*\*/) | ast-grep-ignore:(?!.*(?:arch\.comment|\bpart\.))
     | (?:istanbul|c8|v8)\ ignore | node:coverage | webpack[A-Z]\w+: | turbopack[A-Z]
     | [@\#]\ source(?:Mapping)?URL= | [@\#]__[A-Z_]+__ | <(?:reference|amd-)
     | @(?:ts-|jsx|effect-|vite-|vitest-|jest-|flow\b|format\b|generated\b|internal\b|public\b|deprecated\b)
     | @(?:type|typedef|param|returns?|property|template|satisfies|import|this|extends|implements)\s*\{
     | falls?[\s-]?through\W*$ )
-    | \A\#! | \A\{?/\*+\s*@[\w-]+\s*\*/ | \A/\*[\w@-]+\*/\Z""",
+    | \A\#! | \A\{?/\*+\s*@[\w-]+\s*\*/ | \A/\*[\w@-]+\*/\Z
+    | \A/\*\s*(?i:graphql|html|css|sql|glsl|wgsl)\s*\*/\Z""",
     re.M | re.X,
 )
 """One line for a tool. What stands above or below it is another comment."""
-_GO: Final = re.compile(
-    r"^//(?:go:|export |line |nolint|lint:|revive:)|^// (?:\+build|(?:Unordered )?[Oo]utput:|Deprecated:)|#include\s*[<\"]|#cgo\s",
-    re.M,
+_GO: Final = re.compile(r"^//(?:go:|export |line |nolint|lint:|revive:)|^// \+build")
+_GO_WHOLE: Final = re.compile(
+    r"^(?://\s*)?(?:(?:Unordered )?output:|Deprecated:|#\s*(?:include|cgo)\b)",
+    re.I | re.M,
 )
+"""The lines below it are what a program has to print, or C."""
+_C: Final = re.compile(rb'\r?\n[ \t]*(?:import\s+)?"C"')
 _WHOLE: Final = re.compile(
     r"copyright\s+(?:\(c\)|©|\d{4})|SPDX-License-Identifier|licen[sc]ed under|@licen[sc]e|@preserve|\A/\*!"
     r"|\A#\s///\s\w|Code generated .*DO NOT EDIT",
@@ -49,8 +54,34 @@ class _Comment(NamedTuple):
     tool: bool
 
 
+def unhidden(
+    root: Path, files: Iterable[str], found: dict[str, list[Hit]]
+) -> dict[str, list[Hit]]:
+    """`ast-grep-ignore` is for the rules. If it hid comments as well, every one of them could stay."""
+    word, other = b"ast-grep-ignore", b"ast-grep-ign0re"
+    some = {path: data for path in files if word in (data := (root / path).read_bytes())}  # fmt: skip
+    if not some:
+        return found
+    with tempfile.TemporaryDirectory(prefix="comments-") as folder:
+        for path, data in some.items():
+            (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder) / path).write_bytes(data.replace(word, other))
+        bare = scan(Path(folder), [*some])
+    for path in some:
+        rules = [one for one in found.pop(path, []) if not one.rule.startswith(PART)]
+        parts = [
+            one._replace(text=one.text.replace(other.decode(), word.decode()))
+            for one in bare.get(path, [])
+            if one.rule.startswith(PART)
+        ]
+        if rules or parts:
+            found[path] = rules + parts
+    return found
+
+
 def _whole(path: str, data: bytes, hits: Iterable[Hit]) -> list[_Comment]:
     """As a reader sees them: lines right below each other are one comment, unless a tool reads one of them."""
+    go = path.endswith(".go")
     found: list[_Comment] = []
     parts = (one for one in hits if one.rule == PART + "comment")
     for hit in sorted(parts, key=lambda one: (one.start, -one.end)):
@@ -60,13 +91,15 @@ def _whole(path: str, data: bytes, hits: Iterable[Hit]) -> list[_Comment]:
         begin = data.rfind(b"\n", 0, hit.start) + 1
         beside = data[begin : hit.start] + data[hit.end :].split(b"\n", 1)[0]
         column = -1 if beside.strip(b"\xef\xbb\xbf \t\r") else hit.start - begin
-        tool = _TOOL.search(hit.text) or path.endswith(".go") and _GO.search(hit.text)
+        tool = _TOOL.search(hit.text) or go and _GO.search(hit.text)
         one = _Comment(hit, column, bool(tool))
         if (
             last
             and one[1:] == last[1:] == (max(column, 0), False)
             and hit.first == last.hit.last + 1
-            and "/*" not in (hit.text[:2], last.hit.text[:2])
+            and (
+                go or all(some.text.startswith(("#", "//")) for some in (hit, last.hit))
+            )
         ):
             text = f"{last.hit.text}\n{hit.text}"
             both = last.hit._replace(last=hit.last, end=hit.end, text=text)
@@ -100,35 +133,48 @@ def _read_for_the_map(
     return lines
 
 
+def _needed(path: str, data: bytes, hit: Hit) -> bool:
+    go = path.endswith(".go")
+    return bool(
+        _LINK.search(hit.text)
+        or _WHOLE.search(hit.text)
+        or go
+        and (_GO_WHOLE.search(hit.text) or _C.match(data, hit.end))
+    )
+
+
 def faults(path: str, data: bytes, hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
     edited = _edited([one for one in hits if one.rule == PART + "function"], where)
     whole = _whole(path, data, hits)
-    read: set[int] = set()
+    read: set[int] | None = None
     for hit, column, tool in whole:
         lines = range(hit.first, hit.last + 1)
         if where.lines.isdisjoint(lines) and edited.isdisjoint(lines):
             continue
-        if tool or _LINK.search(hit.text) or _WHOLE.search(hit.text):
+        if tool or _needed(path, data, hit):
             continue
         if column >= 0 and len(lines) == 1 and len(hit.text) <= LONGEST:
-            read = read or _read_for_the_map(path, data.decode(), hits, whole)
+            if read is None:
+                text = data.decode("utf-8", "replace")
+                read = _read_for_the_map(path, text, hits, whole)
             if hit.first in read:
                 continue
         yield hit._replace(rule=RULE, says=_SAYS, fix=_FIX)
 
 
 def _without(data: bytes, gone: Iterable[Hit]) -> tuple[bytes, int]:
-    """JSX beside other code stays: the blank between them is shown to people."""
+    """JSX stays beside other code and between two texts: people would see another blank there."""
     count = 0
     for one in sorted(gone, key=lambda one: one.start, reverse=True):
         begin = data.rfind(b"\n", 0, one.start) + 1
         stop = data.find(b"\n", one.end)
         stop = len(data) if stop < 0 else stop
         before, after = data[begin : one.start], data[one.end : stop]
+        texts = data[: one.start].rstrip()[-1:] not in b">}" and data[one.end :].lstrip()[:1] not in b"<{"  # fmt: skip
+        if one.text[0] == "{" and ((before + after).strip() or texts):
+            continue
         if not (before + after).strip():
             data = data[:begin] + data[stop + 1 :]
-        elif one.text[0] == "{":
-            continue
         elif not after.strip():
             data = data[:begin] + before.rstrip() + after + data[stop:]
         else:
@@ -154,17 +200,22 @@ def delete(red: dict[Path, dict[str, list[Hit]]]) -> int:
         old = {path: (repo / path).read_bytes() for path in files}
         new = {path: _without(old[path], gone) for path, gone in files.items()}
         with tempfile.TemporaryDirectory(prefix="comments-") as folder:
+            sides = Path(folder) / "old", Path(folder) / "new"
             for path, (data, _) in new.items():
-                (Path(folder) / path).parent.mkdir(parents=True, exist_ok=True)
-                (Path(folder) / path).write_bytes(data)
-            was, now = scan(repo, [*files]), scan(Path(folder), [*files])
+                for side, text in zip(sides, (old[path], data), strict=True):
+                    (side / path).parent.mkdir(parents=True, exist_ok=True)
+                    (side / path).write_bytes(text)
+            was, now = (unhidden(side, files, scan(side, [*files])) for side in sides)
         for path, (data, gone) in new.items():
+            before, after = was.get(path, []), now.get(path, [])
+            there = {one.hit[3:6] for one in _whole(path, old[path], before)}
             try:
                 with warnings.catch_warnings(action="ignore"):
-                    same = _code(path, old[path], was[path]) == _code(path, data, now.get(path, ()))  # fmt: skip
+                    same = _code(path, old[path], before) == _code(path, data, after)
             except SyntaxError:
                 continue
-            if same and (repo / path).read_bytes() == old[path]:
+            meant = there.issuperset(one[3:6] for one in files[path])
+            if same and meant and (repo / path).read_bytes() == old[path]:
                 (repo / path).write_bytes(data)
                 count += gone
     return count
