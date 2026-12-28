@@ -509,7 +509,6 @@ def pick_reviewer_target(
 
     path_allowed = paths_allowed(workspace, policy, target_paths)
 
-    # One snapshot per decision. Exact pins do not depend on a T3 installation.
     snapshot = None
     candidates: list[ModelSpec] = []
     seen: set[tuple[str, str]] = set()
@@ -535,8 +534,6 @@ def pick_reviewer_target(
                 continue
             model = resolved
             traces[model.providerInstanceId, model.model] = trace
-        # A pin and a floating line can converge after an upgrade. Never let
-        # a second entry bypass the first one's path or option restrictions.
         identity = (model.providerInstanceId, model.model)
         if identity in seen:
             raise ReviewerUnavailable(
@@ -547,7 +544,6 @@ def pick_reviewer_target(
         if not allowed:
             continue
         candidates.append(model)
-    # What holds for all of them, such as a T3 without settings, is said once.
     issues = [f"{', '.join(names)} {why}" for why, names in unresolved.items()]
     verified_opposite = [
         m
@@ -562,8 +558,6 @@ def pick_reviewer_target(
     pool = verified_opposite if policy.cross_provider_review else candidates
     if preferred_failed and not any(m.providerInstanceId == requested for m in pool):
         raise ReviewerUnavailable("consult_target_unresolved", " ".join(issues))
-    # Preserve the advisory-only result for a known host with ambiguous model
-    # provenance, but never substitute an excluded or same-family reviewer.
     if not candidates or (
         policy.cross_provider_review
         and not verified_opposite
@@ -577,7 +571,6 @@ def pick_reviewer_target(
     same_provider_fallback = False
 
     if prefer and prefer != "unknown":
-        # Honor explicit preference only if it is allowed and (when cross_provider_review is on) differs from author.
         pool = opposite if (policy.cross_provider_review and opposite) else candidates
         chosen = next((m for m in pool if m.providerInstanceId == requested), None)
         if chosen is None:
@@ -961,13 +954,11 @@ def build_consult_packet(
             scope |= given
         targets = sorted(scope)
     elif its_item and its_item["files"]:
-        # What the caller holds or changed can be another item's, or a part of this one's.
         targets = sorted(its_item["files"])
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
     if its_item is None:
-        # The caller's open item, and of several the one that the paths belong to.
         mine = work.open_items_for_thread(config, ws, actor.thread_id)
         if len(mine) > 1:
             mine = [
@@ -984,7 +975,6 @@ def build_consult_packet(
     review_ctx["active_work"] = active_work
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
-    # Share one snapshot across code and visual dispatches.
     fp_targets_vis = list(targets)
     if include_visual or targets:
         if not fp_targets_vis and (force_visual or visual_receipt_id.strip()):
@@ -1020,8 +1010,6 @@ def build_consult_packet(
                         (receipts.canonical_repo_key(r, ws), h_tree)
                     )
 
-    # The routing scope can be broader than the exact fingerprint a receipt
-    # certifies. Never narrow away auto-discovered visual paths or work files.
     routing_paths = set(fp_targets_vis)
     if its_item:
         routing_paths.update(its_item.get("files", ()))
@@ -1079,9 +1067,6 @@ def build_consult_packet(
             leak_hits.extend(exc.hits)
 
     is_second_opinion = mode == "second-opinion"
-    # Build `brief_lines` and parallel `scan_lines` (identical except ONLY exact harness-owned local
-    # path header lines mask `str(ws)` / verified PNG paths to prevent `path.home` self-blocking on
-    # `/Users/<user>/...` hosts, while EVERY user/repo/diff/commit/context/DOM line stays 100% unmasked).
     brief_lines: list[str] = []
     scan_lines: list[str] = []
     ws_str = str(review_ctx["workspace_root"])
@@ -1137,7 +1122,6 @@ def build_consult_packet(
         _add_line(clean_context)
 
     if not review_packet_text:
-        # The packet says all of this itself.
         _add_line("")
         _add_line("## Codebase & Architecture Access (Read Before Judging)")
         _add_line(
@@ -1199,8 +1183,6 @@ def build_consult_packet(
 
     if review_packet_text:
         _add_line("")
-        # Mask ONLY the two exact harness-generated workspace header lines shared with `radar.build_review_packet`
-        # (and strictly BEFORE any diff fence) so rendering and leak screening can never drift!
         in_diff = False
         header_mask_map = dict(radar.review_packet_workspace_headers(ws))
         for pkt_ln in review_packet_text.split("\n"):
@@ -1215,7 +1197,6 @@ def build_consult_packet(
             f"\n(Diff/context omitted: {len(leak_hits)} leak hit(s) detected — fix leaks before sharing.)"
         )
 
-    # Multimodal Visual Proof & Design Fidelity section (automatically populated for UI changes or explicit screenshots).
     visual_ctx: dict[str, Any] = {
         "visual_id": "",
         "screenshots": [],
@@ -1273,7 +1254,6 @@ def build_consult_packet(
                         if v_rec is not None:
                             break
             elif force_visual:
-                # Only match clean HEAD tree SHA when there are ZERO dirty UI files!
                 for r in radar.discover_repos(ws):
                     h_tree = receipts.git_tree_sha_for_commit(r, "HEAD")
                     if h_tree:
@@ -1435,8 +1415,6 @@ def build_consult_packet(
                 "  4. State explicit `VISUAL_PASS` or `VISUAL_CHANGES_REQUESTED` with concrete visual defects."
             )
 
-    # A verdict about pictures is kept with them (`ui record`), so it is bound to one assignment. Screen every argument of the
-    # command with the rest of the brief. Only the generated ID is appended after the leak gate has passed.
     dispatch_record: dict[str, Any] | None = None
     capture = (
         v_rec
@@ -1483,10 +1461,6 @@ def build_consult_packet(
             f"Cross-provider review ({pick['reviewer_provider']}): {ws.name}"
         )
 
-    # Full outbound leak gate:
-    # 1. Scan `delegate_title` and `brief_for_scan` with ALL patterns (including `path.home`).
-    # 2. Also scan the unmasked `brief` with ALL non-`path.home` patterns (secrets + denylist)
-    #    so nothing secret or denylisted can ever hide inside a masked path!
     active_ruleset = ruleset if ruleset is not None else leak.Ruleset.local()
     for field_name, field_text, ignore_home in (
         ("consult-title", delegate_title, False),

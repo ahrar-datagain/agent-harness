@@ -283,7 +283,6 @@ def _streak(
                     "Stop and re-check assumptions (centaur), or run `harness consult --mode second-opinion` to ask a different provider via `delegate_task`."
                 )
     else:
-        # Clear any prior failure streak from the shared index.
         if prev_fail_cnt >= FAILURE_LOOP_THRESHOLD and _streaks_index(config).is_file():
             _update_streak_index(
                 config, ws_id, ws.name, actor, failures=0, sig="", ts=ts

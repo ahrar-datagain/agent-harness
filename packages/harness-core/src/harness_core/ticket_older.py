@@ -17,7 +17,6 @@ from harness_core import paths
 
 Document = dict[str, Any]
 
-# A page of 200 comments with 256 KiB of text each measured 52,447,226 bytes. Twice that leaves room for what stands around them.
 PAGE_BYTES = 2 * 52_447_226
 
 # Both the hosted MCP endpoint and its local stdio forwarder reject JSON

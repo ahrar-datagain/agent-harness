@@ -4963,7 +4963,7 @@ def walks(
                 "SELECT subject, walk_json FROM walks ORDER BY id"
             ).fetchall()
         except sqlite3.OperationalError:
-            return found  # A store from before walks were recorded.
+            return found
         versions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         for row in rows:
             walk = json.loads(row["walk_json"])
@@ -4976,7 +4976,6 @@ def walks(
             ):
                 key = walk["workspace"], walk["site_id"], walk["version_id"]
                 versions.setdefault(key, []).append(walk)
-        # Keep the original receipts intact. A later declaration can add a build to an earlier page.
         for same in versions.values():
             if len(same) > 1:
                 share_walk_builds(same)

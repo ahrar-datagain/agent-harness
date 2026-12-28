@@ -2077,9 +2077,7 @@ def _calls_without_address(sources: Mapping[str, tuple[dict[str, str], dict[str,
         )
         if entry.mounted
     ]
-    # Only what is mounted answers a call.
     valid_path_methods: dict[str, set[str]] = {}
-    # The first words of all addresses: whoever calls without `/api/` is checked only behind one of them.
     known_first_segs: set[str] = set()
     for entry in mounted:
         norm_p = _join_paths(entry.path)
@@ -2118,7 +2116,7 @@ def _calls_without_address(sources: Mapping[str, tuple[dict[str, str], dict[str,
                 line = re.sub(
                     r"\$\{([^{}`]*)\}", lambda m: bases.get(m[1], "${x}"), line
                 )
-                found_calls: list[tuple[str, str]] = []  # (method_or_empty, raw_path)
+                found_calls: list[tuple[str, str]] = []
                 opt_method_m = _FETCH_METHOD_OPT_RE.search(line)
                 opt_method = opt_method_m.group(1).upper() if opt_method_m else ""
                 for m in _FE_API_CALL_RE.finditer(line):
@@ -2136,7 +2134,6 @@ def _calls_without_address(sources: Mapping[str, tuple[dict[str, str], dict[str,
                     if norm not in line_entries or (meth and not line_entries[norm]):
                         line_entries[norm] = meth
                 for norm, call_method in line_entries.items():
-                    # Only validate paths that clearly target API endpoints (avoiding generic UI router paths like `/settings`).
                     if not norm.startswith(("/api/", "/v1/", "/v2/")):
                         segs = [s for s in norm.split("/") if s]
                         if len(segs) < 2 or segs[0] not in known_first_segs:

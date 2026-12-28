@@ -465,7 +465,6 @@ def _run(
             "Runner did not report completion.\n" + output.decode(errors="replace"),
         )
     stream_complete = True
-    # Pytest exits 5 when the entire selection is empty after filtering.
     if child.returncode and not (name == "pytest-mapped" and child.returncode == 5):
         return result("failed")
     missing = set(tests) - progress.executed

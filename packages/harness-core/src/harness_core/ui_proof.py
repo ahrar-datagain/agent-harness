@@ -1392,7 +1392,6 @@ def attach_visual_proof(
         source = image.expanduser()
         if source.is_symlink() or not source.is_file():
             raise HarnessError("invalid_png_artifact", detail={"path": str(source)})
-        # Validates the full decodable PNG before anything is written.
         _, _, width, height = _sha256_file(source)
         size = f"{width}x{height}"
         if viewport.strip():

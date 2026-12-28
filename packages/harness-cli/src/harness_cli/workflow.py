@@ -1013,7 +1013,6 @@ def _run_work(
         )
         print(text.rstrip("\n"))
         return 0
-    # Before anything of these commands' own can end them.
     if action in ("start", "submit", "done", "sync"):
         work.acting(config, ws)
     if action in ("submit", "done"):
@@ -1021,7 +1020,6 @@ def _run_work(
             ws, purpose="inspect" if action == "submit" else "environment"
         )
     if action in ("start", "submit", "done"):
-        # In doubt another folder may count as the workspace: an item started there is not found again later.
         workspace_policy.settled(ws)
     ruleset = (
         scan.ruleset(ws)
@@ -1182,7 +1180,6 @@ def _run_work(
             ),
         )
         if res.get("not_started"):
-            # Nothing was written, so this does not say that work was started.
             if as_json:
                 print(json.dumps(res, indent=2))
             else:
@@ -1229,7 +1226,6 @@ def _run_work(
             for col in res.get("radar_collisions", []):
                 print(f"  ! radar collision: {col['path']} held by {col['thread_id']}")
         if failure is not None:
-            # The same value-free line and exit status a refused create always had; the item is saved above.
             print(f"error code={failure['code']}", file=sys.stderr)
             return 1
         return 3 if res.get("radar_collisions") else 0
@@ -1377,12 +1373,10 @@ def _run_work(
             "unverified_close": opts.unverified_close,
             "unverified_reason": opts.unverified_reason,
             "allow_cross_thread": opts.allow_cross_thread,
-            # This command prints the decision to the person who ran it, below.
             "on_screen": True,
             "older": _older_comments,
             "ruleset": ruleset,
         }
-        # Before anything is closed. It stops nobody, and whoever closes it decides.
         donts = desk.donts(config.state, actor.thread_id, ws)
         for told in donts if not as_json else ():
             print(f"  [don't] {told}", flush=True)
@@ -1460,7 +1454,6 @@ def _run_work(
                 _print_ticket_warnings(res)
         return 0 if res["ok"] else 3
 
-    # status / list
     with workspace_policy.only_shows():
         res = work.status_work(
             config,
@@ -1921,7 +1914,6 @@ def run_ui(argv: Sequence[str]) -> int:
             )
         if not opts.due and not (opts.folder and opts.subject):
             pub_p.error("a walk needs FOLDER and --subject NAME")
-        # The key of a walk comes from the vault. One of the shell's could belong to another workspace.
         os.environ.pop("COLOPHON_TOKEN", None)
     config = paths.resolve()
     named = getattr(opts, "sub_workspace", None) or opts.workspace
@@ -2009,7 +2001,6 @@ def run_ui(argv: Sequence[str]) -> int:
 
     if action == "publish":
         say = list[str]().append if as_json else partial(print, flush=True)
-        # Up to its last word, so that a signal cuts off nothing that this says.
         with listening() as stopping:
             if opts.due:
                 done = walks.due(config, ws, say, stopping)
@@ -2030,7 +2021,6 @@ def run_ui(argv: Sequence[str]) -> int:
                 print(json.dumps(done, indent=2), flush=True)
         return 0 if done["state"] in ("proven", "checked", "looked") else 3
 
-    # status
     rcpt_arg = str(getattr(opts, "receipt", "") or "")
     if rcpt_arg.startswith("walk-"):
         walk = receipts.latest_walk(config, ws, rcpt_arg.removeprefix("walk-"))

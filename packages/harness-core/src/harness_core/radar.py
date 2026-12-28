@@ -2315,8 +2315,6 @@ def land_check(
 
     peer_map: dict[str, list[ClaimRecord]] = {}
     visible, me = reported_claims(claims, viewer=actor.thread_id, viewer_host=contact)
-    # A directly observed native-only claim can be mine. Two separate holders
-    # that the comparison left apart still collide, even in my own check.
     mine = {me} if any(c.thread_id == me for c in visible) else own_ids
     for c in visible:
         if c.thread_id not in mine and c.thread_id not in on_behalf_of:
@@ -2368,7 +2366,6 @@ def land_check(
     sensor_findings = comparison.findings("sensor")
     safe_comparison = not comparison.errors and not comparison.new
     strict_ok = True
-    # Check for a fresh passing verification receipt for this exact tree SHA.
     receipt_info: dict[str, Any] | None = None
     verify_steps: list[dict[str, Any]] = []
     coverage = None
