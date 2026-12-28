@@ -1,7 +1,7 @@
 """Deterministic Tree-SHA Verification Receipts and flake history.
 
 Keys verification receipts by `(canonical_workspace, repo, git_tree_sha, targets_hash,
-files_digest, policy_hash)` in SQLite WAL so `harness verify`, `harness land-check`
+files_digest, policy_hash)` in SQLite WAL so `harness verify-changed`, `harness land-check`
 and `harness work submit` can:
 - Reuse a fresh passing receipt in milliseconds when the exact verified tree and
   policy have not changed.
@@ -3186,7 +3186,7 @@ def format_actionable_failures(
                 "path": str(step.get("repo", "")),
                 "line": 1,
                 "message": f"Verification step '{step.get('name', 'step')}' {problem} in {step.get('repo', '')}{where}.",
-                "fix": "Inspect the failing step output below, fix the defect, and re-run `harness verify`.",
+                "fix": "Inspect the failing step output below, fix the defect, and re-run `harness verify-changed`.",
                 "command": " ".join(cast(list[str], step.get("command", [])))[:200],
             }
         )

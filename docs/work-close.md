@@ -164,9 +164,9 @@ it does not act on another open item of the same caller:
 
 - An open item is checked in place (`harness work verify <ID> --no-cache`). One that names no files is given them in the
   same command (`--files=<paths>`), which records them on the item. A closed item takes no `work verify`: its files are
-  checked on their own (`harness verify --no-cache --work <ID>`).
+  checked on their own (`harness verify-changed --no-cache --work <ID>`).
 - A command about a whole item names the item and not its files, of which there can be a thousand.
-  `harness verify --work <ID>` runs all of them, for any item, and records nothing on it. It refuses an item with a folder
+  `harness verify-changed --work <ID>` runs all of them, for any item, and records nothing on it. It refuses an item with a folder
   that no given file lies under. `harness consult --work-id <ID>` gives all of them to the reviewer.
 - The lines of a close are for the item as that close leaves it: closed where it passed, or where `--unverified-close`
   closed it anyway, and as it was where it was refused. An unverified close says what was not verified.
@@ -185,7 +185,7 @@ There are two levels, and every check uses the same one read of the item to deci
 
 - **No hand in the item.** None of a thread's IDs is recorded for anyone who acted on the item: its
   owner, whoever asked for `harness work verify` (also where the run came from the cache), made a run it
-  rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify --work <ID> --no-cache` to see for
+  rests on, or handed it in. **Whoever only ran the checks has none**: a reviewer can run `harness verify-changed --work <ID> --no-cache` to see for
   themselves. A hand-in looks at such a run and records nobody for it, and
   `harness work verify` attaches the item's own run before somebody else's where both count. An ID that cannot be read could be anybody's, so nobody
   with such an ID asks for a review (`work_caller_unidentified`) or passes one

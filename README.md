@@ -66,7 +66,7 @@ flowchart LR
    ticket, before anybody writes code.
 3. **Write.** The writer usually works in a Git worktree, a second folder of the same repository with a branch of its
    own. Nobody shares files that are half done.
-4. **Check.** `harness verify app/export.py` runs only the checks that belong to the changed files. The result is
+4. **Check.** `harness verify-changed app/export.py` runs only the checks that belong to the changed files. The result is
    tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
 5. **Hand in.** `harness work submit` names the commit that is meant.
 6. **Review.** `harness consult` picks a reviewer from another provider and writes the brief for it. What the
@@ -214,7 +214,7 @@ and never keep an agent from working.
 
 | Command | What it offers |
 | --- | --- |
-| `harness verify PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
+| `harness verify-changed PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
 | `harness land-check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
 | `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
 
@@ -270,7 +270,6 @@ and never keep an agent from working.
 | `harness leak protect` | Checks every commit and push of a repository for keys, tokens and private names, and stops it. A person can approve a single exception |
 | `harness leak scan` | The same check on request, for files or a range of commits |
 | [`harness vault`](docs/vault.md) | Keeps what a person has given once: passwords, keys and facts. Every agent that may uses them by name, on every machine, and none of the hidden ones is shown |
-| `harness creds` | Keeps a password or key for an agent and gives it to one command, without ever printing it. One that nobody uses for 90 days is deleted |
 
 ### Keeping it tidy and healthy
 
@@ -420,7 +419,6 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
 | Find the places that a change may have forgotten, before somebody else reads it. | `harness reach` | [Where else does it have to hold?](docs/reach.md) |
 | Put a finished walk on Colophon and learn which files may be deleted here. | `harness ui publish FOLDER --subject NAME --check` | [Walks on Colophon](docs/walks.md) |
 | Give a password, a key or a fact once, for every agent and machine. | `harness vault` | [The vault](docs/vault.md) |
-| Store user-supplied credentials or vault references with 90-day inactivity expiry. | `uv run harness creds status` | [Kept on one machine](docs/vault.md#on-one-machine-for-90-days) |
 | Check commits and pushes for private names and keys in one project. | `harness leak protect --dry-run` | [Repository protection](docs/protect-a-repository.md) |
 
 ## Contribute

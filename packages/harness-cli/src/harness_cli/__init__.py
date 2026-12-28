@@ -17,7 +17,7 @@ _PRIMARY_COMMANDS = {
     "brief": ("harness_cli.radar", "run_brief"),
     "radar": ("harness_cli.radar", "run_radar"),
     "work": ("harness_cli.workflow", "run_work"),
-    "verify": ("harness_cli.radar", "run_verify_changed"),
+    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "land-check": ("harness_cli.radar", "run_land_check"),
     "lock": ("harness_cli.workflow", "run_lock"),
     "migration": ("harness_cli.workflow", "run_migration"),
@@ -43,7 +43,6 @@ _UTILITY_COMMANDS = {
     "bench": ("harness_cli.bench", "run"),
     "numbers": ("harness_cli.numbers", "run"),
     "vault": ("harness_cli.vault", "run"),
-    "creds": ("harness_cli.creds", "run"),
     "leak": ("harness_cli.leak", "run"),
     "scale": ("harness_cli.scale", "run"),
     "skills": ("harness_cli.skills", "run"),
@@ -63,10 +62,15 @@ _UTILITY_COMMANDS = {
 _CORE_COMMANDS = {**_PRIMARY_COMMANDS, **_UTILITY_COMMANDS}
 
 _COMPAT_COMMANDS = {
-    "verify-changed": ("harness_cli.radar", "run_verify_changed"),
     "release": ("harness_cli.version_out", "run"),
     "hooks": ("harness_cli.hooks", "run"),
     "compact": ("harness_cli.compact", "run"),
+}
+
+# These work and stand in no list: `verify-changed` and `vault` are the names to learn.
+_SECOND_NAMES = {
+    "verify": ("harness_cli.radar", "run_verify_changed"),
+    "creds": ("harness_cli.creds", "run"),
 }
 
 # Nobody types these. Another machine of the same owner starts them over ssh.
@@ -77,7 +81,12 @@ _BETWEEN_MACHINES = {
     "rules-there": ("harness_cli.rules_bring", "serve"),
 }
 
-_COMMANDS = {**_CORE_COMMANDS, **_COMPAT_COMMANDS, **_BETWEEN_MACHINES}
+_COMMANDS = {
+    **_CORE_COMMANDS,
+    **_COMPAT_COMMANDS,
+    **_SECOND_NAMES,
+    **_BETWEEN_MACHINES,
+}
 
 
 def _usage() -> str:
@@ -90,7 +99,7 @@ def _usage() -> str:
         f"  brief       Compact (<10-line) situational project brief for session start\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
         f"  work        Unified Colophon work-item lifecycle (start, show, status, verify, submit, done, sync)\n"
-        f"  verify      Changed-files verification with deterministic Tree-SHA receipts (alias: verify-changed)\n"
+        f"  verify-changed  Format, lint, types and the tests of the changed files, remembered for this exact content\n"
         f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
         f"  migration   Atomic cross-worktree Alembic revision allocator (status/list, next, release, mark-landed)\n"
@@ -123,7 +132,6 @@ def _usage() -> str:
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
         f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
-        f"  creds       The store of this machine behind the vault\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"

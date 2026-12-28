@@ -2,7 +2,7 @@
 
 Runs in PostToolUse / SessionStart / SessionEnd hooks without ever blocking a tool call:
 - Detects >=3 consecutive identical failing tool calls and emits a 2-line advisory nudge.
-- Detects >=6 repeated edits to the same file without a passing `harness verify` receipt.
+- Detects >=6 repeated edits to the same file without a passing `harness verify-changed` receipt.
 - Detects workspace/session bloat (stale merged/prunable worktrees, active failure streaks).
 - Bounded state per thread, with transient streaks cleared on SessionEnd.
 """
@@ -302,7 +302,7 @@ def _streak(
             if last_pass < edit_started:
                 nudge = (
                     f"Watchdog edit-churn notice (advisory): {edit_streak} repeated edits to {clean_target} without a passing verify.\n"
-                    f"Run `harness verify {clean_target}` or `harness consult --mode second-opinion {clean_target}` for a different-provider check."
+                    f"Run `harness verify-changed {clean_target}` or `harness consult --mode second-opinion {clean_target}` for a different-provider check."
                 )
                 nudge_kind = "watchdog_churn_nudge"
                 nudge_count = edit_streak
