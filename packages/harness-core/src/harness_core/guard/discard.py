@@ -37,6 +37,7 @@ class Look:
         self.facts = hashlib.sha256()
         self.root = folder
         self.losses: Losses = defaultdict(list)
+        self.committed: set[str] | None = None
 
     def remember(self, data: bytes) -> None:
         if time.monotonic() >= self.until:
@@ -190,7 +191,7 @@ class Look:
         )
         return {n.removeprefix("./") for n in _names(raw)}
 
-    def clean(self, op: operation.Operation) -> None:
+    def clean(self, op: operation.Operation) -> str:
         if (
             "-f" not in op.preview
             and self.git(
@@ -198,7 +199,7 @@ class Look:
             )
             != b"false\n"
         ):
-            return
+            return ""
         # Assemble a dry run solely from the validated options. Never replay a
         # supplied command or let a negated option cancel the preview.
         raw = self.git("clean", *op.preview, "-n", "--", *op.paths)
@@ -229,7 +230,7 @@ class Look:
                 dirs.append(name)
             else:
                 files.add(name)
-        self.untracked(files, dirs)
+        return self.untracked(files, dirs, clean=True)
 
     def others(self, dirs: list[str]) -> set[str]:
         """Expand just the replaced directories, including ignored names."""
@@ -245,13 +246,39 @@ class Look:
         )
         return set(_names(names))
 
-    def untracked(self, files: set[str], dirs: list[str]) -> None:
+    def saved(self) -> set[str]:
+        """A copy committed under any name survives. A path-limited diff cannot see them all."""
+        if self.committed is None:
+            raw = self.git(
+                "ls-tree",
+                "-r",
+                "--full-tree",
+                "-z",
+                "--format=%(objectname)",
+                self.head,
+                top=True,
+            )
+            self.committed = {repository.oid(value) for value in _names(raw)}
+        return self.committed
+
+    def untracked(
+        self, files: set[str], dirs: list[str], *, clean: bool = False
+    ) -> str:
         files.update(self.others(dirs))
         ignored = self.ignored(files)
+        if clean:
+            # Ignored output alone isn't proof of work. Don't spend the
+            # deadline hashing a build directory before checking real edits.
+            files.difference_update(ignored)
         for name in sorted(files):
-            if not self.file(name):
+            disk = self.file(name)
+            if not disk:
                 raise shell.Unreadable
-            self.losses["ignored" if name in ignored else "untracked"].append(name)
+            if disk not in self.saved():
+                self.losses["ignored" if name in ignored else "untracked"].append(name)
+        if clean and ignored and not self.losses:
+            return "This can delete ignored files, including build output. Inspect git clean -ndX first."
+        return ""
 
     def revision(self, word: str) -> bool:
         if self.git(
@@ -483,7 +510,7 @@ class Look:
             if len(paths) > 1 and index.keys() - target.keys():
                 raise shell.Unreadable
             changed.intersection_update(target)
-        if op.ordinary_switch:
+        if op.ordinary_switch or op.verb == "rm":
             # Git can reapply only the working copy, even when an ignored
             # obstruction stops the merge after the autostash was made.
             if auto_stash and any(
@@ -501,16 +528,19 @@ class Look:
                 return ""
             # Ordinary branch switching protects local edits, with the exception
             # of ignored obstructions. Whether the merge succeeds is uncertain.
-            if op.verb == "pull" and any(
+            # Even without force, rm can delete the only staged copy
+            # when the working file is missing. A timestamp alone is safe.
+            if op.verb in ("pull", "rm") and any(
                 index.get(name) != head.get(name)
                 or self.file(name, text=name in text) != index.get(name)
                 for name in changed
             ):
-                # A changed timestamp alone need not mean a local edit.
                 raise shell.Unreadable
             incoming = changed - index.keys()
-            if op.verb == "merge":
+            if op.verb in ("merge", "cherry-pick"):
                 if self.replaces_ignored(incoming):
+                    if op.verb == "cherry-pick":
+                        return "A cherry-pick can replace ignored files. Inspect git clean -ndX first."
                     return (
                         "An incoming file can replace an ignored file or a directory of ignored files. "
                         "Inspect git clean -ndX and use git merge --ff-only --no-overwrite-ignore."
@@ -539,7 +569,8 @@ class Look:
         obstructing: set[str] = set()
         dirs: list[str] = []
         ignored: set[str] = self.ignored(changed - index.keys()) if op.disk else set()
-        staged_changes: list[str] = []
+        if not paths:
+            self.committed = set(head.values())
         for name in sorted(changed):
             old, staged, new = head.get(name), index.get(name), target.get(name)
             path = self.root / name
@@ -559,9 +590,14 @@ class Look:
                         obstructing.add(prefix)
                     disk = None
             kept = {old, new if op.stage else staged, new if op.disk else disk}
-            if staged and staged not in kept:
-                staged_changes.append(name)
-            if disk and disk != staged and disk not in kept:
+            if staged and staged not in kept and staged not in self.saved():
+                self.losses["staged"].append(name)
+            if (
+                disk
+                and disk != staged
+                and disk not in kept
+                and disk not in self.saved()
+            ):
                 layer = (
                     "unstaged"
                     if name in index
@@ -570,29 +606,7 @@ class Look:
                     else "untracked"
                 )
                 self.losses[layer].append(name)
-        if staged_changes:
-            # Unstaging cannot discard bytes still in HEAD. The original
-            # path may be outside the selection or have been reused.
-            if op.disk and op.verb != "restore":
-                saved = {head[name] for name in head.keys() - index.keys()}
-            elif paths:
-                raw = self.git(
-                    "ls-tree",
-                    "-r",
-                    "--full-tree",
-                    "-z",
-                    "--format=%(objectname)",
-                    self.head,
-                    top=True,
-                )
-                saved = {repository.oid(value) for value in _names(raw)}
-            else:
-                saved = set(head.values())
-            for name in staged_changes:
-                if index[name] not in saved:
-                    self.losses["staged"].append(name)
-        self.untracked(obstructing, dirs)
-        return ""
+        return self.untracked(obstructing, dirs)
 
     def attributes(self, names: bytes, rev: str = "") -> set[str]:
         raw = self.git(
@@ -800,7 +814,7 @@ def decide(command: str, folder: Path, until: float) -> Verdict:
             elif op.verb == "add":
                 return Verdict(later or look.advice(op))
             elif op.verb == "clean":
-                look.clean(op)
+                advice = look.clean(op)
             else:
                 advice = look.tracked(op, protect_ignored=protect_ignored)
             if advice:

@@ -17,11 +17,12 @@ _OTHER = frozenset(
     shortlog version check-attr check-ignore check-mailmap show-ref show-branch
     range-diff format-patch whatchanged verify-commit verify-tag count-objects
     hash-object cherry fsck archive notes gc init clone maintenance commit
-    submodule sparse-checkout bisect pack-refs update-ref bundle request-pull
+    merge-tree patch-id var sparse-checkout bisect pack-refs update-ref bundle request-pull
 """.split()
 )
 _RISK = re.compile(
-    r"\bgit\b.*\b(reset|restore|checkout|switch|clean|rm|stash|read-tree|checkout-index|worktree|pull|mv|merge)\b",
+    r"\bgit\b.*\b(reset|restore|checkout|switch|clean|rm|stash|read-tree|checkout-index|"
+    r"worktree|pull|mv|merge|submodule|apply|interpret-trailers|cherry-pick)\b",
     re.S,
 )
 
@@ -38,6 +39,29 @@ def _risk(args: list[str]) -> bool:
     flags, _ = split(rest)
     if name in _OTHER:
         return False
+    if name in ("apply", "interpret-trailers", "submodule") and any(
+        re.search(r"[$`*?\[{]", word) for word in flags
+    ):
+        # Expansion can introduce a write option or a different subcommand.
+        return True
+    if name == "submodule":
+        # A foreach payload is a command in another checkout. Never use
+        # the superproject's files as evidence of what it would discard.
+        action = next((word for word in flags if not word.startswith("-")), "")
+        return action in ("update", "deinit", "foreach")
+    if name == "apply":
+        # --apply re-enables writes. An option taking a value can also
+        # consume a word that only looks like a request for a preview.
+        previews = {"--check", "--stat", "--numstat", "--summary"}
+        safe = previews | {"--index", "--cached", "-R", "--reverse", "-v", "--verbose"}
+        return previews.isdisjoint(flags) or any(
+            word.startswith("-") and word not in safe and word != "-" for word in flags
+        )
+    if name == "interpret-trailers":
+        # Git accepts unambiguous abbreviations of --in-place.
+        return any(
+            word.startswith("--") and "--in-place".startswith(word) for word in flags
+        )
     if name == "clean":
         # An exclusion can literally be called -n, --help, or --dry-run.
         options = iter(flags)
@@ -175,6 +199,8 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
         return _clean(rest)
     if verb == "pull" and transfer(args):
         return Operation("pull", ordinary_switch=True)
+    if verb == "cherry-pick" and len(rest) == 1 and not rest[0].startswith("-"):
+        return Operation(verb, source=rest[0], ordinary_switch=True)
     if target := fast_forward(args):
         return Operation("merge", source=target, ordinary_switch=True)
     if verb == "add":
@@ -189,6 +215,19 @@ def parse(args: list[str], revision: Callable[[str], bool]) -> Operation:
     ):
         return Operation(verb, (), rest[-1], ordinary_switch=True)
     options, paths = split(rest)
+    if verb == "rm":
+        for arg in options:
+            if not arg.startswith("-"):
+                paths.append(arg)
+            elif arg not in (
+                "--quiet",
+                "--cached",
+                "--ignore-unmatch",
+            ) and not re.fullmatch("-[qr]+", arg):
+                raise shell.Unreadable
+        if not paths:
+            raise shell.Unreadable
+        return Operation(verb, tuple(paths))
     words: list[str] = []
     stage = disk = force = detach = False
     overlay = verb == "checkout"

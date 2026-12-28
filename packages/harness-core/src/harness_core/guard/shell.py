@@ -426,10 +426,42 @@ def literal_commands(text: str) -> list[list[str]]:
     return [words for words, _ in commands if words]
 
 
+_READ_OPTIONS = frozenset(
+    """
+    -s --short --porcelain --porcelain=v1 --porcelain=v2 -sb -b --branch -uno
+    --stat --name-only --name-status --cached --staged --quiet --oneline -1 --show-toplevel
+    """.split()
+)
+
+
+def _inert(args: list[str]) -> bool:
+    """Only literal reads that leave the next command's checkout and shell alone."""
+    if args[0] in ("true", ":", "pwd", "echo", "ls"):
+        return True
+    if args[0] != "git":
+        return False
+    words = iter(args[1:])
+    for word in words:
+        if word == "-C":
+            next(words, None)
+        elif word not in ("--no-pager", "--no-optional-locks", "--literal-pathspecs"):
+            # In particular, don't skip output files, external commands,
+            # configuration overrides or an arbitrary alias.
+            if word not in ("status", "diff", "log", "show", "ls-files", "rev-parse"):
+                return False
+            for arg in words:
+                if arg == "--":
+                    break
+                if arg.startswith("-") and arg not in _READ_OPTIONS:
+                    return False
+            return True
+    return False
+
+
 def first_git(
     text: str, folder: Path
 ) -> tuple[Path, list[str], bool, list[tuple[Path, str]]]:
-    """The first literal Git call and the remaining commands in each shell's own directory."""
+    """The first potentially changing literal Git call and the remaining commands in each shell's own directory."""
     pos = 0
     here = folder.resolve(strict=True)
     if not here.is_dir():
@@ -441,6 +473,8 @@ def first_git(
         args, op = commands[-1]
         if not args or op not in (";", "\n", "&&", "||", "|"):
             raise Unreadable
+        if op in (";", "\n") and _inert(args):
+            continue
         tail = text[pos:].lstrip()
         if tail.startswith((";", "|", "&", ")")):
             raise Unreadable

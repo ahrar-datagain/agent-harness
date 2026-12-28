@@ -11,14 +11,19 @@ Removing another worktree by force or changing shared stash entries can still pr
 Broad staging can warn about a peer's changes. It never blocks.
 
 For a literal reset, restore, checkout or forced switch, the check compares HEAD, the source, the index and the files on disk.
-Unstaging a copy still on disk is safe. A moved file may also have its original bytes elsewhere in HEAD.
-The guard checks the whole committed tree when unstaging selected paths could discard the only staged copy,
-including when `git restore --staged --worktree` names only the new path. Unique edits on either layer remain protected.
-For clean, Git previews the actual flags, exclusions and paths. A refusal names a sample of the lost copies, counts the rest and gives a read-only preview.
+Unstaging a copy still on disk is safe. The guard checks the staged and working copies separately against all of HEAD.
+That includes an untracked copy, a file moved back by hand and a rename where `git restore --staged --worktree` names only the new path.
+Unique edits on either layer remain protected.
+For clean, Git previews the actual flags, exclusions and paths. Removing only ignored output gets advice.
+If the same command would also delete unique untracked work, the check refuses it.
+A refusal names a sample of the lost copies, counts the rest and gives a read-only preview.
 Save the index and working tree as separate binary patches in a new private directory outside the checkout. Back up untracked and ignored files separately.
 Verify both copies. The guard still refuses the discard. Ask the lead for a separate T3 worktree if you need a clean base.
 For changes of your own, inspect both layers and edit only your lines.
 The first unconditional literal Git operation can be checked even before another command, a pipe or standard output redirected to `/dev/null`.
+A literal read followed by a semicolon or newline leaves that proof intact, as in `git status; git reset --hard`.
+A conditional reset or one after a possible write gets advice. Submodule updates, deinit and foreach also get advice
+because the parent checkout cannot prove what would disappear in a different repository.
 No changes are made. The check repeats the observations before refusing. A writer can still race after that point.
 
 A pull can replace ignored files in a shared checkout. Before a fetch, the guard cannot know the incoming paths.
@@ -46,6 +51,8 @@ Use `harness hooks loss show` to inspect the exact entry for the installed versi
 Use `--agent claude`, `--agent codex` or `--agent antigravity` for one provider. Codex requires a person's review under
 `/hooks`. No setup or repair grants trust. Disabled or edited entries require review.
 An older guard entry stays in place and is reported for review even after the new check is registered.
+The installer reads back the harness entry separately. Another shell hook stays in place and its behavior still needs review.
+If Codex cannot answer or the settings file is a link, doctor reports the missing evidence. Neither proves coverage.
 
 `harness hooks loss status` checks the exact registration, version, matcher, timeout, other shell-capable pre-tool routes and Codex approval.
 No result there proves delivery to an existing session. Before release, exercise a harmless read, a warning and a prevented

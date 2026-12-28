@@ -67,17 +67,25 @@ price.write_text("12\n")
 git("add", "--", ".")
 price.write_text("14\n")
 (SHOP / "draft").write_text("16\n")
+(SHOP / "terms-copy").write_bytes((SHOP / "terms").read_bytes())
 ask(
     "git diff",
+    "git apply --check draft",
+    "git rm -- terms",
+    "git cherry-pick delivery",
+    "git submodule update --force",
     "rg 'git reset --hard' README.md",
     'git status && git -C "$work" restore -- price',
     "git --literal-pathspecs restore --staged -- 'price[3]'",
     "git checkout HEAD -- .",
     "git reset --hard && git status",
+    "git status; git reset --hard",
+    "git add -- draft; git reset --hard",
     "git checkout -- . 2>&1",
     "git stash",
     "git merge --ff-only main",
     "git clean -nd",
+    "git clean -f -- terms-copy",
     "git clean -fd",
     "cd absent; git reset --hard",
 )
@@ -88,6 +96,8 @@ rates.mkdir()
 (rates / "draft.local").write_text("Local rates\n")
 (rates / "notes").write_text("Check tomorrow\n")
 ask(
+    "git clean -fdX",
+    "git clean -fdx",
     "git pull --ff-only . delivery && git restore -- .",
     "git fetch . delivery && git merge --ff-only FETCH_HEAD",
 )

@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -277,7 +278,7 @@ def for_home(
                 spec = bind(build(ev, root, is_codex, acp), runtime)
                 print(settings.compact({spec.container: {spec.event: [spec.entry]}}))
         return True
-    if approved_stay := approved_stay and is_codex:
+    if approved_stay and is_codex:
         order = tuple(ev for ev in order if changes[ev].status != "outdated")
     if action in ("add", "remove"):
         for ev in order:
@@ -295,8 +296,12 @@ def for_home(
         return True
     if feature == "loss":
         if approved_stay:
-            # The installer probes the final positions once all homes are complete.
-            return True
+            # The installer reads back our entry here. The final inspection
+            # checks neighbours, the adapter and approval in their own right.
+            if _registered(plan(events[0])) and not shut_off(path):
+                return True
+            print("Shell check missing, disabled, interrupted or from another version.")
+            return False
         provider = "antigravity" if acp else "codex" if is_codex else "claude"
         check = loss_check(
             config,
@@ -571,6 +576,15 @@ def _reaches_shell(group: dict[str, Any], provider: str) -> bool:
         return True
 
 
+def _registered(change: settings.Change) -> bool:
+    return (
+        change.status == "current"
+        and not change.disabled
+        and not change.planned_stage
+        and not change.leaving
+    )
+
+
 def loss_check(
     config: paths.HarnessPaths,
     target: hooks.Destination,
@@ -588,13 +602,7 @@ def loss_check(
         runtime = installed_runtime(config.home, "loss")
         spec = bind(entry("loss", event, state, code, acp), runtime)
         found = settings.plan(path, state / event, registration=spec)
-        if (
-            found.disabled
-            or shut_off(path)
-            or found.status != "current"
-            or found.planned_stage
-            or found.leaving
-        ):
+        if not _registered(found) or shut_off(path):
             return check(
                 "you",
                 f"{label} shell check missing, disabled, interrupted or from another version.",
@@ -618,6 +626,7 @@ def loss_check(
                 )
         doc = json.loads(found.before or b"{}")
         containers = doc if acp else {"hooks": doc["hooks"]}
+        neighbour = False
         for key, container in containers.items():
             if container.get("enabled") is False:
                 continue
@@ -629,18 +638,27 @@ def loss_check(
                     and group.get("hooks")
                     and _reaches_shell(group, provider)
                 ):
-                    return check(
-                        "you",
-                        f"{label} has an additional unverified pre-tool registration.",
-                        "Review its scope and blocking behavior.",
-                    )
-        if code:
-            answer = says()
-            if answer.rows is None or answer.why:
+                    neighbour = True
+        answer = says() if code else None
+        if (
+            not _answers(spec, acp)
+            or runtime != installed_runtime(config.home, "loss")
+            or path.read_bytes() != found.before
+        ):
+            raise settings.Edited
+        if answer is not None:
+            if answer.why:
+                return check(
+                    "unknown",
+                    f"{label} cannot read its hook settings.",
+                    "Correct hooks.json and run harness doctor again.",
+                )
+            if answer.rows is None:
                 return check(
                     "unknown",
                     f"{label} did not confirm shell hook approval.",
-                    "Check /hooks in Codex.",
+                    PUT_IT_THERE if answer.gone else "Check /hooks in Codex.",
+                    note=True,
                 )
             at = place(found, spec)
             expected = (at, spec.entry["matcher"], found.existing)
@@ -654,14 +672,30 @@ def loss_check(
                     f"{label} shell check disabled, unseen or awaiting approval.",
                     "Review /hooks in Codex.",
                 )
-        if (
-            not _answers(spec, acp)
-            or runtime != installed_runtime(config.home, "loss")
-            or path.read_bytes() != found.before
-        ):
-            raise settings.Edited
-    except (*PROBLEMS, TypeError, KeyError, AttributeError):
-        return check("unknown", f"{label} shell check cannot be verified.", show)
+        if neighbour:
+            return check(
+                "unknown",
+                f"{label} shell check registered alongside an unverified pre-tool registration.",
+                "Review its scope and blocking behavior.",
+                note=True,
+            )
+    except (*PROBLEMS, TypeError, KeyError, AttributeError) as exc:
+        # A linked settings file can predate this check. Never follow it to
+        # infer coverage. A broken adapter or edited entry still counts.
+        linked = False
+        if isinstance(exc, settings.Unsafe):
+            with suppress(OSError):
+                info = path.lstat()
+                linked = stat.S_ISLNK(info.st_mode) or (
+                    stat.S_ISREG(info.st_mode) and info.st_nlink > 1
+                )
+        return check(
+            "unknown",
+            f"{label} shell check cannot be verified."
+            + (" The settings file is a link." if linked else ""),
+            show,
+            note=linked,
+        )
     return check(
         "ok",
         f"{label} shell registration verified and adapter answered. Running sessions and provider delivery are unchecked.",
