@@ -371,12 +371,10 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
                             json_extract(about, '$.piece.repo') AS repo
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
-                       AND (json_type(about, '$.piece.tip') IS NULL OR json_extract(about, '$.piece.tip') = tip)"""
-            found["repositories"] = [
-                dict(row)
-                for row in db.execute(ask)
-                if isinstance(row["repo"], str) and isinstance(row["said"], int | float)
-            ]
+                       AND (json_type(about, '$.piece.tip') IS NULL OR json_extract(about, '$.piece.tip') = tip)
+                       AND typeof(repo) = 'text' AND repo <> '' AND typeof(said) IN ('integer', 'real')
+                     ORDER BY at DESC, thread, tip LIMIT ?"""
+            found["repositories"] = [dict(row) for row in db.execute(ask, (MOST,))]
     return found
 
 
