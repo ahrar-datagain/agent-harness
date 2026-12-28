@@ -274,6 +274,14 @@ class Look:
         # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
         self.unconfirmed: set[tuple[Address, str]] = set()
+        # A graph opened in one folder may show only part of a writer's project.
+        self.project_repos: defaultdict[str, set[str]] = defaultdict(set)
+        for address, title in world.projects.items():
+            if title:
+                self.project_repos[title].update(world.repos.get(address, ()))
+        self.read_in: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
+        for reading in self.reads.readings:
+            self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
         self.closed: dict[Address, str] | None = None
         self.old: list[str] = []
         self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
@@ -696,28 +704,28 @@ class Look:
             repo, _, commits = self.own[hand.tip]
         elif hand.tip in self.missing:
             # A thread can hand in from outside its checkout, even when the checkout has only one repository.
-            # Use the folder as a fallback only in the absence of a report for this writer and commit.
             key = writer, hand.tip
             reports = self.reads.repositories.get(key, ())
+            previous = self.read_in[lead, unit]
             if reports:
                 name, chief, when, first = next(iter(reports))
-                certain = len(reports) == 1 and (name, chief, when) == (
-                    unit,
-                    lead,
-                    hand.when,
-                )
-                repo = first if certain else ""
+                exact = (name, chief, when) == (unit, lead, hand.when)
+                repo = first if len(reports) == 1 and exact else ""
+            elif repo:
+                # A narrow view can hide a second repository, even one used by an earlier writer.
+                project = self.project_repos[
+                    self.world.projects.get(writer, self.project)
+                ]
+                if any(
+                    not group <= {repo} for group in (self.repos, project, previous)
+                ):
+                    repo = ""
             if not repo:
-                possible = set(repos) | {
-                    first
-                    for name, chief, _, first in reports
-                    if (name, chief) == (unit, lead)
-                }
                 if any(
                     readings.still_reading(
                         self.reads, writer, lead, unit, first, hand.tip, (), hand.when
                     )
-                    for first in possible
+                    for first in previous
                 ):
                     self.unconfirmed.add(key)
                 return None
@@ -790,7 +798,7 @@ class Look:
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self.called(whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, "puts it on the main line", "nobody has to read it")  # fmt: skip
-            elif not plan and not read and hand.tip not in self.reads.waits:
+            elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
                 # Nobody has named a reader there, so whoever gave the work looks at it.
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
@@ -829,6 +837,11 @@ class Look:
                 )
             else:
                 # A separate question or stop still comes first.
+                if one.held and one.held.cause == STOPPED:
+                    one.next, one.by = "readers are stopped", self.called(whom)
+                    one.held = one.held._replace(
+                        does="checks which repository the writer handed in from"
+                    )
                 one.next = f"{one.next} · {doubt}"
                 one.why = f"{one.why} · {doubt}" if one.why else doubt
                 if one.held:
