@@ -10,7 +10,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,10 +19,12 @@ from harness_core import (
     migration_view,
     parity,
     paths,
+    proof_plan,
     radar,
     readings,
     receipts,
     verify,
+    verify_policy,
     work,
     work_scope,
 )
@@ -87,8 +89,9 @@ def _oids(value: object) -> Trees:
 
 @dataclass
 class _Item:
-    row: sqlite3.Row
+    row: Row
     at: int
+    history: list[tuple[int, _Item]] = field(default_factory=list[tuple[int, "_Item"]])
     kind: str = ""
     opened: int = 0
     again: bool = False
@@ -121,6 +124,23 @@ class _Item:
                 "certification_gone",
             )
             if closed or meta.get("opened_again") or kind == "contract_updated":
+                if closed or meta.get("opened_again"):
+                    # Save the previous close before resetting its proof. The
+                    # current item row now names the new run, not the old one.
+                    prior = replace(
+                        self,
+                        old=self.old.intersection((self.run, self.review)),
+                        history=[],
+                    )
+                    prior.row = dict(
+                        self.row,
+                        status="landed",
+                        last_receipt_id=self.run,
+                        last_tree_sha=receipts.tree_subject(self.trees())[1]
+                        if self.trees()
+                        else "",
+                    )
+                    self.history.append((at, prior))
                 self.again = self.again or closed or bool(meta.get("opened_again"))
                 self.old.update((self.run, self.review))
                 self.run = self.tree = ""
@@ -158,10 +178,10 @@ class _Item:
 
 def _items(db: sqlite3.Connection, first: int, end: int) -> list[_Item]:
     items = {
-        r["id"]: _Item(r, r["created_at"])
+        r["id"]: _Item(dict(r), r["created_at"])
         for r in db.execute(
             """SELECT id, colophon_key, colophon_workspace_id, project_key, created_at,
-                      status, thread_id, files_json, scope_json, last_receipt_id, last_tree_sha, judged_version
+                      status, thread_id, title, active_contract_gen, files_json, scope_json, last_receipt_id, last_tree_sha, judged_version
                  FROM work_items WHERE created_at < ? AND
                    (created_at >= ? OR id IN (SELECT work_id FROM work_events
                      WHERE created_at >= ? AND created_at < ?))""",
@@ -175,10 +195,10 @@ def _items(db: sqlite3.Connection, first: int, end: int) -> list[_Item]:
     for wid, kind, at, raw in db.execute(
         """SELECT e.work_id,e.kind,e.created_at,e.meta_json
              FROM json_each(?) j CROSS JOIN work_events e ON e.work_id=j.value
-            WHERE e.kind IN ('start','contract_updated','verify','attempt','submit','land','done',
+            WHERE e.created_at < ? AND e.kind IN ('start','contract_updated','verify','attempt','submit','land','done',
                   'closed_unverified','certification_gone','close_taken_back')
             ORDER BY e.id""",
-        (ids,),
+        (ids, end),
     ):
         items[wid].see(kind, at, _object(json.loads(raw)))
     for producer in db.execute(
@@ -235,6 +255,7 @@ class _Evidence:
         default_factory=dict[Pair, tuple[int, int]]
     )
     captures: dict[Pair, int] = field(default_factory=dict[Pair, int])
+    without_suite: set[str] = field(default_factory=set[str])
 
 
 def evidence(
@@ -311,9 +332,75 @@ def evidence(
         if before != db.execute("PRAGMA data_version").fetchone()[0]:
             raise HarnessError("numbers_receipts_changed")
     evidence.refused = verify.proof_refusals(
-        root, [(r, True) for r in runs.values() if r["ok"]]
+        root, [(r, r["run_tests"]) for r in runs.values() if r["ok"]]
     )
+    evidence.without_suite = _without_suite(root, evidence)
     return evidence
+
+
+def _without_suite(root: Path, evidence: _Evidence) -> set[str]:
+    """A scoped, successful check with no applicable test may await ways.
+
+    Replay selection against the checked tree, never against files currently
+    on disk. An omitted mapped test must not be replaced by an unrelated way.
+    """
+    pending = defaultdict[str, list[Row]](list)
+    for rid, run in evidence.runs.items():
+        if (
+            evidence.refused.get((rid, False)) == ""
+            and not run["failed_later"]
+            and not run["unselected_importers"]
+            and run["targets"]
+            and run["targets_hash"] == receipts.targets_hash_for(run["targets"])
+            and run["steps"]
+            and all(
+                s.get("ok") is True
+                and s.get("status") == "passed"
+                and s.get("name")
+                in {"ruff-check", "ruff-format", "pyright", "oxlint", "eslint"}
+                for s in run["steps"]
+            )
+        ):
+            pending[run["repo"]].append(run)
+    if not pending:
+        return set()
+    policy = verify_policy.load(root)
+    repos = {
+        receipts.canonical_repo_key(r, root): r for r in radar.discover_repos(root)
+    }
+    approved = proof_plan.approved_settings(
+        root, [repos[key] for key in pending if key in repos]
+    )
+    eligible: set[str] = set()
+    for member, runs in pending.items():
+        if member not in repos:
+            continue
+        repo = repos[member]
+        authority = approved[repo]
+        if authority.issue:
+            continue
+        prefix = "" if repo == root else repo.relative_to(root).as_posix() + "/"
+        requests = defaultdict[str, set[str]](set)
+        for run in runs:
+            for path in run["targets"]:
+                name = path.removeprefix(prefix)
+                requests[run["tree_sha"]].update((name, *verify.test_candidates(name)))
+        # harness: allow-loop-io one Git inventory for the repository, across all its runs and revisions
+        inventory = proof_plan._inventory(repo, requests)  # pyright: ignore[reportPrivateUsage]
+        for run in runs:
+            files = inventory.get(run["tree_sha"], {})
+            if all(
+                path.startswith(prefix)
+                and path.removeprefix(prefix) in files
+                and not policy.mappings.get(path)
+                and not (authority.policy and authority.policy.mappings.get(path))
+                and files.keys().isdisjoint(
+                    verify.test_candidates(path.removeprefix(prefix))
+                )
+                for path in run["targets"]
+            ):
+                eligible.add(run["receipt_id"])
+    return eligible
 
 
 def _independent(
@@ -383,7 +470,9 @@ def _row(
         return result("failed", "tests", item.failed)
     if w["status"] not in ("done", "landed"):
         if item.again or item.kind == "land":
-            return result("reopened", "reopened")
+            return result(
+                "reopened", "reopened", item.history[-1][0] if item.history else item.at
+            )
         return result("open", "open")
     if item.kind != "land" or not w["judged_version"] or not 0 < item.opened <= item.at:
         return result("unknown", "close")
@@ -423,7 +512,10 @@ def _row(
         return result("unknown", "receipt")
     if not run["ok"] or run["failed_later"]:
         return result("failed", "tests", evidence.failed.get(run["failed_later"], 0))
-    if (
+    needs_ways = item.run in evidence.without_suite and set(files) == set(
+        run["targets"]
+    )
+    if not needs_ways and (
         not receipts.receipt_has_executed_tests(run)
         or evidence.refused.get((item.run, True)) != ""
     ):
@@ -434,6 +526,8 @@ def _row(
         or not _independent(item, review, files, trees)
     ):
         return result("unknown", "review")
+    if needs_ways:
+        return result("unknown", "ways") | {"since": item.opened}
     return result("accepted", "ok")
 
 
@@ -468,6 +562,7 @@ def _blockers(state: Path, rows: list[Row]) -> None:
                 row["state"] not in ("reopened", "withdrawn")
                 and row["reason"] != "scope"
             ):
+                row.pop("since", None)
                 row.update(state="failed", reason="rejected", at=max(row["at"], at))
 
 
@@ -487,13 +582,50 @@ def collect(
             items = _items(db, first, end)
             if not items:
                 return []
-            seen = evidence(config, root, items)
-            checked = _revisions(root, repos, items)
+            all_items = items + [
+                prior for item in items for at, prior in item.history if first <= at
+            ]
+            seen = evidence(config, root, all_items)
+            checked = _revisions(root, repos, all_items)
             if before != db.execute("PRAGMA data_version").fetchone()[0]:
                 raise HarnessError("numbers_work_changed")
         workspace = radar.workspace_id(root)
-        rows = [_row(item, workspace, checked, seen) for item in items]
+        rows = [_row(item, workspace, checked, seen) for item in all_items]
+        by_item = {id(item): row for item, row in zip(all_items, rows, strict=True)}
+        # Resolve repository names once per workspace. Relative file keys
+        # identify the same scope after a move without publishing any paths.
+        by_member = {
+            receipts.canonical_repo_key(repo, root): key for key, repo in repos.items()
+        }
+        members = {name: repos[key] for name, key in by_member.items()}
+        from .result_rows import file_key
+
+        for item, row in zip(all_items, rows, strict=True):
+            files = _names(item.row["files_json"])
+            if files:
+                groups = work_scope._grouped(root, members, files)  # pyright: ignore[reportPrivateUsage]
+                if groups.keys() <= by_member.keys():
+                    row["files"] = {
+                        by_member[m]: sorted(
+                            file_key(by_member[m], path) for path in names
+                        )
+                        for m, names in groups.items()
+                    }
+                    row["order"] = _id(
+                        item.row["title"], str(item.row["active_contract_gen"])
+                    )
         _blockers(config.state, rows)
-        return [r for r in rows if first <= r["at"] < end]
+        for item in items:
+            row = by_item[id(item)]
+            for at, prior in item.history:
+                if first <= at < end:
+                    previous = by_item[id(prior)]
+                    event: Row = {"at": at, "revisions": {}}
+                    if previous["state"] == "accepted" or previous["reason"] == "ways":
+                        event["revisions"] = previous["revisions"]
+                        if "since" in previous:
+                            event["since"] = previous["since"]
+                    row.setdefault("reopens", []).append(event)
+        return [r for r in rows[: len(items)] if first <= r["at"] < end]
     except sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError:
         raise HarnessError("numbers_proof_unreadable") from None

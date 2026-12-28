@@ -485,7 +485,7 @@ def versions(config: paths.HarnessPaths) -> tuple[Path | None, list[tuple[str, f
         return at, []
 
 
-def _outcomes(project: Project, said: Said, partial: bool) -> Row:
+def _outcomes(project: Project, said: Said) -> Row:
     """Keep every known token, including work on machines left out of the four numbers.
 
     A late report can still tell us about a delivery or a withdrawal. It can't tell us the whole week.
@@ -493,17 +493,18 @@ def _outcomes(project: Project, said: Said, partial: bool) -> Row:
     first = later(project.until, 1 - 2 * WEEK)
     reports = list[Row | None]()
     tokens = Counter[str]()
+    missing: set[str] = set()
+    legacy: set[str] = set()
     for id_, own, one in project.parts:
-        machine = said[id_].said
+        host = said[id_]
+        machine = host.said
+        missing.update(_untold(host, project.until))
         results = cast(Row, machine.get("results") or {})
         report = cast(Row | None, results.get(own))
-        reports.append(report)
-        if (
-            not isinstance(report, dict)
-            or not report.get("complete")
-            or machine["until"] < project.until
-        ):
-            partial = True
+        if report is None:
+            legacy.update(one["days"])
+        else:
+            reports.append(report)
         for day, row in one["days"].items():
             if first <= day <= project.until:
                 tokens[day] += row[3]
@@ -511,7 +512,8 @@ def _outcomes(project: Project, said: Said, partial: bool) -> Row:
         reports,
         {day: {"tokens": used} for day, used in tokens.items()},
         project.until,
-        partial=partial or bool(project.stopped) or any(project.missing.values()),
+        missing=missing,
+        legacy=legacy,
     )
 
 
@@ -527,7 +529,7 @@ def data(config: paths.HarnessPaths) -> dict[str, Any]:
     little, little_began, little_outcomes = set[str](), list[Row](), list[Row]()
     known.sort(key=lambda one: -sum(row["tokens"] for row in one.days.values()))
     for project in (all_(known), *known) if known else ():
-        delivery = _outcomes(project, said, bool(quiet)) if project.parts else {}
+        delivery = _outcomes(project, said) if project.parts else {}
         if not shown(project):
             if project.parts:
                 little.add(project.name)
@@ -675,6 +677,10 @@ def _delivery(row: Row, *, detail: bool) -> str:
     fields.append(f"{pair('tokens')} tokens")
     if any(week["tokens_per_verified"] is not None for week in weeks):
         fields[-1] += f" ({pair('tokens_per_verified')} per delivery)"
+    if any(week["minimum_tokens_per_verified"] is not None for week in weeks):
+        fields[-1] += (
+            f" (at least {pair('minimum_tokens_per_verified')} per delivery from recorded usage)"
+        )
     notes = [
         f"{pair(key)} {name}"
         for key, name in states.items()

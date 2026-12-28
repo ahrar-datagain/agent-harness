@@ -19,9 +19,24 @@ The nightly count follows a ticket through two steps. Each ticket counts once pe
 same evidence arrived from several machines.
 
 1. **Accepted** means the work passed its technical checks and an independent review of the same revisions. A desk hand-in can also
-   supply that proof when the agent skipped `harness work submit`. It counts in the week of technical acceptance.
+   supply that proof when the agent skipped `harness work submit`. The changed paths must match the complete claim and the writer
+   must have explicitly said `nothing`, `none` or `no` for `--not-done`. A changed hand-in, contract or file list needs fresh proof.
+   The result counts in the week of technical acceptance.
 2. **Verified live** also needs a successful live check for every required revision. Delivery counts in the week when both steps were complete.
    A close on Sunday and a final live check on Monday count in different weeks.
+
+Where no mapped tests apply, a successful verification of the complete scope and an independent approval still need a completed
+run of **all** the [ways](ways.md) declared in that commit. The machine that went the ways can be different from the writer's.
+An untested receipt alone, a selection of ways, a later failed run or a run on a different revision gives no credit.
+
+One release can deliver several tickets. For an earlier revision on the first-parent line from the previous version to the one
+seen live, every verified path must have changed in that interval by that revision, at least one in that revision itself, and none
+after it. A later overwrite leaves the delivery unconfirmed. Only the observed release counts towards unmatched live revisions.
+
+When work moves, an earlier open record for the same ticket with the same order and complete file list can be superseded.
+If records may describe different pieces, all are needed. An unresolved split makes the affected week's total unknown.
+Reopening a ticket and closing it again between nightly counts leaves the reopening visible and its previously verified release
+linked. Only the current delivery earns credit.
 
 This measures delivery. Whether a person accepted the result or it helped them is unknown. There is no score, verdict or alarm for tickets.
 The two weeks are the same seven finished UTC days and the seven just before them for every project. In each pair the newer week comes first.
@@ -40,7 +55,10 @@ The two weeks are the same seven finished UTC days and the seven just before the
 
 `?` in the table and `null` in JSON mean unknown or undefined. Incomplete reports can show how many were seen while leaving the total
 unknown. An empty record alone cannot establish zero deliveries. A missing token count or a gap in a week's usage leaves its cost per delivery
-unknown, as does a week without a verified delivery. The table flags weeks that cannot be compared.
+unknown, as does a week without a verified delivery. With a known delivery count and incomplete usage the table can also show
+the minimum cost from recorded tokens (`minimum_tokens_per_verified`). For an interrupted turn only the last recorded step
+may be known. The table flags weeks that cannot be compared. Machines that have never counted are listed separately. An
+older report without ticket proof affects the projects and days it reports.
 
 The overview skips empty ticket lines. `--project` matches names without regard to case and shows the gaps even for a small project.
 In JSON each project has `outcomes` alongside `numbers`. Projects with too few cases for the four numbers have their own rows in
@@ -162,7 +180,12 @@ A smaller change shows in the weeks, not in two days.
   and the evidence for delivery in `results`, without anyone's words. Six weeks stay. The last days are counted again, because a repair shows later.
   Delivery evidence is refreshed for the full window so earlier corrections reach the table. When the way of counting changes (`days.RULE`), all six weeks
   are counted anew as soon as the version is there, and what a machine has counted by an older rule isn't held against ours.
-- The exchange between the machines takes that file along like everything else (`neighbours_list`, part `numbers`). There is no second store.
+- A private part of that same file holds opaque turn keys and amounts. Recounting the same turn replaces its amount, even for
+  a downward correction. Missing turns retain their last observations once, with a gap on the affected day. When an older
+  subtotal has no turn keys and differs from the recount, the larger observation stays with a gap, since the two may overlap.
+  If T3 disappears, the other counts continue.
+- The exchange between machines (`neighbours_list`, part `numbers`) leaves out the private turn data. Its optional `results`
+  carries opaque scope and file keys, revisions, outcomes and times. It includes no hand-in text, file names or way commands.
 - Two folders are the same project if they share more than half of their repositories, known by their first commit. Answers and
   tokens add up. What went out comes from the one machine that has looked most often in the last week, and what it doesn't know from the next one.
   What had to be repaired is known two days later, so a machine that hasn't counted since can't say it of its last two days. Those come from another one.
@@ -195,8 +218,8 @@ how many versions of the harness went out on each day.
 
 Sorting takes about 1,000 tokens for an answer. The last line of `harness numbers` says what a week took, also what somebody sorted by hand. Before 27 December 2026 that
 wasn't noted, and the line says so. Counting asks no model. The first night reads six weeks of each repository, up to a minute for a large one, behind everybody
-else. After that only the last days. T3 is asked only for the threads that have changed since then: 0.7 seconds on the machine with the largest store (50 GB), where going
-through all turns took 9.
+else. After that the Git counts refresh the last days. T3 is asked for turns in the six retained weeks using the thread index,
+so a later correction can still reach either week.
 
 ## When a number goes
 

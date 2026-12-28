@@ -39,7 +39,16 @@ type Pair = tuple[str, str]
 
 
 _FIELDS = """w.id,w.created_at,w.colophon_workspace_id,w.project_key,w.colophon_key,
-             w.thread_id,w.active_contract_gen,w.scope_json,w.files_json"""
+             w.thread_id,w.title,w.active_contract_gen,w.scope_json,w.files_json"""
+
+
+_WORDS = ("text", "asked", "seen", "unchecked", "different", "file")
+
+
+def _signature(piece: Row) -> str:
+    return hashlib.sha256(
+        json.dumps([piece.get(k) for k in (*_WORDS, "repo", "base", "tip")]).encode()
+    ).hexdigest()
 
 
 def _claim(
@@ -86,6 +95,7 @@ def _claim(
         "files": names,
         "branch": branch,
         "contract": row["active_contract_gen"],
+        "order": hashlib.sha256(row["title"].encode()).hexdigest(),
     }
 
 
@@ -115,7 +125,11 @@ def bind(state: Path, thread: str, unit: str, piece: readings.Piece, now: float)
             store.stem, rows[0], member, str(piece.folder), branch, piece.tip
         )
         if claim:
-            claim.update(unit=unit, event=rows[0]["event"] or 0)
+            claim.update(
+                unit=unit,
+                event=rows[0]["event"] or 0,
+                signature=_signature(piece._asdict()),
+            )
         return claim
     except (*readings.broken(), RecursionError, OverflowError):
         # Like a missing store, this is reported as unknown scope by augment.
@@ -163,6 +177,7 @@ def _unchanged(
             if current and saved == current | {
                 "unit": hand["unit"],
                 "event": saved["event"],
+                "signature": _signature(hand["piece"]),
             }:
                 valid.add(wid)
     return valid
@@ -346,6 +361,7 @@ def _runs(config: paths.HarnessPaths, root: Path, hands: list[Row]) -> None:
             )
             continue
         covered = set[str]()
+        needs_ways = False
         failure = 0
         touches = receipts.touching(hand["changed"])
         _, reader = neighbours.address(hand["reader"])
@@ -365,6 +381,10 @@ def _runs(config: paths.HarnessPaths, root: Path, hands: list[Row]) -> None:
                 failure = max(
                     failure, seen.failed.get(run["failed_later"]) or int(row["at"])
                 )
+            elif run["receipt_id"] in seen.without_suite and set(run["targets"]) == set(
+                hand["changed"]
+            ):
+                needs_ways = True
             elif (
                 receipts.receipt_has_executed_tests(run)
                 and seen.refused.get((run["receipt_id"], True)) == ""
@@ -374,6 +394,8 @@ def _runs(config: paths.HarnessPaths, root: Path, hands: list[Row]) -> None:
             row.update(state="accepted", reason="handin")
         elif failure:
             row.update(state="failed", reason="tests", at=max(row["at"], failure))
+        elif needs_ways:
+            row.update(reason="ways_handin", since=hand["since"])
 
 
 def _unknown(hand: Row) -> Row:
@@ -467,12 +489,24 @@ def _project(
                 continue
             tree, changed = changes[hand["pair"]]
             files = hand["binding"]["files"]
-            if not files or not receipts.covers_files(changed)(files):
+            if hand["verdict"] == readings.FIX:
+                row.update(
+                    state="failed",
+                    reason="rejected",
+                    serious=True,
+                    revisions={repo: hand["tip"]},
+                )
+                continue
+            if not files or not changed or set(files) != set(changed):
                 row["reason"] = "scope"
                 continue
             row.update(revisions={repo: hand["tip"]}, reason="receipt")
-            if hand["verdict"] == readings.FIX:
-                row.update(state="failed", reason="rejected", serious=True)
+            # A reader's GO is a judgement on the patch, not a claim that
+            # the entire order was delivered. Use the desk's explicit answer.
+            answer = hand["piece"].get("unchecked")
+            nothing = desk._NOTHING  # pyright: ignore[reportPrivateUsage]
+            if not isinstance(answer, str) or not nothing.fullmatch(answer.strip()):
+                row["reason"] = "scope"
                 continue
             hand.update(member=member, tree=tree, changed=changed)
             pending.append(hand)
@@ -510,13 +544,27 @@ def augment(
                 groups[known[0]].append(hand)
         with migration_view.opened(desk.store(config.state)) as db:
             if db and latest:
-                for writer, unit, at, ready, tip in db.execute(
-                    """SELECT d.thread,d.unit,d.at,d.ready,d.tip FROM json_each(?) j CROSS JOIN desk_lines d
-                         ON d.thread=j.value->>0 AND d.unit=j.value->>1""",
-                    (json.dumps(list(latest)),),
+                by_tip = {(h["thread"], h["tip"]): h for h in latest.values()}
+                for writer, unit, at, ready, tip, *words in db.execute(
+                    """SELECT d.thread,d.unit,d.at,d.ready,d.tip,d.text,d.asked,d.seen,d.unchecked,d.different,d.file
+                         FROM json_each(?) j CROSS JOIN desk_lines d ON d.thread=j.value""",
+                    (json.dumps(sorted({writer for writer, _ in latest})),),
                 ):
-                    hand = latest[writer, unit]
-                    if at >= hand["said"] and (not ready or tip != hand["tip"]):
+                    if (
+                        (same := by_tip.get((writer, tip)))
+                        and at >= same["said"]
+                        and unit != same["unit"]
+                    ):
+                        same["stale"] = True
+                    if (
+                        (hand := latest.get((writer, unit)))
+                        and at >= hand["said"]
+                        and (
+                            not ready
+                            or tip != hand["tip"]
+                            or words != [hand["piece"].get(k) for k in _WORDS]
+                        )
+                    ):
                         hand["stale"] = True
         return {
             name: _project(config, details, groups[name], first, end)
