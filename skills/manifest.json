@@ -46,9 +46,9 @@
         "sha256": "3f60fc204ac11b7c6b9490d4d804be465b9914c677ff106c3117526e728f17ed"
       },
       {
-        "bytes": 10599,
+        "bytes": 10858,
         "path": "scripts/audit.py",
-        "sha256": "b3de9eea0cec4cfcbce85c363a8b78a84146e056445f23b7de04bd4b37678325"
+        "sha256": "fb059363c6b7f1491c087f50518e4ddf1aa4818aa8e3277634e4aaa588383326"
       }
     ],
     "council": [
