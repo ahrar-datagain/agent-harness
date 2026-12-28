@@ -190,12 +190,14 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
 def activity(logins: Mapping[str, View]) -> Row:
     """Each T3 login reports its own agents. Keep distinct account limits and the busiest three across logins."""
     result: Row = {}
-    for name, info in logins.items():
-        for section in ("agents", "requested"):
-            if section in info:
-                counts = result.setdefault(section, {})
+    for section in ("agents", "requested"):
+        if logins and all(section in info for info in logins.values()):
+            counts: dict[str, int] = {}
+            for info in logins.values():
                 for provider, count in info[section].items():
                     counts[provider] = counts.get(provider, 0) + count
+            result[section] = counts
+    for name, info in logins.items():
         for key in ("runs", "top"):
             if key in info:
                 result.setdefault(key, []).extend(info[key])
@@ -230,8 +232,8 @@ def _one(
         if at and now - at < machine_sample.STALE:
             current.append(view)
             statuses.append(_runs(view))
-            if detail := fields(view.get("activity")):
-                logins[name] = detail
+            if "activity" in view:
+                logins[name] = fields(view["activity"])
         else:
             statuses.append("?")
     if current:

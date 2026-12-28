@@ -125,10 +125,10 @@ def _which(of: str) -> str:
 
 # Settled is what a person or an agent has said of it. T3 keeps a thread that has left for another machine, and says where it
 # went. Most often somebody closes that old entry soon, and T3 still says it then, also of a deleted one.
-_OPEN: Final = _which(
-    f"""{_json("t", "handoff.state")} = 'departed' OR {_json("t", "archivedAt")} IS NULL
-         AND {_json("t", "deletedAt")} IS NULL AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
-)
+DEPARTED: Final = f"""{_json("t", "handoff.state")} IS 'departed'"""
+OPEN_THREAD: Final = f"""{_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+    AND coalesce({_json("t", "settledOverride")}, '') <> 'settled'"""
+_OPEN: Final = _which(f"{DEPARTED} OR {OPEN_THREAD}")
 _HEARD: Final = f"""
     SELECT m.thread_id, {_json("m", "senderThreadId")} here, {_json("m", "linkedSender.threadId")} there,
            {_json("m", "linkedSender.environmentId")} machine, max(m.updated_at)

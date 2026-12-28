@@ -52,6 +52,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _REQUESTS: dict.fromkeys(
         ("thread_id", "status", "kind", "payload_json", "created_at"), "TEXT"
     ),
+    _THREADS: {"thread_id": "TEXT", "payload_json": "TEXT"},
 }
 _TITLES: Final = {_THREADS: {"thread_id": "TEXT", "title": "TEXT"}}
 _BY_ID: Final = f"""SELECT t.thread_id, t.title FROM json_each(?) k
@@ -74,7 +75,9 @@ _ACTIVE: Final = f"""
                  json_extract(r.payload_json, '$.modelSelection.instanceId')) END),
            {threads.CURRENT_STATE}, count(r.thread_id)
       FROM candidates o CROSS JOIN {threads.CURRENT_TURN}
+     CROSS JOIN {_THREADS} t INDEXED BY sqlite_autoindex_{_THREADS}_1 ON t.thread_id = o.thread_id
      WHERE r.status IN ('queued', 'preparing', 'starting', 'running')
+       AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """
 _PRIVATE: Final = re.compile(
@@ -155,7 +158,9 @@ def observed(config: HarnessPaths, runs: list[Row]) -> list[Row]:
 def _t3(out: Row, ids: list[str]) -> dict[str, str]:
     """One snapshot unless the two projections have different versions."""
     functions = ("coalesce", "nullif", "json_valid", "json_extract", "count", "max")
-    columns = _COLUMNS | _TITLES if ids else _COLUMNS
+    columns = dict(_COLUMNS)
+    if ids:
+        columns[_THREADS] = {**columns[_THREADS], **_TITLES[_THREADS]}
     try:
         with t3_runs.table_reader(
             columns, _INDEXES, functions=functions, queries=("candidates",), wait=0

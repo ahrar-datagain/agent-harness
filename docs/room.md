@@ -121,12 +121,15 @@ observed under another name never renames a host reached directly.
 counts threads whose current turn T3 reports as running. A turn blocked on
 an answer is waiting. **Requested** counts threads whose current turn is
 queued, preparing or starting. Messages behind a running turn add no agents.
-Placement still reserves room for preparing and starting turns.
+Only open threads still on that machine count. Placement still reserves room
+for preparing and starting turns.
 
 The details split each count by provider. In JSON, `table[].activity.agents`
 and `table[].activity.requested` carry those counts. Older reports combined
 starts and running agents. When only the thread states show the split,
-the provider is `unknown`. Turn state alone says nothing about CPU usage.
+the provider is `unknown`. If one of the host's current logins lacks a
+count, that total stays unknown. A measured zero still counts as zero.
+Turn state alone says nothing about CPU usage.
 Only completed Claude commands in the last hour contribute CPU seconds
 to the list of the three busiest threads. Heavy runs show elapsed time,
 from the manager when asked directly and from the unit's timestamp otherwise.
