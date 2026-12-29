@@ -36,7 +36,6 @@ from harness_core import (
     room,
     ways_away,
     ways_go,
-    ways_pictures,
     workspace_policy,
 )
 from harness_core.errors import HarnessError
@@ -96,7 +95,6 @@ class Result:
     on: str = ""
     """The other machine that went the ways, or why none did although there are some."""
     here: str = ""
-    pictures: dict[str, Any] = field(default_factory=dict[str, Any])
 
     @property
     def nobody(self) -> bool:
@@ -118,11 +116,10 @@ def plan(table: Mapping[str, Any]) -> Plan:
     """What stands in `[ways]`. A word in `needs` has to be one that a machine can say of itself, or nobody would ever go there."""
     ways: dict[str, str] = {}
     its: dict[str, Any] = {}
-    pictures: list[str] = []
     for key, value in table.items():
         if key == "pictures" and isinstance(value, list):
-            pictures = cast(list[str], value)
-        elif key == ROOM and isinstance(value, dict):
+            raise _wrong(key, "setting_removed")
+        if key == ROOM and isinstance(value, dict):
             its = cast(dict[str, Any], value)
         elif not isinstance(value, str) or not value.strip():
             raise _wrong(key, "expected_command")
@@ -130,8 +127,6 @@ def plan(table: Mapping[str, Any]) -> Plan:
             if not _NAME.fullmatch(key):
                 raise _wrong(key, "expected_short_name")
             ways[key] = value
-    if not all(isinstance(name, str) and name in ways for name in cast(list[object], pictures)):  # fmt: skip
-        raise _wrong("pictures", "expected_names_of_ways_with_invented_data")
     if len(ways) > MOST:
         raise _wrong("", "more_than_twenty")
     cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")  # fmt: skip
@@ -146,7 +141,7 @@ def plan(table: Mapping[str, Any]) -> Plan:
             raise _wrong(f"{ROOM}.{name}", "expected_time")
         return int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
 
-    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds("limit", limit), cast(list[str], needs), seconds("wait", its["wait"]) if "wait" in its else math.inf, pictures)  # fmt: skip
+    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds("limit", limit), cast(list[str], needs), seconds("wait", its["wait"]) if "wait" in its else math.inf)  # fmt: skip
 
 
 def named(root: Path) -> Plan:
@@ -314,12 +309,6 @@ def run(
     elif not names:
         result.why = "The new version names no ways."
     else:
-        allowed = set(plans["old"].pictures) & set(plans["new"].pictures) & set(names)
-        if allowed:
-            allowed.intersection_update(named(root).pictures)
-        for which, one in plans.items():
-            if one.pictures:
-                plans[which] = one._replace(pictures=sorted(allowed))
         task = Task(plans, (here, there), names)
         looks = _Looks(config, root, wish, result, stop or Stop(), purpose, tell)
         looks.go(task, keep)
@@ -353,9 +342,6 @@ class _Looks:
             here = turn == ELSEWHERE
             if here and machines.HERE in been:
                 break
-            if turn and self.result.pictures:
-                done = self.result.pictures.get("counts", {})
-                task = replace(task, plans={side: p._replace(pictures=sorted(set(p.pictures) - done.keys())) for side, p in task.plans.items()})  # fmt: skip
             on, ways = self._one(_part(task, open_), keep / str(turn) if keep and turn else keep, been, here)  # fmt: skip
             if self.stop.is_set():
                 return
@@ -382,12 +368,6 @@ class _Looks:
 
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
         """Which other machine has gone them, or none if it was this one, and how each came out. Nothing if nobody could who hasn't yet."""
-
-        def brought(on: str, ways: list[Way]) -> tuple[str, list[Way]]:
-            if task.plans["new"].pictures and ways and not self.stop.is_set() and (folder / "back").is_dir():  # fmt: skip
-                ways_pictures.keep(folder / "back", record_path(self.config, self.root), self.result.pictures)  # fmt: skip
-            return on, ways
-
         own, began = task.plans["new"].wait_s, time.monotonic()
         with _Folder(self.config) as folder:
             if not here:
@@ -395,7 +375,7 @@ class _Looks:
                 away = ways_away.go(self.root, task, folder, been=been, wait=wait, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
                 self.result.here = self.result.here or away.why
                 if away.on or self.stop.is_set() or machines.HERE in been:
-                    return brought(away.on, away.ways)
+                    return away.on, away.ways
             place = Place(
                 env=ways_go.environment(Path.home()),
                 stop=self.stop,
@@ -412,7 +392,7 @@ class _Looks:
             gone = ways_go.go(folder, task, place)
             if keep and gone.trips:
                 ways_go.keep(gone.trips, keep)
-            return brought("", gone.ways)
+            return "", gone.ways
 
     def _think(self, ways: Sequence[Way]) -> None:
         """Whether somebody wanted what is different. What was said of it on one machine isn't asked again on the next, and holds for no
@@ -613,7 +593,7 @@ def _sum_up(way: Way) -> None:
     way.said = "; ".join(list(said)[:2]) or "only the number of the version"
 
 
-def record_path(config: paths.HarnessPaths, root: Path) -> Path:
+def _store(config: paths.HarnessPaths, root: Path) -> Path:
     """All worktrees of a repository have one."""
     return config.state / "ways" / f"{inbox.identity(content.common(root))}.json"
 
@@ -627,7 +607,7 @@ def _lines(way: Way) -> dict[str, Any]:
 
 
 def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
-    file = record_path(config, root)
+    file = _store(config, root)
     files.ensure_private_dir(file.parent, base=config.state)
     now = int(time.time())
     row = {
@@ -640,7 +620,6 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
         "why": result.why,
         "on": result.on,
         "here": result.here,
-        **({"pictures": result.pictures} if result.pictures else {}),
         "ways": {
             way.name: {
                 "state": way.state,
@@ -662,7 +641,7 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
 def rows(root: Path) -> list[dict[str, Any]]:
     """The runs of this project, the newest last."""
     config = paths.resolve()
-    state = cast(dict[str, Any], files.read_state(record_path(config, root), base=config.state))  # fmt: skip
+    state = cast(dict[str, Any], files.read_state(_store(config, root), base=config.state))  # fmt: skip
     return state.get("runs", [])
 
 

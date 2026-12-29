@@ -118,11 +118,8 @@ def _go(job: dict[str, Any], name: str, command: str, env: dict[str, str]) -> di
     folder = Path(job["folder"])
     out = folder / "out" / name
     out.mkdir(parents=True)
-    env = env | {"OUT": str(out)}
-    if name in job["pictures"]:
-        env["PICTURES"] = str(out / "pictures")
     began = time.monotonic()
-    child = _begin(command, job["source"], env, folder / "log" / name)
+    child = _begin(command, job["source"], env | {"OUT": str(out)}, folder / "log" / name)  # fmt: skip
     late = _ended(child, job["limit"]) is None
     seconds = round(time.monotonic() - began, 2)
     _end(child)

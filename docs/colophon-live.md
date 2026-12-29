@@ -38,16 +38,6 @@ requests failed, and the slowest took seven seconds. New settings can cost the r
 | npm is slow, the row lacks its number or installation fails | The release stays live. Nucleus keeps the old program, says why once and tries again in ten minutes |
 | Anything while no machine has room for the checks | It waits, and tries again each minute |
 
-## The comparison after release
-
-With the comparison installed in `colophon-live`, a line marked `is live` starts a separate job through `harness handed run`.
-The job has one hour to compare the two newest such entries. A machine with `small-db` goes the [main ways](ways.md) on
-both versions, with up to ten minutes for pictures of invented data. The rest of the hour leaves room for the queue and for
-a second machine to check an unexpected difference. No release waits for the comparison.
-
-An unexpected change, a newly failing way or a missing answer gives the captain one line on the desk.
-`harness ways last COMMIT --json` shows the run, including any missing pictures.
-
 ## Going back
 
 The programs and the settings go back. **What the version has changed in the database stays, and so does what it has published to npm.**

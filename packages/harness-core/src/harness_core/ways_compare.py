@@ -8,12 +8,9 @@ agree on it either. Every place is counted in the first run of the old version, 
 
 What the harness can't compare it says (`Compared.unread`), and what differs nearly everywhere from run to run too (`restless`)."""
 
-import filecmp
 import json
 import math
 import re
-import struct
-import zlib
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -21,7 +18,6 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import groupby
-from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
 from harness_core.ways_read import Blob, Lines, Num, Plain, read
@@ -163,60 +159,6 @@ def _anchors(
         out.append(pairs[at])
         at = before[at]
     return out[::-1]
-
-
-def _rows(path: Path) -> list[str]:
-    """Browser PNGs. Each filtered row depends on at most the row above it. Keep only its fingerprint, even on a long page."""
-    rows: list[str] = []
-    stream, rest = zlib.decompressobj(), b""
-    with path.open("rb") as f:
-        if f.read(16) != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
-            raise ValueError
-        width, height, depth, colour, _, _, interlace = struct.unpack(
-            ">IIBBBBB", f.read(13)
-        )
-        if depth != 8 or colour not in (2, 6) or interlace or not width or not height:
-            raise ValueError
-        step = 1 + width * (3 if colour == 2 else 4)
-        f.read(4)
-        while True:
-            size, kind = struct.unpack(">I4s", f.read(8))
-            part = f.read(size)
-            if int.from_bytes(f.read(4)) != zlib.crc32(part, zlib.crc32(kind)):
-                raise ValueError
-            if kind == b"IEND":
-                break
-            if kind == b"IDAT":
-                block = rest + stream.decompress(part)
-                end = len(block) // step * step
-                rows.extend(str(hash(block[i : i + step])) for i in range(0, end, step))
-                rest = block[end:]
-    if not stream.eof or rest or len(rows) != height:
-        raise ValueError
-    return rows
-
-
-def picture(old: Path, repeat: Path, new: Path) -> dict[str, Any]:
-    if filecmp.cmp(old, new, shallow=False):
-        return {}
-    before, now = _rows(old), _rows(new)
-    noise: set[tuple[int, int]] = set()
-    if not filecmp.cmp(old, repeat, shallow=False):
-        other = _rows(repeat)
-        if len(before) == len(other) == len(now):
-            for i, (a, b) in enumerate(zip(before, other, strict=True)):
-                if a != b:
-                    now[i : i + 2] = before[i : i + 2]
-        else:
-            noise = {(i, j) for i, j, _, _ in _stretches(before, other)}
-    diff = [
-        (i, j, k, m) for i, j, k, m in _stretches(before, now) if (i, j) not in noise
-    ]
-    if not diff:
-        return {}
-    sizes = [max(j - i, m - k) for i, j, k, m in diff]
-    i, j, k, m = diff[sizes.index(max(sizes))]
-    return dict(before_rows=[i, j], now_rows=[k, m], score=sum(sizes), rows=diff)
 
 
 def _alike(a: Counter[str], b: Counter[str]) -> float:
