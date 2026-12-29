@@ -1,5 +1,3 @@
-"""The optional local list shared by authoring and repository checks."""
-
 import os
 import sys
 from collections.abc import Callable
@@ -16,9 +14,7 @@ def location() -> str:
     return base + "/agent-harness/leak-denylist.txt"
 
 
-def read(
-    explicit: Path | None = None, *, required: bool = False
-) -> tuple[leak.Denylist, str | None]:
+def read(explicit: Path | None = None, *, required: bool = False) -> tuple[leak.Denylist, str | None]:
     source = explicit or paths.resolve().leak_denylist
     if explicit is not None or required:
         return leak.Denylist.load(source), None
@@ -34,7 +30,6 @@ def read(
 def with_report[**P](
     command: Callable[Concatenate[WorkspaceScan, P], int],
 ) -> Callable[P, int]:
-    """Report even on early returns and failures, without changing JSON stdout."""
 
     @wraps(command)
     def run(*args: P.args, **kwargs: P.kwargs) -> int:

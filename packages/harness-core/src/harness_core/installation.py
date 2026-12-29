@@ -1,5 +1,3 @@
-"""The managed installation: the stable launcher, its prefix and the revision its release record names."""
-
 import os
 import re
 import stat
@@ -15,20 +13,12 @@ REVISION = re.compile("(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 
 class Installation(NamedTuple):
-    """``revision`` is the installed revision, or ``reason`` says why none can be named."""
-
     prefix: Path | None
     revision: str | None
     reason: str | None
 
 
 def _names_runtime(link: Path, roots: tuple[Path, ...]) -> bool:
-    """True if the launcher link's own text names ``<data folder>/runtime/<prefix>/bin/harness``.
-
-    The text is read name by name as it is written. One that goes back up
-    names whatever the step before it leads to, and its letters do not say
-    where that is, so such a text names nothing here.
-    """
     if not link.is_symlink():
         return False
     text = os.readlink(link)
@@ -48,12 +38,6 @@ def _names_runtime(link: Path, roots: tuple[Path, ...]) -> bool:
 
 
 def _is_the_folder(written: Path, anchor: Path) -> bool:
-    """True if the folder the handles start from is the one the system finds at ``written``.
-
-    Where the data folder is, is worked out once. That is only a proposal for
-    where to open it. While the system finds nothing there, there is nothing
-    to tell apart.
-    """
     try:
         seen = os.stat(written)
     except FileNotFoundError:
@@ -68,15 +52,6 @@ def _is_the_folder(written: Path, anchor: Path) -> bool:
 def launcher_prefix(
     config: paths.HarnessPaths,
 ) -> tuple[Path | None, Path | None, str | None]:
-    """Follow the user's launcher to its prefix: ``(prefix, data folder, None)``, or why there is none.
-
-    The data folder is the anchor, resolved once and handed on. Below it nothing
-    is reached through a link: the launcher must really be
-    ``runtime/<prefix>/bin/harness`` there, a regular file this user can run.
-    The release record is not asked. This step alone says which code is the
-    installed release (`runs_from_installed`); `installed` goes on from it to
-    the record. Opens nothing for writing.
-    """
     reason = "unmanaged_launcher"
     try:
         data = config.data.resolve()
@@ -92,9 +67,7 @@ def launcher_prefix(
                 found = os.stat(launcher.name, dir_fd=folder, follow_symlinks=False)
                 if found.st_uid != os.geteuid():
                     return None, None, "runtime_unreadable"
-                runs = stat.S_ISREG(found.st_mode) and os.access(
-                    launcher.name, os.X_OK, dir_fd=folder
-                )
+                runs = stat.S_ISREG(found.st_mode) and os.access(launcher.name, os.X_OK, dir_fd=folder)
             if not runs:
                 return None, None, "launcher_not_executable"
             return prefix, data, None
@@ -106,13 +79,6 @@ def launcher_prefix(
 
 
 def installed(config: paths.HarnessPaths) -> Installation:
-    """Follow the user's launcher to its prefix and read the release record there.
-
-    The launcher's step is `launcher_prefix`. The record is read through folder
-    handles opened from the data folder that step resolved. The prefix keeps its
-    name across upgrades because hook registrations point into it, so only the
-    record names the revision. Opens nothing for writing.
-    """
     prefix, data, reason = launcher_prefix(config)
     if prefix is None or data is None:
         return Installation(None, None, reason)
@@ -127,7 +93,6 @@ def installed(config: paths.HarnessPaths) -> Installation:
 
 
 def _launcher_there(config: paths.HarnessPaths) -> bool:
-    """False only where nothing at all stands at the launcher's place. Whatever cannot be told counts as there."""
     try:
         os.lstat(config.home / ".local/bin/harness")
     except FileNotFoundError, NotADirectoryError:
@@ -138,14 +103,6 @@ def _launcher_there(config: paths.HarnessPaths) -> bool:
 
 
 def managed(config: paths.HarnessPaths, found: Installation) -> bool:
-    """Whether this machine has an installed release, also while nothing of it can be read.
-
-    ``found`` is what `installed` answered. A machine stays one while an upgrade
-    replaces its files, while its record is damaged and while something on the
-    way to its runtime is a link: only what it holds is unknown then, and
-    whoever asks must not take the machine for one without a release. It is
-    not one where no launcher stands, or where the launcher leads elsewhere.
-    """
     if found.prefix is not None:
         return True
     if found.reason != "runtime_unreadable":
@@ -158,25 +115,13 @@ def managed(config: paths.HarnessPaths, found: Installation) -> bool:
         try:
             os.stat(link)
         except FileNotFoundError:
-            return Path(os.path.realpath(link)).is_relative_to(
-                data / "runtime"
-            ) or _names_runtime(link, (data, config.data.absolute()))
+            return Path(os.path.realpath(link)).is_relative_to(data / "runtime") or _names_runtime(link, (data, config.data.absolute()))
     except OSError, RuntimeError:
         pass
     return True
 
 
 def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
-    """True when ``code``, the file some running harness code was loaded from, lies inside the managed
-    installation: the prefix the user's launcher points to. ``None`` when a launcher is there and could
-    not be read, so nobody can tell: the caller treats it as "no" for now and asks again.
-
-    A checkout, an export of a tree and a wheel in a test or CI environment are other folders, whatever
-    Python runs them, and so is every build under a home that has no launcher. The launcher and its
-    prefix decide alone (`launcher_prefix`). The release record is not asked: a managed prefix is the
-    installation whatever its record holds, and whether or not it can be read.
-    The one reason for "can't be read" stands for a home without a launcher too, and that is a plain no.
-    """
     prefix, _data, reason = launcher_prefix(config)
     if prefix is None:
         if reason != "runtime_unreadable":
@@ -189,7 +134,6 @@ def runs_from_installed(config: paths.HarnessPaths, code: Path) -> bool | None:
 
 
 def version_said(config: paths.HarnessPaths) -> str:
-    """The commit that the command which asks was built from, in words. Code that is not the installed one says where it lies."""
     found = installed(config)
     if found.prefix is None or runs_from_installed(config, Path(__file__)) is not True:
         there = f". Installed here is {found.revision[:12]}" if found.revision else ""
@@ -203,12 +147,10 @@ def version_said(config: paths.HarnessPaths) -> str:
 
 
 def finished(config: paths.HarnessPaths) -> Path:
-    """Written each time that everything which belongs to an installation was put in place (`harness_cli.always`)."""
     return config.state / "always" / "put"
 
 
 def unfinished(config: paths.HarnessPaths) -> bool:
-    """Whether nobody has done that since this release was installed. An installer that is at work gets five minutes."""
     prefix, _data, _reason = launcher_prefix(config)
     if prefix is None:
         return False
@@ -223,8 +165,6 @@ def unfinished(config: paths.HarnessPaths) -> bool:
 
 
 def finish(config: paths.HarnessPaths) -> None:
-    """Have the installed release put in place what an installer that ended too early has left out. Nobody waits for it, and it
-    is tried once an hour at most. An entry of a hook can still run the release from before, so this asks for the new one."""
     prefix, _data, _reason = launcher_prefix(config)
     if prefix is None or not unfinished(config):
         return
@@ -234,4 +174,4 @@ def finish(config: paths.HarnessPaths) -> None:
             return
     config.ensure_state_dir(tried.parent)
     files.atomic_write(tried, b"")
-    processes.apart([str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"])  # fmt: skip
+    processes.apart([str(prefix / "bin/python"), "-I", "-B", "-c", "from harness_cli.always import alone; alone()"])

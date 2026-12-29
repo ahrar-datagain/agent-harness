@@ -1,15 +1,8 @@
-# Advisory working order maintained by the lead. No owner mandate or assumed plan.
 [thresholds]
 exhausted_percent = 95
 tight_percent = 80
 pace_factor = 1.5
 max_usage_age_minutes = 30
-
-# The work that gets a new version of a line first, while the version in use goes on
-# doing the rest. Only writer, research, docs and probe can take part.
-[trial]
-kinds = ["writer", "research", "docs", "probe"]
-hours = 24
 
 [[preferences]]
 kinds = ["writer"]
@@ -18,7 +11,6 @@ effort = "xhigh"
 observed_at = 2026-12-22
 review_by = 2027-01-20
 
-# Also a writer on the paths a project marks as high risk.
 [[preferences]]
 kinds = ["hard_change"]
 lines = ["claudeAgent/claude-opus", "claudeAgent/claude-fable", "codex/gpt-astra"]

@@ -40,13 +40,9 @@ def stop_group(process: subprocess.Popen[Any]) -> None:
 
 
 def options() -> argparse.Namespace:
-    cli = argparse.ArgumentParser(
-        description="Drive a trusted Playwright scenario in a fresh Linux virtual display."
-    )
+    cli = argparse.ArgumentParser(description="Drive a trusted Playwright scenario in a fresh Linux virtual display.")
     source = cli.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--calibrate", action="store_true", help="exercise synthetic content only"
-    )
+    source.add_argument("--calibrate", action="store_true", help="exercise synthetic content only")
     source.add_argument(
         "--scenario",
         type=Path,
@@ -61,32 +57,17 @@ def options() -> argparse.Namespace:
     cli.add_argument("--workflow", default="Calibration")
     cli.add_argument("--environment", default="Synthetic")
     cli.add_argument("--zone", default="UTC")
-    cli.add_argument(
-        "--seconds", type=int, required=True, help="wall time limit including setup"
-    )
+    cli.add_argument("--seconds", type=int, required=True, help="wall time limit including setup")
     cli.add_argument("--fps", type=int, default=60)
     cli.add_argument("--width", type=int, default=1440)
     cli.add_argument("--height", type=int, default=900)
-    cli.add_argument(
-        "--brave", type=Path, help="absolute path to an approved Brave executable"
-    )
+    cli.add_argument("--brave", type=Path, help="absolute path to an approved Brave executable")
     args = cli.parse_args()
-    if (
-        args.seconds <= 0
-        or args.fps <= 0
-        or any(n <= 0 or n % 2 for n in (args.width, args.height))
-    ):
+    if args.seconds <= 0 or args.fps <= 0 or any(n <= 0 or n % 2 for n in (args.width, args.height)):
         cli.error("choose positive timing and even display dimensions")
-    if args.scenario and (
-        not args.scenario.is_file()
-        or args.workflow == "Calibration"
-        or args.environment == "Synthetic"
-        or args.scenario.is_symlink()
-    ):
+    if args.scenario and (not args.scenario.is_file() or args.workflow == "Calibration" or args.environment == "Synthetic" or args.scenario.is_symlink()):
         cli.error("provide a trusted scenario, environment and workflow")
-    if args.calibrate and (
-        args.workflow != "Calibration" or args.environment != "Synthetic"
-    ):
+    if args.calibrate and (args.workflow != "Calibration" or args.environment != "Synthetic"):
         cli.error("calibration output must stay labeled synthetic")
     if args.brave and (not args.brave.is_absolute() or not args.brave.is_file()):
         cli.error("use an installed Brave executable")
@@ -136,10 +117,7 @@ class Recorder:
         page.bring_to_front()
         visible.wait_for(state="visible")
         name = delivery["label"](name)
-        if (
-            visible.page is not page
-            or name.casefold() != " ".join(visible.inner_text().split()).casefold()
-        ):
+        if visible.page is not page or name.casefold() != " ".join(visible.inner_text().split()).casefold():
             raise ValueError("role mismatch")
         self.roles.append(name)
         self.page = page
@@ -324,17 +302,9 @@ def run_walk(args: argparse.Namespace, browser: Any) -> None:
         with ExitStack() as cleanup:
             cleanup.callback(browser.close)
             try:
-                scenario = (
-                    calibrate
-                    if args.calibrate
-                    else runpy.run_path(str(args.scenario))["walk"]
-                )
+                scenario = calibrate if args.calibrate else runpy.run_path(str(args.scenario))["walk"]
                 scenario(browser, recorder)
-                if (
-                    recorder.started is None
-                    or recorder.active
-                    or not browser.is_connected()
-                ):
+                if recorder.started is None or recorder.active or not browser.is_connected():
                     raise RuntimeError("incomplete scenario")
             finally:
                 for context in browser.contexts:
@@ -356,9 +326,7 @@ def worker() -> None:
     from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
 
     args = options()
-    if not os.environ.get("XAUTHORITY") or not os.environ.get("DISPLAY", "").startswith(
-        ":"
-    ):
+    if not os.environ.get("XAUTHORITY") or not os.environ.get("DISPLAY", "").startswith(":"):
         raise RuntimeError("no isolated display")
 
     signal.signal(signal.SIGTERM, interrupted)
@@ -440,9 +408,7 @@ def main() -> int:
                 proc.wait(timeout=8)
             except subprocess.TimeoutExpired:
                 stop_group(proc)
-            if not isinstance(
-                exc, (InterruptedError, KeyboardInterrupt, subprocess.TimeoutExpired)
-            ):
+            if not isinstance(exc, (InterruptedError, KeyboardInterrupt, subprocess.TimeoutExpired)):
                 raise
             print(
                 "Walk interrupted or timed out. Treat output as incomplete.",

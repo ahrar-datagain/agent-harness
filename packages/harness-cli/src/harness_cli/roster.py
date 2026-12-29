@@ -38,9 +38,7 @@ def _usage(usage: Report | None) -> str:
         details.append("usage probe unavailable")
     if usage["zero_spend_cap"]:
         details.append("zero spend cap")
-    return f"usage {age(usage['age_seconds'])} old · " + (
-        ", ".join(details) or "no windows"
-    )
+    return f"usage {age(usage['age_seconds'])} old · " + (", ".join(details) or "no windows")
 
 
 def _header(row: Report) -> str:
@@ -57,29 +55,18 @@ def _line(row: Report) -> str:
     if row["effort_option"]:
         effort = f"{row['effort_option']} [{', '.join(row['efforts'])}]"
     default = " (default)" if row["is_default"] else ""
-    return (
-        f"{row['line']} → {row['target']['model']}{default}{_version(row)} · {effort}"
-    )
+    return f"{row['line']} → {row['target']['model']}{default}{_version(row)} · {effort}"
 
 
 def _version(row: Report) -> str:
-    """Only what differs from the plain case of one version, in use and not pinned."""
-    version = row.get("version")
-    if not version:
-        return ""
-    if row["matched_via"] == "trial":
-        return f" (on trial, {version['in_use']} is in use)"
-    pinned = " (pinned)" if version["pinned"] else ""
-    return pinned + (f" ({version['trial']} is on trial)" if version["trial"] else "")
+    return " (pinned)" if row.get("version", {}).get("pinned") else ""
 
 
 def _facts(row: Report) -> None:
     for fact in row.get("facts", []):
         due = " · review due" if fact["review_due"] else ""
         scope = f"{fact['line']} · " if "line" in fact else ""
-        print(
-            f"    {scope}{fact['summary']} · observed {fact['observed_at']} · review by {fact['review_by']}{due} · {fact['source_url']}"
-        )
+        print(f"    {scope}{fact['summary']} · observed {fact['observed_at']} · review by {fact['review_by']}{due} · {fact['source_url']}")
 
 
 def _samples(entry: Report, result: Report) -> None:
@@ -87,10 +74,7 @@ def _samples(entry: Report, result: Report) -> None:
     if not evidence:
         print("    Local evidence unavailable for this line.")
         return
-    samples = [
-        f"{key} {s['count']}/{s['sample_size']}" if s else f"{key} unavailable"
-        for key, s in evidence["operations"].items()
-    ]
+    samples = [f"{key} {s['count']}/{s['sample_size']}" if s else f"{key} unavailable" for key, s in evidence["operations"].items()]
     days = result["evidence_windows_days"]["operations"]
     print(f"    all tasks · {days}d · " + ", ".join(samples))
 
@@ -99,27 +83,13 @@ def _advice(result: Report) -> None:
     order = result["preference"]
     last = result["last_sync"]
     synced = f" · last good sync {age(last['age_seconds'])} ago" if last else ""
-    print(
-        f"{result['kind']} · {order['source']} · {order['observed_at']} · review by {order['review_by']} · local evidence {result['local_evidence']}{synced}"
-    )
+    print(f"{result['kind']} · {order['source']} · {order['observed_at']} · review by {order['review_by']} · local evidence {result['local_evidence']}{synced}")
     for warning in result["warnings"]:
         print("Warning:", warning)
     for entry in result["candidates"]:
-        mark = (
-            "Recommended"
-            if result["recommended"] == entry["selector"]
-            else "Eligible"
-            if entry["eligible"]
-            else "Excluded"
-        )
-        detail = (
-            entry["target"]["model"] + _version(entry)
-            if entry["ok"]
-            else f"{entry['code']} · {entry['hint']}"
-        )
-        print(
-            f"{mark} · {entry['selector']} · {detail} · {entry['capacity']} · {entry['billing_model']}"
-        )
+        mark = "Recommended" if result["recommended"] == entry["selector"] else "Eligible" if entry["eligible"] else "Excluded"
+        detail = entry["target"]["model"] + _version(entry) if entry["ok"] else f"{entry['code']} · {entry['hint']}"
+        print(f"{mark} · {entry['selector']} · {detail} · {entry['capacity']} · {entry['billing_model']}")
         for warning in entry.get("warnings", []):
             print("  Warning:", warning)
         if entry["ok"] and result["local_evidence"] == "available":
@@ -183,7 +153,7 @@ def run(argv: Sequence[str]) -> int:
         prog="harness roster",
         description="Display a local T3 model inventory or a single delegate_task target.",
         allow_abbrev=False,
-        epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: versions, upgrade, use, back, pin, release, allow, noted (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
+        epilog=f"Run records: {', '.join(roster_runs.ACTIONS)}. Versions in use: {', '.join(roster_versions.ACTIONS)} (each takes --help). T3 polls on client demand. Healthy Codex skips scheduled catalog checks.",
     )
     parser.add_argument("command", nargs="?", choices=["resolve", "advise"])
     parser.add_argument("--kind", choices=KINDS, help="Task kind for read-only advice")
@@ -205,12 +175,8 @@ def run(argv: Sequence[str]) -> int:
     if args.command == "resolve":
         instance, _, line = (args.selector or "").partition("/")
         if not catalog.valid_selector(instance, line, args.effort):
-            parser.error(
-                "resolve requires INSTANCE/LINE or INSTANCE/default and an optional effort tier"
-            )
-        result = catalog.Catalog(max_age_hours=args.max_age_hours).resolve(
-            instance, line, args.effort
-        )
+            parser.error("resolve requires INSTANCE/LINE or INSTANCE/default and an optional effort tier")
+        result = catalog.Catalog(max_age_hours=args.max_age_hours).resolve(instance, line, args.effort)
     else:
         if args.effort is not None or args.selector is not None:
             parser.error("--effort requires resolve")

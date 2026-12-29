@@ -32,7 +32,7 @@ One agent on one task needs none of this. With ten or more at once, the same thi
 | Work sits on a branch that somebody then deletes. | Refuses to close an item while its work is missing on the published line, and names the commits. |
 | An agent forgets everything when its conversation gets long or ends. | Keeps open work, decisions and the text of what was said where the next agent can find them. |
 | One computer is overloaded while the others are idle. | Knows how much room each machine has, sends heavy jobs there and takes whole conversations along. |
-| A key or a client's name ends up in a commit. | Checks what is about to be committed or pushed, and stops it. |
+| A key or a private name ends up in a commit. | Checks what is about to be committed or pushed, and stops it. |
 
 ### Who does what
 
@@ -42,7 +42,7 @@ One agent on one task needs none of this. With ten or more at once, the same thi
 | **Project lead** | Forwards the owner's words immediately to the responsible captain. Answers the owner, decides across subjects, handles escalations and releases when authorized. |
 | **Captain** | Owns one subject. Analyzes requests, chooses providers, directs writers and verifies the result. Makes subject decisions up to release. |
 | **Writer** | An agent with one bounded job, in a working copy of its own. Hands in a commit and its checks. |
-| **Reviewer** | An agent that did not write the change and runs on **another provider's** model. Tries to break it, and answers "install" or "fix" with evidence. |
+| **Reviewer** | An agent in a fresh conversation who did not write the change. Tries to break it, and answers "install" or "fix" with evidence. |
 
 In a project without captains the lead also does the captain's work.
 A second provider matters because models of one family tend to miss the same things.
@@ -71,7 +71,7 @@ flowchart LR
 4. **Check.** `harness verify-changed app/export.py` runs only the checks that belong to the changed files. The result is
    tied to the exact content, so nobody has to run it twice for the same files, and it counts for nothing else.
 5. **Hand in.** `harness desk say "…" --ready` names the commit that is meant, how it was tried and what is not done.
-6. **Review.** The hand-in brings a reviewer from another provider by itself. What the
+6. **Review.** The hand-in starts a fresh reader automatically. What the
    reviewer finds goes back to the same writer.
 7. **Land.** Once the reader has said yes, the change [goes onto the line by itself](docs/parity.md#onto-the-line), if it joins without a
    clash and the full check is green on the joined state. Otherwise its writer hears why.
@@ -140,7 +140,7 @@ instead of guessing.
 
 ### How the harness itself is changed
 
-The same way. A writer builds one part, a reviewer from another provider tries to break it and the captain checks
+The same way. A writer builds one part, a fresh reader tries to break it and the captain checks
 the result. Our machines run the [main ways](docs/ways.md) and rehearse installation on a copy. A checked
 version goes onto every machine at once, and each keeps a way back to the version before. GitHub runs
 nothing by itself. More: [release check](docs/release-check.md).
@@ -207,15 +207,15 @@ and never keep an agent from working.
 | --- | --- |
 | `harness verify-changed PATH…` | Format, lint, types and exactly the tests that belong to the changed files. The result is remembered for this exact content, so nobody runs it twice. A test known to be shaky gets one more try, and that is said |
 | `harness land-check PATH…` | The same before a commit, with collisions, locks and migrations. `--strict` believes only tests that were compared with the commit |
-| `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a special case for one customer, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
+| `harness sensors PATH…` | Finds mistakes that tests miss, without running anything: a database query inside a loop, an error that is swallowed, a hard-coded special case, two migrations that both claim to be the last, [the marks of a clash](docs/clashes.md) that nobody has solved |
 
 ### Having it judged by somebody else
 
 | Command | What it offers |
 | --- | --- |
-| `harness consult` | Picks a reviewer of another provider than the author and writes the brief: the change, its callers, the rules of the project, what was promised |
+| `harness consult` | Picks an available reader and writes the brief with the change, its callers, the rules of the project, what was promised |
 | `harness consult --mode second-opinion` | The same for a plan or a problem nobody gets out of |
-| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A new version is tried first, and a person can always go back |
+| `harness roster` | Which models are there, how often each stopped here and why, and which version is in use. A family follows the newest eligible version unless a person chooses one |
 
 ### Screens and walks
 
@@ -293,7 +293,7 @@ result. Most of them work without the rest of the harness too.
 
 | Skill | Try saying | What to expect |
 | --- | --- | --- |
-| [Centaur](skills/centaur/SKILL.md) | “Trace why this customer sees the wrong result.” | Find the first divergence from a working case. Check evidence throughout a task. |
+| [Centaur](skills/centaur/SKILL.md) | “Trace why this result is wrong.” | Find the first divergence from a working case. Check evidence throughout a task. |
 | [Council](skills/council/SKILL.md) | “Run council on this diff. Report only.” | Three independent providers review one target. Only a direct request for council starts it. |
 | [Lead Handoff](skills/lead-handoff/SKILL.md) | “Prepare a handoff for the next lead.” | Reconcile commitments, owners and acceptance for the role being transferred. A draft transfers no authority. |
 | [Release Status](skills/release-status/SKILL.md) | “Did this fix reach users?” | Trace the change through source, checks, deployment and observed behavior. |
@@ -301,7 +301,7 @@ result. Most of them work without the rest of the harness too.
 | [Scale Architect](skills/scale-architect/SKILL.md) | “Can this workflow handle ten times the traffic on the same build?” | Trace the complete operation, find its first limit and test a change against agreed budgets. |
 | [Hook Adapter](skills/hook-adapter/SKILL.md) | “Adapt this Claude Code hook for Codex and Antigravity.” | Compare triggers, preview provider settings and flag behavior that needs a different design. |
 | [Checkout Audit](skills/checkout-audit/SKILL.md) | “What could we lose if we sync this checkout?” | Identify local work, possible patch matches and unknowns before a change. |
-| [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page client brief.” | Draft a document separating verified behavior, proposals and open decisions. |
+| [Stakeholder Brief](skills/stakeholder-brief/SKILL.md) | “Make this a one-page brief.” | Draft a document separating verified behavior, proposals and open decisions. |
 | [Move Thread](skills/move-thread/SKILL.md) | “Move this thread to the other machine.” | Take a conversation with its branches, open changes and notes to another machine. |
 | [Walkthrough](skills/walkthrough/SKILL.md) | “Record the whole export workflow and check for split-second UI glitches.” or “Can a reviewer finish the task without help and tell which records changed?” | Plan, build, record, review and deliver a walk through a task. A full role-aware recording, frame review, a comparison of effort and recovery, and verified delivery when requested. |
 
@@ -417,5 +417,5 @@ For project commands, [put the command on your path](docs/protect-a-repository.m
   and review process.
 - [Shared rules](team/rules.md) describe how to choose roles and effort.
 
-Never include real names of people, teams, clients, projects, servers or
+Never include real names of people, teams, organizations, projects, servers or
 accounts, or any keys or tokens. Use `acme` and `example` in examples.

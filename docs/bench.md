@@ -63,17 +63,17 @@ def look(moment):
     return {"points": [{"do": "Install it now."}], "tokens": 2500, "seconds": 4.8}
 ```
 
-No point: it stays silent. `error` with a reason: this moment doesn't count, for the old side either. A reader fits this form, and
-so does a hint or the choice of a moment for a text. **It never sees what the person wrote next**, nor the label.
+Without a point, the part stays silent. If it returns `error` with a reason, the bench leaves the moment out for both versions.
+A part can offer a hint or decide when to show a text. **It never sees what the person wrote next**, nor the label.
 
 - **Which moments:** 96, half with an objection as far as there are so many, from every project the same number as far as it has
   them, never two from the same two hours of a thread. Those with an objection to something else than the course are among the others.
 - **They count as often as they really happen.** At real ends of a turn 16 of 100 moments have an objection, and in a sample up to 50. So each stands for as many as
-  there were of its kind in its project. A reader that hits 60 of 100 objections and interrupts 25 of 100 others for nothing does harm, and was called "better" before that.
+  there were of its kind in its project. A hint that hits 60 of 100 objections and interrupts 25 of 100 others for nothing does harm, and was called "better" before that.
   If of one of the two kinds none was tried in a project, nobody knows what the part does there: it shows no gain, and counts for neither side.
 - **Two samples:** each two hours of a thread belong to one of them for good. Whoever works on a part uses the first one as often
   as they like. What any trial has seen of the second (`--second`) is used up, whatever the part was called and in whichever file it stood. Only if both trials say what
-  they are for (`--about reader`) may another matter use it again. A change counts when both say the same.
+  they are for (`--about hint`) may another matter use it again. A change counts when both say the same.
 - **Was a point worth it?** A model looks at the person's next six messages: did they come back to that very thing themselves
   (`again`, or `go` for a permission), did they not (`no`), or was the point wrong (`off`)? It has to copy the words that say so,
   and the program looks whether they stand there. It doesn't know which side a point is from.
@@ -101,7 +101,7 @@ saw the person come back twice as often. With the present one, on 40 cases of th
 
 ## Two halves
 
-What is finished is on for everybody, and is held against the week before (`harness reader`, `harness numbers`). Two halves are for
+What is finished is on for everybody, and is held against the week before (`harness numbers`). Two halves are for
 what nobody knows yet whether it is any good, and what a recording can't tell. [Our own texts](listener.md#what-changes-nothing-goes-by-itself) are tried like that:
 
 ```python
@@ -117,8 +117,7 @@ that counts pieces instead of threads gives the ID of the piece.
 `harness bench halves NAME` compares objections for 100 answers, tokens for a finished piece, and pieces that came back with a
 "no". What one person writes in one thread hangs together, so whole threads are drawn for the interval. With fewer than six on a side there is none: with
 three it was wrong in 19 of 100 cases. Beside it stands whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases.
-`--since DAY` says when the part was switched on. The reader was tried like this until 27 December 2026 and is on for everybody
-now. The packet for a new piece is gone. So the command refuses both names.
+`--since DAY` says when the part was switched on. The command refuses `packet`, which no longer divides threads into halves.
 
 **How many answers that takes** was tried with parts that never existed, so the true difference was nothing:
 

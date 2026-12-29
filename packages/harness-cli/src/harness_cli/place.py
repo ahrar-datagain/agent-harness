@@ -1,5 +1,3 @@
-"""`harness work place`."""
-
 import argparse
 import json
 import time
@@ -34,9 +32,7 @@ def arguments(cli: argparse.ArgumentParser) -> None:
     )
 
 
-def run(
-    opts: argparse.Namespace, ws: Path, as_json: bool, named: Path | None = None
-) -> int:
+def run(opts: argparse.Namespace, ws: Path, as_json: bool, named: Path | None = None) -> int:
     files = [one for said in opts.files for one in said.split(",") if one.strip()]
     files = radar_cli.names_typed(ws, files, named)
     asked = {"what": opts.what, "ticket": opts.ticket, "files": files}
