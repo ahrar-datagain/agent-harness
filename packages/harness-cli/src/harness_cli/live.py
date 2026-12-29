@@ -10,7 +10,8 @@ from harness_core import calm_git, desk, landing, live, live_setup, paths, stays
 from harness_core.errors import HarnessError
 
 _BEGIN = """\
-This project doesn't say how it goes live, so nothing goes out by itself. In its .harness.toml, for example:
+This project doesn't say how it goes live. Nothing goes out by itself.
+For staging and production, use `harness live prepare --help`. For one target, set .harness.toml like this
 
 [live]
 put  = "git push production $COMMIT:refs/heads/main"    # $COMMIT is what goes out
@@ -18,6 +19,52 @@ seen = "curl -fsS https://example.org/version"    # prints the commit that is li
 back = "git push -f production $LIVE:refs/heads/main"   # $LIVE is what was there before
 look = "make look"                                # prints a line for each thing that is wrong, and ends with 1 then
 yes  = "nobody"                                   # or "lead" or "person"
+"""
+
+
+_STAGING = """\
+To stage a release, have the project lead open their desk, supply the settings
+in .harness.toml and run `harness live allow`. Approve changes there again.
+The first repository controls the release. Set these keys under [live]
+
+    line = "main"
+    repositories = [".", "../second"]
+    staging = "release.json"
+    promotion = "predict"
+
+Set line and via = "../first" in each other repository. Keep all repositories
+on the same release machine. The manifest is one JSON object with a unique
+name, commits (full IDs in repository order) and reversible (true only if
+returning across this release is safe, including its data changes).
+
+Required [live] check and [ways] build receive RELEASE (the name) and COMMITS
+(the JSON array). Check all required jobs for the pinned commits. Build only
+those commits. Print one JSON object containing name, commits and artifacts,
+an ordered array of SHA256 digests of immutable builds.
+
+For [live] put and back, RELEASE is that full object. TARGET is staging or
+production. Switch the entire release atomically only if EXPECT still runs.
+Use OPERATION as the idempotency key. For a production put, also enforce
+the staging VISIT and health EPOCH at the switch. Refuse outdated commands.
+
+[live] seen reports one JSON object for TARGET with release (the full object),
+target, operation, status and epoch. Report ok only after a successful switch.
+Change epoch at every health gap or replacement. For a pending OPERATION,
+report pending until certain. If cancelled before applying, return status
+absent with the old operation and fenced equal to the cancelled ID only
+after making it impossible for that command to apply later.
+
+[live] look must succeed silently. Each everyday [ways] command receives
+TARGET, OPERATION, RELEASE and WAY. After exercising the running version,
+print one JSON object with operation equal to OPERATION and passed equal to
+WAY. Missing answers and skips cannot pass.
+
+`harness live prepare` checks and builds. `harness live go` runs the next step.
+`harness live` shows the visit to give `harness live promote VISIT` after the
+ways and 15 quiet minutes. Both starts recheck the whole visit. The default
+manual mode waits for a person. predict records agreement with hand starts.
+automatic requires yes = "nobody" and five distinct confirmed predictions
+before it can promote by itself.
 """
 
 
@@ -31,7 +78,12 @@ def _parser() -> argparse.ArgumentParser:
     those = parser.add_subparsers(dest="action")
     promote = those.add_parser("promote", help="Send this checked staging visit to production.")
     promote.add_argument("visit", metavar="VISIT")
-    those.add_parser("prepare", help="Check and build the complete staging release without sending it.")
+    those.add_parser(
+        "prepare",
+        help="Check and build the release without sending it. See --help for staging settings.",
+        description=_STAGING,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
     go.add_argument("--visit", default="", help=argparse.SUPPRESS)
@@ -92,8 +144,12 @@ def run(argv: Sequence[str]) -> int:
         landing.of(config, root).all()
         return 0
     if how.via:
-        print(f"This repository goes out through {how.via}.")
-        return 1 if args.action else 0
+        if not args.action:
+            actual = live.seen(root)
+            print(json.dumps({"live": actual, "via": how.via}) if args.json else f"Production runs {actual}. Releases go through {how.via}.")
+            return 0
+        print(f"This repository goes out through {how.via}.", file=sys.stderr)
+        return 1
     if how.staging:
         from harness_core import files, staging
 
@@ -114,7 +170,7 @@ def run(argv: Sequence[str]) -> int:
         except live.Unseen as exc:
             print(exc.said, file=sys.stderr)
             return 1
-        print(json.dumps(view, indent=1))
+        print(json.dumps(view, indent=1) if args.json else run.shown(view))
         return 0
     if args.action in ("prepare", "promote"):
         parser.error("this action requires staging settings")

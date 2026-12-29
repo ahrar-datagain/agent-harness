@@ -27,7 +27,7 @@ def _notices(state: Path) -> Notices:
 def _finished(world: desk.World) -> set[str]:
     found = set[str]()
     for line in world.latest():
-        if line.ready and line.tip and not world.dealt(line):
+        if line.ready and line.tip and (not world.dealt(line) or world.mark(line.key).said == desk.LANDED):
             repos = world.repos.get(world.now(line.sender), ())
             if repo := desk.repo_of(world, line) or (next(iter(repos)) if len(repos) == 1 else ""):
                 found.add(repo)
@@ -106,7 +106,12 @@ def allow(config: paths.HarnessPaths, root: Path) -> None:
         raise live.Unseen("live_unread", WAIT)
     if lead != who or world.trouble:
         raise live.Unseen("live_lead", "Only this project's lead can allow these settings.")
-    mark = _approval(root, live.plan(root), repo, lead, notice)
+    how = live.plan(root)
+    for item in how.repositories:
+        member = (root / item).resolve()
+        if world.now((desk.PART, own_changes.identity(member))) != lead:
+            raise live.Unseen("live_scope", "The same lead must approve all repositories together.")
+    mark = _approval(root, how, repo, lead, notice)
     desk.note(config.state, [mark], now := time.time())
     desk.spread(config.state, now)
 

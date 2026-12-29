@@ -15,6 +15,31 @@ class Waiting(live.Unseen):
 
 
 class Stages(Rollout):
+    def shown(self, view: Row) -> str:
+        lines = list[str]()
+        if full := view.get("production"):
+            lines.append(f"Production reports {full['name']} at {', '.join(full['commits'])}.")
+        elif self.data.get("history"):
+            one = self.running()
+            lines.append(f"Production reported {one.name} at {', '.join(one.commits)}.")
+        if full := view.get("prepared"):
+            lines.append(f"Built {full['name']} at {', '.join(full['commits'])}. Nothing sent.")
+        if why := self.data.get("alert") or self.data.get("returning"):
+            lines.append(f"Stopped. {why}")
+        if pending := self.data.get("pending"):
+            lines.append(f"Waiting to see operation {pending['operation']} on {pending['target']}.")
+        elif self.data.get("visit"):
+            visit = self.visit()
+            lines.append(f"Staging visit {visit.id} for {visit.release.name}.")
+            if visit.healthy:
+                left = max(0, int(visit.ways_at + promotion.QUIET - time.time() + 0.99))
+                if left:
+                    lines.append(f"At least {left} more seconds of healthy staging required.")
+                else:
+                    lines.append(f"To recheck and send, run `harness live promote {visit.id}`.")
+        lines.append(f"Promotion mode {self.how.promotion}. Confirmed predictions for {len(self.correct()) if self.data else 0} distinct versions.")
+        return "\n".join(lines)
+
     def correct(self) -> tuple[Version, ...]:
         return tuple(strings({"version": item}, "version", self.count) for item in self.data["correct"])
 
