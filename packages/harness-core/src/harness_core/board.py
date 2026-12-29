@@ -83,7 +83,7 @@ type Descriptions = list[tuple[str, str, str, Shown]]
 
 def _keep(db: sqlite3.Connection, changes: Descriptions, now: float) -> None:
     """What is said anew takes the place of the old. What isn't said again stays, and the two outputs only change together."""
-    data = json.dumps([(thread, unit, tip[:SHORT], *shown) for thread, unit, tip, shown in changes])  # fmt: skip
+    data = json.dumps([(thread, unit, tip[:SHORT], shown.people, shown.before, shown.now, shown.rows) for thread, unit, tip, shown in changes])  # fmt: skip
     db.execute(
         """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at)
            SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3, value ->> 4, value ->> 5, ? FROM json_each(?) WHERE true
@@ -216,7 +216,7 @@ def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Show
             row.get("people", ""),
             row.get("before", ""),
             row.get("now", ""),
-            _examples(row.get("rows")),
+            rows=_examples(row.get("rows")),
         )
         for machine, (_, said) in parts.items()
         for row in said.get("handed", ())

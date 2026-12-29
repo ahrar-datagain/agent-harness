@@ -86,6 +86,11 @@ def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
     with readings.writing(config.state) as db:
         names = [*rows[0]]
         db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)  # fmt: skip
+    if first_item := next((row for row in rows if row["unit"] == "ONE"), None):
+        id_, tip, ended = str(first_item["id"]), tips["one"], first_item["ended"]
+        answer = f"For people: You can see the first item in the list.\nShown: First item | Missing | In the list\n## Verdict\nVERDICT {id_} GO {tip}"  # fmt: skip
+        if isinstance(ended, float):
+            readings.show(config.state, {id_: readings.verdict(answer, id_, tip)}, ended)  # fmt: skip
     look()
 
 
