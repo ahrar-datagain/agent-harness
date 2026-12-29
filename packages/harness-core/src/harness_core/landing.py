@@ -1,4 +1,4 @@
-"""A yes puts a piece onto the main line: what was handed in and has its reader's yes goes there by itself, and `live` brings it out.
+"""A yes puts a piece onto the main line, a late refusal takes it off, and `live` brings out what stays.
 
 The line only moves to a state on which the full check was green. What is ready together goes as one. If that is red they go one by one,
 and the red one goes back to its writer. So does one that clashes, or that brings along what nobody has said yes to.
@@ -94,7 +94,7 @@ def refusals(state: Path, root: Path, line: str, its: Said, tips: set[str], base
     wanted = tips.intersection(w.ids[0] for w in words if not w.yes)
     if not wanted:
         return {}
-    answers = who_read.answers(state, root, sorted(wanted | {line}), [base], words, time.time(), lets_in=True, answered=its.reads.answered())  # fmt: skip
+    answers = who_read.answers(state, root, sorted(wanted | ({line} - {base})), [base], words, time.time(), lets_in=True, answered=its.reads.answered())  # fmt: skip
     return {p: answers[p] for p in wanted if answers[p].state in (who_read.NO, who_read.LOOK) and answers[p].words[0].ids == (p,)}  # fmt: skip
 
 
@@ -240,7 +240,7 @@ class Lands:
         its = said(self.state, time.time())
         if "watch" not in self.kept:
             self.keeps(watch=line)
-        self.before = its.facts()
+        self.before, self.blocked = its.facts(), set[str]()
         if self._remove(its, line):
             return True
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
@@ -261,6 +261,8 @@ class Lands:
         if not picked:
             self.keeps(alone=[x for x in order if x not in {y.tip for y in alone}])
             return bool(alone)
+        if self.blocked and not self.blocked.difference(refusals(self.state, self.root, new, its, self.blocked, self.kept["watch"])):  # fmt: skip
+            return False
         wrong, late = self._checked(line, new)
         if wrong and len(picked) > 1:
             self.keeps(alone=[x.tip for x in picked])
@@ -283,7 +285,7 @@ class Lands:
         """Follow each piece through every reversal on this line. Only a tree that Git reproduces gets the benefit of the check."""
         on, out = dict[str, Join](), dict[str, Join]()
         start = self.kept.get("watch", line)
-        raw = self._git("log", "--first-parent", "--reverse", "--grep=^Join ", "--grep=^This reverts commit ", "--format=%H %T %P%x00%B%x01", f"{start}..{line}", "--")  # fmt: skip
+        raw = calm_git.look(self.root, "log", "--first-parent", "--reverse", "--grep=^Join ", "--grep=^This reverts commit ", "--format=%H %T %P%x00%B%x01", f"{start}..{line}", "--").decode(errors="replace")  # fmt: skip
         for row in raw.split("\1"):
             head, _, body = row.partition("\0")
             if not body:
@@ -312,6 +314,7 @@ class Lands:
         pieces = self.joins(line)
         self.out = {x.tip: x for x in pieces if x.back}
         no = self.refused(its, line, pieces)
+        self.blocked.update(no)
         handed = {x.tip: x for x in its.world.lines if x.ready}
         told = set(self.kept.get("told", ()))
         for x in reversed(pieces):
@@ -497,6 +500,7 @@ class Pulls(Lands):
         super().__init__(config, root)
         self.ref, self.branch = f"refs/remotes/{self.how.line}", self.how.line.removeprefix(live.REMOTE)  # fmt: skip
         self.pulls, self.at_work = dict[str, Row](), False
+        self.rejected: set[str] = set()
 
     def one(self) -> bool:
         """Checks take ten minutes. While some are at work it looks again every half minute, also at what got its yes meanwhile."""
@@ -512,15 +516,17 @@ class Pulls(Lands):
 
     def handed(self, its: Said, line: str) -> list[Piece]:
         """Squashed, it lies there as another commit."""
-        return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", [])]  # fmt: skip
+        return [x for x in super().handed(its, line) if x.tip not in self.kept.get("merged", []) and x.tip not in self.rejected]  # fmt: skip
 
     def _remove(self, its: Said, line: str) -> bool:
         """Only the lead can take a merged pull request back."""
-        if any(not x.yes for x in its.words):
+        self.rejected.clear()
+        if any(not x.yes for x in its.verdicts()):
             self.pulls = pulls_ask.into(self.root, self.branch) or {}
             merged = self.kept.get("numbers", {}) | {x: p["number"] for x, p in self.pulls.items() if p["state"] == "MERGED"}  # fmt: skip
             tips = set(who_has.commits_of(self.root, [*merged])) - {""}
             for tip in refusals(self.state, self.root, line, its, tips, line):
+                self.rejected.add(tip)
                 who_hears.matter(self.state, f"refused.{tip}", "MAIN LINE", f"A reader said no to pull request #{merged[tip]} ({tip[:9]}), already merged into {self.branch}.", folder=self.root)  # fmt: skip
         return False
 
@@ -647,7 +653,7 @@ def due(config: paths.HarnessPaths, root: Path, now: float) -> None:
         return
     its, before = said(config.state, now), cast(Row, files.read_state(it.folder / _LOOKED, default={}))  # fmt: skip
     signs = [f"{x.tip} {_at(x)} {_named(its, x)} {(read := its.reads.of(x.tip)) and read.state} {_steady(it.held(its, x))}" for x in it.handed(its, line)]  # fmt: skip
-    if signs or any(not x.yes for x in its.words):
+    if signs or any(not x.yes for x in its.verdicts()):
         signs += [line, neighbours_list.digest(sorted((x.place, x.line, x.nth, x.yes, x.ids) for x in its.words))]  # fmt: skip
     if (before.get("signs", []) != signs or signs and now - before["at"] >= live.AWAY_S) and not live.busy(it.folder / _LOCK):  # fmt: skip
         files.atomic_write(it.folder / _LOOKED, json.dumps({"signs": signs, "at": now}).encode())  # fmt: skip
