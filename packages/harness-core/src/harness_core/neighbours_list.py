@@ -85,6 +85,8 @@ FEW: Final = 3
 a large screen or a helper of many tests, as real lists show."""
 MOST: Final = 20
 """How many parts of a machine are kept in mind that did not get through the door."""
+_NO_PART: Final = "no such part"
+"""Only another version of the harness knows a part of this name. Nothing here needs it, so nothing is missing either."""
 LARGEST: Final = 1 << 25
 """How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
 _LINK: Final = "t3-thread:" + "//v2/"
@@ -891,7 +893,7 @@ def plain(name: str, said: Row) -> Row:
             }
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ValueError(f"another form ({type(exc).__name__})") from None
-    raise ValueError("no such part")
+    raise ValueError(_NO_PART)
 
 
 def given_to(said: Any) -> list[Any]:
@@ -943,8 +945,8 @@ def greeting(said: Row) -> Row:
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     """Keep the parts that somebody has brought and that are newer, or the same with fewer gaps. One that does not get
-    through the door is left out, and said of its machine. True if there was anything. Nobody else writes in between: whoever
-    writes here has the only lock."""
+    through the door is left out, and said of its machine, unless only a newer harness knows it (`_NO_PART`). True if there was
+    anything. Nobody else writes in between: whoever writes here has the only lock."""
     refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
         "refused", {}
     )
@@ -955,7 +957,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         try:
             machine, name, number, age, raw = row
             machine, name = _id(machine), _id(name)
-            if machine == here or name == PACKETS:
+            if machine == here:
                 continue
             said = unpacked(bytes.fromhex(raw))
             made = _time(said["made"])
@@ -967,6 +969,9 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         except (ValueError, TypeError, KeyError, OverflowError, zlib.error) as exc:
             whose = machine if isinstance(machine, str) else sender
             why = threads.one_line(exc, 80)
+            if why == _NO_PART:
+                refused.get(whose, {}).pop(name, None)
+                continue
             bad = refused.setdefault(whose, {})
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
@@ -1065,9 +1070,11 @@ def _read(db: Any, *names: str) -> tuple[list[Part], dict[str, dict[str, str]]]:
     bad: dict[str, dict[str, str]] = {}
     for machine, name, number, at, raw in db.execute(
         f"SELECT machine, name, number, at, said FROM parts WHERE name {'' if names else 'NOT'} IN (SELECT value FROM json_each(?))",
-        (json.dumps(names or (READ, READ_BEFORE, NUMBERS, TEXTS, PACKETS)),),
+        (json.dumps(names or (READ, READ_BEFORE, NUMBERS, TEXTS)),),
     ).fetchall():
         said, why = _known(name, raw)
+        if why == _NO_PART:
+            continue
         if why:
             bad.setdefault(machine, {})[name] = why
         else:
