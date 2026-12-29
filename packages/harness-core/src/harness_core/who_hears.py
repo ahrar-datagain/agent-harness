@@ -878,7 +878,7 @@ def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *,
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):
             return []
         mine = db.execute(
-            """INSERT INTO desk_told VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
+            """INSERT INTO desk_told(thread, what, at) VALUES(?1, ?2, ?3) ON CONFLICT(thread, what) DO UPDATE SET at = ?3
                WHERE abs(?3 - at) >= ?4""",
             (who, f"tried:{way}", now, AGAIN_S),
         )

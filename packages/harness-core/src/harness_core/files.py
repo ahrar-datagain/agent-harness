@@ -925,6 +925,14 @@ def _sqlite_error(text: str, name: str) -> sqlite3.OperationalError:
     return error
 
 
+def busy(exc: BaseException) -> bool:
+    """Whether somebody else is just writing in this store. That is over by itself."""
+    import sqlite3
+
+    code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
 def _state_bytes(value: JSON, target: str) -> bytes:
     """Canonical representation keeps JSON types distinct even when Python equality does not."""
     try:

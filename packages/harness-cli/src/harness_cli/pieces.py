@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from harness_core import colophon_tickets, leak, paths, pieces, threads, work
+from harness_core import colophon_tickets, files, leak, paths, pieces, threads, work
 from harness_core.errors import HarnessError, render
 
 type Said = tuple[pieces.Row, list[str]]
@@ -49,6 +49,8 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
         why = colophon_tickets.ticket_reason(exc.uncut, rules) if rules else colophon_tickets.WITHHELD  # fmt: skip
     elif isinstance(exc, (HarnessError, OSError, UnicodeError)):
         why = f"It didn't work: {render(exc)}"
+    elif files.busy(exc):
+        why = "Somebody else is writing there right now, and it took too long. The same command works in a moment."
     else:
         at = [one for one in traceback.extract_tb(exc.__traceback__) if "harness_" in one.filename]  # fmt: skip
         where = f" in {Path(at[-1].filename).name}:{at[-1].lineno}" if at else ""

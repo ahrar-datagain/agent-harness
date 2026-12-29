@@ -14,12 +14,13 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Generator, Iterable, Sequence
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, NoReturn
 
 from harness_core import (
     calm_git,
@@ -205,9 +206,11 @@ def make(repo: str, folder: str, commit: str) -> None:
         signal.alarm(0)
 
 
-def _why(folder: Path, why: str) -> None:
+def _why(folder: Path, why: str) -> NoReturn:
+    """On a full disk nothing can be written down, so the exit code says it too."""
     with suppress(HarnessError):
         files.atomic_write(folder / "why", why.encode())
+    sys.exit(1)
 
 
 def _make(repo: Path, folder: Path, commit: str) -> None:
@@ -258,16 +261,20 @@ def _begin(repo: Path, folder: Path, commit: str, idle: bool = False) -> subproc
     mark = folder / "begun"
     if files.lock_is_held(folder / "lock"):
         return None
-    with suppress(HarnessError), files.exclusive_lock(folder / "begin", timeout_s=1):
-        with suppress(OSError):
-            if 0 <= time.time() - mark.stat().st_mtime < _BEGUN_S:
+    try:
+        with files.exclusive_lock(folder / "begin", timeout_s=1):
+            with suppress(OSError):
+                if 0 <= time.time() - mark.stat().st_mtime < _BEGUN_S:
+                    return None
+            if files.lock_is_held(folder / "lock"):
                 return None
-        if files.lock_is_held(folder / "lock"):
+            mark.touch(0o600)
+            (folder / "why").unlink(missing_ok=True)
+            return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)  # fmt: skip
+    except HarnessError as exc:
+        if exc.code == "state_lock_busy":
             return None
-        mark.touch(0o600)
-        (folder / "why").unlink(missing_ok=True)
-        return migration_view.away("from harness_core.where import make; make(*sys.argv[2:])", str(repo), str(folder), commit, idle=idle)  # fmt: skip
-    return None
+        raise NoAnswer("where_not_made", why=str(exc.detail.get("errno", exc.code))) from None  # fmt: skip
 
 
 def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = False) -> Path:  # fmt: skip
@@ -277,8 +284,11 @@ def _wait(repo: Path, folder: Path, commit: str, until: float, idle: bool = Fals
     mine: subprocess.Popen[bytes] | None = None
     while not at.exists():
         mine = _begin(repo, folder, commit, idle) or mine
+        failed = mine and mine.poll()
         with suppress(OSError):
             raise NoAnswer("where_not_made", why=(folder / "why").read_text())
+        if failed:
+            raise NoAnswer("where_not_made", why="the reason couldn't be written down either, so the disk may be full")  # fmt: skip
         if time.monotonic() > until:
             raise NoAnswer("where_being_made")
         time.sleep(0.1)
@@ -317,7 +327,8 @@ def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, lis
             one = other.name.partition(".")[0]
             with suppress(HarnessError):
                 if len(some := _changed(repo, one)) <= FAR:
-                    _begin(repo, folder, commit)
+                    with suppress(HarnessError):
+                        _begin(repo, folder, commit)
                     return other, one, some
         at = _wait(repo, folder, commit, until)
         if _own(repo) != own:

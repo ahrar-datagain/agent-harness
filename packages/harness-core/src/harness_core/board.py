@@ -286,7 +286,10 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
         ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"  # fmt: skip
         other = db.execute(ask, (mine[1], unit, text)).fetchone()
         row = mine[1], unit, text, now
-        db.execute("INSERT OR REPLACE INTO desk_people VALUES(?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR REPLACE INTO desk_people(thread, unit, text, at) VALUES(?, ?, ?, ?)",
+            row,
+        )
         db.execute("DELETE FROM desk_people WHERE at < ?", (now - WORK_S,))
     return other is not None
 
@@ -325,7 +328,10 @@ def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Sho
     """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
-        db.execute("INSERT OR IGNORE INTO desk_handed VALUES(?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR IGNORE INTO desk_handed(thread, unit, tip, at) VALUES(?, ?, ?, ?)",
+            row,
+        )
         _keep(db, mine, unit, tip[:SHORT], its, now)
         db.execute("DELETE FROM desk_handed WHERE at < ?", (now - WORK_S,))
 

@@ -390,9 +390,9 @@ def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "
     said = "; ".join(filter(None, (*errors, why)))
     tried = Tried(id_, 1 + second, rows, _row("all", judged, sides, happened), len(moments) - len(judged), cost, said, _kinds(sides["new"][one["id"]] for one in judged), about)  # fmt: skip
     with store.writing(state) as db:
-        db.execute("INSERT INTO trials VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, time.time(), json.dumps(tried)))  # fmt: skip
+        db.execute("INSERT INTO trials(id, part, sample, at, said) VALUES (?, ?, ?, ?, ?)", (id_, new, 1 + second, time.time(), json.dumps(tried)))  # fmt: skip
         db.executemany(
-            "INSERT INTO answers VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO answers(trial, side, moment, points, tokens, seconds, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     id_,

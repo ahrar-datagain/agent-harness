@@ -77,7 +77,14 @@ def _given(columns: int) -> str:
     return ",".join(f"value->>{n}" for n in range(columns))
 
 
-_KEEP: Final = f"INSERT OR REPLACE INTO versions SELECT {_given(14)} FROM json_each(?)"
+_NAMES: Final = {
+    "began": "at",
+    "versions": "instance,line,model,offered,place,begun,forgiven,noted,"
+    "passed_at,passed_why,passed_runs,failed_at,failed_why,failed_runs",
+    "words": "n,at,instance,line,model,word,by,thread,why",
+}
+"""A store that a newer harness has written can have more columns than these. So each row is read and put in by name."""
+_KEEP: Final = f"INSERT OR REPLACE INTO versions({_NAMES['versions']}) SELECT {_given(14)} FROM json_each(?)"
 _SAID: Final = f"""INSERT INTO words(at,instance,line,model,word,by,thread,why)
   SELECT {_given(8)} FROM json_each(?) ORDER BY key"""
 
@@ -321,10 +328,8 @@ def _busy(exc: Exception) -> bool:
     return _why(exc).startswith(("SQLITE_BUSY", "SQLITE_LOCKED"))
 
 
-def _all(db: sqlite3.Connection, table: str) -> tuple[int, list[Any]]:
-    """How many columns a table has, and its rows."""
-    found = db.execute(f"SELECT * FROM {table} ORDER BY 1")
-    return len(found.description), found.fetchall()
+def _all(db: sqlite3.Connection, table: str) -> list[Any]:
+    return db.execute(f"SELECT {_NAMES[table]} FROM {table} ORDER BY 1").fetchall()
 
 
 def _read(db: sqlite3.Connection) -> Record:
@@ -332,7 +337,7 @@ def _read(db: sqlite3.Connection) -> Record:
     read a file, so what was read goes through the same tables once more."""
     if (found := db.execute("PRAGMA quick_check(1)").fetchone()[0]) != "ok":
         return Record(broken=f"is damaged ({' '.join(found.split())})")
-    tables = {name: _all(db, name) for name in ("began", "versions", "words")}
+    tables = {name: _all(db, name) for name in _NAMES}
 
     def fact(at: float | None, why: str, runs: str) -> Fact | None:
         if at is None:
@@ -347,17 +352,18 @@ def _read(db: sqlite3.Connection) -> Record:
     try:
         with closing(sqlite3.connect(":memory:")) as rules:
             rules.executescript(_SCHEMA)
-            for name, (columns, rows) in tables.items():
-                again = f"INSERT INTO {name} SELECT {_given(columns)} FROM json_each(?)"
+            for name, rows in tables.items():
+                names = _NAMES[name]
+                again = f"INSERT INTO {name}({names}) SELECT {_given(names.count(',') + 1)} FROM json_each(?)"
                 # harness: allow-loop-io three tables in memory, one statement for each
                 rules.execute(again, (json.dumps(rows),))
-        ((began,),) = tables["began"][1]
-        for i, line, model, *row in tables["versions"][1]:
+        ((began,),) = tables["began"]
+        for i, line, model, *row in tables["versions"]:
             offered, place, begun, forgiven, noted, *facts = row
             known = Version(offered, place, begun, forgiven, noted)
             known = replace(known, passed=fact(*facts[:3]), failed=fact(*facts[3:]))
             versions.setdefault((i, line), {})[model] = known
-        for _, at, i, line, *row in tables["words"][1]:
+        for _, at, i, line, *row in tables["words"]:
             words.setdefault((i, line), []).append(Word(at, *row))
     except (ValueError, TypeError, sqlite3.Error) as exc:
         return Record(broken=f"is damaged ({exc})")
@@ -423,7 +429,7 @@ def _begin(change: Callable[[Record], Record]) -> Record | None:
         with closing(sqlite3.connect(made, isolation_level=None)) as db:
             files.share_sqlite(db)
             db.executescript(_SCHEMA)
-            db.execute("INSERT INTO began VALUES(?)", (now().timestamp(),))
+            db.execute("INSERT INTO began(at) VALUES(?)", (now().timestamp(),))
             _put(db, Record(), then)
             then = _read(db)
         files.ensure_private_dir(store().parent)

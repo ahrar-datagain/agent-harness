@@ -54,6 +54,7 @@ NEW: Final = (
     "since when a machine can't read what stands in its list from before",
     "when a hand-in was said that a verdict has renewed",
     "whose hand-in waits for a reader",
+    "a question or a stopped thread of a kind that only a newer harness knows",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -138,7 +139,7 @@ def keep(db: Any, now: float, **said: object) -> None:
 
 def keep_all(db: Any, now: float, said: Mapping[str, object]) -> None:
     db.executemany(
-        "INSERT INTO kept VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
+        "INSERT INTO kept(name, at, said) VALUES(?1, ?2, ?3) ON CONFLICT(name) DO UPDATE SET at = ?2, said = ?3",
         [(name, now, text(one)) for name, one in said.items()],
     )
 
@@ -459,13 +460,9 @@ def _desk(said: Any) -> Row:
         }
 
     def stop(row: Row) -> Row:
-        from harness_core.desk import LIMIT, STOPPED, WENT
-
-        if row["kind"] not in (STOPPED, LIMIT, WENT):
-            raise ValueError("no such kind")
         return {
             **{"id": _id(row["id"]), "thread": _id(row["thread"])},
-            "kind": str(row["kind"]),
+            "kind": _texts(20)(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
@@ -978,7 +975,7 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
         row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
     ]
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5 WHERE number <= ?3""",
         sorted(better, key=lambda row: (row[2], door_of(row[4]))),
     )
@@ -1042,7 +1039,7 @@ def say(
         number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
-        """INSERT INTO parts VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
+        """INSERT INTO parts(machine, name, number, at, said) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(machine, name)
            DO UPDATE SET number = ?3, at = ?4, said = ?5""",
         rows,
     )
@@ -1650,7 +1647,10 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         key = me, join(threads.follow(all_.moved, address(peer))), thing
         if was := over.pop(key, None):
             rows.append((*key, *was[:3], 2, was.said(json.loads(said))))
-    db.executemany("INSERT OR REPLACE INTO told VALUES(?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    db.executemany(
+        "INSERT OR REPLACE INTO told(me, peer, thing, since, latest, at, settled, said) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
     db.executemany(
         "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
         [(was.at, *key) for key, was in over.items()],
@@ -1661,7 +1661,7 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     )
     db.execute("DELETE FROM peers")
     db.executemany(
-        "INSERT INTO peers VALUES(?, ?)",
+        "INSERT INTO peers(peer, said) VALUES(?, ?)",
         [(p, text(_about(all_, address(p)))) for p in {k[1] for k in found} - {""}],
     )
     counts: dict[str, int] = defaultdict(int)

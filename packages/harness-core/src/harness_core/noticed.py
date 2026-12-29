@@ -444,7 +444,7 @@ def look(state: Path, now: float, commands: Collection[str]) -> str:
     data = {**day._asdict(), "told": told, "here": here or kept["here"], "hour": hour}
     with desk.writing(state) as db:
         db.execute(
-            "INSERT OR REPLACE INTO kept VALUES(?, ?, ?)",
+            "INSERT OR REPLACE INTO kept(name, at, said) VALUES(?, ?, ?)",
             (_NAME, now, json.dumps(data)),
         )
         if changed:
