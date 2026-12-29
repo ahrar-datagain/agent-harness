@@ -6,6 +6,7 @@ news each hour."""
 
 import json
 import os
+import tomllib
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -23,8 +24,6 @@ from harness_core import (
 from harness_core.late import WEEK_S, Late, day, said
 
 _MUCH: Final = 80
-_READS: Final = {"Codex": 32 << 10, "Gemini": 24_000}
-"""How many bytes of an AGENTS.md they read. They leave out the rest and tell nobody."""
 
 
 def _kept(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
@@ -70,17 +69,27 @@ def watchers(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
         yield Late("late.watchers", f"Since {day(kept['since'])} most of the {most:,} file watchers are taken that Linux gives one user here (fs.inotify.max_user_instances).", "End what nobody uses, or send new work elsewhere.")  # fmt: skip
 
 
+def _codex_bytes(home: Path) -> int:
+    try:
+        with (home / ".codex/config.toml").open("rb") as file:
+            limit = tomllib.load(file).get("project_doc_max_bytes")
+    except OSError, ValueError:
+        limit = None
+    return limit if type(limit) is int and limit >= 0 else 32 << 10
+
+
 def instructions(config: paths.HarnessPaths, now: float) -> Iterator[Late]:
     """An AGENTS.md that is read only in part. Of the machines on which an agent worked on it lately the first by name says so.
     Gemini also reads `.agents/rules`, so for it a file that goes on there is whole."""
     here, all_ = threads.machine(), said(config)
+    reads = {"Codex": _codex_bytes(config.home), "Gemini": 24_000}
     with neighbours.opened(config.state) as db:
         names = dict[str, str](db.execute("SELECT id, name FROM machines").fetchall() if db else ())  # fmt: skip
     for main in shared.repositories(config).values():
         file = main / "AGENTS.md"
         size = file.stat().st_size if file.is_file() else 0
         goes_on = any((main / ".agents/rules").glob("*.md"))
-        lack = [f"{name} reads only its first {most:,} bytes" for name, most in _READS.items() if size > most and not (goes_on and name == "Gemini")]  # fmt: skip
+        lack = [f"{name} reads only its first {most:,} bytes" for name, most in reads.items() if size > most and not (goes_on and name == "Gemini")]  # fmt: skip
         if not lack:
             continue
         id_ = own_changes.identity(main)
