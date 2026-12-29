@@ -48,6 +48,9 @@ PARTS: Final = {"machines": "machines, room, disks, commits, notes, hooks and th
 """What of the harness itself can have a lead of its own. `take_over` keeps who that is, as if the part were a thread before
 them. So it reaches every machine, and goes along with a move and a hand-over."""
 ONCE: Final = "once"
+NOTE: Final = " (note)"
+"""What the name of a piece ends with where somebody was only told something about it, once. So the note and the state of the piece stand side
+by side, and neither takes the place of the other."""
 FOLLOW: Final = "follow"
 """A directed message stays with its addressee. An ordinary one follows the writer. Older messages have neither mark."""
 LED: Final = "led:"
@@ -58,7 +61,7 @@ HARNESS: Final[Address] = (PART, "b5d46474bfecf005c02371c2482df0486f8a4d52")
 only name that every machine has for it."""
 LEADS: Final = "harness desk take-over project"
 """With this whoever leads a whole project says so, once."""
-_THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
+_THREAD: Final = re.compile(r"(?:mcp|thread|node|import):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 OF_TICKETS: Final = ("ticket:", "start:")
 """How the sender of a matter about one ticket begins (`ticket_back`, `ticket_starts`). The program behind it reads the answer itself."""
@@ -145,7 +148,7 @@ CREATE TABLE IF NOT EXISTS desk_lines(
   thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL, ready INTEGER NOT NULL,
   text TEXT NOT NULL, unchecked TEXT NOT NULL, branch TEXT NOT NULL, tip TEXT NOT NULL, file TEXT NOT NULL,
   at REAL NOT NULL, asked TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '', different TEXT NOT NULL DEFAULT '',
-  route TEXT NOT NULL DEFAULT '', PRIMARY KEY(thread, unit)
+  route TEXT NOT NULL DEFAULT '', said REAL NOT NULL DEFAULT 0, PRIMARY KEY(thread, unit)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS desk_asks(
   id TEXT PRIMARY KEY, thread TEXT NOT NULL, unit TEXT NOT NULL, lead TEXT NOT NULL,
@@ -244,7 +247,8 @@ _ASKED: Final = f"""
 
 
 class Line(NamedTuple):
-    """What holds of a unit now. `at` is the time by the clock of whoever wrote it, and `when` by the clock here."""
+    """What holds of a unit now. `at` is the time by the clock of whoever wrote it, and `when` by the clock here. A verdict on a hand-in
+    renews both, for it is news. `said` stays: when its writer said it, by the clock here."""
 
     sender: Address
     unit: str
@@ -262,6 +266,12 @@ class Line(NamedTuple):
     different: str = ""
     route: str = ""
     original: Address | None = None
+    said: float = 0.0
+
+    @property
+    def note(self) -> bool:
+        """Said once to somebody. It says nothing of how the piece stands, or what its writer is at."""
+        return self.route == ONCE and not self.ready
 
     @property
     def key(self) -> str:
@@ -467,10 +477,17 @@ class World:
         mark = self.mark(line.key)
         return mark.first or mark.over if mark.over >= line.at else self.dropped(line)  # fmt: skip
 
+    def unfinished(self) -> dict[Address, Line | Ask]:
+        """The newest thing that each thread has left open on a desk, and so whose work it is. A question to one person says nothing of that."""
+        asks = [(ask.when, ask) for ask in self.asks if ask.kind in KINDS and ask.route != ONCE and self.open(ask)]  # fmt: skip
+        lines = [(line.said, line) for line in self.latest() if line.ready and line.route != ONCE and not self.dealt(line)]  # fmt: skip
+        both = sorted((*asks, *lines), key=lambda one: one[0])
+        return {self.now(one.sender): one for _, one in both if is_thread(one.sender)}
+
     def dropped(self, one: Line | Ask) -> float:
         """Since when its piece is stopped by name (`harness desk stop NAME`). What is said after that is new."""
         when = self.halted.get((self.now(one.sender), one.unit), 0)
-        return when if when >= one.when else 0
+        return when if when >= (one.said if isinstance(one, Line) else one.when) else 0
 
     def became(self, line: Line) -> str:
         """What has become of a line that is over, in words. Nothing if it isn't. A report is over once it was read and its writer is gone
@@ -508,11 +525,11 @@ class World:
         if ask.sender[0] == self.here and self.states.get(ask.sender) not in _STILL[ask.kind]:  # fmt: skip
             return False
         who = self.now(ask.sender)
-        lines = [line for (one, _), line in self.newest.items() if one == who]
-        last = max(lines, key=lambda line: line.when, default=None)
+        lines = [line for (one, _), line in self.newest.items() if one == who and not line.note]  # fmt: skip
+        last = max(lines, key=lambda line: line.said, default=None)
         if not last or not last.ready:
             return True
-        begun = self.began.get(who, 0) > last.when
+        begun = self.began.get(who, 0) > last.said
         return begun or any(self.verdicts.get(x.tip) == "fix" and x.ready and not self.dealt(x) for x in lines)  # fmt: skip
 
     def latest(self, lead: Address | None = None) -> list[Line]:
@@ -522,7 +539,7 @@ class World:
             if lead is not None and not self.on(line, lead):
                 continue
             name = self.now(line.sender), line.unit
-            if name not in newest or newest[name].when < line.when:
+            if name not in newest or newest[name].said < line.said:
                 newest[name] = line
         return list(newest.values())
 
@@ -546,8 +563,7 @@ class World:
             )
         newest: dict[str, Line] = {}
         for line in self.lines:
-            # What agents say about our tools is no unit of anybody's work.
-            if line.sender[1].startswith(NOTICED):
+            if line.note or line.sender[1].startswith(NOTICED):
                 continue
             writer = threads.follow(self.moves, line.sender)
             if writer not in self.projects and writer not in self.repos:
@@ -558,14 +574,14 @@ class World:
                     continue
             elif not project or self.projects.get(writer) != project:
                 continue
-            if line.unit not in newest or newest[line.unit].when < line.when:
+            if line.unit not in newest or newest[line.unit].said < line.said:
                 newest[line.unit] = line
         return sorted(newest.values(), key=lambda x: (-x.when, x.unit))
 
     def said_by(self, mine: Address) -> tuple[list[Line], list[Ask]]:
         """What a thread has on the desks of others, also from before it moved."""
         lines = [line for line in self.lines if self.now(line.sender) == mine]
-        newest = {line.unit: line for line in sorted(lines, key=lambda x: x.when)}
+        newest = {line.unit: line for line in sorted(lines, key=lambda x: x.said)}
         asks = [ask for ask in self.asks if self.now(ask.sender) == mine]
         return [*newest.values()], [ask for ask in asks if not ask.over and ask.kind in KINDS]  # fmt: skip
 
@@ -690,11 +706,24 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
     return found
 
 
-def _over_first(mark: tuple[str, Sequence[Any]]) -> tuple[bool, float]:
-    """What is dealt with, and whose commit it is, goes to the other machines before what was only read. Whatever they don't hear of lies on
-    their desks again."""
-    name, (_, over, _, first) = mark
-    return not (over or name.startswith(_OWN)), -first
+_SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")  # fmt: skip
+
+
+def _needed(
+    marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float
+) -> Row:
+    """The marks that go to the other machines. What is dealt with, and whose commit it is, goes along whole as long as a machine names it, and
+    for a day in any case: whatever they don't hear of lies on their desks again. The newest of all others get the rest of the room: who has
+    read something, was woken for it, or heard of a promise."""
+
+    def gone(name: str) -> bool:
+        its = _SUBJECT.match(name)
+        return bool(named and its and its[1] not in named)
+
+    held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
+    whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
+    read = sorted(marks.keys() - held, key=lambda name: -marks[name][3])
+    return whole | {name: marks[name] for name in read[: max(MOST, 4 * MOST - len(whole))]}  # fmt: skip
 
 
 def everywhere(
@@ -703,9 +732,11 @@ def everywhere(
     names: Collection[str] = (),
     left: Mapping[str, float] = MappingProxyType({}),
     stops: Collection[Row] = (),
+    named: Collection[str] = (),
 ) -> Row:
     """For the other machines: what is open, and for some days what is over. Who gave these threads their work, when those have
-    `left` that are on another machine now, and which have stopped here."""
+    `left` that are on another machine now, and which have stopped here. `named` is every line and question that any machine still has, or
+    nothing if one of them can't be read right now."""
     said = _own(state, now, history=True)
     active = set(names) | left.keys()
     lines = sorted(
@@ -736,7 +767,7 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        "marks": dict(sorted(said["marks"].items(), key=_over_first)[: 4 * MOST]),
+        "marks": _needed(said["marks"], named, now),
         "heirs": said["heirs"],
     }
 
@@ -760,6 +791,7 @@ def _add(world: World, machine: str, said: Row, shift: float) -> None:
             {"asked": "", "seen": "", "different": "", "route": "", "original": None}
             | row
             | whose
+            | {"said": (row.get("said") or row["at"]) + shift}
         )
         world.lines.append(Line(**{name: about[name] for name in Line._fields}))
     for row in said.get("asks", ()):
@@ -848,7 +880,7 @@ def _pieces(state: Path, world: World, wait: float) -> None:
     from harness_core import readings, who_hears
 
     world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}  # fmt: skip
-    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].when)}  # fmt: skip
+    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].said) if not line.note}  # fmt: skip
     ready = [line for line in world.newest.values() if line.ready and line.tip]
     with suppress(*readings.broken()):
         its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
@@ -1307,9 +1339,11 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
                 )
 
 
-def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None) -> set[str]:  # fmt: skip
+def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:  # fmt: skip
     """These threads of this machine, and all others of it that are above somebody, also if they are settled by now."""
     found = world(state, here)
+    if named is not None and not (found.trouble or found.unread or found.lost):
+        named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
     if origins is not None:
         origins.update(
@@ -1486,6 +1520,7 @@ def say(
     ids: list[str] = []
     route = "" if directed is None else ONCE if directed else FOLLOW
     report = FOLLOW if naming else route
+    place = unit + NOTE * (report == ONCE and not ready)
     with writing(state, wait) as db:
         if naming:
             leads_now(db, naming, naming.now(lead), [mine], now)
@@ -1494,13 +1529,15 @@ def say(
             for name in ("asked", "seen", "different", "route"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE desk_lines ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")  # fmt: skip
+            if "said" not in columns:
+                db.execute("ALTER TABLE desk_lines ADD COLUMN said REAL NOT NULL DEFAULT 0")  # fmt: skip
             db.execute(
                 "INSERT OR REPLACE INTO desk_lines "
-                "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(thread, unit, lead, ready, text, unchecked, branch, tip, file, at, asked, seen, different, route, said) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     thread,
-                    unit,
+                    place,
                     to,
                     int(ready),
                     text,
@@ -1513,6 +1550,7 @@ def say(
                     seen,
                     different,
                     report,
+                    now,
                 ),  # fmt: skip
             )
         for kind, (what, meanwhile) in (asks or {}).items():
@@ -1522,11 +1560,11 @@ def say(
                 "INSERT INTO desk_asks(id, thread, unit, lead, kind, text, meanwhile, at, over) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 (id_, thread, unit, to, kind, what, meanwhile, now),
             )
-        kinds = [report or ("ready" if ready else "report")] if text else []
-        kinds += [f"{route}:{id_}" for id_ in ids] if route else list(asks or {})
+        kinds = [(place, report or ("ready" if ready else "report"))] if text else []
+        kinds += [(unit, f"{route}:{id_}") for id_ in ids] if route else [(unit, kind) for kind in asks or {}]  # fmt: skip
         db.executemany(
             "INSERT INTO desk_past(at, thread, unit, lead, kind) VALUES(?, ?, ?, ?, ?)",
-            [(now, thread, unit, to, kind) for kind in kinds],
+            [(now, thread, about, to, kind) for about, kind in kinds],
         )
         db.execute(
             "DELETE FROM desk_past WHERE at < ? AND (at < ? OR instr(kind, ':') = 0)",
@@ -1644,7 +1682,12 @@ def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
 
 def ours(ask: Ask) -> bool:
     """Whether the harness has said it itself. Then no thread stands behind it that could read an answer."""
-    return not _THREAD.match(ask.sender[1])
+    return not is_thread(ask.sender)
+
+
+def is_thread(who: Address) -> bool:
+    """Whether this is a thread, and not a part of the harness that speaks in its own name."""
+    return bool(_THREAD.match(who[1]))
 
 
 _OWN: Final = "own:"
@@ -1753,12 +1796,13 @@ def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: 
     return found
 
 
-def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> list[Line]:  # fmt: skip
-    """These lines are dealt with. The next state of the unit comes back by itself."""
+def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> tuple[list[Line], list[str]]:  # fmt: skip
+    """These lines are dealt with, and which names no line has. The next state of the unit comes back by itself."""
     lines = [line for line in world_.latest(lead) if not world_.dealt(line)]
     found = [line for line in lines if line.unit in names or line.key in names]
-    if lost := set(names) - {line.unit for line in found} - {x.key for x in found}:
-        raise No("desk_no_line", f"No line on your desk is called {', '.join(sorted(lost))}. `harness desk` shows them.")  # fmt: skip
+    lost = sorted(set(names) - {line.unit for line in found} - {x.key for x in found})
+    if not found:
+        raise No("desk_no_line", f"No line on your desk is called {', '.join(lost)}. `harness desk` shows them.")  # fmt: skip
     rows = [(line.key, line.at, line.at, "", now) for line in found]
     rows += [
         (f"taken:{x.key}", x.at, x.at, "", now)
@@ -1766,7 +1810,7 @@ def take(state: Path, world_: World, lead: Address, names: Collection[str], now:
         if x.sender[1].startswith(NOTICED)
     ]
     _set(state, rows)
-    return found
+    return found, lost
 
 
 def seen(
@@ -1922,10 +1966,12 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
+    open_ = world_.unfinished()
     for who in selected:
-        old = who_hears.leads(world_, who)
+        line = open_.get(who) or world_.last_line.get(who)
+        old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] else None)  # fmt: skip
         if old and old != lead:
-            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or who[1])
+            before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip
         rows.append((prefix + "\t".join(who), to + ("\t" + "\t".join(old) if old and old != lead else "")))  # fmt: skip
     called = unit_of(world_.titles.get(lead, ("", 0))[0]) or lead[1]
     changed = db.execute(

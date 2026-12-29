@@ -255,8 +255,8 @@ class Known:
     """By commit, and by commit and writer."""
     plans: list[Plan] = field(default_factory=list[Plan])
     stops: list[Stop] = field(default_factory=list[Stop])
-    waits: dict[str, str] = field(default_factory=dict[str, str])
-    """By commit, why no reader is at a hand-in and when one begins."""
+    waits: dict[tuple[Address, str], str] = field(default_factory=dict[tuple[Address, str], str])  # fmt: skip
+    """By writer and commit, why no reader is at a hand-in and when one begins."""
     repositories: dict[tuple[Address, str], set[_HandIn]] = field(default_factory=dict[tuple[Address, str], set[_HandIn]])  # fmt: skip
     """Open hand-ins by writer and full tip. Reports that disagree are all kept, in either order."""
 
@@ -279,6 +279,12 @@ class Known:
         its = [one for one in self.plans if self.world.now(one.lead) == lead]
         its = [one for one in its if one.unit in (unit, "")]
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
+
+    def why_waits(self, writer: Address, tip: str) -> str:
+        """Why no reader is at this hand-in of theirs. Somebody else's of the same commit can wait for another reason. An older harness on the
+        machine where it was handed in doesn't say whose it is."""
+        mine = threads.follow(self.world.moves, writer), tip
+        return self.waits.get(mine) or self.waits.get(((writer[0], ""), tip), "")
 
     def _words(self, lead: Address, unit: str) -> list[list[Stop]]:
         """What was said of this unit at a shell, by its lead, and by its name by each lead over that one, each the newest last."""
@@ -395,7 +401,7 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):  # fmt: skip
             found["stops"].append(dict(row))
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
-            ask = "SELECT tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
+            ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
             ask = """SELECT r.id, h.at FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
                        JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
@@ -432,8 +438,10 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
     for row in said.get("stops", ()):
         who, when = (machine, row["who"]), row["at"] + shift
         known.stops.append(Stop(who, row["unit"], bool(row["stops"]), when))
-    known.waits |= {row["tip"]: row["why"] for row in said.get("waits", ())}
     world = known.world
+    for row in said.get("waits", ()):
+        by = threads.follow(world.moves, (machine, row["thread"])) if row.get("thread") else (machine, "")  # fmt: skip
+        known.waits[by, row["tip"]] = row["why"]
     if (
         machine in world.unread
         or machine != world.here
@@ -1273,7 +1281,7 @@ def note(its: Known, line: desk.Line, now: float) -> str:
         return ""
     lead = its.world.now(line.lead)
     one = its.of(line.tip)
-    if (waits := its.waits.get(line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
+    if (waits := its.why_waits(line.sender, line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
         return waits
     if not one:
         if its.stopped(lead, line.unit):
@@ -1311,7 +1319,7 @@ def _comes(its: Known, line: desk.Line, now: float) -> bool:
     """Whether a reader begins with this by itself. If none has for an hour, its lead is woken all the same."""
     lead = its.world.now(line.lead)
     plan = its.plan(lead, line.unit)
-    nobody = its.waits.get(line.tip, "").startswith("nobody ")
+    nobody = its.why_waits(line.sender, line.tip).startswith("nobody ")
     return bool(plan and plan.target and not nobody and not its.stopped(lead, line.unit) and now - line.when < COMES_S)  # fmt: skip
 
 
@@ -1351,9 +1359,10 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
     """Take in what T3 knows of the readers of this thread, and bring each verdict to the desk of its lead, once. The other
     machines are to know it soon, because the lead may be on one of them. `spreads` is for whoever does that itself.
 
-    A verdict counts as brought once it lies there. If somebody else writes into one of the two stores for longer than `wait`,
-    it is as if nobody had looked, and the next look brings it. Of two that look at once the second one finds nothing, and if
-    the desk can't be written, all of it is taken back. What lies there from a look that was cut off may be answered by now."""
+    A verdict counts as brought once it lies there. What the lead has dealt with stays so, unless its reader says no. If somebody else
+    writes into one of the two stores for longer than `wait`, it is as if nobody had looked, and the next look brings it. Of two that look
+    at once the second one finds nothing, and if the desk can't be written, all of it is taken back. What lies there from a look that was
+    cut off may be answered by now."""
     news = settle(state, mine, now, wait)
     with migration_view.opened(store(state)) as db:
         ask = (
@@ -1369,7 +1378,9 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
         ask = "UPDATE readings SET told = 1 WHERE told = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id"
         ended = {row[0] for row in db.execute(ask, (json.dumps(ends),)).fetchall()}
         for one in [one for one in its.readings if one.id in ended]:
-            desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
+            line = its.world.newest.get((its.world.now(mine), one.unit))
+            if one.state == FIX or not line or line.tip != one.tip or not its.world.dealt(line):  # fmt: skip
+                desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
             there = (
                 x for x in its.world.asks if x.sender == mine and x.when >= one.when
             )
@@ -1476,8 +1487,8 @@ def _leaves(its: Known, one: Reading) -> str:
 
 
 def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
-    """What became of readings that this thread had begun on another machine. T3 does not bring them after a move. One at a
-    turn, the newest first."""
+    """What became of readings that this thread had begun on another machine, or whoever has left it their desk, and of those of somebody
+    else that count for their hand-ins as well. T3 does not bring them after a move. One at a turn, the newest first."""
     world = desk.glimpse(state, mine[0])
     if mine not in {world.now(old) for old in world.moved}:
         return ""
@@ -1485,10 +1496,11 @@ def _from_before(state: Path, mine: Address, now: float, room: int) -> str:
     with migration_view.opened(store(state)) as db:
         ask = "SELECT id FROM reading_heard WHERE thread = ?"
         had = {row[0] for row in db.execute(ask, (mine[1],))} if db else set[str]()
-    came = [x for x in its.readings if x.writer[0] != mine[0] and world.now(x.writer) == mine]  # fmt: skip
+    tips = {x.tip for x in world.lines if x.ready and x.tip and x.sender[0] != mine[0] and world.now(x.sender) == mine}  # fmt: skip
+    came = [x for x in its.readings if (x.writer[0] != mine[0] if world.now(x.writer) == mine else x.tip in tips and x.state in (GO, FIX))]  # fmt: skip
     came = [x for x in came if x.state != OPEN and x.id not in had and now - x.when < desk.KEPT_S]  # fmt: skip
     one = max(came, key=lambda x: x.when, default=None)
-    if not one or len(said := heard(its, one)) >= room:
+    if not one or len(said := shared(its, one, mine) or heard(its, one)) >= room:
         return ""
     with writing(state, desk.HOOK_S) as db:
         db.execute("INSERT OR IGNORE INTO reading_heard(thread, id, at) VALUES(?, ?, ?)", (mine[1], one.id, now))  # fmt: skip
