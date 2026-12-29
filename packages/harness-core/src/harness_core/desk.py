@@ -431,6 +431,22 @@ class World:
                 newest[name] = line
         return list(newest.values())
 
+    def _after_landing(self, line: Line) -> Line:
+        if not line.progress:
+            return line
+        mark = self.mark(line.key)
+        if mark.said not in (LANDED, LIVE) or not line.at <= mark.over < line.reported or line.updated <= mark.first or self.dropped(line):
+            return line
+        return Line(
+            *(line.sender, line.unit, line.lead, False, line.progress, "", line.branch, line.tip, line.progress_file),
+            line.reported,
+            line.updated,
+            route=line.route,
+            original=line.original,
+            said=line.updated,
+            reported=line.reported,
+        )
+
     def units(self, project: str, mine: Address | None = None) -> list[Line]:
         if mine is None:
             repos = {repo for who, title in self.projects.items() if title == project for repo in self.repos.get(who, ())}
@@ -463,7 +479,8 @@ class World:
                 newest[line.unit] = line
         for unit, line in newest.items():
             if line.progress:
-                newest[unit] = line._replace(text=line.progress, when=line.updated)
+                shown = self._after_landing(line)
+                newest[unit] = shown._replace(text=line.progress, when=line.updated)
             elif not line.ready and (hand := hands.get(unit)) and hand.tip == line.tip:
                 if self.now(hand.lead) == self.now(line.sender) and not self.dealt(hand):
                     newest[unit] = hand._replace(text=line.text, when=line.when)
@@ -485,7 +502,8 @@ class World:
         return self.now(one.lead) == lead or self.hears(one).whom == lead
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
-        lines = [x for x in self.latest(lead) if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
+        reports = map(self._after_landing, self.latest(lead))
+        lines = [x for x in reports if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
         asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]
         lines.sort(key=lambda line: (not line.ready, line.when))
@@ -1379,6 +1397,18 @@ def spread(state: Path, now: float) -> None:
             neighbours.begin()
 
 
+def _withdraws(text: str, unit: str, tip: str) -> bool:
+    if re.match(r"I (?:withdraw|withdrew) " + re.escape(unit) + r"(?:\.(?: |$)|$)", text, re.I):
+        return True
+    declaration = re.match(r"(?:Withdrawn|Dropped)(?: by [\w -]+|, [\w -]+)?[.:] ", text, re.I)
+    if not declaration:
+        return False
+    scope = text[declaration.end() :].partition(". ")[0].removesuffix(".").casefold()
+    if commit := re.fullmatch(r"do not land ([0-9a-f]{7,40})", scope):
+        return tip.startswith(commit[1])
+    return bool(re.fullmatch(r"nothing of (?:it|this (?:submission|hand-in)) (?:goes|will go) (?:on|onto|to) (?:main|the main line)", scope))
+
+
 def say(
     state: Path,
     mine: Address,
@@ -1420,8 +1450,9 @@ def say(
         save = bool(text)
         if text and not ready and report != ONCE and tip:
             hand = db.execute(
-                "SELECT tip, lead, route, at, progress, progress_file, reported FROM desk_lines WHERE thread = ? AND unit = ? AND ready AND at > ?",
-                (thread, unit, now - KEPT_S),
+                """SELECT tip, lead, route, at, progress, progress_file, reported FROM desk_lines
+                   WHERE thread = ? AND unit = ? AND at > ? AND (ready OR (tip = ? AND at >= ?))""",
+                (thread, unit, now - KEPT_S, tip, now),
             ).fetchone()
             if hand:
                 revision, recipient, sent, at, previous, previous_file, reported = hand
@@ -1429,7 +1460,7 @@ def say(
                     save = False
                 elif revision == tip and sent == ONCE and recipient != to:
                     place, report = unit + NOTE, ONCE
-                elif revision == tip:
+                elif revision == tip and not _withdraws(text, unit, tip):
                     save = False
                     if (previous, previous_file) != (text, file):
                         db.execute(
@@ -1736,8 +1767,8 @@ class _Shown:
 
     def read(self, lead: Address, lines: Collection[Line], asks: Collection[Ask], now: float) -> None:
         both = (*lines, *asks)
-        names = [*(one.key for one in lines), *(one.id for one in asks)]
-        self.rows += [(name, one.at, 0.0, "", now) for name, one in zip(names, both, strict=True)]
+        self.rows += [(one.key, one.at, 0.0, "", now) for one in lines if one.ready or not one.reported]
+        self.rows += [(one.id, one.at, 0.0, "", now) for one in asks]
         self.rows += [(read_by(one, lead), one.at, 0.0, "", now) for one in both]
         self.began |= {lead[1]} if both else set()
 
