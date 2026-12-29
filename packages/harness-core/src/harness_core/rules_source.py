@@ -465,11 +465,17 @@ class Watch:
 
 
 def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
-    """Each listener sees its own deadline, including on the first look after a restart."""
     now = Watch(stamp(config), starting(config))
-    if now.source and (now != was or full and _behind(config)):
+    if now == was and not full:
+        return now
+    if not now.source and not (config.state / "rules" / NAME).is_file():
+        return now
+    refresh = (
+        now != was or full and said(config, "here").get("has_start") != bool(now.start)
+    )
+    if now.source and (refresh or full and _behind(config)):
         migration_view.away("from harness_cli.rules_bring import due; due()")
-    elif now != was and (config.state / "rules" / NAME).is_file():
+    elif refresh:
         migration_view.away("from harness_cli.rules_bring import due; due(local=True)")
     return now
 
