@@ -254,10 +254,12 @@ class Place:
     wait: float = 3600
     # What it waits for as long as no copy goes, and nothing once one does.
     waits: Callable[[str], None] = lambda _why: None
-    # So many go right now.
-    going: int = 0
-    until: float = math.inf
-    """When the patience of all copies together ends. After that they go without room, one after the other."""
+    going: set[int] = field(default_factory=set[int])
+    """The threads whose copy goes right now."""
+    patience: float = math.inf
+    """So long they wait while none of them goes. After that they go without room, one after the other."""
+    idle: float = field(default_factory=time.monotonic)
+    """Since when none goes."""
     late: bool = False
     """Whether one has begun without room."""
     alone: threading.Lock = field(default_factory=threading.Lock)
@@ -277,11 +279,13 @@ class Place:
             least = Size(min(asks.cores, most.cores), min(asks.memory, most.memory), min(asks.disk, most.disk))  # fmt: skip
             ask = Ask(Work(step, limit), folder, least, self.purpose, self.wait, "ways")
             done = self._asks(room, ask)
-            self.going -= not done.never_began
         except HarnessError as error:
             if error.code not in _ALONE:
                 raise
             return self._alone(argv, folder, env, limit)
+        finally:
+            self.going.discard(threading.get_ident())
+            self.idle = time.monotonic()
         if done.outcome == "finished":
             return "" if done.exit_code == 0 else f"it ended with {done.exit_code}"
         return f"{done.outcome} {done.reason}".strip().replace("_", " ")
@@ -289,19 +293,22 @@ class Place:
     def _asks(self, room: Room, ask: Ask) -> Outcome:
         """With room, or once the patience has ended without it. Then the wait is only for memory, disk space and the copy before this one."""
         go = partial(room.run, stop=self.stop, tell=self._tell, begun=self._begun)
-        done = go(replace(ask, wait=max(0.0, min(ask.wait, self.until - time.monotonic()))))  # fmt: skip
-        if done.outcome != "no_room" or time.monotonic() < self.until:
+        left = 0.0 if self.late else self.idle + self.patience - time.monotonic()
+        done = go(replace(ask, wait=max(0.0, min(ask.wait, left))))
+        if done.outcome != "no_room" or self.patience == math.inf:
             return done
         with self.alone:
+            while self.going and not self.stop.wait(0.2):
+                pass
             self.late = True
             return go(replace(ask, anyway=True))
 
     def _tell(self, reason: str) -> None:
-        if reason in WHY and self.going < 1:
+        if reason in WHY and not self.going:
             self.waits(WHY[reason])
 
     def _begun(self) -> None:
-        self.going += 1
+        self.going.add(threading.get_ident())
         self.waits("")
 
     def _alone(self, argv: list[str], folder: Path, env: dict[str, str], limit: float) -> str:  # fmt: skip

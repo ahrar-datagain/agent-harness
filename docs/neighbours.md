@@ -46,7 +46,7 @@ first one comes again when it says something else, for example that the lines cl
   where it is. It reads its own line once it goes on, and `harness radar` has the address again then.
 - **So is a thread that somebody has stopped, and one whose turn was asked for an hour ago and never began.** Nobody reads a message there.
   From 27 December 2026 one of these hung for 36 hours, and other agents wrote it 38 messages. It holds no claim and no room either,
-  however many messages it gets: the hour counts from when its turn was asked for.
+  however many messages it gets. The hour counts from its first message that waits, or from the end of the turn before if that was later.
 - **Each is told by its own machine**, once for each pair and place. More edits there are no new reason. At most three
   other threads are named in one reading: first a migration number, then a clash, then others that wait for an answer, then
   those who were at it last.

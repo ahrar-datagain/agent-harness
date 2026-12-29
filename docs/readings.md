@@ -29,8 +29,8 @@ If nobody has room, the line says at what time somebody will.
 
 `stop` and `go-on` also work in a shell without a thread. Then they count for all units of all leads, and only a shell lifts
 what a shell has stopped. By its name a lead can also stop a piece of whoever they lead, or of the whole project if they lead that, and
-only they lift it. A piece that was dropped by its name stays dropped until its name is said again: `stop` and `go-on` for all units
-leave it alone. Another machine hears it with the next exchange, usually within a minute.
+only they lift it. That goes for the piece of a closed thread too. A piece that was dropped by its name stays dropped until its name
+is said again: `stop` and `go-on` for all units leave it alone. Another machine hears it with the next exchange, usually within a minute.
 
 ## As a writer
 
@@ -213,7 +213,7 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | When | What |
 | --- | --- |
 | Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
-| It is there already | Nobody gets a second line. Two reports are one fault if they are about the same function and three quarters of the words of the shorter one stand in the other. The line notes the second number too, and counts as grave as the graver of the two. |
+| It is there already | Nobody gets a second line. Two reports are one fault if they are about the same function, or about lines near each other where there is none, and three quarters of the words of the shorter one stand in the other. The line notes the second number too, and counts as grave as the graver of the two. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
@@ -239,7 +239,8 @@ Mends: 3fa1b2c4 77b0c1d2
 is asked at one place, and a commit that was taken back there names nothing.
 
 - **The repair is in, and its commit doesn't name the fault:** `git commit --allow-empty -m "..."` with that line does it as well.
-- **It comes back:** then it is a new line with a number of its own, because the old one is used up.
+- **It comes back:** then it is a new line with a number of its own, because the old one is used up. The same words about the same version, or
+  without one, are only the old report once more.
 - **Is there a repair that isn't live yet?** `harness older 3fa1b2c4` looks for a commit on this machine that names it. Nobody watches that.
 
 ```sh

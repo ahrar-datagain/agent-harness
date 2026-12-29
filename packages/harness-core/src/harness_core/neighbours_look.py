@@ -1265,6 +1265,7 @@ def _say_all(
         return {
             **{key: getattr(t, key) for key in same},
             **({"no_start": True} if not t.began else {}),
+            **({"asked": t.asked} if t.asked else {}),
             "ticket": tickets.get(t.id, {}).get("ticket") or t.ticket,
             **{"folder": at, "own": bool(t.folder)},
             "repos": sorted({ids[git] for git in in_ if git in ids}),
@@ -1291,7 +1292,7 @@ def _say_all(
         id_: {
             k: v
             for k, v in row.items()
-            if k not in ("state", "last", "began", "no_start")
+            if k not in ("state", "last", "began", "no_start", "asked")
         }
         | {"waits": row["state"] == threads.WAITS}
         for id_, row in rows.items()

@@ -193,7 +193,7 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
-        if left := sorted({one.unit for one in its.stops if one.unit and its.world.now(one.who) == mine and its.stopped(mine, one.unit)} - {*units}):  # fmt: skip
+        if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")  # fmt: skip
         if still:
             out.append(f"But {', '.join(still)} was also stopped by a lead over you or at a shell. Only they lift that.")  # fmt: skip

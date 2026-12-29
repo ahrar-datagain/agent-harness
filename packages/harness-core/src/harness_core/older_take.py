@@ -176,7 +176,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
 
 def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
     """Look up all the places together. The version that the reader names goes before the live one. A path that neither has can be one of
-    another project, so nobody says then which repository it is in."""
+    another project, so nobody says then which repository it is in, and it goes to the project of its reader."""
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -206,13 +206,14 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                     found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base  # fmt: skip
     words_: list[Word] = []
     for n, (word, one, options) in enumerate(rows):
-        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 and not word.path else "", word.path, "", word.base)  # fmt: skip
+        only = options[0] if len(options) == 1 else ""
+        _, repo, path, place, base = found.get(n) or (False, "" if word.path else only, word.path, "", word.base)  # fmt: skip
         if one.piece is not None:
             id_ = older.number(word.project, word.piece, word.what)
         else:
             id_ = older.number(repo, path, place or word.line, word.what)
         root = repos.get(repo)
-        said = older.project(root) if root else ""
+        said = older.project(home) if (home := root or repos.get(only)) else ""
         words_.append(word._replace(id=id_, repo=repo, name=root.name if root else "", path=path, place=place, base=base, project=said or word.project))  # fmt: skip
     return words_
 
@@ -231,11 +232,11 @@ def named(state: Path, world: desk.World, now: float) -> Row:
     before: Row = older.kept(state, "live")["live"].get("at", {})
     at: Row = {}
     for repo, root in older.repositories(state).items():
-        at[repo] = before.get(repo) or ["", {}]
         with suppress(HarnessError, OSError, ValueError):
-            if (tip := running.of(state, root).tip) and tip != at[repo][0]:
+            if tip := running.of(state, root).tip:
+                had = before.get(repo) or [""]
                 # harness: allow-loop-io one question for each repository whose live version is new
-                at[repo] = [tip, older_git.repairs(root, tip, now)]
+                at[repo] = had if had[0] == tip else [tip, older_git.repairs(root, tip, now)]  # fmt: skip
     its = {id_: commit for _, found in at.values() for id_, commit in found.items()}
     open_ = {number for one in older.open_(state, world) for number in one.numbers}
     return {"at": at, "of": {id_: its[id_] for id_ in its.keys() & open_}}
