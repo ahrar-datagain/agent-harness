@@ -20,9 +20,9 @@ minutes since then instead of 12, so it should be about 8 minutes now. That is a
 4. The command line program goes to npm if npm lacks its number, because the pages that come next describe it.
 5. The new `web` starts, and after it whatever else the new settings concern, for example Caddy.
 6. The script asks for three pages, searches once, and does both again a minute later.
-7. Once the release has passed both checks, nucleus installs any new command line program from npm. It checks the commit and version
-   before moving the link, then changes only the version in [the `colophon.program` row](everywhere.md). The other machines fetch
-   the program from nucleus. If somebody moves the link back by hand, it stays there until a release brings a new program.
+7. Every ten minutes nucleus looks for a new command line program in the release that passed both checks, installs it from npm
+   and changes [the number in `colophon.program`](everywhere.md) for the other machines. If somebody moves the link back by hand,
+   it stays there until a release brings a new program.
 
 At the end the lead has one line [on the desk](desk.md). Visitors wait a few seconds while a part starts again. When 0.56.5 went live, none of 1,500
 requests failed, and the slowest took seven seconds. New settings can cost the requests of one or two seconds.
@@ -35,7 +35,7 @@ requests failed, and the slowest took seven seconds. New settings can cost the r
 | A version that doesn't work | The version before comes back, with its settings. [Changes of the database stay](#going-back) |
 | Something, and somebody brings a version live by hand in the same minutes | Theirs stays, and the line says so |
 | A new command line program that npm refuses | The rest goes live all the same. It is said once, and the next version tries again |
-| npm is slow to show the program, the row is missing or has changed shape, or installation fails | The release stays live. Nucleus keeps the old program, says why once and tries again each minute |
+| npm is slow, the row lacks its number or installation fails | The release stays live. Nucleus keeps the old program, says why once and tries again in ten minutes |
 | Anything while no machine has room for the checks | It waits, and tries again each minute |
 
 ## Going back
@@ -47,8 +47,7 @@ The programs and the settings go back. **What the version has changed in the dat
   can't go on, the number of the new one belongs into `stop_first` in Colophon's `scripts/release.sh`, and then it waits for a person.
 - **A migration that fails leaves nothing of itself behind,** and the version before runs on. Migrations of the same version that came before it
   stay.
-- **npm keeps the command line program** that the version brought. The number can't be used again. A release that fails its checks
-  leaves the program on nucleus and the list alone. Going back by hand cancels a pending install and leaves an installed program in place.
+- **npm keeps the command line program** that the version brought. The number can't be used again.
 
 ## What waits for a person
 
