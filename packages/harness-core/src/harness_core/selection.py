@@ -11,7 +11,7 @@ from itertools import batched, zip_longest
 from pathlib import Path
 from typing import Any
 
-from harness_core import catalog, files, paths, t3_runs
+from harness_core import catalog, files, paths, t3_runs, trial_sqlite
 from harness_core.errors import HarnessError
 
 DAY = 86400
@@ -105,16 +105,13 @@ def store(*, write: bool = False, create: bool = False, wait: float = 2, binding
             files.ensure_private_dir(path.parent)
             os.close(files.open_private_append(path))
         info = _safe(path)
-        with closing(
-            sqlite3.connect(
-                path.as_uri() + ("?mode=rw" if write else "?mode=ro"),
-                uri=True,
-                timeout=wait,
-                isolation_level=None,
-            )
-            if write or binding
-            else files.open_sqlite(path, timeout=wait, isolation_level=None)
-        ) as db:
+        if write:
+            conn = trial_sqlite.connect(path, timeout=wait)
+        elif binding:
+            conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=wait, isolation_level=None)
+        else:
+            conn = files.open_sqlite(path, timeout=wait, isolation_level=None)
+        with closing(conn) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
             if create:
