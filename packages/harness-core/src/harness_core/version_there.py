@@ -341,9 +341,11 @@ def hooks(shop: Path, *, skipped: list[str] | None = None) -> list[str]:
 
 
 def stopped(now: float) -> list[str]:
-    """What runs here by itself once an hour, if it hasn't. The two files are of the listener and of a timer, and either will do."""
-    last = [one.stat().st_mtime for one in (state() / "listener/hour", state() / "known.json") if one.exists()]  # fmt: skip
-    late = now - max(last, default=now)
+    """Report a late hourly look even if the disk timer has run its part."""
+    try:
+        late = now - (state() / "listener/hour").stat().st_mtime
+    except FileNotFoundError:
+        return []
     return [f"the hourly look ran last {late / 60:.0f} minutes ago"] if late > 1.4 * HOUR_S else []  # fmt: skip
 
 
