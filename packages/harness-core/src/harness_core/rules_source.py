@@ -534,19 +534,18 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
         if not stat.S_ISREG(info.st_mode):
             return None
         size = info.st_size
+        counts = {"bytes": size}
         unit, limit = "bytes", ANTIGRAVITY_READS
         fix = "Move reference material out of the instructions."
         if file.name in CLAUDE_FILES:
             unit, limit = "lines", 200
+            with file.open("rb") as lines:
+                counts["lines"] = sum(1 for _ in lines)
         elif file.name == "AGENTS.md" and size > limit:
             if size > AGENTS_BYTES or (file.parent / CONTINUATION).is_file():
                 limit = AGENTS_BYTES
             else:
                 fix = f"Shorten it or generate `{CONTINUATION}` beside it for Antigravity."
-        counts = {"bytes": size}
-        if unit == "lines" or (root and size > limit):
-            with file.open("rb") as lines:
-                counts["lines"] = sum(1 for _ in lines)
         if (count := counts[unit]) <= limit:
             return None
         path = file.relative_to(root) if root else file
