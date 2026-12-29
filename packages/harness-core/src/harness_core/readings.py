@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
@@ -142,7 +143,7 @@ _ASKED: Final = f"""
 """Children whose task has the mark of a reading. Answers come whole: the verdict is the last block."""
 _HELPED: Final = f"""
     SELECT CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.title', '$.providerInstanceId',
-                '$.executedModel', '$.childThreadId', '$.remoteChild.threadId') END
+                '$.executedModel', '$.childThreadId', '$.remoteChild.threadId', '$.startedAt', '$.completedAt') END
       FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ? AND c.origin = 'app_owned'
 """
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
@@ -652,7 +653,7 @@ def hands(ran: Iterable[tuple[str, ...] | None]) -> set[str]:
     found = set[str]()
     for one in ran:
         by, model = one[:2] if one else ("", "")
-        families = receipts.resolve_model_families(by, model=model) if model else None
+        families = receipts.resolve_model_families(by, model=model)
         if not families:
             return set()
         found |= {by, *map(consult.normalize_provider, families)}
@@ -758,7 +759,7 @@ def read_before(its: Known, mine: Address, lead: Address, unit: str, piece: Piec
     return [one for one in before if one.state != VOID and one.tip != piece.tip]
 
 
-def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
+def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str] | None, place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
     """Which reader may have this commit now. `place` says who has room: the preferred target if there is one, and never one of these
     providers. Whoever has read a part of it goes on. With `anew` it is one in the place of another, so that one doesn't. A
     reader whose own provider has written it is none, whoever has named it. Whoever has read a part goes on, unless the lead has
@@ -772,7 +773,7 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
     plan, last = its.plan(now(lead), unit), its.of(piece.tip)
-    named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
+    named = plan.target if plan and plan.target != ANY and (not by or not another(*by, plan.target)) else {}  # fmt: skip
     led = str(named.get("providerInstanceId", ""))
     failed = {one.model.partition("/")[0]: one.ended for one in before if one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
@@ -787,6 +788,10 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
         named = {**(named or its_own), "environmentId": old.reader[0]}
     got = place(named, failed.keys() - ({led} if plan and failed.get(led, 0) < plan.when else set()))  # fmt: skip
     if not got.machine:
+        from harness_core import fresh_readers
+
+        if fresh_readers.needs_name(got.why):
+            return Step(got.why, until=got.until)
         return Step(_no_room(got), waits=True, until=got.until)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}  # fmt: skip
     same = old and (old.reader[0], old.target["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])  # fmt: skip
@@ -981,7 +986,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
         elif step.last:
             head.append(f"Another reader has read {step.last.tip} of it.")
     if known_ := last or repair:
-        if known_.tip in piece.older:
+        if known_.base == piece.base and known_.tip in piece.older:
             whole = "" if last else f". The whole piece: {range_}"
             range_ = f"git diff {known_.tip} {piece.tip}{whole}"
         else:
@@ -1156,31 +1161,93 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
-def helped(mine: Address) -> dict[str, str] | None:
-    """The providers with which the helpers of this thread have really worked, but for those that only read, and the title of one helper
-    of each. A helper can have gone on with another one than it was begun with. None if nobody can say it of one of them. Of one
-    on another machine T3 only says which model that was in the end."""
+@dataclass
+class Writers:
+    wrote: set[str]
+    perhaps: set[str]
+    helped: dict[str, str]
+    unknown: bool
+
+    def add(self, model: tuple[str, ...] | None, title: str = "") -> None:
+        providers = hands([model])
+        if not providers:
+            self.unknown = True
+        self.wrote.update(providers)
+        if title:
+            self.helped.update(dict.fromkeys(providers, title))
+
+
+def _lines(repo: Path, pairs: Sequence[tuple[str, str]], files: Collection[str] = ()) -> Iterable[tuple[int, str, str, str]]:  # fmt: skip
+    """Changed lines by pair and path. With commit pairs on stdin, Git compares the first commit to the second as its parent."""
+    from harness_core import calm_git, own_changes
+
+    data = "".join(f"#{i}\n{b} {a}\n" for i, (a, b) in enumerate(pairs))
+    paths = files if len(files) <= own_changes.FEW else ()
+    raw = calm_git.look(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--no-commit-id", "-r", "-U0", "--no-renames", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--", *paths, data=data.encode(), more={"core.quotePath": "false"})  # fmt: skip
+    i, path, hunk = 0, "", None
+    for row in raw.decode(errors="surrogateescape").split("\n"):
+        if row.startswith("#"):
+            i, hunk = int(row[1:]), None
+        elif row.startswith("diff --git "):
+            path, hunk = own_changes.path_in(row), None
+        elif row.startswith("@@ "):
+            hunk = own_changes.place_in(path, row.partition(" @@")[2])
+        elif hunk is not None and row.startswith(("+", "-")) and row[1:].strip():
+            yield i, path, row, hunk
+
+
+def _matches(piece: Piece, here: Collection[str], now: float) -> Iterable[tuple[str, t3_runs.ModelAt | None]]:  # fmt: skip
+    from harness_core import calm_git, own_changes
+
+    repo = piece.folder
+    lines = defaultdict[tuple[str, str], set[str]](set)
+    declarations = {"+": set[tuple[str, str]](), "-": set[tuple[str, str]]()}
+    for _, path, row, place in _lines(repo, [(piece.base, piece.tip)]):
+        lines[path, row].add(place)
+        if name := own_changes.definition(row):
+            declarations[row[0]].add((path, name))
+    added = declarations["+"] - declarations["-"]
+    files = {path for path, _ in lines}
+    turns = t3_runs.snapshots(here, files, now)
+    refs = sorted({ref for _, _, a, b in turns for ref in (a, b) if ref.startswith("refs/") and not re.search(r"\s", ref)})  # fmt: skip
+    raw = calm_git.look(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)", data="".join(f"{ref}\n" for ref in refs).encode()) if refs else b""  # fmt: skip
+    ids = {ref: row.split()[0] for ref, row in zip(refs, raw.decode().splitlines(), strict=True) if row.endswith(" commit")}  # fmt: skip
+    pairs = ((th, by, ids[a], ids[b]) for th, by, a, b in turns if a in ids and b in ids)  # fmt: skip
+    for group in batched(pairs, 60):
+        diffs = _lines(repo, [(a, b) for _, _, a, b in group], files)
+        for i in {
+            i
+            for i, path, row, place in diffs
+            if (where := lines.get((path, row)))
+            and (not place or "" in where or place in where or (path, place) in added)
+        }:
+            yield group[i][0], group[i][1]
+
+
+def helped(mine: Address, piece: Piece, since: float, now: float, writers: Writers) -> None:  # fmt: skip
+    """Writers of these lines. For a remote helper only its time and provider travel back."""
     from harness_core import goes_on
 
+    here = {mine[1]: ""}
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
-        rows = [json.loads(about or "[]") or [None] * 5 for (about,) in db.execute(_HELPED, (mine[1],))]  # fmt: skip
-    helpers: list[tuple[str, Sequence[tuple[str, ...] | None]]] = []
-    here: dict[str, str] = {}
-    for title, by, ran, thread, there in rows:
-        name = str(title or "")
-        if goes_on.reads(name):
+        rows = db.execute(_HELPED, (mine[1],)).fetchall()
+    for (about,) in rows:
+        title, by, ran, thread, there, start, end = json.loads(about) if about else [None] * 7  # fmt: skip
+        if goes_on.reads(title or "") or seconds(start) > now:
             continue
         if there:
-            helpers.append((name, [(str(by), str(ran or ""))]))
+            if 0 < seconds(end) < since:
+                continue
+            writers.add((by or "", ran or ""), title or "")
+        elif thread:
+            here[thread] = title or ""
         else:
-            here[str(thread or "")] = name
-    models = t3_runs.models_of(here)
-    helpers += [(name, models.get(id_, [])) for id_, name in here.items()]
-    found = [(name, hands(its)) for name, its in helpers]
-    return {who: name for name, its in found for who in its} if all(its for _, its in found) else None  # fmt: skip
+            writers.unknown = True
+    for thread, model in _matches(piece, here, now):
+        writers.add(model, here[thread])
 
 
-def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip
+def judged(child: Child, tip: str, own: tuple[str, str] | None, by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip
     """What came of a reader. `by` are all models that have worked on it. Nothing as long as it runs. What has really read
     counts: a reader can go on with another model, and T3 keeps the first one in the record of the task. Of another machine T3
     passes on only the words of the provider, and never until when. Those words help more than ours."""
@@ -1199,10 +1266,10 @@ def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | No
         return Verdict(VOID, [], f"{why}: {said}" if known_ else why)
     if child.status != "completed":
         return None
-    if not by or None in by:
+    if not hands(by):
         return Verdict(VOID, [], "T3 doesn't say which model has read")
     for one in by:
-        if one and (why := another(*own, {"providerInstanceId": one[0], "model": one[1]})):  # fmt: skip
+        if own and one and (why := another(*own, {"providerInstanceId": one[0], "model": one[1]})):  # fmt: skip
             return Verdict(VOID, [], why)
     return verdict(child.answer, child.id, tip)
 

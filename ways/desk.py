@@ -10,9 +10,9 @@ import sqlite3
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from invented import HOME, SHOP, git, harness, put, shop, t3
+from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
-from harness_core import neighbours_look, paths
+from harness_core import fresh_readers, neighbours_look, paths
 
 shop()
 t3(
@@ -57,11 +57,16 @@ harness(
     "PRICES",
     me=lead,
 )
+git("switch", "-qc", "prices")
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
-git("commit", "-qam", "Show the right prices")
+git("commit", "-qam", "Show the right prices\n\nCo-Authored-By: Claude <noreply@anthropic.com>")  # fmt: skip
+git("switch", "-q", "mine")
+git("merge", "--no-ff", "-qm", "Join prices", "prices")
 harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", "--people", "Each price in the list is the right one.", me=helper)  # fmt: skip
 harness("9-reader", "desk", "say", "--unit", "PRICES", "--people", "The price on the list now matches the price you pay.", me=helper)  # fmt: skip
 harness("9-reader", "desk", me=lead)
+prices = fresh_readers._hands(paths.resolve().state, "unit = ?", "PRICES")[0].about
+note("9-reader", f"Providers that wrote PRICES after the join: {prices['wrote']}. Possible others: {prices['perhaps']}.")  # fmt: skip
 harness("9-reader", "readings", "--days", "1", me=lead)
 harness("9-mine", "desk", "mine", helper, me=dispatch)
 harness("9-mine", "desk", "mine", helper, "--yes", me=dispatch)
