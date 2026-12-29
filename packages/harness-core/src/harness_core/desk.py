@@ -98,8 +98,6 @@ BACK: Final = "was taken back"
 """What the mark of a hand-in says that nobody had to take off the desk: that it runs, that it doesn't run yet where the project says how to
 see what does (`running`), and that it had come and is gone again."""
 RUNS: Final = (LIVE, LANDED, BACK)
-TAKEN_S: Final = 86_400
-"""A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
 """So long the others hear of what is over."""
 PAST_S: Final = 90 * 86_400
@@ -126,11 +124,14 @@ STOOD_S: Final = 300
 """Many go on by themselves after an error. So long nobody hears of it."""
 REST_S: Final = 1800
 _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
+_GRAVEST: Final = (DONT, WORD, STUCK, STOPPED, LIMIT, RESTS, WENT)
 WORKS: Final = frozenset(("preparing", "starting", "running", "waiting"))
 """How T3 calls a turn that runs."""
 ENDED: Final = frozenset(("completed",))
 """How it calls one that has ended by itself, after which a thread rests. Not one that was stopped (`threads.BY_HAND`), and of a thread
 that somebody has settled it says nothing here."""
+_STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed",), RESTS: ENDED}
+"""What was only seen of a thread holds no longer once it goes on or is settled."""
 NO_STOPS: Final = "could not read which threads have stopped"
 """What a look says of itself then."""
 NO_QUEUE: Final = "could not read which messages wait in T3's queue"
@@ -415,6 +416,12 @@ class World:
     fresh: bool = False
     # What `who_hears` puts together once for all its answers.
     known: Any = field(default=None, repr=False, compare=False)
+    newest: dict[tuple[Address, str], Line] = field(
+        default_factory=dict[tuple[Address, str], Line]
+    )
+    last_line: dict[Address, Line] = field(default_factory=dict[Address, Line])
+    halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])  # fmt: skip
+    verdicts: dict[str, str] = field(default_factory=dict[str, str])
     # What each machine is called, and from when it is what is known of it.
     told: dict[str, tuple[str, float]] = field(
         default_factory=dict[str, tuple[str, float]]
@@ -425,6 +432,11 @@ class World:
         from harness_core import who_hears
 
         return who_hears.whose(self, address)
+
+    def typed(self, address: Address) -> Address:
+        """The same thread by the ID of its machine, if somebody has typed the name of that machine."""
+        ids = {name: id_ for id_, (name, _) in self.told.items()}
+        return ids.get(address[0], address[0]), address[1]
 
     def hears(self, one: Line | Ask) -> Hears:
         """Who hears of this now, and how."""
@@ -442,8 +454,58 @@ class World:
         whom = whom or self.hears(one).whom or one.lead
         return who_hears.has_read(self, one, whom)
 
+    def dealt(self, line: Line) -> float:
+        """Since when nobody has to do anything about a line: its lead has taken it, it is on the main line, or it was stopped by name."""
+        mark = self.mark(line.key)
+        return mark.first or mark.over if mark.over >= line.at else self.dropped(line)  # fmt: skip
+
+    def dropped(self, one: Line | Ask) -> float:
+        """Since when its piece is stopped by name (`harness desk stop NAME`). What is said after that is new."""
+        when = self.halted.get((self.now(one.sender), one.unit), 0)
+        return when if when >= one.when else 0
+
+    def became(self, line: Line) -> str:
+        """What has become of a line that is over, in words. Nothing if it isn't. A report is over once it was read and its writer is gone
+        or at something else."""
+        mark = self.mark(line.key)
+        if mark.over >= line.at:
+            return mark.said or "dealt with"
+        if self.dealt(line):
+            return "stopped"
+        who = self.now(line.sender)
+        there = who in self.states and who not in self.done and self.last_line.get(who, line) == line  # fmt: skip
+        return "" if line.ready or there or not self.read(line) else "read"
+
     def open(self, ask: Ask) -> bool:
-        return not ask.over and self.mark(ask.id).over < ask.at
+        """Whether it still holds. This is the one place that says so, for every page and whoever has said it: nobody has answered it or
+        taken it back, its piece isn't over, and the question behind it still has the same answer. In doubt it holds."""
+        from harness_core import readings
+
+        if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
+            return False
+        if ask.kind in _STILL:
+            return self._wanted(ask)
+        line = self.newest.get((self.now(ask.sender), ask.unit))
+        if ask.text.startswith(readings.STOOD[2]):
+            return not line or not (self.dealt(line) or line.tip in self.verdicts or ask.at < line.at)  # fmt: skip
+        if not line or not line.ready or not (end := self.dealt(line)):
+            return True
+        if self.mark(line.key).said not in (LIVE, LANDED):
+            return True
+        return ask.at > line.at and (ask.kind == DONT or ask.when > end)
+
+    def _wanted(self, ask: Ask) -> bool:
+        """Whether a thread that stands still has anything left to do. Whoever has handed in has nothing, unless its reader has said no or
+        it has begun something else since."""
+        if ask.sender[0] == self.here and self.states.get(ask.sender) not in _STILL[ask.kind]:  # fmt: skip
+            return False
+        who = self.now(ask.sender)
+        lines = [line for (one, _), line in self.newest.items() if one == who]
+        last = max(lines, key=lambda line: line.when, default=None)
+        if not last or not last.ready:
+            return True
+        begun = self.began.get(who, 0) > last.when
+        return begun or any(self.verdicts.get(x.tip) == "fix" and x.ready and not self.dealt(x) for x in lines)  # fmt: skip
 
     def latest(self, lead: Address | None = None) -> list[Line]:
         """The most recent line of each writer and unit, including lines written before a move."""
@@ -511,17 +573,12 @@ class World:
         return self.now(one.lead) == lead or self.hears(one).whom == lead
 
     def of(self, lead: Address) -> tuple[list[Line], list[Ask]]:
-        """What lies on this desk: of each unit the newest state that nobody has taken, and what is open."""
-        lines = [
-            line for line in self.latest(lead) if self.mark(line.key).over < line.at
-        ]
+        """What lies on this desk, the gravest first: what is open, what is ready, and the reports that this lead hasn't been shown yet."""
+        lines = [x for x in self.latest(lead) if not self.dealt(x) and (x.ready or not lead[1] or not self.read(x, lead))]  # fmt: skip
         asks = [ask for ask in self.asks if self.open(ask) and self.on(ask, lead)]
-        # That something has gone on is over once it was read, and no news for a person at a shell.
         asks = [ask for ask in asks if ask.kind != WENT or lead[1] and not self.read(ask, lead)]  # fmt: skip
-        lines.sort(key=lambda line: line.when)
-        # What came at the same moment stands in the order of `KINDS`.
-        kinds = [*KINDS, *OUTSIDE]
-        asks.sort(key=lambda ask: (ask.when, kinds.index(ask.kind)))
+        lines.sort(key=lambda line: (not line.ready, line.when))
+        asks.sort(key=lambda ask: (_GRAVEST.index(ask.kind), ask.when))
         return lines, asks
 
 
@@ -620,11 +677,19 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
             ask = """SELECT max(at), thread, lead FROM desk_past
                      WHERE kind IN ('ready', 'report') AND at > ? GROUP BY thread, lead"""
             found["past"] = db.execute(ask, (now - 3 * KEPT_S,)).fetchall()
-            ask = "SELECT at, thread, lead FROM desk_past WHERE kind = 'follow' AND at > ? ORDER BY at DESC"
+            ask = """SELECT at, thread, lead FROM desk_past
+                     WHERE kind IN ('follow', 'once', 'ready', 'report') AND at > ? ORDER BY at DESC"""
             found["spoke"] = db.execute(ask, (now - _EACH_S,)).fetchall()
         blind = db.execute("SELECT what FROM desk_told WHERE thread = '' AND what LIKE 'blind:%'")  # fmt: skip
         found["blind"] = [row[0].split(":", 2)[-1] for row in blind]
     return found
+
+
+def _over_first(mark: tuple[str, Sequence[Any]]) -> tuple[bool, float]:
+    """What is dealt with, and whose commit it is, goes to the other machines before what was only read. Whatever they don't hear of lies on
+    their desks again."""
+    name, (_, over, _, first) = mark
+    return not (over or name.startswith(_OWN)), -first
 
 
 def everywhere(
@@ -666,15 +731,7 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        "marks": dict(
-            sorted(
-                said["marks"].items(),
-                key=lambda one: (
-                    len(one[0].partition(".")[0]) != 6 and not one[0].startswith(GOES),
-                    -one[1][3],
-                ),
-            )[: 4 * MOST]
-        ),
+        "marks": dict(sorted(said["marks"].items(), key=_over_first)[: 4 * MOST]),
         "heirs": said["heirs"],
     }
 
@@ -773,25 +830,41 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
             world.asks.append(Ask(row["id"], (machine, row["thread"]), row["unit"], lead, *what))  # fmt: skip
 
 
+def _pieces(state: Path, world: World, wait: float) -> None:
+    """What `World.open` goes by: the last word on each piece and of each writer, the verdict on its commit, and since when it is stopped.
+    A stop of all readers stops no piece."""
+    from harness_core import readings, who_hears
+
+    world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}  # fmt: skip
+    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].when)}  # fmt: skip
+    ready = [line for line in world.newest.values() if line.ready and line.tip]
+    with suppress(*readings.broken()):
+        its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
+        world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}  # fmt: skip
+        named = {one.unit for one in its.stops if one.unit}
+        for one in (*world.newest.values(), *world.asks):
+            if one.unit in named:
+                lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
+                if (stop := its.stopped(lead or world.now(one.sender), one.unit)) and stop.unit:  # fmt: skip
+                    world.halted[world.now(one.sender), one.unit] = stop.when
+
+
 def _rests(world: World) -> None:
     """Who has ended a turn long ago, and whose last word was a report. Whoever has asked something may rest, and so may
     whoever is ready."""
     from harness_core import who_hears
 
     asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask) and ask.kind != WENT}  # fmt: skip
-    for line in world.latest():
-        sender, unit = world.now(line.sender), line.unit
+    for sender, line in world.last_line.items():
+        unit = line.unit
         last = world.last.get(sender, world.at)
         when = max(line.when, last)
         rests = world.states.get(sender) in ENDED and world.at - when >= REST_S
-        dealt = line.ready or world.mark(line.key).over >= line.at
-        if not rests or dealt or sender in asked_:
+        if not rests or line.ready or world.dealt(line) or sender in asked_:
             continue
-        # A lead who puts a piece off says it to its agent, and nobody waits for more from them.
         if sender != world.now(line.lead) and not who_hears.above(
             world, sender, line.lead
         ):
-            # One for each line, by the clock of whoever wrote it.
             id_ = key(line.key, str(line.at))[:6]
             world.asks.append(Ask(id_, sender, unit, line.lead, RESTS, line.text, "", line.at, 0, when))  # fmt: skip
 
@@ -978,16 +1051,17 @@ def world(state: Path, here: str, wait: float = 1) -> World:
     for id_, (lead, when) in own["led"].items():
         found.led[here, id_] = neighbours.address(lead) if lead else NOBODY
         found.noted[here, id_] = when
-    found.moves = {**found.moved}
+    typed = {x.lead for x in (*found.lines, *found.asks)} - {NOBODY}
+    found.moves = found.moved | {x: to for x in typed if (to := found.typed(x)) != x}
     found.blind += own["blind"]
     heirs: dict[Address, Address] = {}
     for _, old, new in sorted(found.heirs):
-        # Whoever leads again is nobody's predecessor any more.
         heirs.pop(new, None)
         heirs[old] = new
     found.moved |= heirs
     _origins(found, wait)
     who_hears.bring(found)
+    _pieces(state, found, wait)
     _rests(found)
     _led_by(found)
     return found
@@ -1265,8 +1339,11 @@ def held(world_: World, who: Address) -> str:
     """Why nobody writes to a thread now, as the rest of a sentence about it. Empty if somebody can. All that is said here
     lies on a desk already, and T3 would refuse a message, or begin a turn that keeps the thread here or passes over the
     question."""
-    if state_of(world_, who) != threads.WAITS:
-        return ""
+    from harness_core import who_hears
+
+    if (state := state_of(world_, who)) != threads.WAITS:
+        why = "" if state in WORKS else who_hears.shut(world_, who)
+        return why and f"gets no message now. {why}. So send nothing."
     when = "waits for a person right now"
     if who[0] != world_.here:
         when = "waited for a person when this machine last heard of them"
@@ -1538,41 +1615,56 @@ def ours(ask: Ask) -> bool:
     return not _THREAD.match(ask.sender[1])
 
 
+_OWN: Final = "own:"
+
+
 def _itself(line: Line) -> str:
-    return f"own:{line.key}.{line.tip}"
+    return f"{_OWN}{line.key}.{line.tip}"
 
 
-def made(state: Path, line: Line, repo: str, now: float) -> None:
-    """Note in which repository whoever hands this commit in has made it. Empty if they haven't, if nobody knows it, or if it is
-    published already. Then they have something else to say, and that stays until somebody has read it."""
-    _set(state, [(_itself(line), now, 0.0 if repo else now, repo, now)])
+def made(state: Path, line: Line, repo: str, sure: bool, now: float) -> None:
+    """Note in which repository this commit was not published yet when it was handed in, or nothing if it was. Only if it is `sure` that
+    whoever hands it in has made it, nobody has to read it before it leaves the desk."""
+    _set(state, [(_itself(line), now, 0.0 if sure else now, repo, now)])
 
 
 def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> Row:
-    """Take a hand-in off the desk once every commit of it is on the published line of its repository, as it is or as the same
-    change under another number, and say whether it runs. `repos` says what each is called and where its lines stand. A hand-in is asked
-    about again only when they have moved or another version runs, and `seen` is what this returned the last time."""
-    from harness_core import older_git, running, who_has
+    """Take a hand-in off the desk once every commit of it is on the published line of its repository, as it is or put together anew, and
+    say whether it runs. `repos` says what each is called and where its lines stand. A hand-in is asked about again only when they have
+    moved or another version runs, and `seen` is what this returned the last time. What was said here of a version goes with the next one.
+
+    A commit of the line itself, of which nobody has noted that it was new, says something else than that it is ready to go there."""
+    from harness_core import older_git, parity, running, who_has
 
     found = world(state, threads.machine())
     waits: defaultdict[str, dict[str, Line]] = defaultdict(dict)
+    all_ = [about["id"] for about in repos.values()]
     for x in found.lines:
         its, mark = found.mark(_itself(x)), found.mark(x.key)
-        if x.ready and x.tip and its.said and its.seen > its.over and (mark.over < x.at or mark.said in RUNS):  # fmt: skip
-            waits[its.said][x.short] = x
+        sure = its.said and its.seen > its.over
+        waiting = mark.over < x.at or mark.said in (RUNS if sure else (LANDED,))
+        if x.ready and x.tip and waiting and (sure or found.read(x)):
+            for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:  # fmt: skip
+                waits[id_][x.short] = x
     now_: Row = {}
+    gone: list[str] = []
     for git, about in repos.items():
-        mine = waits.get(about["id"], {})
+        mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
+        said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]  # fmt: skip
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         # harness: allow-loop-io once for each repository from which somebody has handed something in
-        runs = running.of(state, repo, older_git.Version("")) if mine else None
+        runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
+        gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
         now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))
         new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]  # fmt: skip
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}  # fmt: skip
-        tips = {*full.values()} - {""}
-        if not runs or not tips or not (live := older_git.version(repo).tip):
+        if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):  # fmt: skip
             continue
+        itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
+        said_new = {x for x in full if found.mark(_itself(x)).said}
+        full = {x: oid for x, oid in full.items() if x in said_new or oid not in itself}
+        tips = {*full.values()} - {""}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
         on = _on(repo, tips, live, now)
         there = on if version == live else _on(repo, on, version, now)
@@ -1586,26 +1678,42 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             if said and said != before and (when >= mark.seen if before else said != BACK):  # fmt: skip
                 rows.append((x.key, when, x.at, said, now))
         _set(state, rows)
+    if gone:
+        with writing(state) as db:
+            db.execute("UPDATE desk_asks SET over = ? WHERE id IN (SELECT value FROM json_each(?))", (now, json.dumps(gone)))  # fmt: skip
     return now_
 
 
 def _on(repo: Path, tips: Collection[str], line: str, now: float) -> set[str]:
-    """Which of these commits are on this line, as they are or as the same change under another number."""
-    from harness_core import own_changes, parity
+    """Which of these pieces are on this line, as they are or put together anew. Then of each commit at least half the lines that it has
+    added stand there, or stood there when it came in under its old name. In doubt a piece isn't: if one commit adds nothing that can be
+    looked for, if anything of a small one is missing, or if all of it is only a few lines and no patch there is the same."""
+    from harness_core import older_git, own_changes, parity
 
-    open_ = {*tips} & parity.outside(repo, tips, [line]).keys()
-    # To compare changes takes long, and the same one still has the author, the time and the title.
-    there = own_changes.copies(repo, [line], now) if open_ else ()
-    maybe = {oid for oid, x in own_changes.left(repo, open_).items() if x.key in there}
-    return {*tips} - open_ | parity.patch_matches(repo, line, maybe)
+    above = parity.outside(repo, tips, [line])
+    own: dict[str, set[str]] = {}
+    for tip in {*tips} & above.keys():
+        under, todo = set[str](), [tip]
+        while todo:
+            if (one := todo.pop()) in above and one not in under:
+                under.add(one)
+                todo += above[one]
+        own[tip] = {one for one in under if len(above[one]) < 2}
+    if not own:
+        return {*tips}
+    mine = {one for its in own.values() if len(its) <= _LONG for one in its}
+    came = own_changes.copies(repo, [line], now)
+    names = {one: came[x.key] for one, x in own_changes.left(repo, mine).items() if x.key in came}  # fmt: skip
+    pairs = {(one, line) for one in mine} | {*names.items()}
+    has = older_git.stands_there(repo, pairs, without=older_git.deleted(repo, line, _DAYS))  # fmt: skip
+    there = {one for (one, _), (n, many) in has.items() if (2 * n >= many if many >= _FEW else n == many)}  # fmt: skip
+    anew = {tip for tip, its in own.items() if its and its <= there and sum(has[one, line][1] for one in its) >= 2 * _FEW}  # fmt: skip
+    return {*tips} - own.keys() | anew | parity.patch_matches(repo, line, own.keys() - anew)  # fmt: skip
 
 
-def left(state: Path, world_: World, lead: Address, now: float) -> list[Line]:
-    """What went live by itself since the lead looked here the last time. Each is shown once."""
-    its = [x for x in world_.latest(lead) if (m := world_.mark(x.key)).said in (LIVE, LANDED) and m.over >= x.at]  # fmt: skip
-    new = {f"live:{x.short}": x for x in its if not world_.mark(f"live:{x.short}").seen}
-    note(state, new, now)
-    return [*new.values()]
+_FEW, _DAYS, _LONG = 5, 30, 100
+"""So few lines prove nothing by themselves. So far back it is looked for files that the line has given up, which count for nothing. And a
+piece with more commits than this isn't looked through."""
 
 
 def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: float) -> Ask:  # fmt: skip
@@ -1616,12 +1724,11 @@ def answer(state: Path, world_: World, lead: Address, id_: str, text: str, now: 
 
 def take(state: Path, world_: World, lead: Address, names: Collection[str], now: float) -> list[Line]:  # fmt: skip
     """These lines are dealt with. The next state of the unit comes back by itself."""
-    lines, _ = world_.of(lead)
+    lines = [line for line in world_.latest(lead) if not world_.dealt(line)]
     found = [line for line in lines if line.unit in names or line.key in names]
     if lost := set(names) - {line.unit for line in found} - {x.key for x in found}:
         raise No("desk_no_line", f"No line on your desk is called {', '.join(sorted(lost))}. `harness desk` shows them.")  # fmt: skip
     rows = [(line.key, line.at, line.at, "", now) for line in found]
-    # The ordinary mark says when the report was first read. Count new complaints from when it was put away.
     rows += [
         (f"taken:{x.key}", x.at, x.at, "", now)
         for x in found
@@ -2040,8 +2147,8 @@ def named(ask: Ask, now: float) -> str:
 def message(world_: World, to: Address, text: str) -> str:
     """The call that brings a line to a thread, or that there is none now. ``auto`` also wakes one that rests, which ``steer``
     refuses. Whoever writes a sentence around it asks `held` first."""
-    if held(world_, to):
-        return "nothing now, because it waits for a person and reads what lies here once it goes on"  # fmt: skip
+    if why := held(world_, to):
+        return f"nothing now, because it {why}"
     there = f'environmentId="{to[0]}", ' if to[0] != world_.here else ""
     return f'`t3_thread_send({there}threadId="{to[1]}", mode="auto", message={json.dumps(text, ensure_ascii=False)})`'
 
@@ -2186,19 +2293,17 @@ def _notes(state: Path, found: World, lines: Collection[Line], now: float) -> di
     return readings.on_desk(state, found, lines, now)
 
 
-def _still(state: Path, found: World, lead: Address, asks: Collection[Ask], now: float, done: _Shown) -> list[str]:  # fmt: skip
+def _again(state: Path, found: World, lead: Address, asks: Collection[Ask], now: float) -> dict[str, str]:  # fmt: skip
     """What was read and is open all the same, once in an hour. A summary of the conversation may have left it out."""
     if not asks:
-        return []
+        return {}
     with migration_view.opened(store(state)) as db:
         ask = "SELECT max(at) FROM desk_told WHERE thread = ? AND what = 'open'"
         last = db.execute(ask, (lead[1],)).fetchone()[0] if db else None
     read = [found.mark(name).first for x in asks for name in (x.id, read_by(x, lead))]
     if now - max(last or 0, *read) < STILL_S:
-        return []
-    done.tell(lead[1], ["open"])
-    ago = since(now - min(ask.when for ask in asks))
-    return [f"Still open on your desk: {len(asks)}, the oldest for {ago}. `harness desk` shows them."]  # fmt: skip
+        return {}
+    return {x.id: f"Still open: {named(x, now)}: {threads.one_line(x.text, 100)}" for x in asks}  # fmt: skip
 
 
 def _blind(state: Path, found: World, lead: Address, now: float, room: int, done: _Shown) -> list[str]:  # fmt: skip
@@ -2223,7 +2328,8 @@ def _for_lead(
     room: int,
     done: _Shown,
 ) -> list[str]:
-    """New questions at the next step. New lines at the beginning of a turn, and then every ten minutes at most."""
+    """New questions at the next step. New lines at the beginning of a turn, and then every ten minutes at most. A turn begins with ten of
+    them at most, the gravest first, and the number of the others."""
     from harness_core import who_hears
 
     if not who_hears.may_lead(found, lead):
@@ -2231,8 +2337,6 @@ def _for_lead(
     lines, asks = found.of(lead)
     unread = [ask for ask in asks if not found.read(ask, lead)]
     fresh = [line for line in lines if not found.read(line, lead)]
-    # Whoever says something that cannot wait also sends it as a message. Then it is read already.
-    # Nobody sends what was only seen from outside.
     sent = {x.id: x.when for x in unread if x.kind in KINDS}
     named = came(lead[1], sent | {x.short: x.when for x in fresh})
     known = [ask for ask in unread if ask.id in named]
@@ -2245,33 +2349,32 @@ def _for_lead(
             ask = "SELECT max(at) FROM desk_told WHERE thread = ? AND what = 'quiet'"
             last = db.execute(ask, (lead[1],)).fetchone()[0] if db else None
         if last and 0 <= now - last < QUIET_S:
-            # What is ready does not wait: the lead may end the turn before the next break.
             fresh = [line for line in fresh if line.ready]
-    # Those that are ready first. Of the others the newest say the most.
     fresh.sort(key=lambda line: (not line.ready, -line.when))
-    # Those with one text for all of them count as one.
-    whose, all_ = dict[str, str](), together(found, late, now)
-    for id_, text in all_.items():
-        whose.setdefault(text, id_)
-    texts = [(id_, text) for text, id_ in whose.items()][:SHOWN]
+    again = _again(state, found, lead, [x for x in asks if x not in unread], now) if begins else {}  # fmt: skip
+    whose, all_ = dict[str, str](), together(found, late, now) | again
+    for ask in asks:
+        if ask.id in all_:
+            whose.setdefault(all_[ask.id], ask.id)
+    most = 2 * SHOWN if begins else SHOWN
+    texts = [(id_, text) for text, id_ in whose.items()][:most]
     of = {id_: whose[text] for id_, text in all_.items()}
-    notes = _notes(state, found, fresh[:SHOWN], now)
-    texts += [(x.key, brief(x, now, notes.get(x.key, ""))) for x in fresh[:SHOWN]]
+    some = fresh[: most - len(texts) if begins else most]
+    notes = _notes(state, found, some, now)
+    texts += [(x.key, brief(x, now, notes.get(x.key, ""))) for x in some]
     space = room - len(HEAD) - 80
     out, names = _fits([(id_, _cut(text, space)) for id_, text in texts], space)
     if not out:
-        if not begins or late:
-            return []
-        return _still(state, found, lead, asks, now, done)
+        return []
     first = [line for line in fresh if line.key in names]
-    new = [ask for ask in late if of[ask.id] in names]
-    if more := len(fresh) - len(first):
-        out.append(f"{more} more line{'s' if more > 1 else ''}: `harness desk`.")
-    if more := len(asks) - len(new):
-        out.append(f"Also open: {more}.")
-    done.read(lead, first, new, now)
-    if first:
-        done.tell(lead[1], ["quiet"])
+    new = [ask for ask in asks if of.get(ask.id) in names]
+    if more := len(fresh) - len(first) + len(asks) - len(new):
+        out.append(f"And {more} more: `harness desk`.")
+    done.read(lead, first, [ask for ask in new if ask.id not in again], now)
+    done.tell(
+        lead[1],
+        [*["quiet"] * bool(first), *["open"] * any(ask.id in again for ask in new)],
+    )
     return [HEAD, *out, said_once.once(_ALL)]
 
 
@@ -2314,7 +2417,7 @@ def _for_sender(
         if mark.over >= one.at:
             said = f'Your lead has answered "{one.text}": {mark.said or "settled"}'
             texts.append((f"answered:{one.id}", said))
-        elif wrote:
+        elif wrote and world_.open(one):
             said = f'Your lead has written to you since you said "{one.text}". If that settles it: `harness desk close {one.id}`.'
             texts.append((f"wrote:{one.id}", said))
     out, names = _fits([one for one in texts if one[0] not in told], room)

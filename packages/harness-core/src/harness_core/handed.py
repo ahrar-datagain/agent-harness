@@ -1427,7 +1427,7 @@ def ended(job: Job, world_: World) -> str:
 
 
 class News(NamedTuple):
-    """One line, and what counts as read once it is said."""
+    """One line, and what counts as read once it is said. Without a text a message has brought it already."""
 
     ids: list[str]
     text: str
@@ -1442,7 +1442,6 @@ def _back(
     from harness_core import handed_turns
 
     lines: list[News] = []
-    # Whoever led until now has read it already, or was told. Whoever hears in their place gets one line for all of that.
     before: list[tuple[float, str, str]] = []
     for job in found.news(mine):
         if not found.told(job.id) or (at_step and found.now(job.giver) == mine):
@@ -1458,7 +1457,9 @@ def _back(
             and not found.has_read("notice:" + job.id, mine)
         ):
             before.append((job.when, job.id, job.name))
-    quiet, soon = handed_turns.silent(found, mine, now, at_step=at_step)
+    quiet, brought, soon = handed_turns.silent(found, mine, now, at_step=at_step)
+    if brought:
+        lines.append(News([key for turn in brought for key in handed_turns.shown(found, turn)], "", True))  # fmt: skip
     fresh: list[Turn] = []
     uncertain: list[Turn] = []
     earlier: list[Turn] = []
@@ -1483,7 +1484,6 @@ def _back(
         elif at_step or not handed_turns.by_hand(turn, found):
             fresh.append(turn)
     if len(fresh) > SHOWN:
-        # This announces the available details. A notice is not a read receipt for any of them.
         lines.append(
             News(
                 [
@@ -1610,11 +1610,11 @@ def _open(found: World, mine: Address, now: float) -> tuple[list[tuple[str, str]
 def _step(
     found: World, mine: Address, now: float, room: int
 ) -> tuple[list[News], int, list[str]]:
-    # It takes a step just now, whatever the last look has seen.
     found.board.states[mine] = "running"
     found.board.done.discard(mine)
-    news, _ = _back(found, mine, now, at_step=True)
-    ids, left = list[str](), room - len(HEAD) - 60
+    all_, _ = _back(found, mine, now, at_step=True)
+    news, left = [one for one in all_ if one.text], room - len(HEAD) - 60
+    ids = [id_ for one in all_ if not one.text for id_ in one.ids]
     shown = 0
     for one in news[:SHOWN]:
         if len(one.text) + 2 >= left:
@@ -1632,10 +1632,8 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
     if begins:
         from harness_core import handed_turns
 
-        # If somebody else writes just now, what T3 has written down says that it works.
         with suppress(sqlite3.Error):
             handed_turns.begins(state, thread, now)
-    # Nor does anything wait for what has just ended. It comes at the next step.
     with suppress(sqlite3.Error):
         settle(state, now, asks=False)
     if room <= len(HEAD) + 62:
@@ -1646,22 +1644,17 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         and found.jobs
         and who_hears.may_lead(found.board, mine)
     ):
-        # A short command can finish before the first list of threads exists.
         who_hears.fresh(found.board)
     news, shown, ids = _step(found, mine, now, room)
     if not ids:
         return ""
-    # A wake can itself start this step before the sender has noted the receipt.
     files.ensure_private_dir(store(state).parent, base=state)
     try:
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
-            # A concurrent send can have used the older IDs. Reuse the snapshot unless
-            # the store changed while we were fitting the lines.
             if found.turns and (current := glimpse(state, here, now)) is not found:
                 found = current
                 news, shown, ids = _step(found, mine, now, room)
             if _received(state, found, now, ids, mine=mine):
-                # A recovered count can turn several details into one inspection notice.
                 news, shown, ids = _step(found, mine, now, room)
             ends = [
                 one.ids[0]
@@ -1678,13 +1671,12 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         raise
     if not new:
         return ""
-    said = [
-        HEAD,
-        *(f"- {one.text}" for one in news[:shown] if new.intersection(one.ids)),
-    ]
+    said = [f"- {one.text}" for one in news[:shown] if new.intersection(one.ids)]
+    if not said:
+        return ""
     if more := len(news) - shown:
         said.append(f"{more} more: `harness handed`.")
-    return "\n".join([*said, said_once.once(_ALL)])
+    return "\n".join([HEAD, *said, said_once.once(_ALL)])
 
 
 _BEGINS: Final = f"{who_hears.OURS} What you handed out"
@@ -1984,9 +1976,10 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
         if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
             continue
         news, soon = _back(found, lead, now)
+        seen(state, [id_ for one in news if not one.text for id_ in one.ids], now, lead[1])  # fmt: skip
+        news = [one for one in news if one.text]
         returning = lead in found.board.done
         if returning:
-            # No late notice, quiet turn or summary starts another task for a child.
             news = [
                 line
                 for line in news
@@ -2039,10 +2032,8 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
                 waits.append(TOGETHER_S + 1)
         else:
             if sent is False:
-                # A refused retry says nothing about an earlier send whose reply was lost.
                 declined.extend((marker, lead[1]) for marker in started)
             waits.append(AGAIN_S)
-    # Interrupted and unanswered attempts need an inbox check at the next look.
     if declined:
         with writing(state) as db:
             db.execute(

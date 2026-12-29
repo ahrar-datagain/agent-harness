@@ -153,11 +153,14 @@ ADDRESS: Final = re.compile(r"[\w:%.-]{1,400}")
 def send(machine: str, thread: str, state: str) -> str:
     """How to write to a thread, in the form that T3's own tool takes, or that nobody does so now. `state` is how it was last
     heard of. Where nobody knows that, it is empty."""
-    # Hooks load this file at every prompt, and most of them have nothing to say of a thread.
     from harness_core import threads
 
     if state == threads.WAITS:
         return HELD
+    if state in threads.BY_HAND:
+        return "somebody has stopped it, so send it nothing now"
+    if state == threads.HANGS:
+        return "its turn was asked for and never began, so nobody reads a message there"
     if not (ADDRESS.fullmatch(machine) and ADDRESS.fullmatch(thread)):
         return "its address can't be read"
     return f'`t3_thread_send(threadId="{thread}", environmentId="{machine}")`'
@@ -196,6 +199,8 @@ def state_of(peer: Mapping[str, Any], now: float) -> str:
         said = "finished"
     elif peer["state"] in threads.BY_HAND:
         said = f"stopped by hand {since(now - peer['last'])} ago"
+    elif peer["state"] == threads.HANGS:
+        said = f"hanging before its turn began, for {since(now - peer['last'])}"
     elif peer["state"] in ("running", "waiting", "starting", "preparing", "queued"):
         said = peer["state"]
     else:
@@ -230,24 +235,21 @@ def about(things: list[Row], now: float) -> list[str]:
     to = address(peer["peer"])
     light = all(thing.get("light") for thing in things)
     if peer["finished"]:
-        # A message to a child that is done would give it a new task.
         on = f' on the branch "{peer["branch"]}"' if peer["branch"] else ""
         way = f"That thread is done, don't write to it. Its work is not published yet{on}."
         if peer["parent"]:
             who = "If your lines meet, ask" if light else "Ask"
             way += f" {who} the one it worked for: {send(to[0], peer['parent'], peer.get('parent_state', ''))}"
     elif peer["state"] == threads.WAITS:
-        # It reads its own line of this once it goes on, before it changes anything.
         when = "If your lines meet, settle it" if light else "Settle it"
         way = f"{when} once that thread goes on, which `harness radar` shows: {HELD}."
     elif peer["state"] in threads.BY_HAND:
-        # A message would start it again, and somebody has decided that it rests.
         way = "Somebody has stopped it, so send it nothing now. Look at its lines, and settle it once it goes on, which `harness radar` shows."
+    elif peer["state"] == threads.HANGS:
+        way = "Its turn was asked for and never began, so send it nothing: nobody reads it there. If its lines matter to you, take them from its branch."
     elif light:
         way = f"Write to it only if your lines meet: {send(*to, peer['state'])}"
     else:
-        # Whoever rests is not woken by us. It reads its own line when it goes on, before it changes anything. Only one
-        # of the two is to begin, or two messages cross each other every time.
         way = (
             "Settle it directly with that thread, and copy the lead only on a decision. "
             + (

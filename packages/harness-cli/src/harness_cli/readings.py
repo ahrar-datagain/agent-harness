@@ -30,6 +30,7 @@ from harness_core import (
     t3_runs,
     threads,
     ways_found,
+    who_hears,
     who_read,
     words,
     workspace_policy,
@@ -57,7 +58,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")  # fmt: skip
     how.add_argument("--nobody", action="store_true", help="nobody has to read it")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")  # fmt: skip
-    stop = sub.add_parser("stop", allow_abbrev=False, help="no reader begins any more")
+    stop = sub.add_parser("stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more")  # fmt: skip
     on = sub.add_parser("go-on", allow_abbrev=False, help="readers may begin again, with new rounds")  # fmt: skip
     for one in (stop, on):
         one.add_argument("units", nargs="*", metavar="UNIT", help="without a name: all")
@@ -160,6 +161,27 @@ def _who(target: Row) -> str:
     return f"{target['providerInstanceId']}/{target['model']} {options}".strip()
 
 
+def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
+    """What a stop by name has done, for each of these names. Only what is in nobody's hands any more is called dropped."""
+    about = [one for one in (*world.newest.values(), *world.asks) if one.unit in units]
+    left = {one.unit: one for one in about if (world.open(one) if isinstance(one, desk.Ask) else not world.dealt(one))}  # fmt: skip
+    known = {one.unit for one in about}
+    out: list[str] = []
+    if gone := ", ".join(unit for unit in units if unit in known and unit not in left):
+        out.append(f"Dropped: {gone}. It leaves every desk and the page, and no reader begins for it. `harness desk go-on NAME` takes that back.")  # fmt: skip
+    for unit, one in left.items():
+        lead = world.titles.get(world.now(one.lead), ("",))[0] or "somebody"
+        out.append(f'{unit} stays: it is with "{threads.one_line(lead, 80)}", whom you don\'t lead.')  # fmt: skip
+    if unknown := ", ".join(unit for unit in units if unit not in known):
+        out.append(f"Nobody has said anything about {unknown} yet, so nothing is dropped there. `harness desk units` has the names.")  # fmt: skip
+    for who, name in {
+        (world.now(one.sender), one.unit) for one in about if one.unit not in left
+    }:
+        if world.states.get(who) in desk.WORKS:
+            out.append(f"The writer of {name} is at work and doesn't hear this by itself: {desk.message(world, who, f'{name} is dropped. Stop there.')}")  # fmt: skip
+    return out
+
+
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:  # fmt: skip
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
@@ -171,12 +193,16 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
+        if left := sorted({one.unit for one in its.stops if one.unit and its.world.now(one.who) == mine and its.stopped(mine, one.unit)} - {*units}):  # fmt: skip
+            out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")  # fmt: skip
         if still:
-            out.append(f"But {', '.join(still)} was also stopped by somebody at a shell. Only they lift that.")  # fmt: skip
+            out.append(f"But {', '.join(still)} was also stopped by a lead over you or at a shell. Only they lift that.")  # fmt: skip
         return {"ok": True, "units": units, "stopped": bool(still)}, out
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]  # fmt: skip
+    if units:
+        out = _dropped(its.world, units)
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
-    runs = [one for one in runs if whose or its.world.now(one.lead) == mine]
+    runs = [one for one in runs if whose or its.world.now(one.lead) == mine or units and who_hears.over(its.world, mine, one.lead)]  # fmt: skip
     runs = [one for one in runs if not units or one.unit in units]
     if runs and whose:
         out.append("A reader that runs is ended in T3, by the thread that is called `reading` and its ID, or by its writer:")  # fmt: skip
@@ -205,7 +231,9 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
             # harness: allow-loop-io the pieces of one lead that got no further, a handful at most
             desk.answer(state, its.world, lead, ask.id, said, now)
             to = its.world.now(ask.sender)
-            if desk.state_of(its.world, to) not in desk.WORKS:
+            if held := desk.held(its.world, to):
+                out.append(f"{ask.unit} {held}")
+            elif desk.state_of(its.world, to) not in desk.WORKS:
                 wakes = desk.message(its.world, to, f'To "{ask.text}": {said}. What you have handed in gets its reader by itself. After a repair hand in the new commit with `harness desk say --ready`.')  # fmt: skip
                 out.append(f"{ask.unit} rests. This wakes them: {wakes}")
     return out
@@ -381,11 +409,9 @@ def ready(
     repo = Path(parity.read(Path.cwd(), "rev-parse", "--show-toplevel").decode().rstrip("\n"))  # fmt: skip
     base, open_, first = own_changes.began(repo, line["branch"], line["tip"])
     called = own_changes.identity(repo)
-    # Whoever reads in the writer's folder hands in the same commit, but later than the writer, and began after it was made.
     before = any(one.tip == line["tip"] and its.world.now(one.sender) != its.world.now(mine) for one in its.world.lines)  # fmt: skip
-    # Where more than one thread works, nobody can say whose this commit is. Then it stays until somebody has read it.
     own = first and not before and 0 < threads.born(mine[1]) <= first and _alone(mine[1], repo)  # fmt: skip
-    desk.made(state, mine_[-1], called if own else "", now)
+    desk.made(state, mine_[-1], called if open_ else "", bool(own), now)
     older = open_ - {line["tip"]}
     if open_ and not base:
         return {"why": "alone"}, ["Nothing of this repository is published, so nobody can say where this piece begins. No reader begins."]  # fmt: skip
@@ -400,12 +426,9 @@ def ready(
     its = readings.known(state, its.world, now, {line["tip"], *older})
 
     step = readings.next_step(its, mine, lead, unit, piece)
-    # Somebody else has handed in the same commit, and their reader is at it. If that one is stopped, this hand-in still needs one.
     theirs = step.reading and step.reading.state == readings.OPEN and readings.shared(its, step.reading, mine)  # fmt: skip
     if step.reading and not theirs:
         return {"id": step.reading.id, "state": step.reading.state}, [step.why]
-    # What bars its way now can end by a word of its lead: a stop, three times FIX, or that nobody has to read it. So it is kept as well,
-    # and begins by itself then. Nobody has to say "ready" again.
     barred = bool(step.why and not step.unnamed and not theirs)
     read = readings.read_before(its, mine, lead, unit, piece)
     try:

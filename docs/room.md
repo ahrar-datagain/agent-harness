@@ -132,7 +132,8 @@ observed under another name never renames a host reached directly.
 **Who is using the machine.** As in the [work graph](graph.md), **Running**
 counts threads whose current turn T3 reports as running. A turn blocked on
 an answer is waiting. **Requested** counts threads whose current turn is
-queued, preparing or starting. Messages behind a running turn add no agents.
+queued, preparing or starting, for an hour at most: after that it [hangs](neighbours.md) and counts nowhere.
+Messages behind a running turn add no agents.
 Only open threads still on that machine count. Placement still reserves room
 for preparing and starting turns.
 

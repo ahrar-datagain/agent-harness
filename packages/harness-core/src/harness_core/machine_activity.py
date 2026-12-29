@@ -4,8 +4,10 @@ import json
 import math
 import re
 import sqlite3
+import time
 from collections import Counter
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
@@ -76,7 +78,7 @@ _ACTIVE: Final = f"""
            {threads.CURRENT_STATE}, count(r.thread_id)
       FROM candidates o CROSS JOIN {threads.CURRENT_TURN}
      CROSS JOIN {_THREADS} t INDEXED BY sqlite_autoindex_{_THREADS}_1 ON t.thread_id = o.thread_id
-     WHERE r.status IN ('queued', 'preparing', 'starting', 'running')
+     WHERE (r.status = 'running' OR r.status IN ('queued', 'preparing', 'starting') AND r.requested_at > ?)
        AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """
@@ -99,8 +101,10 @@ _UNREADABLE: Final = (
 
 
 def _agents(db: sqlite3.Connection) -> Row:
+    """How many work and how many were asked for, by provider. One that hangs (`threads.stands`) is neither."""
     running, requested = Counter[str](), Counter[str]()
-    for provider, state, count in db.execute(_ACTIVE):
+    since = datetime.fromtimestamp(time.time() - threads.HANGS_S, UTC).isoformat()[:19]
+    for provider, state, count in db.execute(_ACTIVE, (since,)):
         name = normalize_provider(str(provider or ""))
         label = goes_on.NAMES.get(name, "unknown")
         if state == threads.RUNNING:

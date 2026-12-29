@@ -228,7 +228,7 @@ _HISTORY: Final = f"""
 _SENT: Final = f"""
     SELECT m.thread_id, m.updated_at, json_extract(m.payload_json, '$.senderThreadId'),
            json_extract(m.payload_json, '$.linkedSender.environmentId'), json_extract(m.payload_json, '$.linkedSender.threadId'),
-           m.message_id, {words.TYPED}
+           m.message_id, {words.TYPED}, json_extract(m.payload_json, '$.runId')
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.role = 'user' AND m.updated_at >= ?2 AND json_valid(m.payload_json)
      ORDER BY m.thread_id, m.updated_at
@@ -330,7 +330,10 @@ def _outcomes(
 
     wrote: dict[str, list[float]] = defaultdict(list)
     by: dict[str, Address] = {}
-    for name, at, local, machine, linked, message, typed in messages:
+    ordered: set[str] = set()
+    strays: dict[str, list[float]] = defaultdict(list)
+    begun = {row[1] for row in runs}
+    for name, at, local, machine, linked, message, typed, into in messages:
         sender = (machine, linked) if linked else (here, local)
         if typed:
             by[message] = desk.NOBODY
@@ -340,6 +343,10 @@ def _outcomes(
         lead = who_hears.leads(board, (here, name))
         if sender == launch[name] or who_hears.whose(board, sender) == lead:
             wrote[name].append(_time(at))
+            if into in begun:
+                ordered.add(into)
+            else:
+                strays[name].append(_time(at))
 
     hooks: dict[tuple[str, str], list[_Hook]] = defaultdict(list)
     with handed.reading(state) as db:
@@ -425,8 +432,9 @@ def _outcomes(
                 began=began,
                 since=since,
                 held=held,
-                other=at < requested
-                and message in by
+                other=message in by
+                and run not in ordered
+                and not any(requested <= at <= ended for at in strays[name])
                 and by[message] != launch[name]
                 and not _of_its_piece(board, (here, name), by[message]),
             )
@@ -582,10 +590,11 @@ def _came(thread: str, since_: float) -> list[_Came]:
 
 
 def _has_come(came: Iterable[_Came], turn: Turn, who: Address) -> bool:
-    """Whether the helper has written during this turn or later, or T3 has brought what the turn said."""
+    """Whether the helper has written during this turn or later, or T3 has brought what the turn said. T3 can write its word a little before
+    the hook, but never before the order."""
     began = max(turn.began, turn.wrote) or turn.ended - threads.HEARD_S
     return any(
-        one.at >= (turn.ended - 60 if one.by_t3 else began)
+        one.at >= max(began, turn.ended - 60 if one.by_t3 else 0)
         and (
             one.thread in (turn.who[1], who[1])
             or not one.thread
@@ -929,19 +938,20 @@ def heard(found: World, turn: Turn) -> set[Address]:
 
 def silent(
     found: World, mine: Address, now: float, *, at_step: bool = False
-) -> tuple[list[Turn], float]:
-    """Those of them that have not said a word to it since then, the oldest first. And in how many seconds the next one
-    counts, whose message may still be on its way. 0 if there is none."""
+) -> tuple[list[Turn], list[Turn], float]:
+    """Those of them that have not said a word to it since then, the oldest first, and those whose word has come as a message. And in how
+    many seconds the next one counts, whose message may still be on its way. 0 if there is none."""
     stuck = {
         found.now(ask.sender): ask.when
         for ask in found.board.asks
         if ask.kind in _STUCK and not ask.over
     }
     if not found.turns or not who_hears.may_lead(found.board, mine):
-        return [], 0.0
+        return [], [], 0.0
     known = history(found)
     soon = 0.0
     came: list[_Came] | None = None
+    brought: list[Turn] = []
 
     def ready(group: list[tuple[str, Turn]]) -> Iterator[Turn]:
         nonlocal soon, came
@@ -973,6 +983,7 @@ def silent(
                 if came is None:
                     came = _came(mine[1], now - 2 * handed.OLD_S)
                 if _has_come(came, turn, found.now(turn.who)):
+                    brought.append(turn)
                     continue
             yield turn
 
@@ -980,7 +991,7 @@ def silent(
     new = list(itertools.islice(problems, handed.MOST - handed.SHOWN))
     new.extend(itertools.islice(ready(known.ordinary), handed.MOST - len(new)))
     new.extend(itertools.islice(problems, handed.MOST - len(new)))
-    return new, soon
+    return new, brought, soon
 
 
 def by_hand(turn: Turn, found: World) -> bool:
