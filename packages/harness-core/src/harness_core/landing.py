@@ -121,9 +121,9 @@ class Lands:
 
     def handed(self, its: Said, line: str) -> list[Piece]:
         """What is handed in, not dealt with, and not on the line yet, the oldest first. What has its yes and is there by now is
-        dealt with. What lay there before this program began stays with its lead, until somebody hands it in once more."""
+        dealt with, for as long as it is there. What lay there before this program began stays with its lead, until somebody hands it in once more."""
         world, since = its.world, self.kept.get("since", time.time())
-        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and not world.dealt(x)]  # fmt: skip
+        lines = [x for x in world.latest() if x.ready and x.tip and x.when >= since and (not world.dealt(x) or world.mark(x.key).said == desk.LANDED)]  # fmt: skip
         lines.sort(key=lambda x: x.when)
         found = dict[str, list[desk.Line]]()
         for tip, one in zip(who_has.commits_of(self.root, [x.tip for x in lines]), lines, strict=True):  # fmt: skip
@@ -131,7 +131,7 @@ class Lands:
         found.pop("", None)
         open_ = parity.outside(self.root, found, [line]) if found else {}
         there = [x for tip in found.keys() - open_ for x in found[tip]]
-        desk.landed(self.state, [x for x in there if world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
+        desk.landed(self.state, [x for x in there if not world.dealt(x) and world.verdicts.get(x.tip) == readings.GO], world.at)  # fmt: skip
         return [Piece(tip, lines) for tip, lines in found.items() if tip in open_]
 
     def held(self, its: Said, one: Piece) -> str:
@@ -374,7 +374,7 @@ class Pulls(Lands):
     def handed(self, its: Said, line: str) -> list[Piece]:
         """Squashed, it lies there as another commit, and is dealt with all the same."""
         found, merged = super().handed(its, line), self.kept.get("merged", [])
-        desk.landed(self.state, [x for one in found if one.tip in merged for x in one.lines], its.world.at)  # fmt: skip
+        desk.landed(self.state, [x for one in found if one.tip in merged for x in one.lines if not its.world.dealt(x)], its.world.at)  # fmt: skip
         return [x for x in found if x.tip not in merged]
 
     def _joined(self, line: str, pieces: Sequence[Piece]) -> tuple[str, list[Piece], list[Piece]]:  # fmt: skip
