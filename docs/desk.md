@@ -262,14 +262,16 @@ So each machine looks at its own open threads, and what it sees lies on the desk
 | It has gone on by itself after that | At the next step, once. It wakes nobody | When it stopped, and with which provider it has gone on since when |
 | It rests, it owes you an answer, and nothing will wake it | After 10 minutes, or as soon as the last thing that was out is gone. Once for each time that you wrote to it, however often it rests after that | When you wrote, its last words, and the address |
 
-**It owes you an answer** if you have written to it and it has said nothing to you since: no report, no question, no hand-in and no message. If T3
-itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too.
+**It owes you an answer** if you have written to it in its conversation and it has said nothing to you since: no report, no question, no hand-in and
+no message. If T3 itself has told you of its end, as of each child and of the first turn of a thread that you launched, that is an answer too. A
+note with `harness desk say --to` asks nothing.
 **Something will wake it** as long as one of these is out: a reader at its piece, a command that it has [handed out](handed-out.md), something in the
 background, a message in its queue, or a helper of its own that works, waits for something itself or is about to be reported to it.
-Who was stopped by hand or put away until a certain time owes nothing.
+Who is settled or archived, was stopped by hand or was put away until a certain time owes nothing. T3 settles a task by itself once its result is there,
+and brings that to whoever gave it.
 
-In the three days before 29 Dec 2026 leads had 307 messages about ends of turns, and after 166 of 233 of them nothing followed. By this rule it
-is 45.
+In the three days before 29 Dec 2026 leads had 307 messages about ends of turns, and after 166 of 233 of them nothing followed. By the first
+form of this rule it was 45.
 
 Each is said once, and stays in `harness desk` until the thread goes on, is settled, has nothing left to do, or you answer it to put it
 away. Whoever has handed in has nothing left to do, unless the reader has found a fault or they have begun something else since. What you
