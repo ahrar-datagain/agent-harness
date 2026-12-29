@@ -67,6 +67,28 @@ two readings or a second try. The rule leaves out the files that run without the
 
 Whoever hands in a repair with a line `Mends: ID` is asked once whether a program could have seen the fault. No answer is fine.
 
+## `arch.travels_without`
+
+Some files also run on another machine, without the rest of their program. What such a file imports has to be with it, or that machine
+answers nothing any more. `.harness.toml` names each group, by its files or by the list of names that the program itself sends:
+
+```toml
+[travels]
+trip = ["src/trip.py:CODE", "src/more.py"]
+
+[travels.stays]
+"timer.py: installation" = "only where a service is switched on, and that is at home"
+```
+
+- Red is an import that is neither Python's own nor in the group, also one inside a function. Only the changed files are looked at, and the whole
+  group if its list has changed.
+- `[travels.stays]` says in a few words why something isn't needed there. For a file of the project that only counts inside a function: at the top
+  of a file it breaks everything. A package from outside may stand at the top if it is there in another way.
+- The file of the checkout that is being checked counts, so a new name and its reason go out together with the code.
+- It doesn't see what is imported by a text (`import_module(name)`), nor files that aren't Python, such as a list of settings that is read there.
+
+In seven days the harness had this fault three times (25, 27 and 29 December 2026), twice until no command ran on another machine any more.
+
 ## `arch.comment`
 
 A comment may stay if a program can see one of these:
