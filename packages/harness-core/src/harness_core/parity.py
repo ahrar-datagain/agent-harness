@@ -396,7 +396,11 @@ def usable(workspace: Path) -> tuple[Path, dict[Path, Broken]]:
     ws = checked_path(workspace)
     if os.path.lexists(ws / ".git"):
         return checked_checkout(ws), {}
-    _, broken = apart(radar.discover_repos(ws), checked_checkout)
+    try:
+        repos = radar.discover_repos(ws)
+    except workspace_policy.InDoubt:
+        raise UnsafeCheckout(ws, "folder cannot be listed") from None
+    _, broken = apart(repos, checked_checkout)
     for repo, exc in broken.items():
         if isinstance(exc, UnsafeCheckout):
             exc.repo = repo.name

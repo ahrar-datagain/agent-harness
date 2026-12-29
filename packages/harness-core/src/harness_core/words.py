@@ -605,12 +605,17 @@ def typed_last(thread: str, most: int) -> list[tuple[float, str]]:
     return [one for one in said if one[1]][:most]
 
 
-def zone() -> tzinfo | None:
-    """The owner's own time, where the harness knows it. Most of our machines have another one."""
+@cache
+def _zone() -> tzinfo:
     from harness_core import history_state
 
+    return history_state.settings().zone
+
+
+def zone() -> tzinfo | None:
+    """The owner's own time, where the harness knows it. Most of our machines have another one. Once it is set it never changes."""
     with suppress(HarnessError):
-        return history_state.settings().zone
+        return _zone()
     return None
 
 

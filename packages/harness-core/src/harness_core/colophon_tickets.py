@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -619,8 +619,14 @@ def _run_colophon(
         raise HarnessError("colophon_exec_failed") from None
 
 
+stays: Callable[[Sequence[str]], Any] | None = None
+"""Who is asked first, where a process keeps a program for it (`colophon_stays`)."""
+
+
 def call(args: Sequence[str], *, stdin: str = "", timeout: int = 20) -> Any:
     """One call that Colophon answers with JSON. A refusal raises `TicketCallError` with its reason."""
+    if stays and (said := stays(args)) is not None:
+        return said
     proc = _run_colophon(args, stdin_text=stdin, timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_call_failed", proc)

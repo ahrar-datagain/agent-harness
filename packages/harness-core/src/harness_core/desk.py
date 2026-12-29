@@ -877,6 +877,8 @@ def _rests(world: World) -> None:
 
 
 def _part(found: World, machine: str, at: float, said: Row) -> None:
+    """What one machine says. Of a child of T3 that has done its task the lead has the result. Earlier publishers reported a failed queue
+    read only in the list of things that they couldn't read."""
     for old, to in said["moved"].items():
         found.moved[machine, old] = neighbours.address(to)
     shift = at - said["made"]
@@ -925,8 +927,15 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.noted[machine, old] = when + shift
     for old, when in said.get("desk", {}).get("left", {}).items():
         found.left[machine, old] = when + shift
-    if lost := next((x for x in (NO_DESK, NO_READINGS) if x in said["unread"]), ""):
-        found.lost[machine] = f"it {lost}"
+    its = {"desk": NO_DESK, "readings": NO_READINGS}
+    if lost := [part for part, why in its.items() if why in said["unread"]]:
+        from harness_core.words import told_at
+
+        began = min(said.get("since", {}).get(part, said["made"]) for part in lost)
+        found.lost[machine] = f"it {' and '.join(its[part] for part in lost)} since {told_at(began + shift)}"  # fmt: skip
+        if machine != found.here:
+            name = found.told[machine][0] or "Another machine"
+            found.blind.append(f"{name}: {found.lost[machine]}. What stands here of that may be old or incomplete.")  # fmt: skip
     if why := said["trouble"] or (NO_STOPS in said["unread"] and "it could not be read"):  # fmt: skip
         found.unseen.add(machine)
         where = "here" if machine == found.here else "on another machine"
@@ -1785,18 +1794,22 @@ def is_project(who: Address) -> bool:
     return who[0] == PART and who[1] not in PARTS
 
 
-def project_there(mine: Address, now: float) -> tuple[str, set[str]]:
-    """The project of this thread, or of the folder in which somebody calls it, by its name in T3 and its repositories. What it only
-    has a link to belongs to another one."""
-    from harness_core import own_changes
+def project_there(mine: Address, now: float) -> tuple[str, set[str], list[str]]:
+    """The project of this thread, or of the folder in which somebody calls it, by its name in T3, with its repositories and the folders
+    of those that can't be read. What it only has a link to belongs to another one."""
+    from harness_core import own_changes, parity
 
     look = threads.look(now)
     one = next((one for one in look.threads if one.id == mine[1]), None) if look else None  # fmt: skip
     root = Path(one.root) if one and one.root else Path.cwd()
-    repos = {own_changes.identity(repo) for repo, _ in own_changes.checkouts(root)} - {""}  # fmt: skip
+    inside = [repo for repo, _ in own_changes.checkouts(root)]
+    named, broken = parity.apart(inside, own_changes.identity)
+    repos = {*named.values()} - {""}
+    unread = [threads.one_line(str(repo), 200) for repo in broken]
     if not repos:
-        raise No("desk_no_repository", f"{root} has no repository with a commit, so no other machine would know which project that is.")  # fmt: skip
-    return one.project if one else root.name, repos
+        why = f"{', '.join(unread)} can't be read" if unread else f"{root} has no repository with a commit"  # fmt: skip
+        raise No("desk_no_repository", f"{why}, so no other machine would know which project that is.")  # fmt: skip
+    return one.project if one else root.name, repos, unread
 
 
 def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now: float) -> set[Address]:  # fmt: skip
@@ -2173,15 +2186,14 @@ def _above(state: Path, world_: World, thread: str) -> set[Address] | None:
 
 
 def works_in(root: Path) -> set[str]:
-    """The repositories of a folder, by the name that they have on every machine."""
-    from harness_core import own_changes
+    """The repositories of a folder, by the name that they have on every machine. One that can't be read is not among them: it stops
+    whoever lands in it all by itself."""
+    from harness_core import own_changes, parity
 
-    found = set[str]()
-    # One that can't be read stops whoever lands in it all by itself.
     with suppress(HarnessError, OSError):
-        for repo, _ in own_changes.around(root):
-            found.add(own_changes.identity(repo))
-    return found - {""}
+        repos = [repo for repo, _ in own_changes.around(root)]
+        return {*parity.apart(repos, own_changes.identity)[0].values()} - {""}
+    return set()
 
 
 def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
@@ -2505,7 +2517,9 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
 
 
 def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    """A "don't" about a piece, once for each thread whose branch has commits that the open thread of this piece made first."""
+    """A "don't" about a piece, once for each thread whose branch has commits that the open thread of this piece made first. Whoever speaks
+    of a piece that nobody is called after has said it to their lead. What can't be noted is said all the same, rather twice than never,
+    and as long as a repository can't be read, nobody has looked."""
     found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
@@ -2518,27 +2532,35 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}  # fmt: skip
         whose[x.id] = {who for who, unit in known.items() if unit == x.unit and near & {*found.repos.get(who, ())}}  # fmt: skip
         if not whose[x.id] and known.get(found.now(x.sender), x.unit) != x.unit:
-            # Nobody is called like that. Whoever speaks of somebody else's piece has said it to them.
             whose[x.id] = {found.now(x.lead)}
     if not (asks := [x for x in asks if whose[x.id]]):
         return ""
-    from harness_core import neighbours_list, own_changes
+    from harness_core import neighbours_list, own_changes, parity
 
     first = dict[str, tuple[float, Address]]()
     with neighbours.opened(state, HOOK_S) as db:
         parts = neighbours_list.parts(db) if db else []
     folders = {part.said["threads"][thread]["folder"] for part in parts if part.machine == found.here and thread in part.said.get("threads", {})} - {""}  # fmt: skip
-    for repo, _ in (one for folder in folders for one in own_changes.around(Path(folder))):  # fmt: skip
-        has |= {one.key for one in own_changes.commits(repo, ["HEAD"], own_changes.published(repo, own_changes.lines_of(repo), ())[0]).values()}  # fmt: skip
+
+    def new(repo: Path) -> set[str]:
+        told = own_changes.published(repo, own_changes.lines_of(repo), ())[0]
+        return {one.key for one in own_changes.commits(repo, ["HEAD"], told).values()}
+
+    inside, closed = parity.apart(map(Path, folders), own_changes.around)
+    read, unread = parity.apart([repo for all_ in inside.values() for repo, _ in all_], new)  # fmt: skip
+    has.update(*read.values())
     for part, who, keys in ((part, who, row["keys"]) for part in parts for who, row in part.said.get("people", {}).items()):  # fmt: skip
         for key in has & keys.keys():
             one = keys[key][0] + part.shift, threads.follow(found.moves, neighbours.address(who))  # fmt: skip
             first[key] = min(first.get(key, one), one)
     made = {who for _, who in first.values()}
     said, names = _fits([(f"dont:{x.id}", f"Your branch has commits of {x.unit}, and since {since(now - x.when)} somebody says: \"{x.text}\" Ask your lead how to go on (`harness desk`, {x.id}).") for x in asks if made & whose[x.id]], room)  # fmt: skip
-    looked = {f"looked:{x.id}" for x in asks if not made & whose[x.id]} - told
+    looked = {
+        f"looked:{x.id}"
+        for x in asks
+        if not (closed or unread) and not made & whose[x.id]
+    } - told
     done.tell(thread, [*names, *looked])
-    # What can't be noted is said all the same, and rather twice than never.
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S)
     return "\n".join(said)

@@ -502,9 +502,9 @@ def checkouts(
     cleaned up. So a worktree beside its repository is no other one, and a submodule belongs to what it lies in.
 
     One that is broken has its own `.git` as its Git folder. Whoever reads that fails for this one alone, and names it."""
-    from harness_core import parity
+    from harness_core import parity, radar
 
-    if not folder.is_dir():
+    if not (radar.is_there(folder) and folder.is_dir()):
         return []
     around = (at for at in (folder, *folder.parents) if os.path.lexists(at / ".git"))
     top = next(around, folder)

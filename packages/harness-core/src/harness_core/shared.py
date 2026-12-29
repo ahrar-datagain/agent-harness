@@ -615,12 +615,16 @@ def distances(repo: Path, other: Mapping[str, str]) -> dict[str, tuple[str, int,
 def repositories(config: paths.HarnessPaths) -> dict[Path, Path]:
     """The repositories of T3's projects here: the main checkout of each, by the folder where Git keeps it.
 
-    A project in which somebody has switched off the radar is left out, and nothing in it is read."""
+    A project in which somebody has switched off the radar is left out, and nothing in it is read. One that can't be read
+    is missing, and hides none of the others."""
     found: dict[Path, Path] = {}
     for ws in {radar.canonical_workspace(Path(at)) for _, at in threads.for_work()[0]}:
         if not ws.is_dir() or not _on(config, ws):
             continue
-        for repo in parity.members(ws):
+        repos = list[Path]()
+        with suppress(HarnessError):
+            repos = parity.members(ws)
+        for repo in repos:
             with suppress(HarnessError, OSError):
                 main = radar.repo_owner(repo) or repo
                 found.setdefault(parity.store(main).resolve(), main)
