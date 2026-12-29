@@ -75,7 +75,7 @@ machine there needs no checkout, no harness and nothing of what came out before,
 - **With `wait` nobody holds up a version.** Each look waits only so long for the others and for this machine. Then the ways go here all the same, one copy after the
   other, with the weight of any other service: also while others use the processors or the disk, or [hold the pause](room.md#let-another-project-go-first). Only memory and
   disk space have to be free. It is said with "started without room after 2 min".
-- **A way that fails or puts out something else on one machine and not on the other stops nothing,** and the lead reads it with the version.
+- **A way that fails or puts out something else on one machine and not on the other stops nothing** and wakes nobody. It stays in the record of the version.
   That it only took longer there stays below the way.
 - **The programs of a way** are looked for in `~/.local/bin` of that machine, in its usual places, and then in `~/.cargo/bin`, `~/go/bin`
   and `/opt/homebrew/bin`. No service and no journey has the path of anybody's shell.
