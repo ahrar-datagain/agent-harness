@@ -65,12 +65,12 @@ def _quoted(text: str) -> str:
 
 
 def _comment(change: Row) -> str:
-    """The words themselves. The feed only says that there are some."""
+    """The words themselves. The feed only says that there are some. The clock of the change and that of the comment are the
+    same one, up to the end of one write."""
     row: Row = colophon_tickets.call(["issue", "view", change["issue"]["key"], "--json"])  # fmt: skip
     at = colophon_tickets.ticket_time(change["at"])
     rows: list[Row] = row.get("comments", {}).get("items", [])
     near = [(abs(colophon_tickets.ticket_time(str(one.get(name) or "")) - at), one) for one in rows for name in ("edited_at", "created_at") if one.get(name)]  # fmt: skip
-    # The clock of the change and that of the comment are the same one, up to the end of one write.
     best = min(near, key=lambda one: one[0], default=None)
     return _quoted(str(best[1].get("body") or "")) if best and best[0] <= 5 else ""
 
@@ -257,7 +257,7 @@ def answered(world: desk.World, one: Row) -> str:
 
 def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str, Sequence[Address]], places: Mapping[str, Collection[str]], now: float) -> bool:  # fmt: skip
     """Bring every word that waits one step further. `who` works on each ticket now, and `places` are its repositories. True if
-    anything has changed."""
+    anything has changed. If nobody led there when a word came, a lead who comes later gets it."""
     before = neighbours_list.digest([all_])
     folders = older.repositories(state)
     sent = [id_ for one in all_.values() for id_ in one.get("sent", ())]
@@ -282,7 +282,6 @@ def goes(state: Path, world: desk.World, all_: dict[str, Row], who: Mapping[str,
                 # harness: allow-loop-io once for each word that nobody could take
                 one["lead"] = to_lead(state, one, f"Whoever works on it hasn't got it{f': {why}' * bool(why)}.", folder)  # fmt: skip
         elif "lead" in one and not one["lead"] and now - one.get("tried", 0) >= WAITS_S:
-            # Nobody led there when it came.
             one["lead"] = to_lead(state, one, "Nobody works on it.", folder)
             one["tried"] = now
         if one.get("lead") and (said := answered(world, one)):
