@@ -934,10 +934,6 @@ _NO_RELEASE = {
     "runtime_unreadable": (
         "There is no launcher ~/.local/bin/harness, or the runtime it leads to could not be read."
     ),
-    "unmanaged_launcher": (
-        "The launcher ~/.local/bin/harness does not lead into the harness runtime. "
-        "That is so on a machine that runs the harness from a checkout."
-    ),
     "installed_revision_unavailable": (
         "The runtime's release.json names no revision. "
         "Look at release.json in the runtime folder the launcher leads to."
@@ -1030,29 +1026,6 @@ _WHY = {
     "skill_tree_path": "it holds an ambiguous file name",
     "skill_nested_git": "it holds its own Git history",
     "skill_tree_owner": "another user owns it",
-    "skill_target_foreign": "no record and no bundle says what the link leads to, so it was not opened",
-    "skill_tree_leftovers": "it holds more ignored leftovers than a comparison reads past",
-    "skill_target_relinked": "the folder its record names is now a link, so what that leads to was not opened",
-    "skill_target_path": (
-        "a step on the way is not a folder, or a name is too long, so nothing was opened: "
-        "correct the link or remove it"
-    ),
-    "skill_target_loop": (
-        "it leads through more links in a row than the system follows, so nothing was opened: "
-        "point it at the folder itself"
-    ),
-    "skill_target_form": (
-        "the harness recorded this link, its text is not in the form the harness writes "
-        "and it leads to nothing the harness knows, so it was not opened: install the skill again"
-    ),
-    "skill_bundle_linked": (
-        "the store's folder for this release is itself a link and has to be the folder itself, "
-        "so it was not opened: remove that link from the harness data folder"
-    ),
-    "skill_not_in_bundle": "the bundle it leads into does not list this skill, so it was not opened",
-    "skill_manifest_missing": "the folder it leads into has a bundle's name and no manifest, so it was not opened",
-    "skill_manifest_pin": "the folder it leads into has a bundle's name that its manifest does not match, so it was not opened",
-    "skill_manifest_invalid": "the folder it leads into has a bundle's name and an unreadable manifest, so it was not opened",
 }
 
 
