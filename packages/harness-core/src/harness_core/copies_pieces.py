@@ -278,9 +278,6 @@ class Work:
         return [at for one in self.folders for at in one.inside]
 
 
-# --- questions to Git ---------------------------------------------------------------------------------------------------
-
-
 def number(data: bytes, long: bool) -> str:
     """The number that Git gives a file. Some repositories have longer ones."""
     kind = hashlib.sha256 if long else hashlib.sha1
@@ -346,9 +343,6 @@ def _changes(
         yield pair, found
     if at != len(raw):
         raise failed("protocol")
-
-
-# --- names, commits and folders -------------------------------------------------------------------------------------------
 
 
 def _servers(repo: Path, mine: Collection[str]) -> list[str]:
@@ -786,9 +780,6 @@ def _why(exc: Exception) -> str:
     if isinstance(exc, HarnessError) and exc.detail.get("reason") == "timeout":
         return "no answer in time"
     return "it could not be read"
-
-
-# --- one repository -------------------------------------------------------------------------------------------------------
 
 
 def _empty(like: str) -> str:

@@ -93,9 +93,6 @@ def _digest(sent: Mapping[str, bytes]) -> str:
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
-# ---- What may go there --------------------------------------------------------------------------------------------------
-
-
 def screen(config: paths.HarnessPaths, found: Board) -> tuple[Board, dict[str, str], leak.Ruleset]:  # fmt: skip
     """The board without the pieces in whose words a private name or a key stands. They are counted like all that nobody has
     described, and the lead is told which rule each has met. So one sentence never holds up all others."""
@@ -128,9 +125,6 @@ def _clean(rules: leak.Ruleset, sent: Mapping[str, bytes]) -> None:
         text = f"{name}\n{data.decode(errors='replace')}"
         if hits := leak.scan_text(rules, text, path=name).hits:
             raise Held(f"{name} line {hits[0].line - 1} has a private name or a key in it ({hits[0].pattern_id}), so nothing goes out.")  # fmt: skip
-
-
-# ---- Whose the live version is ------------------------------------------------------------------------------------------
 
 
 def _may(call: Call, service: walks.Service, site: Row | None, kept: Row) -> None:
@@ -229,9 +223,6 @@ def _send(call: Call, service: walks.Service, site: Row | None, kept: Row, sent:
     if others and others[0] != before:
         # It is said for a day, whatever else there is to say.
         kept["lost"] = f"Somebody published at {at} in the same second, and the board has taken its place. Their version {len(others)} is still there.", call.now  # fmt: skip
-
-
-# ---- One run ------------------------------------------------------------------------------------------------------------
 
 
 def _run(call: Call, kept: Row) -> tuple[str, list[str]]:

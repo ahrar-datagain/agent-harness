@@ -164,8 +164,6 @@ def after_step(session: str, agent: str, program: Sequence[str]) -> str:
     return done.stdout.strip()
 
 
-# ---- What came over ssh, and nobody waits for any more ---------------------------------------------------------------------
-
 WAITS_S: Final = 60
 NAMED_S: Final = 600
 """What isn't ended is named only after so long. Most of it is through by then, and each line costs somebody a turn. As long as it
@@ -415,8 +413,6 @@ def _does_more(all_: Sequence[Program]) -> str:
             return f"`{one.name}` isn't known to only read"
     return "" if any(one.name in _READERS for one in all_) else "nothing in it searches"
 
-
-# ---- What is done about it ------------------------------------------------------------------------------------------------
 
 _first: dict[str, float] = {}
 """Since when each of them is known to be forgotten, by a clock that is never set."""

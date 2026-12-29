@@ -164,9 +164,6 @@ def _out(config: paths.HarnessPaths, last: Row, own: Row, now: float) -> list[li
     return [[name, at, name in gone] for name, at in out]
 
 
-# ---- Who stays behind ---------------------------------------------------------------------------------------------------
-
-
 def known(config: paths.HarnessPaths, now: float) -> tuple[list[One], list[list[Any]], str]:  # fmt: skip
     """Every account of which something is known here, the versions that are out, and the machine that says so."""
     here, all_, awake = threads.machine(), said(config), dict[str, float]()

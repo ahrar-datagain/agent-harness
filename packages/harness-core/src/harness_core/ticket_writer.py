@@ -362,8 +362,6 @@ class Run:
                 told.pop(project, None)
         self.save(_PLACE)
 
-    # ---- Nothing private goes out ----------------------------------------------------------------------------------------
-
     def clean(self, mine: Row, text: str) -> str:
         """The same text without each sentence that may not leave. What stands in its place says no more than that."""
         if not text or not self.private(mine, text):
@@ -387,8 +385,6 @@ class Run:
                 raise
             return True
         return False
-
-    # ---- One ticket ------------------------------------------------------------------------------------------------------
 
     def answers(self, key: str, its: Facts, mine: Row) -> bool:
         """Whether somebody has said something since a person wrote there, and it doesn't stand there yet."""

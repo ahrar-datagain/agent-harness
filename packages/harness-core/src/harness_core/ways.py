@@ -150,9 +150,6 @@ def named(root: Path) -> Plan:
     return plan(workspace_policy.load_section(root, "ways"))
 
 
-# --- which two versions ----------------------------------------------------------------------------------------------
-
-
 def _commit(root: Path, name: str) -> str:
     if name.startswith("-"):
         return ""
@@ -172,9 +169,6 @@ def live(root: Path) -> tuple[str, str]:
         if commit := _commit(root, f"refs/remotes/origin/{name}"):
             return commit, "main line at origin"
     raise HarnessError("ways_no_old")
-
-
-# --- what was asked for ----------------------------------------------------------------------------------------------
 
 
 class Wish(NamedTuple):
@@ -229,9 +223,6 @@ def _tickets(root: Path, text: str) -> str:
     return "\n".join(out)
 
 
-# --- the folders of a run --------------------------------------------------------------------------------------------
-
-
 def _export(root: Path, commit: str, to: Path) -> None:
     packed = to.with_suffix(".tar")
     env = calm_git.environment(root)
@@ -279,9 +270,6 @@ class _Folder:
     def unlock(self, folder: Path) -> None:
         for rest in self.all.glob(f".{folder.name}*"):
             rest.unlink(missing_ok=True)
-
-
-# --- all of it -------------------------------------------------------------------------------------------------------
 
 
 def run(
@@ -503,9 +491,6 @@ def _version(root: Path, commit: str) -> Plan:
     return plan(table.get("ways", {}))
 
 
-# --- was it meant? ---------------------------------------------------------------------------------------------------
-
-
 _MOST_ASKED: Final = 24
 _TEXT: Final = 14_000
 _COMMITS: Final = 600
@@ -607,9 +592,6 @@ def _sum_up(way: Way) -> None:
     way.state = ASKED
     said = dict.fromkeys(said for is_, said in way.verdicts if is_ == MEANT)
     way.said = "; ".join(list(said)[:2]) or "only the number of the version"
-
-
-# --- what is kept ----------------------------------------------------------------------------------------------------
 
 
 def _store(config: paths.HarnessPaths, root: Path) -> Path:

@@ -139,8 +139,6 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
-# --- a report of `harness run`, read again ---------------------------------------------------------------------------
-
 _COUNTED: Final = {
     **dict.fromkeys(("tests", *ENDS), 0),
     **dict.fromkeys(("names", "results"), ""),

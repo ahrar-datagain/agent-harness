@@ -37,7 +37,6 @@ _WORDS: Final = 600
 """So much of what an agent has said stands on a ticket. The rest is in its conversation."""
 _TITLE: Final = 240
 
-# ---- Which sentences a person understands -------------------------------------------------------------------------------
 
 _INNER: Final = re.compile(
     r"""(?x)
@@ -98,9 +97,6 @@ def clock(at: float) -> str:
     """By the clock of the person, wherever this runs."""
     when = datetime.fromtimestamp(at, UTC).astimezone(words.zone())
     return f"{when.day} {when:%b, %H:%M}"
-
-
-# ---- The facts ----------------------------------------------------------------------------------------------------------
 
 
 class Who(NamedTuple):

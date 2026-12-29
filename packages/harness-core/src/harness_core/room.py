@@ -668,8 +668,6 @@ class Room:
             why = {"disk_gb": round(total / GIB, 2)}
             raise HarnessError("room_disk_never_enough", detail=why)
 
-    # --- the gate -------------------------------------------------------------------------------------------------
-
     @contextmanager
     def _gate(self) -> Generator[None]:
         with files.exclusive_lock(self.folder / "gate", timeout_s=6 * START_S):
@@ -763,8 +761,6 @@ class Room:
         free = now.idle - idle + (used_since(start, used, alive) if alone else 0)
         return min(free / (now.at - start), now.cpus)
 
-    # --- the line -------------------------------------------------------------------------------------------------
-
     @contextmanager
     def _ticket(self, purpose: Purpose) -> Generator[Path]:
         """A numbered place in line, held by a lock of the waiting process itself."""
@@ -802,8 +798,6 @@ class Room:
                 return path
             path.unlink(missing_ok=True)
         return None
-
-    # --- one run --------------------------------------------------------------------------------------------------
 
     def cleaning(self, runs: Sequence[Run]) -> dict[str, tuple[int, str]]:
         """Count the disk once, even when a service ends during the reading. Never delete through a marker."""

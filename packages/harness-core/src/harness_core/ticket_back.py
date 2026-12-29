@@ -54,9 +54,6 @@ def by_a_person(page: Row) -> bool:
     return any(change.get("via") == SCREEN for change in page.get("changes") or ())
 
 
-# ---- What was said ------------------------------------------------------------------------------------------------------
-
-
 def _row(said: object) -> Row:
     """What stands there as a table, or an empty one."""
     return cast(Row, said) if isinstance(said, dict) else {}
@@ -192,9 +189,6 @@ def heard(change: Row, projects: Collection[str], user: str = "") -> Row | None:
         "wanted": starts(change),
         "at": colophon_tickets.ticket_time(change["at"]),
     }
-
-
-# ---- How it reaches somebody --------------------------------------------------------------------------------------------
 
 
 def _message(one: Row) -> str:

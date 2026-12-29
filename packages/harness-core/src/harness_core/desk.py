@@ -395,8 +395,8 @@ class World:
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
-    # When the newest turn of a thread began, and for whom T3 holds back messages in its queue.
     began: dict[Address, float] = field(default_factory=dict[Address, float])
+    asked: dict[Address, float] = field(default_factory=dict[Address, float])
     queue_held: set[Address] = field(default_factory=set[Address])
     moving: set[Address] = field(default_factory=set[Address])
     words: list[Assignment] = field(default_factory=list[Assignment])
@@ -414,6 +414,7 @@ class World:
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
     )
+    handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(
         default_factory=dict[str, Collection[str]]
     )
@@ -614,9 +615,6 @@ class No(HarnessError):
     def __init__(self, code: str, said: str) -> None:
         super().__init__(code)
         self.said = said
-
-
-# ---- The store ----------------------------------------------------------------------------------------------------------
 
 
 def store(state: Path) -> Path:
@@ -847,6 +845,10 @@ def _pieces(state: Path, world: World, wait: float) -> None:
         its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
         world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}  # fmt: skip
         named = {one.unit for one in its.stops if one.unit}
+        for line in world.newest.values():
+            if line.unit in named and (repo := world.mark(_itself(line)).said):
+                for who in {world.now(line.sender), world.now(line.lead)} - {NOBODY}:
+                    world.handed_in.setdefault(who, set()).add(repo)
         for one in (*world.newest.values(), *world.asks):
             if one.unit in named:
                 lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
@@ -894,6 +896,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
             found.began[machine, id_] = row["began"] + shift
         elif row.get("no_start"):
             found.began[machine, id_] = 0
+        if row.get("asked"):
+            found.asked[machine, id_] = row["asked"] + shift
         if row["finished"]:
             found.done.add((machine, id_))
         else:
@@ -1127,9 +1131,6 @@ def _led_by(world: World) -> None:
     world.asks = kept
 
 
-# ---- Who I am, and who my lead is ---------------------------------------------------------------------------------------
-
-
 @contextmanager
 def _t3() -> Generator[Any]:
     try:
@@ -1361,9 +1362,6 @@ def unit_of(title: str) -> str:
     return threads.one_line(short, 60)
 
 
-# ---- What agents say ----------------------------------------------------------------------------------------------------
-
-
 def clean(
     text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False
 ) -> str:
@@ -1551,9 +1549,6 @@ def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> No
         return
     with writing(state) as db:
         db.execute("UPDATE desk_asks SET over = ? WHERE id = ?", (now, id_))
-
-
-# ---- What the lead does -------------------------------------------------------------------------------------------------
 
 
 type _Row = tuple[str, float, float, str, float]
@@ -1924,9 +1919,6 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
         (now, json.dumps(notices)),
     )
     return before
-
-
-# ---- What is shown ------------------------------------------------------------------------------------------------------
 
 
 def claims(asked: str, seen: str, unchecked: str, different: str) -> list[str]:
@@ -2556,6 +2548,3 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     with suppress(sqlite3.Error, OSError, HarnessError):
         done.write(state, now, HOOK_S)
     return "\n".join(said)
-
-
-# ---- Whether it helps ---------------------------------------------------------------------------------------------------

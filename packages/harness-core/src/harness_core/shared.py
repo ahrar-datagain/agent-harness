@@ -116,9 +116,6 @@ def refused(name: str, said: Row) -> No | None:
     return _KINDS.get(str(said.get("kind")), No)(f"{name} says: {plain(said['no'])}")
 
 
-# --- names ------------------------------------------------------------------------------------------------------------
-
-
 class Name(NamedTuple):
     """What a commit is called at the place. A branch can have slashes in it, so nobody else takes such a name apart."""
 
@@ -207,9 +204,6 @@ def goes(ref: str) -> bool:
     text."""
     kind = local(ref)
     return bool(kind and named(str(Name("x", *kind))))
-
-
-# --- the way out ------------------------------------------------------------------------------------------------------
 
 
 TWO_WAYS: Final = "commits_two_ways"
@@ -350,9 +344,6 @@ def broke(line: subprocess.Popen[bytes], exc: Exception) -> str:
     return str(exc) if isinstance(exc, No) else "the line broke off"
 
 
-# --- who has come -----------------------------------------------------------------------------------------------------
-
-
 def file(config: paths.HarnessPaths, name: str) -> Path:
     return config.state / "shared" / name
 
@@ -469,9 +460,6 @@ def _leave(config: paths.HarnessPaths, name: str, there: Machine) -> None:
         line.stdout.close()
     new: files.JSON = {"hash": _hash(secret), "at": time.time()}
     change(config, _THEIRS, lambda known: {**known, name: new})
-
-
-# --- the same repository on the other machine -------------------------------------------------------------------------
 
 
 def _short(url: str) -> str:
