@@ -2445,6 +2445,22 @@ def works_in(root: Path) -> set[str]:
     return set()
 
 
+def _warnings(found: World, thread: str) -> list[Ask]:
+    from harness_core import who_hears
+
+    mine = found.here, thread
+    return [
+        ask
+        for ask in found.asks
+        if ask.kind == DONT
+        and found.open(ask)
+        and not (
+            who_hears.leads(found, found.now(ask.sender)) == mine
+            and who_hears.captain_hold(found, ask.sender, ask.lead)
+        )
+    ]
+
+
 def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
     """What somebody has asked not to do yet, or not to rely on. For whoever is about to land or to release.
 
@@ -2461,7 +2477,7 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
         return [
             f"Whether somebody has said a don't can't be read right now ({type(exc).__name__}): see `harness desk`."
         ]
-    said = [ask for ask in found.asks if ask.kind == DONT and found.open(ask)]
+    said = _warnings(found, thread)
     if said:
         desks, repos = _above(state, found, thread), works_in(root or Path.cwd())
         said = [
@@ -2779,7 +2795,7 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     found, has, done = glimpse(state, threads.machine()), set[str](), _Shown()
     with migration_view.opened(store(state), HOOK_S) as db:
         told = {row[0] for row in db.execute("SELECT what FROM desk_told WHERE thread = ?", (thread,))} if db else set[str]()  # fmt: skip
-    asks = [x for x in found.asks if x.kind == DONT and found.open(x) and f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
+    asks = [x for x in _warnings(found, thread) if f"dont:{x.id}" not in told and (begins or f"looked:{x.id}" not in told) and (found.here, thread) not in (x.sender, found.now(x.lead))]  # fmt: skip
     if not asks:
         return ""
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
