@@ -20,6 +20,7 @@ from harness_core import (
     migration_view,
     neighbours,
     paths,
+    start_provider,
     t3_runs,
     threads,
     waiting,
@@ -94,6 +95,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _SESSIONS: dict.fromkeys(("thread_id", "payload_json"), "TEXT"),
 }
 _INDEXES: Final = {
+    _RUNS + "_recovery_idx": ("status", "thread_id"),
     _RUNS + "_thread_ordinal_idx": ("thread_id", "ordinal"),
     _RUNS + "_thread_status_idx": ("thread_id", "status"),
     _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
@@ -133,7 +135,7 @@ _UNREAD: Final = f"""
     SELECT json_array(count(*), min(x.requested_at)) FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("x", "userMessageId")}
      WHERE x.thread_id = t.thread_id AND x.status = 'failed' AND x.ordinal <= r.ordinal AND x.ordinal > coalesce((
-           SELECT max(y.ordinal) FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = t.thread_id
+           SELECT max(y.ordinal) FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = t.thread_id AND y.ordinal <= r.ordinal
               AND CASE y.status WHEN 'completed' THEN 1 WHEN 'failed' THEN {_works("y")} AND EXISTS (
                   SELECT 1 FROM {_MESSAGES} n WHERE n.message_id = {_json("y", "userMessageId")}
                      AND substr({_json("n", "text")}, 1, {len(_OURS)}) = '{_OURS}') END), -1)
@@ -145,7 +147,7 @@ _UNREAD: Final = f"""
 """
 _LAST: Final = f"""
     SELECT y.ordinal FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx
-     WHERE y.thread_id = t.thread_id AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1
+     WHERE y.thread_id = t.thread_id AND y.ordinal <= r.ordinal AND {_works("y")} ORDER BY y.ordinal DESC LIMIT 1
 """
 _BEHIND: Final = f"""
     json_array(
@@ -176,12 +178,13 @@ _STOPS: Final = f"""
               FROM {_ITEMS} e INDEXED BY {_ITEMS}_thread_type_idx CROSS JOIN {_RUNS} f ON f.run_id = e.run_id
              WHERE e.thread_id = t.thread_id AND e.type = 'error' AND {_json("e", "failure.code")} IN ({_FILTERS})),
            (SELECT x.completed_at FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-             WHERE x.thread_id = t.thread_id AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1),
-           ({_UNREAD}), {_BEHIND}
-      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
+             WHERE x.thread_id = t.thread_id AND x.ordinal <= r.ordinal AND x.status = 'completed' ORDER BY x.ordinal DESC LIMIT 1),
+           ({_UNREAD}), {_BEHIND}, json_extract(k.value, '$[1]'), NOT coalesce(json_valid(m.payload_json), 0) OR ({TYPED}) OR {_json("r", "manualContinuationOfRunId")} IS NOT NULL
+      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = json_extract(k.value, '$[0]')
       CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = t.thread_id AND r.ordinal = (
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
-            WHERE x.thread_id = t.thread_id AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+            WHERE x.thread_id = t.thread_id AND x.run_id <> json_extract(k.value, '$[1]') AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+      LEFT JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
 """
 _LIES: Final = f"""
     SELECT k.value, r.requested_at, {TYPED}, {_json("m", "text")}
@@ -200,10 +203,15 @@ _ORDER: Final = f"""
        AND (SELECT count(*) FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'user_message') < 2
 """
 _AS_IT_IS: Final = ", ".join((_json("t", "modelSelection"), "t.thread_id", _json("m", "text"), _json("r", "modelSelection")))
-_STILL: Final = f"""
-    SELECT {_AS_IT_IS} FROM {_RUNS} r CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
+_QUEUED: Final = f"""
+    SELECT r.run_id, {_AS_IT_IS} FROM {_RUNS} r INDEXED BY {_RUNS}_recovery_idx
+      CROSS JOIN {_THREADS} t ON t.thread_id = r.thread_id
       CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
-     WHERE r.run_id = ? AND r.status = 'queued'
+     WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting') AND r.status = 'queued'
+       AND {_json("t", "modelSelection.instanceId")} = ?1 AND {_json("r", "modelSelection.instanceId")} <> ?1
+       AND {waiting.KEEPS} AND {_json("r", "queueHeld")} IS NOT 1 AND {_json("m", "context.guest")} IS NULL
+       AND ({_json("m", "createdBy")} = 'agent' OR {_json("m", "scheduledTaskId")} IS NOT NULL OR m.message_id GLOB 'scheduled-task-message:*')
+     ORDER BY r.requested_at, r.ordinal
 """
 _LEFT: Final = f"""
     SELECT r.run_id, {_AS_IT_IS}
@@ -283,6 +291,7 @@ class Stop(NamedTuple):
     worded: float = 0
     begins: float = 0
     kept: tuple[str, ...] = ()
+    notice: str = ""
 
     @property
     def first(self) -> float:
@@ -371,7 +380,7 @@ def _never(names: Collection[str]) -> dict[str, str]:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         roots = dict(db.execute(_ROOTS, (json.dumps([*names]),)).fetchall())
     with workspace_policy.command_scope():
-        return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}
+        return {name: why for name in names if (why := never(name, str(roots[name])) if roots.get(name) else _UNREAD_RULE)}
 
 
 def stays(title: str) -> str:
@@ -380,17 +389,50 @@ def stays(title: str) -> str:
     return ""
 
 
-def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]:
+_NOTICE: Final = f"""
+    SELECT k.value, x.run_id, r.completed_at, x.requested_at
+      FROM json_each(?) k CROSS JOIN {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx ON x.thread_id = k.value AND x.ordinal = (
+          SELECT max(y.ordinal) FROM {_RUNS} y INDEXED BY {_RUNS}_thread_ordinal_idx WHERE y.thread_id = k.value)
+      CROSS JOIN {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx ON r.thread_id = k.value AND r.ordinal = x.ordinal - 1
+      CROSS JOIN {_MESSAGES} m ON m.message_id = {_json("r", "userMessageId")}
+      LEFT JOIN {_MESSAGES} n ON n.message_id = {_json("x", "userMessageId")}
+     WHERE x.status = 'completed' AND r.status = 'failed' AND r.completed_at >= ?
+       AND {_json("n", "delegatedCompletion")} IS NULL AND {_json("n", "createdBy")} IS NOT 'user'
+       AND NOT EXISTS (SELECT 1 FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'run_interrupt_request')
+       AND {_json("x", "providerInstanceId")} = {_json("r", "providerInstanceId")}
+       AND {_json("x", "delegatedCompletion")} IS NULL AND {_json("x", "manualContinuationOfRunId")} IS NULL
+       AND {_json("m", "createdBy")} = 'agent' AND {_json("r", "manualContinuationOfRunId")} IS NULL
+       AND (SELECT {_json("i", "failure.class")} FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+             WHERE i.run_id = r.run_id AND i.type = 'error' ORDER BY i.ordinal DESC LIMIT 1) = 'usage_limit'
+       AND (SELECT count(*) = 2 AND count(DISTINCT i.type) = 2 AND min(CASE
+             WHEN i.type = 'checkpoint' THEN 1 WHEN i.type = 'notification' AND {_json("i", "source.kind")} IN ('command', 'background_command')
+               AND coalesce({_json("i", "source.commandCount")}, 1) = 1 THEN 1 ELSE 0 END)
+              FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = x.run_id)
+"""
+
+
+def masked(names: Collection[str], now: float) -> dict[str, str]:
+    if not names or not required(now):
+        return {}
+    since = datetime.fromtimestamp(now - SOON_S, UTC).isoformat()
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-        rows = db.execute(_STOPS, (json.dumps([*names]),)).fetchall()
+        rows = db.execute(_NOTICE, (json.dumps([*names]), since)).fetchall()
+    return {name: notice for name, notice, at, when in rows if 0 <= _seconds(when) - _seconds(at) <= ENDS_S}
+
+
+def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]:
+    only = required()
+    hidden = masked(names, time.time()) if only else {}
+    with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+        rows = db.execute(_STOPS, (json.dumps([(name, hidden.get(name, "")) for name in names]),)).fetchall()
     found: dict[str, Stop] = {}
-    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind in rows:
+    for id_, title, about, run, status, ended, by, failure, newer, held, asks, filtered, well, unread, behind, notice, personal in rows:
         on, model, archived, deleted, settled, snoozed, goes, of, resumes, rests = json.loads(about or "[]") or [None] * 10
         class_, again = json.loads(failure or "[null, null]")
-        if status != "failed" and run not in ours or class_ != "usage_limit":
+        if status != "failed" and (only or run not in ours) or class_ != "usage_limit":
             continue
         now = _way(model, str(on))
-        by_hand = run not in ours and (held or (of == run and resumes == 0 and not rests))
+        by_hand = (bool(only) or run not in ours) and (held or (of == run and resumes == 0 and (only or not rests)))
         alone = next(
             (
                 why
@@ -398,6 +440,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
                     (archived or deleted or settled == "settled", CLOSED),
                     (_seconds(snoozed) > time.time(), "it is snoozed"),
                     (by_hand, "it was stopped by hand"),
+                    (only and personal, "a person has chosen how it goes on"),
                     (asks, "it waits for an answer"),
                     (goes in ("pending", "departing", "departed"), "it is moving"),
                 )
@@ -412,6 +455,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
             *(count := json.loads(unread))[:1],
             since=_seconds(count[1]),
             begins=at if (at := _seconds(newer)) > time.time() - BEGINS_S else 0,
+            notice=notice,
             **_behind(behind),
         )
     return found
@@ -606,15 +650,71 @@ class Room:
         return [*found.values()]
 
 
-def room() -> Room:
+def room(*, refresh: bool = True) -> Room:
     from harness_core import limits_read, roster_advice
     from harness_core.catalog import Catalog
 
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         empty = {str(by): _seconds(at) for by, at in db.execute(_EMPTY)}
-    catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM)
+    catalog = limits_read.fresh(paths.resolve(), Catalog(), empty, ROOM) if refresh else Catalog()
     lines = roster_advice.Advice(catalog).policy.orders["writer"]["lines"]
     return Room(catalog, lines, empty)
+
+
+def required(now: float | None = None) -> str:
+    wish = start_provider.read(paths.resolve(), time.time() if now is None else now)
+    return wish.provider if wish.required and getattr(wish, "all_projects", False) else ""
+
+
+_CURRENT: Final = f"""
+    SELECT k.value, {_json("t", "modelSelection")}, {_json("t", "settledOverride")}, r.status,
+           EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx WHERE q.thread_id = k.value AND q.status = 'queued')
+      FROM json_each(?) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
+      LEFT JOIN {_RUNS} r ON r.run_id = (
+          SELECT x.run_id FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx
+           WHERE x.thread_id = k.value AND {threads.began("x")} ORDER BY x.ordinal DESC LIMIT 1)
+     WHERE {_json("t", "archivedAt")} IS NULL AND {_json("t", "deletedAt")} IS NULL
+       AND {_json("t", "modelSelection.instanceId")} = {_json("t", "providerInstanceId")}
+       AND coalesce({_json("t", "handoff.state")}, '') NOT IN ('pending', 'departing', 'departed')
+       AND {_json("t", "limitRecovery.autoResume")} IS NOT 0
+       AND (?2 = 0 OR (r.status = 'interrupted' AND {_json("r", "startedAt")} IS NULL
+            AND {_json("r", "modelSelection.instanceId")} = {_json("t", "providerInstanceId")}
+            AND {_json("r", "modelSelection.model")} = {_json("t", "modelSelection.model")}
+            AND NOT EXISTS (SELECT 1 FROM {_RUNS} x INDEXED BY {_RUNS}_thread_ordinal_idx WHERE x.thread_id = k.value AND x.run_id <> r.run_id)
+            AND NOT EXISTS (SELECT 1 FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx WHERE i.run_id = r.run_id AND i.type = 'run_interrupt_request')))
+       AND NOT EXISTS (SELECT 1 FROM {_REQUESTS} q INDEXED BY {_REQUESTS}_thread_status_idx WHERE q.thread_id = k.value AND q.status = 'pending')
+       AND NOT EXISTS (SELECT 1 FROM {_RUNS} q INDEXED BY {_RUNS}_thread_status_idx
+                        WHERE q.thread_id = k.value AND q.status = 'queued' AND {_json("q", "queueHeld")} = 1)
+"""
+
+
+def selections(names: Collection[str], *, auto_settled: bool = False, completed: bool = False, prepared: bool = False) -> dict[str, dict[str, Any]]:
+    if not names:
+        return {}
+    try:
+        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+            rows = db.execute(_CURRENT, (json.dumps([*names]), prepared)).fetchall()
+        shut = {name for name, _, settled, _, _ in rows if settled == "settled"}
+        if shut and auto_settled:
+            shut -= {one.id for one in threads.put_to_rest(shut) if one.state == "completed" and not one.moving}
+        now = time.time()
+        skip = shut | threads.moving() | {name for name, rest in threads.rests(names).items() if rest.at or rest.until > now}
+        if prepared:
+            skip.update(_never(names))
+        skip.update(masked([name for name, _, _, status, _ in rows if status == "completed"], now))
+        only, free = required(), room(refresh=False)
+        found: dict[str, dict[str, Any]] = {}
+        for name, raw, settled, status, queued in rows:
+            if name in skip or not prepared and status not in (None, "starting", "running", "completed"):
+                continue
+            if (completed or settled == "settled") and (status != "completed" or queued):
+                continue
+            model = json.loads(raw)
+            if (not only or only == model["instanceId"]) and free.has(_way(model, model["instanceId"])):
+                found[name] = model
+        return found
+    except ODD:
+        return {}
 
 
 def step(
@@ -624,17 +724,29 @@ def step(
     has: Callable[[Way], bool],
     others: Callable[[Stop], Sequence[Way]],
     looks: Callable[[Stop], tuple[bool, str]],
+    only: str | None = None,
 ) -> Step:
     if stop.alone:
         return Step(ALONE)
     moved = stop.now.instance != stop.by
     ways = [*([stop.now] if moved else []), *others(stop)]
     own = next((way for way in ways if way.instance == stop.by), None) if moved else stop.now
+    only = required(now) if only is None else only
+    if only:
+        ways = [way for way in ways if way.instance == only]
+        if own and own.instance != only:
+            own = None
+        if moved and stop.now.instance != only:
+            return Step(ALONE)
+        if stop.stays in (_NAMED, _UNREAD_RULE) and (stop.by != only or stop.now.instance != only):
+            return Step(WAITS, 0, stop.stays)
+        if not any(has(way) for way in (ways + ([own] if own else []))):
+            return Step(WAITS, 0, f"only {NAMES.get(only, only)} may go on and it has no room")
     if stop.stays == _NAMED and not (own and has(own)):
         return Step(WAITS, 0, _as_said(stop, _NAMED))
     if now < stop.first + WAIT_S:
         return Step(SOON, stop.first + LATE_S)
-    if stop.resets and -T3_S < stop.resets - now < NEAR_S:
+    if (not only or stop.by == only) and stop.resets and -T3_S < stop.resets - now < NEAR_S:
         return Step(SOON, stop.resets + T3_S + EACH_S)
     waits = Step(WAITS, 0 if not stop.resets or stop.resets - stop.first > SOON_S else stop.resets + T3_S + EACH_S)
     if sum(at > max(stop.well, stop.worded) for _, at in before) >= TIMES:
@@ -757,7 +869,7 @@ def _claims(state: Path, stop: Stop, way: Way, now: float) -> bool:
         if begun >= MOST:
             return False
         took = db.execute(
-            "UPDATE desk_limits SET how = 'sent', goes = ?, at = ?, why = '' WHERE run = ? AND at < ?",
+            "UPDATE desk_limits SET how = 'soon', goes = ?, at = ?, why = '' WHERE run = ? AND at < ? AND how <> 'sent'",
             (way.instance, now, stop.run, now - RETRY_S),
         )
         return took.rowcount == 1
@@ -799,40 +911,73 @@ def _starts(
     now: float,
     ours: Collection[str] = (),
     waited: str = "",
+    only: str | None = None,
 ) -> bool:
     from harness_core import move_t3
 
-    if not _claims(state, stop, way, now):
+    only = required() if only is None else only
+    if only != required() or only and way.instance != only or not _claims(state, stop, way, now):
         return False
-    last = stops([stop.thread], ours).get(stop.thread)
-    if last is None or (last.run, last.alone, last.now, last.begins) != (stop.run, "", stop.now, 0):
-        _undone(state, stop, 0.0)
-        return False
-    try:
-        ended = way != stop.now and _changes(state, stop, way)
-        if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):
-            _undone(state, stop, 0.0)
+
+    def may() -> bool:
+        if only and (not room(refresh=False).has(way) or stop.thread in threads.moving()):
             return False
-        if way.instance != stop.by:
+        if only and (rest := threads.rests([stop.thread]).get(stop.thread)) and (rest.at or rest.until > time.time()):
+            return False
+        if way.instance != stop.by or way.instance != stop.now.instance:
+            if stop.thread in _never([stop.thread]):
+                return False
             _holds_none(state, stop, way)
-            _along(state)
-        _holds_none(state, stop, way)
-        if way != stop.now or way.instance != stop.by:
-            since = datetime.fromtimestamp(time.time() - BEGINS_S, UTC).isoformat()
-            try:
-                with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-                    if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():
-                        raise _Later
-            except (OSError, sqlite3.Error, HarnessError) as exc:
-                raise _Later(f"the last check could not read T3 ({type(exc).__name__})") from exc
-        move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)
+        last = stops([stop.thread], ours).get(stop.thread)
+        return bool(
+            last
+            and (last.run, last.alone, last.now, last.begins, last.notice) == (stop.run, "", stop.now, 0, stop.notice)
+            and (not only or not last.behind)
+            and only == required()
+        )
+
+    try:
+        if only:
+            options = [{"id": key, "value": value} for key, _, value in (one.partition("=") for one in way.options)]
+            model = {"instanceId": way.instance, "model": way.model, "options": options}
+            if not move_t3.resume(stop.thread, stop.run, model, words(stop, way) if stop.notice else "", may):
+                raise _Later
+        else:
+            if not may():
+                raise _Later
+            _send(state, stop, way, ours, waited)
     except _Later as later:
         _undone(state, stop, 0.0, str(later))
         return False
     except move_t3.Changed, move_t3.Refused, move_t3.Lost:
         _undone(state, stop, now)
         return False
+    with desk.writing(state, also=_DDL) as db:
+        db.execute("UPDATE desk_limits SET how = 'sent', goes = ?, at = ? WHERE run = ?", (way.instance, now, stop.run))
     return True
+
+
+def _send(state: Path, stop: Stop, way: Way, ours: Collection[str], waited: str) -> None:
+    from harness_core import move_t3
+
+    ended = way != stop.now and _changes(state, stop, way)
+    if ended and ((after := stops([stop.thread], [stop.run]).get(stop.thread)) is None or after.run != stop.run or after.begins):
+        raise _Later
+    if way.instance != stop.by:
+        _holds_none(state, stop, way)
+        _along(state)
+    _holds_none(state, stop, way)
+    if way != stop.now or way.instance != stop.by:
+        since = datetime.fromtimestamp(time.time() - BEGINS_S, UTC).isoformat()
+        try:
+            with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
+                if not db.execute(_STILL_LAST, (stop.run, ended or stop.run in ours, since)).fetchone():
+                    raise _Later
+        except (OSError, sqlite3.Error, HarnessError) as exc:
+            raise _Later(f"the last check could not read T3 ({type(exc).__name__})") from exc
+    if required():
+        raise _Later
+    move_t3.t3("thread", "send", stop.thread, "-", text=words(stop, way, ended, waited), seconds=ANSWER_S)
 
 
 class _Later(Exception):
@@ -851,6 +996,8 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
 
     def change() -> None:
         _holds_none(state, stop, way)
+        if required():
+            raise _Later
         move_t3.t3("thread", "configure", stop.thread, "--provider", way.instance, "--model", way.model, *options, seconds=ANSWER_S)
 
     try:
@@ -862,7 +1009,13 @@ def _changes(state: Path, stop: Stop, way: Way) -> bool:
         if 0 < stop.resets - now <= SOON_S or _finishes(stop, now):
             raise _Later from None
     _marks(state, stop, "pressed", now)
-    move_t3.order(stop.thread, "thread.stop")
+
+    def still() -> bool:
+        if required():
+            raise _Later
+        return True
+
+    move_t3.order(stop.thread, "thread.stop", still)
     until = time.monotonic() + STOPS_S
     while True:
         try:
@@ -882,25 +1035,41 @@ def _marks(state: Path, stop: Stop, what: Literal["busy", "pressed"], at: float)
 def _along(state: Path) -> set[str]:
     from harness_core import move_t3
 
-    left = {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}
-    if not left:
+    only = required()
+    left = (
+        set[tuple[str, str]]()
+        if only
+        else {(row["thread"], row["by"]) for row in _rows(state) if row["how"] in (SENT, OVER) or row["how"] == SOON and row["goes"]}
+    )
+    if not left and not only:
         return set()
 
     def lie() -> dict[str, tuple[str, ...]]:
         with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-            rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()
-        return {run: tuple(its) for run, *its in rows}
+            if not only:
+                rows = db.execute(_LEFT, (json.dumps([json.dumps(one) for one in left]),)).fetchall()
+                return {run: tuple(its) for run, *its in rows}
+            rows = db.execute(_QUEUED, (only,)).fetchall()
+        if not rows:
+            return {}
+        names = {row[2] for row in rows}
+        ready = selections(names - _never(names).keys())
+        return {run: tuple(its) for run, *its in rows if its[1] in ready and ready[its[1]] == json.loads(its[0])}
 
     found = lie()
     waits = [move_t3.Queued(thread, run, text, json.loads(model)) for run, (model, thread, text, _) in found.items() if text and not secret(text)]
 
+    checked: dict[str, tuple[str, ...]] | None = None
+
     def same(one: move_t3.Queued) -> bool:
-        with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
-            return db.execute(_STILL, (one.run,)).fetchone() == found[one.run]
+        nonlocal checked
+        if checked is None:
+            checked = lie()
+        return checked.get(one.run) == found[one.run] and only == required()
 
     if waits:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
-            move_t3.take_along(waits, same)
+            move_t3.take_along(waits[:MOST] if only else waits, same)
         still = lie()
         return {one.thread for one in waits if one.run in still}
     return set()
@@ -909,6 +1078,8 @@ def _along(state: Path) -> set[str]:
 def _lets_go(state: Path, but: Collection[str]) -> None:
     from harness_core import move_t3
 
+    if required():
+        return
     pressed = {row["run"]: row for row in _rows(state) if row["pressed"] and row["thread"] not in but}
     if not pressed:
         return
@@ -918,7 +1089,7 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             if held:
-                move_t3.order(pressed[run]["thread"], "queue.resume")
+                move_t3.order(pressed[run]["thread"], "queue.resume", lambda: not required())
             done.append((run,))
     if done:
         with desk.writing(state, also=_DDL) as db:
@@ -952,12 +1123,18 @@ def _settles(state: Path, kept: Collection[sqlite3.Row], stand: Collection[str])
 
 
 def look(state: Path, world: World, now: float) -> float:
+    only = required(now)
     names = {ask.sender[1] for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here}
     kept = _rows(state)
     names |= {row["thread"] for row in kept if row["how"] in OPEN}
+    if only:
+        recent = {row["thread"] for row in kept if row["how"] == OVER and row["stopped"] > now - SOON_S}
+        names.update(masked(recent - names, now))
     ours = {row["run"] for row in kept if row["pressed"] > now - SAID_S}
     began = time.monotonic()
     found = {id_: stop for id_, stop in stops(names, ours).items() if stop.alone != CLOSED} if names else {}
+    if only:
+        found = {name: stop for name, stop in found.items() if world.now((world.here, name)) == (world.here, name)}
     news = _settles(state, kept, {stop.run for stop in found.values()})
     left = _along(state)
     if ours:
@@ -996,14 +1173,14 @@ def look(state: Path, world: World, now: float) -> float:
         word, worded = words_.get(stop.thread, ("", 0.0))
         stop = stop._replace(busy=busy, stays=named.get(stop.thread) or stop.stays, word=word, worded=worded, kept=() if reads(stop.title) else only_readers)
         before = [(row["goes"], row["at"]) for row in kept if row["thread"] == stop.thread and row["run"] != stop.run and row["at"]]
-        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one))
+        what = step(stop, before, now, has.has, has.others, lambda one: _looks(state, of.get(one.run), one), only)
         if what.way and old and (kept_ := _WAS_KEPT.search(old["why"])):
             what = what._replace(why=kept_[0])
         todo.append((stop, what))
     news |= _note(state, of, todo, now)
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
-            news |= _starts(state, stop, what.way, now, ours, what.why)
+            news |= _starts(state, stop, what.way, now, ours, what.why, only)
     if news:
         left = _along(state)
         _lets_go(state, left)
@@ -1050,7 +1227,7 @@ def closes(state: Path, world: World, now: float) -> None:
     from harness_core import move_t3, readings
 
     orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}
-    if not orders:
+    if not orders or required():
         return
     for stop in stops(orders).values():
         if stop.alone or stop.begins or orders[stop.thread] not in _order(stop):
