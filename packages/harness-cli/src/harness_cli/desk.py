@@ -692,7 +692,7 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         out += board.beside(shows.get(_handed_in(line)))
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
-    new = [line for line in lines if not world.read(line, mine)]
+    new = [line for line in (x.notice for x in lines) if not world.read(line, mine)]
     desk.seen(state, mine, new, [x for x in asks if not world.read(x, mine)], now)
     if not opts.json:
         out += desk.who_joins(state, world, mine, lines, now)
@@ -707,7 +707,7 @@ def _shown(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
         read = "read" if world.read(ask, to) else "not read yet"
         out.append(f"{desk.asked(world, ask, now, answers=False)} · {read} · {ask.id}")
     for line in my_lines:
-        read = "read" if world.read(line) else "not read yet"
+        read = "read" if world.read(line.notice) else "not read yet"
         read = world.became(line) or read
         out.append(f"{desk.shown(line, now, notes.get(line.key, ''))} · {read}")
     out += filter(None, [world.trouble, *world.blind])
