@@ -6,7 +6,6 @@ import os
 import re
 import sqlite3
 import stat
-import sys
 import time
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
@@ -810,18 +809,9 @@ def read_page(
         raise HarnessError("t3_run_schema") from None
 
 
-def source_id(salt: bytes, known: str = "") -> str:
-    """Which file the runs of T3 are in. A Mac gives the same disk another number when it starts anew, so there `known` stays
-    right if it means this file under any number that such a disk can have."""
+def source_id(salt: bytes) -> str:
     _, info = _source()
-    devices = [info.st_dev]
-    if sys.platform == "darwin":
-        devices += [os.makedev(os.major(info.st_dev), n) for n in range(256)]
-    ids = [
-        hashlib.sha256(salt + f"{device}:{info.st_ino}".encode()).hexdigest()
-        for device in devices
-    ]
-    return known if known in ids else ids[0]
+    return hashlib.sha256(salt + f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()
 
 
 def _prepare(db: sqlite3.Connection, salt: bytes) -> None:
@@ -887,15 +877,15 @@ def _all_runs(
 
 @contextmanager
 def history(
-    *, salt: bytes, known: str, high: int, migration: int, size: int, until: float
+    *, salt: bytes, high: int, migration: int, size: int, until: float
 ) -> Generator[tuple[str, Generator[list[tuple[Any, ...]]]]]:
     """One restricted snapshot. Check for concurrent commits after releasing the read lock. The two lookups in `_ROWS` that take
     one row must each have only one possible answer."""
-    host = source_id(salt, known)
+    host = source_id(salt)
     try:
         with reader(ledger=True, stable=True) as db, deadline(db, until):
             _prepare(db, salt)
-            if host != source_id(salt, known):
+            if host != source_id(salt):
                 raise HarnessError("t3_run_source_changed")
             found = db.execute(
                 "SELECT max(migration_id) FROM effect_sql_migrations"

@@ -14,10 +14,8 @@ There is no background job. Advice reads only committed evidence.
 
 ## When T3's database was replaced
 
-Ordinary sync and upgrade still stop at `t3_run_source_changed`. A Mac gives the same
-disk another number when it starts anew. That is no other file, and the sync goes on.
-
-If you expect an exact copy, run `harness roster reconcile` **from a terminal before the
+Ordinary sync and upgrade still stop at `t3_run_source_changed`. If you expect
+an exact copy, run `harness roster reconcile` **from a terminal before the
 first new T3 run on the replacement**. Asking a T3 agent there to do it adds
 a run that prevents a match. Keep both stores quiet through `--apply`.
 
