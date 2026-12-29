@@ -11,6 +11,7 @@ from typing import Final, NamedTuple, cast
 from harness_core import desk, migration_view, neighbours, threads, waiting
 from harness_core.desk import NOBODY, Ask, Line, World
 from harness_core.errors import HarnessError
+from harness_core.neighbours import Row
 from harness_core.threads import Address
 
 STEP: Final = "step"
@@ -984,6 +985,58 @@ def _new(state: Path, world: World, whom: Address, keys: Collection[str]) -> lis
     return [key for key in keys if key not in told and not any(world.mark(_woke(key, x)).seen for x in olds)]
 
 
+def selections(names: Collection[str], *, required: str = "", auto_settled: bool = False, completed: bool = False) -> dict[str, Row] | None:
+    from harness_core import goes_on
+
+    try:
+        current = goes_on.required()
+        if required and current != required:
+            return {}
+        if not current:
+            return None
+        picked = goes_on.selections(names, auto_settled=auto_settled, completed=completed)
+        return {thread: model for thread, model in picked.items() if model.get("instanceId") == current}
+    except goes_on.ODD:
+        return {}
+
+
+def send(
+    thread: str,
+    what: str,
+    text: str,
+    models: dict[str, Row] | None,
+    seconds: float,
+    *,
+    anew: str = "",
+    auto_settled: bool = False,
+    completed: bool = False,
+) -> None:
+    from harness_core import goes_on, move_t3
+
+    if models is None and not goes_on.required():
+        message, flags = (f"{text}\n\n{anew}", ("--fresh",)) if anew else (text, ())
+        move_t3.t3("thread", "send", *flags, thread, "-", text=message, seconds=seconds)
+        return
+    if not models or not (model := models.get(thread)):
+        raise move_t3.Deferred("Waiting for the required provider on this thread")
+    try:
+        move_t3.says(
+            thread,
+            f"harness:notice:{desk.key(thread, what)}",
+            text,
+            model,
+            anew,
+            required=model["instanceId"],
+            auto_settled=auto_settled,
+            completed=completed,
+            exact=True,
+        )
+    except move_t3.Refused:
+        raise move_t3.Deferred("T3 did not accept the message") from None
+    except move_t3.Lost:
+        raise move_t3.Changed("T3 did not confirm the message") from None
+
+
 def wake(
     state: Path,
     world: World,
@@ -995,6 +1048,7 @@ def wake(
     anew: Callable[[], str] | None = None,
     returning: bool = False,
     check_reply: bool = False,
+    models: dict[str, Row] | None = None,
 ) -> bool | None:
     if whom[0] != world.here or not lines:
         return False
@@ -1005,6 +1059,12 @@ def wake(
         return False
     from harness_core import move_t3, move_there
 
+    rested, completed = whom in world.rested, world.states.get(whom) != "new"
+    if models is None:
+        models = selections([whom[1]], auto_settled=rested, completed=completed)
+    if models is not None and whom[1] not in models:
+        neighbours.wakes_at(state, now + AGAIN_S)
+        return False
     if not (new := claim(state, whom[1], "woke", new, now)):
         return False
     asks = True
@@ -1014,8 +1074,12 @@ def wake(
         return False
     text = "\n".join([head, *dict.fromkeys(lines[key] for key in new)])
     try:
-        text, flags = (f"{text}\n\n{more}", ("--fresh",)) if more else (text, ())
-        move_t3.t3("thread", "send", *flags, whom[1], "-", text=text, seconds=ANSWER_S)
+        send(whom[1], "wake:" + "\n".join(sorted(new)), text, models, ANSWER_S, anew=more, auto_settled=rested, completed=completed)
+    except move_t3.Deferred:
+        with desk.writing(state) as db:
+            db.execute("DELETE FROM desk_told WHERE thread = ? AND what = 'tried:woke' AND at = ?", (whom[1], now))
+        neighbours.wakes_at(state, now + AGAIN_S)
+        return False
     except move_t3.Busy:
         return False
     except move_t3.Changed:
@@ -1024,6 +1088,8 @@ def wake(
         from harness_core import kept_messages
 
         came = kept_messages.direct(world.here, whom[1], now - desk.NEAR_S)
+        if more:
+            text = f"{text}\n\n{more}"
         if not any(message == text for _, message, _ in came):
             return None
     claimed(state, whom[1], "woke", new, now)
