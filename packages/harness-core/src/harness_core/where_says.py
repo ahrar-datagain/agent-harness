@@ -49,13 +49,7 @@ def key(text: str) -> str:
 
 
 def exports(places: Mapping[str, str]) -> str:
-    return json.dumps(
-        {
-            name: value
-            for name, value in places.items()
-            if not name.startswith("_") and "._" not in name
-        }
-    )
+    return json.dumps({name: value for name, value in places.items() if not name.startswith("_") and "._" not in name})
 
 
 def _describable(subjects: Names) -> Names:
@@ -63,15 +57,15 @@ def _describable(subjects: Names) -> Names:
 
 
 def _known(db: sqlite3.Connection, keys: Iterable[str]) -> dict[str, str]:
-    return dict(db.execute("SELECT key,line FROM sentence WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(keys)),)))  # fmt: skip
+    return dict(db.execute("SELECT key,line FROM sentence WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(keys)),)))
 
 
 def _files(subjects: Names, db: sqlite3.Connection) -> dict[str, str]:
-    names: dict[str, dict[str, str]] = {p: json.loads(value) for (p, name), value in subjects.items() if not name}  # fmt: skip
+    names: dict[str, dict[str, str]] = {p: json.loads(value) for (p, name), value in subjects.items() if not name}
     if not names:
         return {}
     known = _known(db, (k for some in names.values() for k in some.values()))
-    return {p: f"File {screen.name(p)}\n" + "\n".join(f"{n} {known.get(k, '')}".rstrip() for n, k in some.items()) for p, some in names.items()}  # fmt: skip
+    return {p: f"File {screen.name(p)}\n" + "\n".join(f"{n} {known.get(k, '')}".rstrip() for n, k in some.items()) for p, some in names.items()}
 
 
 def _note(at: Path, reader: sqlite3.Connection | None, subjects: Names) -> None:
@@ -94,30 +88,27 @@ def lookup(at: Path, subjects: Names, *, note: bool = False) -> Names:
         with files.connection(at, 0.02) if at.exists() else nullcontext(None) as db:
             if db is not None:
                 sources = _files(subjects, db)
-                keys = {
-                    (p, n): k if n else key(sources[p])
-                    for (p, n), k in subjects.items()
-                }
+                keys = {(p, n): k if n else key(sources[p]) for (p, n), k in subjects.items()}
                 found = _known(db, keys.values())
                 result = {name: found[k] for name, k in keys.items() if k in found}
             if note:
                 _note(at, db, subjects)
     except (OSError, sqlite3.Error, HarnessError) as exc:
         if not files.busy(exc):
-            logging.getLogger(__name__).warning(
-                "Cannot access map sentences (%s)", type(exc).__name__
-            )
+            logging.getLogger(__name__).warning("Cannot access map sentences (%s)", type(exc).__name__)
     return result
 
 
 def _save(at: Path, lines: dict[str, str], pending: bool) -> None:
     if lines:
         with files.connection(at, 1, write=True) as db:
-            db.execute("INSERT OR REPLACE INTO sentence(key,line,pending) SELECT key,value,? FROM json_each(?)", (pending, json.dumps(lines)))  # fmt: skip
+            db.execute("INSERT OR REPLACE INTO sentence(key,line,pending) SELECT key,value,? FROM json_each(?)", (pending, json.dumps(lines)))
 
 
 def _valid(lines: object) -> bool:
-    return isinstance(lines, dict) and all(re.fullmatch("[0-9a-f]{64}", k) and isinstance(v, str) and v.isprintable() and 0 < len(v) <= 100 for k, v in cast(Row, lines).items())  # fmt: skip
+    return isinstance(lines, dict) and all(
+        re.fullmatch("[0-9a-f]{64}", k) and isinstance(v, str) and v.isprintable() and 0 < len(v) <= 100 for k, v in cast(Row, lines).items()
+    )
 
 
 def exchange(folder: Path, who: str, allowed: list[str], query: Row) -> Row:
@@ -142,30 +133,35 @@ def exchange(folder: Path, who: str, allowed: list[str], query: Row) -> Row:
                )""",
             (json.dumps([who, *allowed]), json.dumps(made)),
         )
-        got = dict(db.execute("SELECT key,line FROM saved WHERE key IN (SELECT value FROM json_each(?)) AND ? IN (SELECT value FROM json_each(readers))", (json.dumps(need),who)))  # fmt: skip
+        got = dict(
+            db.execute(
+                "SELECT key,line FROM saved WHERE key IN (SELECT value FROM json_each(?)) AND ? IN (SELECT value FROM json_each(readers))",
+                (json.dumps(need), who),
+            )
+        )
         now = int(time.time())
         recent: dict[str, int] = {}
         if "seen" in query:
             db.execute("DELETE FROM recent WHERE last < ?", (now - DAYS * 86400,))
-            db.execute("INSERT INTO recent(id,last) SELECT key,value FROM json_each(?) WHERE type='integer' AND value BETWEEN ? AND ? AND length(key)=64 ON CONFLICT(id) DO UPDATE SET last=max(last,excluded.last)", (json.dumps(query["seen"]),now-DAYS*86400,now))  # fmt: skip
+            db.execute(
+                "INSERT INTO recent(id,last) SELECT key,value FROM json_each(?) WHERE type='integer' AND value BETWEEN ? AND ? AND length(key)=64 ON CONFLICT(id) DO UPDATE SET last=max(last,excluded.last)",
+                (json.dumps(query["seen"]), now - DAYS * 86400, now),
+            )
             recent = dict(db.execute("SELECT id,last FROM recent"))
         day = now // 86400
         db.execute(
             "INSERT OR IGNORE INTO budget(day,spent,lease,until) VALUES(?,0,'',0)",
             (day,),
         )
-        db.execute(
-            "UPDATE budget SET until=0 WHERE lease=? AND lease<>''", (query["done"],)
-        )
+        db.execute("UPDATE budget SET until=0 WHERE lease=? AND lease<>''", (query["done"],))
         if claim and len(got) < len(need):
-            db.execute("UPDATE budget SET spent=spent+1,lease=?,until=? WHERE day=? AND spent<? AND NOT EXISTS(SELECT 1 FROM budget WHERE until>?)", (claim,now+120,day,DAILY,now))  # fmt: skip
-        spent, lease, until = db.execute(
-            "SELECT spent,lease,until FROM budget WHERE day=?", (day,)
-        ).fetchone()
-        if claim and spent >= DAILY * 0.8 and lease == claim:
-            logging.getLogger(__name__).warning(
-                "Map questions for %s today: %s of %s", folder.name, spent, DAILY
+            db.execute(
+                "UPDATE budget SET spent=spent+1,lease=?,until=? WHERE day=? AND spent<? AND NOT EXISTS(SELECT 1 FROM budget WHERE until>?)",
+                (claim, now + 120, day, DAILY, now),
             )
+        spent, lease, until = db.execute("SELECT spent,lease,until FROM budget WHERE day=?", (day,)).fetchone()
+        if claim and spent >= DAILY * 0.8 and lease == claim:
+            logging.getLogger(__name__).warning("Map questions for %s today: %s of %s", folder.name, spent, DAILY)
         return {
             "known": got,
             "recent": recent,
@@ -185,30 +181,18 @@ def _wanted(
         files.share_sqlite(db)
         db.executescript(_STORE)
         db.execute("DELETE FROM seen WHERE last < unixepoch()-?", (DAYS * 86400,))
-        seen = {
-            (path, name): last
-            for path, name, last in db.execute("SELECT path,name,last FROM seen")
-        }
+        seen = {(path, name): last for path, name, last in db.execute("SELECT path,name,last FROM seen")}
         pending = dict(db.execute("SELECT key,line FROM sentence WHERE pending=1"))
     program = where_steps.load(one.db)
     if recent:
         offered = {key(p + "\0" + n): t for (p, n), t in seen.items()}
         received = recent(offered)
-        seen.update({(p,n): received[k] for p,n,*_ in program.places.values() if (k:=key(p+"\0"+n)) in received})  # fmt: skip
-        central.update(
-            p
-            for (p,) in one.db.execute("SELECT path FROM files")
-            if key(p + "\0") in received
-        )
+        seen.update({(p, n): received[k] for p, n, *_ in program.places.values() if (k := key(p + "\0" + n)) in received})
+        central.update(p for (p,) in one.db.execute("SELECT path FROM files") if key(p + "\0") in received)
     doors = {d.place for d in where_steps.doors_of(program, one.repo, one.commit)}
-    users = Counter(
-        j
-        for i, links in program.to.items()
-        for j in links
-        if program.places[i][0] != program.places[j][0]
-    )
+    users = Counter(j for i, links in program.to.items() for j in links if program.places[i][0] != program.places[j][0])
     places = program.places
-    files_ = {(p,""): names for p,names in one.db.execute("SELECT path,exports FROM files") if p in central or (p,"") in seen}  # fmt: skip
+    files_ = {(p, ""): names for p, names in one.db.execute("SELECT path,exports FROM files") if p in central or (p, "") in seen}
     order: dict[str, int] = {}
     for i, (p, n, _, _, source) in places.items():
         if i < 0:
@@ -231,7 +215,7 @@ def _bodies(one: where.Map, missing: dict[str, int]) -> dict[str, str]:
     blobs = one.db.execute(query, (json.dumps(list(missing)),)).fetchall()
     from harness_core import where_map
 
-    return {k: body for path, raw in reach.texts(one.repo, blobs) for _, body in where_map.sources(path, raw).values() if (k := key(body)) in missing}  # fmt: skip
+    return {k: body for path, raw in reach.texts(one.repo, blobs) for _, body in where_map.sources(path, raw).values() if (k := key(body)) in missing}
 
 
 def _batch(some: Mapping[str, str]) -> dict[str, str]:
@@ -247,12 +231,7 @@ def _batch(some: Mapping[str, str]) -> dict[str, str]:
 
 def resting() -> bool:
     try:
-        return (
-            0
-            <= time.time()
-            - (paths.resolve().state / "where" / "no-room").stat().st_mtime
-            < 3600
-        )
+        return 0 <= time.time() - (paths.resolve().state / "where" / "no-room").stat().st_mtime < 3600
     except FileNotFoundError:
         return False
 
@@ -270,19 +249,12 @@ def question(system: str, text: str, *, limit_s: float) -> ask.Reply:
 def _ask(batch: dict[str, str]) -> tuple[dict[str, str], ask.Reply]:
     text = "\n\n".join(f"[{i}]\n{body}" for i, body in enumerate(batch.values()))
     reply = question(SYSTEM, text, limit_s=60)
-    lines = {
-        k: line
-        for i, k in enumerate(batch)
-        if isinstance(v := (reply.answer or {}).get(str(i)), str)
-        and (line := screen.line(v, 100))
-    }
+    lines = {k: line for i, k in enumerate(batch) if isinstance(v := (reply.answer or {}).get(str(i)), str) and (line := screen.line(v, 100))}
     return lines, reply
 
 
 def _offline(config: paths.HarnessPaths, here: where_shared.Program) -> Path:
-    return config.ensure_state_dir(
-        config.state / "where" / "offline" / digest(sorted(here.repos))
-    )
+    return config.ensure_state_dir(config.state / "where" / "offline" / digest(sorted(here.repos)))
 
 
 def _fill(
@@ -323,20 +295,12 @@ def _fill(
         query = {**extra, "need": need, "made": made, "claim": claim, "done": done}
         if not local:
             try:
-                action, row = where_shared.exchange(
-                    config, place, here, "sentences", query
-                )
-                if (
-                    action != "sentences"
-                    or not _valid(row["known"])
-                    or not row["known"].keys() <= set(need)
-                ):
+                action, row = where_shared.exchange(config, place, here, "sentences", query)
+                if action != "sentences" or not _valid(row["known"]) or not row["known"].keys() <= set(need):
                     raise shared.No("invalid shared sentences")
                 return row
             except where_shared.ERRORS as exc:
-                logging.getLogger(__name__).warning(
-                    "Map sentences offline (%s)", type(exc).__name__
-                )
+                logging.getLogger(__name__).warning("Map sentences offline (%s)", type(exc).__name__)
                 local = True
         return exchange(offline, "here", [], query)
 
@@ -371,25 +335,17 @@ def _fill(
             lines, reply = _ask(batch)
             save(lines, True)
             if reply.why or not lines:
-                logging.getLogger(__name__).warning(
-                    "Map descriptions unavailable: %s", reply.why or ask.BROKEN
-                )
+                logging.getLogger(__name__).warning("Map descriptions unavailable: %s", reply.why or ask.BROKEN)
                 waiting = True
         if done:
             visit([], lines, done=done)
             save(lines, local)
 
     def recent(seen: dict[str, int]) -> dict[str, int]:
-        return {
-            k: v
-            for k, v in visit([], {}, seen=seen)["recent"].items()
-            if isinstance(v, int)
-        }
+        return {k: v for k, v in visit([], {}, seen=seen)["recent"].items() if isinstance(v, int)}
 
     for one in maps:
-        order, files_of[one.sentences], unsent = _wanted(
-            one, central[one.repo], recent if place else None
-        )
+        order, files_of[one.sentences], unsent = _wanted(one, central[one.repo], recent if place else None)
         pending.update(unsent)
         orders.update(order)
         for k in order.keys() | unsent.keys():
@@ -399,9 +355,7 @@ def _fill(
     sync(todo)
     if todo and not waiting:
         for one in maps:
-            inputs.update(
-                _bodies(one, {k: orders[k] for k in todo if one.sentences in owners[k]})
-            )
+            inputs.update(_bodies(one, {k: orders[k] for k in todo if one.sentences in owners[k]}))
         if inputs.keys() != todo.keys():
             raise HarnessError("where_sentence_source_changed")
         work({k: inputs[k] for k, _ in orders.most_common() if k in inputs})
@@ -432,20 +386,8 @@ def fill(folder: str) -> None:
                 return
             raise
         parts = where_picture.picture(root, here, where.WAIT_S, idle=True)
-        central = {
-            p
-            for part in parts["parts"]
-            for group in (part, *part.get("within", []))
-            for p in group["main_files"]
-        }
+        central = {p for part in parts["parts"] for group in (part, *part.get("within", [])) for p in group["main_files"]}
         prefixes = parts["prefixes"]
-        by = {
-            here.repos[first][0]: {
-                path.removeprefix(pre) for path in central if path.startswith(pre)
-            }
-            for first, pre in prefixes.items()
-        }
-        with where.of_the_line(
-            root, where.WAIT_S, idle=True, pinned=here.ordered(prefixes)
-        ) as maps:
+        by = {here.repos[first][0]: {path.removeprefix(pre) for path in central if path.startswith(pre)} for first, pre in prefixes.items()}
+        with where.of_the_line(root, where.WAIT_S, idle=True, pinned=here.ordered(prefixes)) as maps:
             _fill(here, maps, by, time.monotonic() + 3300)

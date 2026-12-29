@@ -15,33 +15,23 @@ WEIGHTS: Final = {
     **{"past": 2.0, "fresh": 3.0, "near": 2.0, "long": 0.25},
     "exact": 3.0,
 }
-"""exact: what the wish names letter by letter. Set and not found, because hardly a wish did that."""
 _LENGTH: Final = tuple(WEIGHTS).index("long")
 _WITHIN_FILE: Final = 1.5
 _LOOKED: Final = 400
-"""So many places are looked at for each sign of the words."""
 _BEGIN: Final = 60
-"""And from so many the weight goes on along the links."""
 _ON, _KEPT = 0.45, 300
 _LINKS: Final = 30
 OWNERS: Final = 4
-"""A name that more places than this define says nothing about which of them is meant."""
 _NAMESAKES: Final = 40
-"""Unless the file says which one it brings in (`where_map.SURE`). But a name of so many is hardly ever a call."""
 _PERHAPS: Final = 0.2
 _USERS: Final = 400
 _COMMITS: Final = 40
 _MOST_WORDS: Final = 48
-"""Of a long order only the most telling words."""
 _FILES: Final = 8
 _EACH: Final = 40
-"""So many files of each wording count."""
 _HIGH: Final = 10
-"""How much the first ones of a wording weigh more than those behind them. The smaller, the more."""
 _SECOND: Final = 0.5
-"""So much the second place of a file adds to its best one."""
 _NEXT: Final = 0.5
-"""And so much of the place before it each further place of a file is worth, or the first ones would often all lie in one file."""
 
 _NO_WORD: Final = frozenset(
     "the a an and or of to in on for with is are be was were it its that this these those as at by from not no nothing if when then"
@@ -54,7 +44,6 @@ _EXACT: Final = re.compile(r"[\w$./@\[\]()-]*[A-Za-z_$][\w$./@\[\]()-]*")
 
 class Hit(NamedTuple):
     map: int
-    """Which of the maps it is in."""
     place: int
     file: int
     worth: float
@@ -67,16 +56,13 @@ def words(wish: str) -> list[str]:
 
 
 def named(wish: str) -> set[str]:
-    """What can only be a name in the code or a file: `paid_bills`, `paidBills`, `app/bills.py`, or a word in backticks."""
-    quoted = {one for text in re.findall(r"`([^`\n]+)`", wish) for one in _EXACT.findall(text)}  # fmt: skip
+    quoted = {one for text in re.findall(r"`([^`\n]+)`", wish) for one in _EXACT.findall(text)}
     plain = {one.strip("./()-") for one in _EXACT.findall(wish)}
     looks = {one for one in plain if re.search(r"_|/|[a-z][A-Z]|\w\.[a-z]{2,4}$", one)}
     return {one.strip("./()") for one in quoted | looks if len(one) > 3}
 
 
 class _Map:
-    """The signs of one map, not weighed yet. What belongs to a file stands at its number, all else at the place's."""
-
     def __init__(self, db: sqlite3.Connection, asked: Sequence[str], wish: str) -> None:
         self.db = db
         self.all: int = db.execute("SELECT count(*) FROM places").fetchone()[0]
@@ -89,11 +75,9 @@ class _Map:
             "past": self._past(),
         }
         self.exact = self._exact(names) if (names := named(wish)) else {}
-        self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}  # fmt: skip
-        """How many commits ago a file was changed: 1 for the last one, a half after ten."""
+        self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}
 
     def _has(self, asked: Sequence[str]) -> tuple[dict[int, float], list[str]]:
-        """How much of what the wish says each place has: a rare word counts more. And the most telling words."""
         at = defaultdict[str, list[int]](list)
         for index, i in self.db.execute(
             "SELECT q.key, w.rowid FROM json_each(?) q CROSS JOIN words w WHERE words MATCH q.value",
@@ -113,11 +97,10 @@ class _Map:
         if not self.match:
             return {}
         match = f"{column} : ({self.match})" if column else self.match
-        rows = self.db.execute("SELECT rowid, -bm25(words) AS fits FROM words WHERE words MATCH ? ORDER BY fits DESC, rowid LIMIT ?", (match, _LOOKED))  # fmt: skip
+        rows = self.db.execute("SELECT rowid, -bm25(words) AS fits FROM words WHERE words MATCH ? ORDER BY fits DESC, rowid LIMIT ?", (match, _LOOKED))
         return dict(rows)
 
     def _past(self) -> dict[int, float]:
-        """What the files were worth to earlier commits with like words. One that changed few files says more about each."""
         if not self.match:
             return {}
         rows = self.db.execute(
@@ -132,19 +115,16 @@ class _Map:
         return found
 
     def _exact(self, named: Iterable[str]) -> dict[int, float]:
-        """The places that the wish names itself, and those of the files that it names."""
         found: dict[int, float] = {}
-        some = {
-            end
-            for one in named
-            for end in (one, one.rpartition(".")[2], one.rpartition("/")[2])
-        }
+        some = {end for one in named for end in (one, one.rpartition(".")[2], one.rpartition("/")[2])}
         for i, name in self.db.execute(
             "SELECT p.id, p.name FROM json_each(?) w CROSS JOIN names n ON n.name = w.value CROSS JOIN places p ON p.last = n.id",
             (json.dumps(sorted(some)),),
         ):
             found[i] = 1.0 if name in named else 0.7
-        files = [f for f, path in self.db.execute("SELECT id, path FROM files") if path in named or any(path.endswith("/" + one) for one in named if "." in one)]  # fmt: skip
+        files = [
+            f for f, path in self.db.execute("SELECT id, path FROM files") if path in named or any(path.endswith("/" + one) for one in named if "." in one)
+        ]
         for (i,) in self.db.execute(
             "SELECT id FROM places WHERE file IN (SELECT value FROM json_each(?))",
             (json.dumps(files[:_FILES]),),
@@ -153,26 +133,22 @@ class _Map:
         return found
 
     def begin(self, top: Mapping[str, float]) -> dict[int, float]:
-        """From where the weight goes on: the places whose words fit best, a little more in a file that the past names."""
         text, past = self.signs["text"], self.signs["past"]
         file = self._files(text)
-        worth = {i: x / top["text"] + 0.3 * past.get(file[i], 0.0) / top["past"] for i, x in text.items()}  # fmt: skip
+        worth = {i: x / top["text"] + 0.3 * past.get(file[i], 0.0) / top["past"] for i, x in text.items()}
         worth |= {i: worth.get(i, 0.0) + x for i, x in self.exact.items()}
         return dict(sorted(worth.items(), key=lambda row: (-row[1], row[0]))[:_BEGIN])
 
     def ask(self, ids: Iterable[int]) -> None:
         self.db.execute("CREATE TEMP TABLE IF NOT EXISTS some(id INTEGER PRIMARY KEY)")
         self.db.execute("DELETE FROM some")
-        self.db.execute(
-            "INSERT INTO some SELECT value FROM json_each(?)", (json.dumps(list(ids)),)
-        )
+        self.db.execute("INSERT INTO some SELECT value FROM json_each(?)", (json.dumps(list(ids)),))
 
     def _files(self, ids: Iterable[int]) -> dict[int, int]:
         self.ask(ids)
         return dict(self.db.execute("SELECT id, file FROM some JOIN places USING(id)"))
 
     def links(self, ids: Collection[int]) -> dict[int, list[tuple[int, float]]]:
-        """What each of these names and who names it, the most telling first."""
         self.ask(ids)
         found: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
         for i, j, used, owners, sure in self.db.execute(
@@ -186,14 +162,12 @@ class _Map:
                 found[i][j] += where_map.weight(self.all, used)
             elif owners <= OWNERS:
                 found[i][j] += _PERHAPS * where_map.weight(self.all, used) / owners
-        return {i: sorted(found[i].items(), key=lambda one: (-one[1], one[0]))[:_LINKS] for i in ids}  # fmt: skip
+        return {i: sorted(found[i].items(), key=lambda one: (-one[1], one[0]))[:_LINKS] for i in ids}
 
     def spread(self, begin: Mapping[int, float]) -> dict[int, float]:
         whole = sum(begin.values()) or 1.0
         first = {i: x / whole for i, x in begin.items()}
-        step = defaultdict[int, float](
-            float, {i: (1 - _ON) * x for i, x in first.items()}
-        )
+        step = defaultdict[int, float](float, {i: (1 - _ON) * x for i, x in first.items()})
         for i, links in self.links(first.keys()).items():
             much = sum(w for _, w in links)
             for j, w in links:
@@ -201,14 +175,10 @@ class _Map:
         return dict(sorted(step.items(), key=lambda row: (-row[1], row[0]))[:_KEPT])
 
 
-def signs(
-    maps: Sequence[sqlite3.Connection], wish: str
-) -> Iterator[tuple[int, int, int, tuple[float, ...]]]:
-    """Each place that can be meant, of all these maps together: its map, its number, its file, and its signs in the order of
-    `WEIGHTS`. The best of all maps is the measure, so a repository with little that fits doesn't get as much as one with a lot."""
+def signs(maps: Sequence[sqlite3.Connection], wish: str) -> Iterator[tuple[int, int, int, tuple[float, ...]]]:
     asked = words(wish)
     some = [_Map(db, asked, wish) for db in maps]
-    top = {name: max((x for one in some for x in one.signs[name].values()), default=0.0) or 1.0 for name in ("text", "name", "path", "past")}  # fmt: skip
+    top = {name: max((x for one in some for x in one.signs[name].values()), default=0.0) or 1.0 for name in ("text", "name", "path", "past")}
     near = [one.spread(one.begin(top)) for one in some]
     top["near"] = max((x for one in near for x in one.values()), default=0.0) or 1.0
     for n, (one, around) in enumerate(zip(some, near, strict=True)):
@@ -216,11 +186,10 @@ def signs(
         best = sorted(past, key=lambda f: (-past[f], f))[:_FILES]
         one.ask({*one.signs["text"], *one.signs["name"], *around, *one.exact})
         for i, file, size in one.db.execute(
-            "SELECT id, file, size FROM some JOIN places USING(id)"
-            f" UNION SELECT id, file, size FROM places WHERE file IN ({','.join('?' * len(best))})",
+            f"SELECT id, file, size FROM some JOIN places USING(id) UNION SELECT id, file, size FROM places WHERE file IN ({','.join('?' * len(best))})",
             best,
         ):
-            by_words = (one.signs[name].get(i, 0.0) / top[name] for name in ("text", "name", "path"))  # fmt: skip
+            by_words = (one.signs[name].get(i, 0.0) / top[name] for name in ("text", "name", "path"))
             yield (
                 n,
                 i,
@@ -234,32 +203,27 @@ def signs(
             )
 
 
-def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:  # fmt: skip
-    """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording puts the files
-    in an order of its own, and what stands high in more than one of them comes first. In one long text the title would be lost. And
-    a file with two places that fit is more often the right one than a file with one (docs/where.md). `order` gives the best
-    place of each file first, and then the second one."""
+def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:
     worth = defaultdict[tuple[int, int], float](float)
     places = defaultdict[tuple[int, int], dict[int, Hit]](dict)
     for wish in wishes:
         fits = defaultdict[tuple[int, int], list[Hit]](list)
         for hit in order(maps, wish, _LOOKED):
             fits[hit.map, hit.file].append(hit)
-        much = {at: some[0].worth + _SECOND * sum(hit.worth for hit in some[1:2]) for at, some in fits.items()}  # fmt: skip
+        much = {at: some[0].worth + _SECOND * sum(hit.worth for hit in some[1:2]) for at, some in fits.items()}
         for n, at in enumerate(sorted(much, key=lambda at: (-much[at], at))[:_EACH]):
             worth[at] += 1 / (_HIGH + n)
             for hit in fits[at]:
                 had = places[at].get(hit.place)
-                places[at][hit.place] = hit._replace(within=hit.within + (had.within if had else 0.0))  # fmt: skip
+                places[at][hit.place] = hit._replace(within=hit.within + (had.within if had else 0.0))
     found: list[Hit] = []
     for at, some in places.items():
         best = sorted(some.values(), key=lambda hit: (-hit.within, hit.place))
-        found += [hit._replace(worth=worth[at] * _NEXT**n) for n, hit in enumerate(best)]  # fmt: skip
+        found += [hit._replace(worth=worth[at] * _NEXT**n) for n, hit in enumerate(best)]
     return sorted(found, key=lambda hit: (-hit.worth, hit.map, hit.place))[:most]
 
 
 def order(maps: Sequence[sqlite3.Connection], wish: str, most: int) -> list[Hit]:
-    """The places that fit the wish. Nothing fits: an empty list."""
     worth = tuple(WEIGHTS.values())
     extra = _WITHIN_FILE - WEIGHTS["long"]
     found: list[Hit] = []

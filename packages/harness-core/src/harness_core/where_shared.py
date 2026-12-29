@@ -1,10 +1,3 @@
-"""One picture of a program across checkouts and machines, through the place that already keeps their commits.
-
-A program is its code repositories, a version their main lines. The first whole publication for that version stays.
-A short reservation avoids asking a model twice on a cold start. No connection stays open while a picture is made.
-A machine that can't get through makes its own and offers it next time, even if no commit has moved.
-"""
-
 import json
 import logging
 import signal
@@ -55,8 +48,6 @@ ERRORS: Final = (
 
 
 class Program(NamedTuple):
-    """Each repository by its first commit, with the exact commit to read. Prefixes in a shared picture belong to its maker."""
-
     repos: dict[str, tuple[Path, Path, str]]
     prefixes: dict[str, str]
 
@@ -71,21 +62,15 @@ class Program(NamedTuple):
         return _tips(row) == self.tips
 
     def follows(self, row: Row) -> bool:
-        """Don't go backwards from a later picture, or sideways from a different branch."""
         with suppress(HarnessError):
             for first, (repo, _, tip) in self.repos.items():
                 before = row["commits"][row["prefixes"][first]]
-                if (
-                    before != tip
-                    and calm_git.look(repo, "merge-base", before, tip).decode().strip()
-                    != before
-                ):
+                if before != tip and calm_git.look(repo, "merge-base", before, tip).decode().strip() != before:
                     return False
             return True
         return False
 
     def may_replace(self, row: Row) -> bool:
-        """Keep the starting point only when Git can show this machine is behind."""
         for first, (repo, _, tip) in self.repos.items():
             before = row["commits"][row["prefixes"][first]]
             if before == tip:
@@ -93,9 +78,7 @@ class Program(NamedTuple):
             try:
                 base = calm_git.look(repo, "merge-base", before, tip, missing=True)
             except HarnessError as exc:
-                logging.getLogger(__name__).warning(
-                    "Git could not compare picture commits (%s)", exc.code
-                )
+                logging.getLogger(__name__).warning("Git could not compare picture commits (%s)", exc.code)
                 continue
             if base.strip() == tip.encode():
                 return False
@@ -103,7 +86,6 @@ class Program(NamedTuple):
 
 
 def program(root: Path) -> Program:
-    """Remember which repositories have code. Looking up a known picture must not read every tree again."""
     around = where.repositories(root)
     return pinned(around, where.lines(around))
 
@@ -113,7 +95,6 @@ def pinned(
     lines: dict[Path, str],
     counts: Sequence[where.Program] = (),
 ) -> Program:
-    """Use the same main lines throughout a background pass, even when a fetch finishes between steps."""
     config = paths.resolve()
     folder = config.ensure_state_dir(config.state / "where" / "ours")
     at = folder / f"{digest([str(git) for _, git in around])}.roots.json"
@@ -126,9 +107,7 @@ def pinned(
         selected = [(repo, git) for repo, git in around if repo in lines]
         if len(selected) > 1:
             counts = counts or where.readable(selected, line=True, tips=lines)
-            selected = [
-                pair for pair, of in zip(selected, counts, strict=True) if of.read
-            ]
+            selected = [pair for pair, of in zip(selected, counts, strict=True) if of.read]
         starts = {}
         for repo, git in selected:
             with where.asks_git(repo):
@@ -139,23 +118,17 @@ def pinned(
         if not (first := starts.get(str(git))):
             continue
         if first in repos and repos[first][2] != lines[repo]:
-            raise where.NoAnswer(
-                "where_not_made", why="two versions of one repository in this folder"
-            )
+            raise where.NoAnswer("where_not_made", why="two versions of one repository in this folder")
         repos[first] = repo, git, lines[repo]
     if not repos:
         raise where.NoAnswer("where_no_code", others="")
     return Program(
         repos,
-        {
-            first: f"{repo.name}/" if len(repos) > 1 else ""
-            for first, (repo, _, _) in repos.items()
-        },
+        {first: f"{repo.name}/" if len(repos) > 1 else "" for first, (repo, _, _) in repos.items()},
     )
 
 
 def _original(kind: str) -> list[int]:
-    """The first shared release used its format numbers in the program's storage address."""
     return [1, 2, 1, 4, 2 if kind == "ways" else 0]
 
 
@@ -183,23 +156,13 @@ def _tips(row: Row) -> dict[str, str]:
     return {first: row["commits"][prefix] for first, prefix in row["prefixes"].items()}
 
 
-def _valid(
-    row: Row, kind: str, tips: dict[str, str], *, exact: bool, seed: bool = False
-) -> bool:
-    """Check the version, repository identities, paths and the references a reader follows before accepting a copy."""
+def _valid(row: Row, kind: str, tips: dict[str, str], *, exact: bool, seed: bool = False) -> bool:
     version = _version(kind)
     try:
         ends = _tips(row)
-        if (
-            ends.keys() != tips.keys()
-            or (exact and ends != tips)
-            or any(not OID.fullmatch(end) for end in ends.values())
-        ):
+        if ends.keys() != tips.keys() or (exact and ends != tips) or any(not OID.fullmatch(end) for end in ends.values()):
             return False
-        if (
-            len(row["commits"]) != len(tips)
-            or set(row["prefixes"].values()) != row["commits"].keys()
-        ):
+        if len(row["commits"]) != len(tips) or set(row["prefixes"].values()) != row["commits"].keys():
             return False
         if not all(
             isinstance(row[key], typ)
@@ -218,9 +181,7 @@ def _valid(
             ids = {p["id"] for p in row["parts"]}
             return (
                 len(ids) == len(row["parts"])
-                and all(
-                    isinstance(row[k], int) for k in ("files", "lines", "alone", "next")
-                )
+                and all(isinstance(row[k], int) for k in ("files", "lines", "alone", "next"))
                 and all(
                     isinstance(p["id"], int)
                     and p["id"] < row["next"]
@@ -229,11 +190,7 @@ def _valid(
                     and all(
                         isinstance(group["name"], str)
                         and group["main_files"]
-                        and all(
-                            isinstance(group[k], list)
-                            and all(isinstance(f, str) for f in group[k])
-                            for k in ("files", "named", "main_files")
-                        )
+                        and all(isinstance(group[k], list) and all(isinstance(f, str) for f in group[k]) for k in ("files", "named", "main_files"))
                         for group in (p, *p.get("within", []))
                     )
                     for p in row["parts"]
@@ -243,34 +200,21 @@ def _valid(
             return False
         steps = {s["id"] for s in row["steps"]}
         ways = {w["id"]: len(w["steps"]) for w in row["ways"]}
-        fields = set(
-            "name at key label told kind part reads changes outside uses".split()
-        )
+        fields = set("name at key label told kind part reads changes outside uses".split())
         return (
             isinstance(row["all"], int)
             and isinstance(row["beside"], list)
             and len(steps) == len(row["steps"])
             and len(ways) == len(row["ways"])
-            and all(
-                fields <= s.keys()
-                and all(isinstance(s[k], str) for k in ("key", "name", "at", "id"))
-                for s in row["steps"]
-            )
+            and all(fields <= s.keys() and all(isinstance(s[k], str) for k in ("key", "name", "at", "id")) for s in row["steps"])
             and all(
                 {"id", "name", "says", "keys", "pool", "told"} <= w.keys()
                 and all(isinstance(w[k], str) for k in ("id", "name", "says"))
-                and all(
-                    isinstance(w[k], list) and all(isinstance(v, str) for v in w[k])
-                    for k in ("keys", "pool")
-                )
+                and all(isinstance(w[k], list) and all(isinstance(v, str) for v in w[k]) for k in ("keys", "pool"))
                 for w in (*row["ways"], *row["none"])
             )
             and all(set(w["steps"]) <= steps for w in row["ways"])
-            and all(
-                1 <= n <= ways[key]
-                for places in row["lies"].values()
-                for key, n in places
-            )
+            and all(1 <= n <= ways[key] for places in row["lies"].values() for key, n in places)
         )
     except AttributeError, KeyError, TypeError, ValueError:
         return False
@@ -287,16 +231,10 @@ def retry_after(row: Row) -> int:
 
 
 def _content(row: Row) -> Row:
-    """An offline copy carries its retry time only at home."""
-    return {
-        k: v
-        for k, v in row.items()
-        if k not in ("shared", "tried", "why", "busy", "local", "asked", "draft")
-    }
+    return {k: v for k, v in row.items() if k not in ("shared", "tried", "why", "busy", "local", "asked", "draft")}
 
 
 def _pack(row: Row) -> bytes:
-    """The repositories keep their order. It is also the order of the commits as they are printed."""
     return zlib.compress(json.dumps(row, separators=(",", ":")).encode())
 
 
@@ -308,7 +246,6 @@ def _unpack(data: bytes) -> Row:
 
 
 def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> Program:
-    """Both ends must already have the whole program. No names, sentences or files go before the answer to this question."""
     tips = asked["tips"]
     if not isinstance(tips, dict) or not 0 < len(cast(Row, tips)) <= needs.ONE_PROJECT:
         raise No("no program")
@@ -318,21 +255,14 @@ def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> Program:
     place = shared.place(config)
     if place and not place.here:
         raise No("this machine does not keep the pictures")
-    if not isinstance(asked["allowed"], list) or not all(
-        isinstance(item, str) for item in cast(list[object], asked["allowed"])
-    ):
+    if not isinstance(asked["allowed"], list) or not all(isinstance(item, str) for item in cast(list[object], asked["allowed"])):
         raise No("unknown recipients")
     here = shared.index(config, set(ends))
     for first in ends:
-        if not here.get(first) or not all(
-            machines.may_have(config, who, repo) for repo in here[first]
-        ):
+        if not here.get(first) or not all(machines.may_have(config, who, repo) for repo in here[first]):
             raise No("this program isn't shared here")
     return Program(
-        {
-            first: (here[first][0], parity.store(here[first][0]), tip)
-            for first, tip in ends.items()
-        },
+        {first: (here[first][0], parity.store(here[first][0]), tip) for first, tip in ends.items()},
         {},
     )
 
@@ -344,7 +274,6 @@ def _answer(
     incoming: Row | None,
     here: Program,
 ) -> tuple[str, Row]:
-    """Decide in one short transaction. Only the place's clock counts. Lost replies are safe to ask for again."""
     tips, kind = asked["tips"], asked["kind"]
     group = _group(tips, kind)
     folder = config.ensure_state_dir(config.state / "where" / "given" / group)
@@ -367,9 +296,7 @@ def _answer(
                 raise No("incomplete picture")
             allowed = who == data["by"] or who in data["allowed"]
         except ValueError, KeyError, TypeError, zlib.error:
-            logging.getLogger(__name__).warning(
-                "Skipping an unreadable shared picture in %s", folder
-            )
+            logging.getLogger(__name__).warning("Skipping an unreadable shared picture in %s", folder)
             return {}
         if not allowed:
             raise No("its maker does not share this picture with this machine")
@@ -381,22 +308,15 @@ def _answer(
         draft = found if unfinished(found) else {}
         if draft and (not asked.get("waiting") or asked.get("draft") == digest(draft)):
             found = {}
-        if (
-            not found
-            and incoming is None
-            and asked["offer"]
-            and not (draft and asked.get("draft") == "")
-        ):
+        if not found and incoming is None and asked["offer"] and not (draft and asked.get("draft") == ""):
             return "send", {}
         latest = folder / "latest.json"
         recent = _local(latest)
-        prior = draft or (
-            read(recent["last"]) if not found and "last" in recent else {}
-        )
+        prior = draft or (read(recent["last"]) if not found and "last" in recent else {})
         if incoming is not None and not found:
             if not _valid(incoming, kind, tips, exact=True):
                 raise No("the picture does not match the question")
-            if draft and unfinished(incoming) and incoming["named"].get("waiting", 0) >= draft["named"].get("waiting", 0):  # fmt: skip
+            if draft and unfinished(incoming) and incoming["named"].get("waiting", 0) >= draft["named"].get("waiting", 0):
                 found = draft
             elif draft and asked.get("draft") != digest(draft):
                 incoming = None
@@ -421,9 +341,7 @@ def _answer(
                     key,
                     *(name for name in before[: KEPT - 1] if name != key),
                 ]
-                if "last" not in recent or (
-                    not (found or draft) and (not prior or here.may_replace(prior))
-                ):
+                if "last" not in recent or (not (found or draft) and (not prior or here.may_replace(prior))):
                     recent["last"] = key
                 files.atomic_write(latest, json.dumps(recent).encode())
                 used = {name for some in held.values() for name in some}
@@ -431,16 +349,8 @@ def _answer(
                     (folder / name).unlink(missing_ok=True)
             return ("found", found) if found else ("kept", {})
         now = time.time()
-        making = {
-            name: row
-            for name, row in cast(Row, files.read_state(claim)).items()
-            if 0 <= now - row["at"] < MAKING_S
-        }
-        if (
-            key in making
-            and making[key]["by"] != who
-            and (not draft or making[key].get("naming"))
-        ):
+        making = {name: row for name, row in cast(Row, files.read_state(claim)).items() if 0 <= now - row["at"] < MAKING_S}
+        if key in making and making[key]["by"] != who and (not draft or making[key].get("naming")):
             return ("found", draft) if draft else ("busy", {})
         making[key] = {"by": who, "at": now, "naming": bool(draft)}
         files.atomic_write(claim, json.dumps(making).encode())
@@ -454,13 +364,10 @@ def _receive(fd: int, size: int) -> Row:
 
 
 def give(config: paths.HarnessPaths) -> int:
-    """The other end of the existing commits connection. A release that does not know this form cannot publish."""
     signal.alarm(int(shared.ANSWER_S))
     try:
         asked = shared.hear(0)
-        if asked.get("kind") not in ("parts", "ways", "sentences") or asked.get(
-            "v"
-        ) != _version(asked["kind"]):
+        if asked.get("kind") not in ("parts", "ways", "sentences") or asked.get("v") != _version(asked["kind"]):
             raise No("another version of the picture")
         who = shared.caller(config, asked)
         here = _allowed(config, who, asked)
@@ -481,9 +388,7 @@ def give(config: paths.HarnessPaths) -> int:
     return 0
 
 
-def _visit(
-    config: paths.HarnessPaths, place: shared.Place, question: Row, offer: Row
-) -> tuple[str, Row]:
+def _visit(config: paths.HarnessPaths, place: shared.Place, question: Row, offer: Row) -> tuple[str, Row]:
     with shared_get.line_to(place, "picture") as line:
         assert line.stdin and line.stdout
         source, sink = line.stdout.fileno(), line.stdin.fileno()
@@ -515,15 +420,8 @@ def exchange(
 ) -> tuple[str, Row]:
     if any((git / "shallow").exists() for _, git, _ in here.repos.values()):
         raise No("only part of this history is here")
-    shut = {
-        name: machines.exclusions(config, setting)
-        for name, setting in machines.load(config).items()
-    }
-    permitted = [
-        name
-        for name, roots in shut.items()
-        if all(machines.permits(roots, git) for _, git, _ in here.repos.values())
-    ]
+    shut = {name: machines.exclusions(config, setting) for name, setting in machines.load(config).items()}
+    permitted = [name for name, roots in shut.items() if all(machines.permits(roots, git) for _, git, _ in here.repos.values())]
     if place and not place.here and place.name not in permitted:
         raise No("this program may not go to the shared place")
     question: Row = {
@@ -550,9 +448,7 @@ def exchange(
     if kind == "sentences" and action == "sentences":
         return action, row
     if action == "found" or (action == "make" and row):
-        if not _valid(
-            row, kind, here.tips, exact=action == "found", seed=action == "make"
-        ):
+        if not _valid(row, kind, here.tips, exact=action == "found", seed=action == "make"):
             raise No("incomplete picture")
     elif action not in ("make", "busy") and not (action == "kept" and offer):
         raise No("unknown answer")
@@ -560,7 +456,6 @@ def exchange(
 
 
 def _seed(row: Row) -> Row:
-    """Only group membership, numbers and names carry over. The maker must run the current rules."""
     return {**_content(row), "named": {}}
 
 
@@ -585,7 +480,6 @@ def keep(
     parts: Row | None = None,
     read_old: Callable[[Path], Row] | None = None,
 ) -> Row:
-    """Ask once before making anything. The ordinary case, a known commit, never opens a connection."""
     config = paths.resolve()
     place = shared.place(config)
     sharing = place is not None or bool(machines.load(config))
@@ -605,25 +499,17 @@ def keep(
         if _valid(was, kind, tips, exact=False, seed=True):
             return _seed(was)
         was = _local(old, read_old)
-        if isinstance(was.get("commits"), dict) and was["commits"].keys() == set(
-            here.prefixes.values()
-        ):
+        if isinstance(was.get("commits"), dict) and was["commits"].keys() == set(here.prefixes.values()):
             was["prefixes"] = here.prefixes
             if _valid(was, kind, tips, exact=False, seed=True):
                 return _seed(was)
         return {}
 
     def current(row: Row) -> bool:
-        return bool(
-            row
-            and here.matches(row)
-            and (not parts or row["prefixes"] == here.prefixes)
-        )
+        return bool(row and here.matches(row) and (not parts or row["prefixes"] == here.prefixes))
 
     def reusable(row: Row) -> bool:
-        return current(row) and (
-            not unfinished(row) or 0 <= time.time() - row.get("asked", 0) < NAMES_S
-        )
+        return current(row) and (not unfinished(row) or 0 <= time.time() - row.get("asked", 0) < NAMES_S)
 
     def ready(row: Row) -> bool:
         if not current(row):
@@ -683,9 +569,7 @@ def keep(
             offer = make(before, busy)
             if not busy and unfinished(offer):
                 asked = time.time()
-            offer["prefixes"] = (
-                here.prefixes if parts else before.get("prefixes", here.prefixes)
-            )
+            offer["prefixes"] = here.prefixes if parts else before.get("prefixes", here.prefixes)
         offer = _content(offer)
         if not sharing:
             offer["shared"] = ""
@@ -706,8 +590,6 @@ def keep(
                 raise No("the place did not take the picture")
             pending = {**(row if action == "found" else offer), "shared": name}
         except ERRORS as exc:
-            pending["why"] = (
-                shared.plain(exc) if isinstance(exc, No) else type(exc).__name__
-            )
+            pending["why"] = shared.plain(exc) if isinstance(exc, No) else type(exc).__name__
         save(pending)
     return pending

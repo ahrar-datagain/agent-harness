@@ -1,16 +1,3 @@
-"""What the owner has typed on any of our machines, found on each of them within minutes.
-
-Every machine keeps one list of what was typed there, and writes no other. When it asks the shared place for the notes, it
-leaves its list there and takes those of the others along. A list has two parts, up to the last night and since then, and each
-goes as a whole if it has changed. So nothing is merged, and what one machine forgets or cleans is so everywhere with the next
-visit.
-
-The list comes straight from T3. What was typed in a terminal comes from the daily text, so that is there after the next
-night. A password never leaves the machine on which it was typed: each word goes through the known secrets of that machine
-before anything of it is kept or cut (`_clean`). What T3 can't say of whom it is doesn't count (`_CAME`).
-
-A search looks only into the copies here, and into T3 for the words of today. It says how old the part of each machine is."""
-
 import hashlib
 import json
 import re
@@ -55,13 +42,9 @@ from harness_core.shared_get import heard, line_to
 
 VERSION: Final = 1
 _FORM: Final = 1
-"""One more whenever a list has to be made anew after an update."""
 FRESH_S: Final = 60.0
-"""A search asks the place again if the last visit is longer ago."""
 LATE_S: Final = 900.0
-"""A machine that has said nothing for so long is named in an answer. It comes every five minutes."""
 _BEHIND_S: Final = 600.0
-"""So far back T3 is read again, because a message can be on its way while somebody reads."""
 _LIMIT_S: Final = 120
 _MOST: Final = 64 << 20
 _ASKED: Final = 300
@@ -81,10 +64,8 @@ def _texts(*names: str) -> dict[str, str]:
 
 _COLUMNS: Final = {
     _THREADS: _texts("thread_id", "project_id", "title", "deleted_at", "payload_json"),
-    _MESSAGES: _texts("message_id", "thread_id", "role", "created_at", "updated_at")
-    | _texts("payload_json"),
-    _REQUESTS: _texts("thread_id", "node_id", "kind", "status", "resolved_at")
-    | _texts("payload_json"),
+    _MESSAGES: _texts("message_id", "thread_id", "role", "created_at", "updated_at") | _texts("payload_json"),
+    _REQUESTS: _texts("thread_id", "node_id", "kind", "status", "resolved_at") | _texts("payload_json"),
     _ITEMS: _texts("node_id", "type", "payload_json"),
     _PROJECTS: _texts("project_id", "title"),
 }
@@ -95,7 +76,6 @@ _INDEXES: Final = {
     _ITEMS + "_node_ordinal_idx": ("node_id", "ordinal"),
 }
 _FUNCTIONS: Final = ("coalesce", "glob", "instr", "json_extract", "json_valid")
-# What an agent has said last before it.
 _BEFORE: Final = f"""(
     SELECT json_extract(a.payload_json, '$.text') FROM {_MESSAGES} a INDEXED BY {_MESSAGES}_thread_created_idx
      WHERE a.thread_id = m.thread_id AND a.created_at < m.created_at AND a.role = 'assistant'
@@ -118,31 +98,24 @@ _CARDS: Final = f"""
        AND NOT (json_valid(t.payload_json)
                 AND coalesce(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') = 'subagent')
 """
-"""T3 calls every answer the owner's. In a helper's thread it was mostly an agent, so not those."""
 _LIVE: Final = f"SELECT t.thread_id FROM {_THREADS} t WHERE t.deleted_at IS NULL"
 _CAME: Final = f"""
     SELECT t.thread_id FROM {_THREADS} t WHERE EXISTS (
       SELECT 1 FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
        WHERE m.thread_id = t.thread_id AND m.role = 'user' AND {words.BROUGHT})
 """
-"""Threads from elsewhere or from before T3. All that anybody said there stands as the owner's."""
 
 
 class Row(NamedTuple):
-    """One that was typed. ``at`` is in UTC, as T3 writes it."""
-
     at: str
     thread: str
     project: str
     title: str
     text: str
     before: str
-    """The sentence of an agent that it answers, or the question on the card."""
 
 
 class Age(NamedTuple):
-    """Up to when the words of a machine are here. ``why`` says what is wrong, if anything is."""
-
     machine: str
     at: float
     why: str
@@ -150,15 +123,12 @@ class Age(NamedTuple):
 
 class Found(NamedTuple):
     rows: list[tuple[str, Row]]
-    """With the machine, or nothing for this one."""
     ages: list[Age]
 
 
 class _Kept(NamedTuple):
     of: str
-    """From what it was made: the last good night, the known secrets and what is forgotten."""
     since: str
-    """From then on T3 is asked for what is new."""
     at: float
     came: list[str]
     rows: list[Row]
@@ -181,8 +151,6 @@ def _kept(config: paths.HarnessPaths) -> _Kept | None:
 
 
 def _state(config: Settings) -> tuple[State, Known, str]:
-    """The known secrets of this machine, and from what a list is made now. Nothing is given before one night has gone through
-    everything: until then a word can hold a password that only a later source names as one."""
     state = history_state.look(config)
     if not state or "whole" not in state.run:
         raise No("no night has gone through everything there yet")
@@ -198,8 +166,6 @@ def _t3() -> Generator[sqlite3.Connection]:
 
 
 def _typed(db: sqlite3.Connection, since: str) -> list[Row]:
-    """What was typed since then, with all that an agent has said before it. `_clean` makes one sentence of that. A card for a
-    password or a key is of another kind, and nothing here reads it."""
     rows: list[Row] = []
     for at, thread, project, title, raw, before in db.execute(_TYPED, (since,)):
         text, attached = json.loads(raw)
@@ -210,16 +176,14 @@ def _typed(db: sqlite3.Connection, since: str) -> list[Row]:
         rows.append(Row(at, thread, *about, said, quoted or before or ""))
     for at, thread, project, title, answers, asks in db.execute(_CARDS, (since,)):
         about = line_of(project, "no project"), line_of(title, "untitled")
-        asked = {str(q.get("id")): words_of(q.get("question")) for q in items_of(json.loads(asks or "[]"))}  # fmt: skip
+        asked = {str(q.get("id")): words_of(q.get("question")) for q in items_of(json.loads(asks or "[]"))}
         given = cast(dict[str, object], json.loads(answers or "{}"))
         for key, said in given.items():
             rows.append(Row(at, thread, *about, words_of(said), asked.get(key, "")))
     return [row for row in rows if row.text.strip()]
 
 
-def _from_text(config: Settings, state: State, known: Known, skip: Collection[str]) -> list[Row]:  # fmt: skip
-    """What was typed where T3 has nothing: in a terminal, and in threads that are gone from T3. The night has cleaned it, but
-    it couldn't see into T3's addresses."""
+def _from_text(config: Settings, state: State, known: Known, skip: Collection[str]) -> list[Row]:
     days, rows, redact = Days(config.root, config.zone), list[Row](), Redactor(known)
     for key, found in days.walk().items():
         if key in skip or key in state.forgotten:
@@ -252,7 +216,6 @@ _ENDS: Final = re.compile(r"(?<=[.!?…:])\s+|\n+")
 
 
 def _asked(said: str) -> str:
-    """The sentence that somebody has answered: the last question near the end, or else the last sentence."""
     parts = [x for x in _ENDS.split(said.strip()) if any(c.isalnum() for c in x)][-8:]
     asks = [one for one in parts if one.rstrip(" *_`)").endswith("?")]
     one = " ".join((asks or parts or [""])[-1].split())
@@ -260,8 +223,6 @@ def _asked(said: str) -> str:
 
 
 def _clean(rows: Iterable[Row], known: Known) -> list[Row]:
-    """The same without secrets, also where one word names what an earlier one has. Whole pieces go through it, and only
-    then is anything cut. What is learned here is used here: only the nightly run writes the list of known secrets."""
     rows, redact = [*rows], Redactor(known)
     while True:
         size = len(known)
@@ -279,8 +240,6 @@ def _clean(rows: Iterable[Row], known: Known) -> list[Row]:
 
 
 def settle() -> None:
-    """Make the list of this machine anew, in a process of its own. It is due after each night, and after somebody has
-    forgotten something."""
     config, why = paths.resolve(), ""
     with (
         suppress(HarnessError),
@@ -294,8 +253,6 @@ def settle() -> None:
 
 
 def _settle(config: paths.HarnessPaths) -> None:
-    """The text can still have a password in it if a run is at work or was cut off, or if somebody has named one only today.
-    Then it is cleaned once more."""
     began, chosen = time.time(), history_state.settings()
     state, known, of = _state(chosen)
     last = _kept(config)
@@ -323,16 +280,13 @@ def _lock(config: paths.HarnessPaths, name: str) -> Path:
 
 
 def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
-    """What was typed here, up to the last night and since then, and up to when that goes. It is this moment, or if T3 can't be
-    read just now, when that went well last. As long as the night is at work, its text and what it knows change all the time, so
-    no new one is begun then."""
     chosen = history_state.settings()
     state, known, of = _state(chosen)
     kept = _kept(config)
     new = not kept or kept.of != of
     if new and not files.lock_is_held(_lock(config, "own")):
         if not kept or not history_state.at_work(chosen):
-            migration_view.away("from harness_core.shared_words import settle; settle()")  # fmt: skip
+            migration_view.away("from harness_core.shared_words import settle; settle()")
     if not kept:
         with suppress(OSError):
             if why := (_folder(config) / "why").read_text():
@@ -346,18 +300,16 @@ def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
         since, at = _clean(since, known), now
     if new or len(known) > size:
         old = _clean(old, known)
-    parts = [[x for x in y if key_of(x.thread) not in state.forgotten] for y in (old, since)]  # fmt: skip
+    parts = [[x for x in y if key_of(x.thread) not in state.forgotten] for y in (old, since)]
     return parts, at
 
 
 def _bare(text: str) -> bool:
-    """Whether a word can be a password and little else. No rule sees one that nobody has named, so it stays here."""
     parts = text.split(None, 3)
     return len(parts) < 4 and any(findable(x.strip("\"'`.,;:")) for x in parts)
 
 
 def _packed(rows: Iterable[Row]) -> bytes:
-    """A part of a list as it lies and goes: first its number, so that nobody has to keep that beside it."""
     raw = json.dumps([row for row in rows if not _bare(row.text)]).encode()
     return hashlib.sha256(raw).hexdigest().encode() + zlib.compress(raw)
 
@@ -367,7 +319,6 @@ def _of(data: bytes) -> str:
 
 
 def _rows(data: bytes) -> list[Row]:
-    """A part as another machine has sent it. One that has not the form that is written here is refused as a whole."""
     try:
         raw = zlib.decompressobj().decompress(data[_NUMBER:], _MOST)
         rows = [Row(*row) for row in json.loads(raw)]
@@ -383,7 +334,6 @@ def _rows(data: bytes) -> list[Row]:
 
 
 def _copies(config: paths.HarnessPaths, name: str) -> list[bytes]:
-    """The parts of another machine's list that lie here, empty where there is none."""
     out: list[bytes] = []
     for n in range(_PARTS):
         try:
@@ -394,7 +344,6 @@ def _copies(config: paths.HarnessPaths, name: str) -> list[bytes]:
 
 
 def _tidy(config: paths.HarnessPaths, names: Collection[str]) -> None:
-    """Take away the copy of each machine that no longer takes part."""
     for old in _folder(config).glob("*.z"):
         if old.stem.rpartition(".")[0] not in names:
             old.unlink(missing_ok=True)
@@ -409,14 +358,11 @@ def _seen(config: paths.HarnessPaths) -> dict[str, Any]:
 
 
 def _others(config: paths.HarnessPaths) -> list[str]:
-    """At the place: the machines that give their words and get those of the others. One that only takes runs does neither."""
     known, me = machines.load(config), neighbours.name_here(config.state)
     return [x for x, row in known.items() if x != me and not row.get(machines.NO_VAULT)]
 
 
 def give(config: paths.HarnessPaths) -> int:
-    """`harness commits words`, started over ssh: take the list of the machine that has come, and give it all others. The other
-    one hangs up only after the last word. Else it could do so while its list is being put down here."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(_LIMIT_S)
     out: list[bytes] = []
@@ -467,7 +413,6 @@ def _there(
     have: dict[str, list[str]],
     out: list[bytes],
 ) -> dict[str, Any]:
-    """What the place has of itself and of these machines. What the one that has come lacks goes to ``out``."""
     now, seen, there = time.time(), _seen(config), dict[str, Any]()
 
     def add(name: str, parts: Sequence[bytes], at: float, why: str) -> None:
@@ -496,15 +441,12 @@ def _why(exc: Exception) -> str:
 
 
 def due(config: paths.HarnessPaths, place: Place) -> None:
-    """Go there again if it is time."""
     if not 0 <= time.time() - _seen(config).get("tried", 0) < 300:
         with suppress(No, HarnessError, OSError):
             visit(config, place)
 
 
 def visit(config: paths.HarnessPaths, place: Place) -> None:
-    """Leave the list of this machine at the place, and take along those of the others that have changed. If the place has only
-    now left on this machine by what it is known, it is asked once more."""
     with files.exclusive_lock(_lock(config, "visit"), timeout_s=0):
         last, row = _seen(config), dict[str, Any]()
         try:
@@ -521,9 +463,7 @@ def visit(config: paths.HarnessPaths, place: Place) -> None:
             _put(config, "seen.json", json.dumps(said).encode())
 
 
-def _visit(
-    config: paths.HarnessPaths, place: Place, last: dict[str, Any]
-) -> dict[str, Any]:
+def _visit(config: paths.HarnessPaths, place: Place, last: dict[str, Any]) -> dict[str, Any]:
     parts, ago, why = list[bytes](), 0.0, ""
     try:
         rows, at = _own(config)
@@ -562,9 +502,6 @@ def _visit(
 
 
 def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
-    """All that the owner has typed, as far as it is known here, and how old the part of each machine is. Without `visits` nobody
-    else is asked first, for whoever can't wait. As long as the place doesn't answer, nothing new comes from any other machine
-    either. The place doesn't always stand in its own settings: it is the one to which others have come."""
     place = shared.place(config)
     me = neighbours.name_here(config.state) or "this machine"
     if place and not place.here and visits:
@@ -598,10 +535,9 @@ def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:
 
 
 def shown(ages: Sequence[Age], now: float) -> list[str]:
-    """How far an answer goes, for a person: all machines in one line, and one more for each that is behind."""
     good = [one for one in ages if one.at and now - one.at < LATE_S]
     oldest = neighbours.since(now - min((one.at for one in good), default=now))
-    out = [f"Asked: {', '.join(x.machine for x in good) or 'no machine'}. What was typed there up to {oldest} ago is in it."]  # fmt: skip
+    out = [f"Asked: {', '.join(x.machine for x in good) or 'no machine'}. What was typed there up to {oldest} ago is in it."]
     for one in ages:
         if one not in good:
             why = f" ({one.why})" if one.why else ""

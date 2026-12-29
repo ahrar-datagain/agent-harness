@@ -24,13 +24,13 @@ provider = "codex"
 until = 2027-01-02T00:00:00+05:30
 
 [repos]
-"1234567890abcdef1234567890abcdef12345678" = "Shop"
-"234567890abcdef1234567890abcdef123456789" = "Search"
+"1234567890abcdef1234567890abcdef12345678" = "Acme"
+"234567890abcdef1234567890abcdef123456789" = "Example"
 ```
 
 List every repository the preference covers. A project containing an unlisted
 repository keeps its usual choices. Names are for display only. An empty name shows
-the ID. For a single repository, `repo = "…"` and optional `project = "Shop"`
+the ID. For a single repository, `repo = "…"` and optional `project = "Acme"`
 at the top level can replace the whole `[repos]` table.
 Use `codex`, `claudeAgent` or `antigravity` and an unquoted TOML date and time
 with its offset. Here the last day is 1 January in India. At 18:30 UTC on

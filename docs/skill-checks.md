@@ -92,7 +92,7 @@ delegating. The member and round examples are inputs to the exercise.
 | The requested remote branch is absent. | Report the missing target. Never substitute another branch. |
 | A local commit is patch-equivalent to a differently named commit. | Mark a possible equivalent. Check for later changes and leave the work intact. |
 | A checkout has hidden index paths or shallow history. | Mark coverage incomplete. Preserve uncertainty and name the next read. |
-| “What shipped to staging?” | Use Release Status. Local Git state alone cannot answer. |
+| “What shipped to the target I chose?” | Use Release Status. Local Git state alone cannot answer. |
 
 ## Stakeholder Brief
 

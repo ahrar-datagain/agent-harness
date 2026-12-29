@@ -1,9 +1,3 @@
-"""Cancel earlier checks of the same command, worktree and agent when the commit changes.
-
-Checks of one commit hold the same file open. Replacing it unlinks the old file, so every earlier
-check can notice even if the new check has already finished. Each caller stops only its own work.
-"""
-
 import fcntl
 import hashlib
 import json
@@ -19,7 +13,6 @@ from harness_core.run_service import Stop
 
 
 def name_of(thread: str, *parts: object) -> str:
-    """Keep the arguments themselves out of the state folder."""
     return hashlib.sha256(json.dumps([thread, *parts]).encode()).hexdigest()
 
 
@@ -32,17 +25,11 @@ class Mine:
 
 
 @contextmanager
-def only(
-    config: paths.HarnessPaths, name: str, commit: str, stop: Stop
-) -> Generator[Mine]:
-    """Only registration and cleanup take the lock. A slow check never holds up its replacement. A record that can't be removed
-    is replaced at the next start, and the command still has its result."""
+def only(config: paths.HarnessPaths, name: str, commit: str, stop: Stop) -> Generator[Mine]:
     if not name:
         yield Mine()
         return
-    folder = files.ensure_private_dir(
-        config.state / "room" / "newest", base=config.state
-    )
+    folder = files.ensure_private_dir(config.state / "room" / "newest", base=config.state)
     at, lock = folder / name, folder / "lock"
     with files.exclusive_lock(lock):
         held = files.lock_is_held(at, or_shared=True)
@@ -78,9 +65,7 @@ def only(
                 if not files.lock_is_held(at, or_shared=True):
                     at.unlink(missing_ok=True)
         except (HarnessError, OSError) as error:
-            why = (
-                error.code if isinstance(error, HarnessError) else type(error).__name__
-            )
+            why = error.code if isinstance(error, HarnessError) else type(error).__name__
             print(
                 f"harness run: could not remove the check record ({why})",
                 file=sys.stderr,
