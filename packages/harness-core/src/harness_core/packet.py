@@ -167,7 +167,7 @@ _OPENED: Final = f"""
      WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool') ORDER BY i.ordinal DESC LIMIT 1000
 """
 """Its last 1,000 steps with a file. All 13,000 of a long thread took eight seconds, and the first of them are about something else by now."""
-_FILE: Final = re.compile(r"(?<![\w/.-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
+_FILE: Final = re.compile(r"(?<![\w/.@+-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
 
