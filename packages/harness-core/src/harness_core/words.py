@@ -9,8 +9,8 @@ said before, and the last one counts. Nothing is closed by itself.
 
 The list stays on the machine where the thread is. Other machines get numbers, never a text.
 
-Every step of every agent loads this file, and all that is said between two steps has half a second together. So what only
-a shown text needs is loaded where it is shown."""
+Every step of every agent loads this file, and all that is said between two steps has little time together (`waiting.AFTER_S`). So what only a
+shown text needs is loaded where it is shown."""
 
 from __future__ import annotations
 

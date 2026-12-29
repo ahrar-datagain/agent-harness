@@ -11,12 +11,14 @@ seen from here, so that lead is asked, once. Whoever hands in and their lead rea
 
 import json
 import re
+import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from secrets import token_hex
 from typing import Any, Final, NamedTuple, cast
@@ -31,6 +33,7 @@ from harness_core import (
     migration_view,
     move_t3,
     neighbours,
+    packet,
     paths,
     places,
     readings,
@@ -291,7 +294,7 @@ _TURNS: Final = f"""
     SELECT r.status, json_extract(r.payload_json, '$.startedAt', '$.completedAt'),
            CASE WHEN coalesce(json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
                               json_extract(r.payload_json, '$.restartContinuationOfRunId')) IS NULL
-                THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) > 0 END
+                THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) BETWEEN 1 AND ?3 END
       FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
       LEFT JOIN {_MESSAGES} m ON m.message_id = json_extract(r.payload_json, '$.userMessageId')
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
@@ -333,7 +336,7 @@ def begins(state: Path, said: Row) -> Row:
         db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))  # fmt: skip
     try:
         if goes_on_:
-            move_t3.says(new.thread, new.order, new.text, new.model)
+            move_t3.says(new.thread, new.order, new.text, new.model, packet.along(new.thread))  # fmt: skip
             return {"ok": True, "how": "begun", "why": ""}
         first = move_t3.launch(new)
     except move_t3.Refused as no:
@@ -345,9 +348,10 @@ def begins(state: Path, said: Row) -> Row:
 
 
 def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
-    """The newest first."""
+    """The newest first. An order for one of ours begins with its mark. Further down it is a finding that quotes an earlier one."""
+    first = 1 if thread.startswith(readings.OURS) else sys.maxsize
     with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "instr", "coalesce")) as db:  # fmt: skip
-        rows = db.execute(_TURNS, (thread, mark)).fetchall()
+        rows = db.execute(_TURNS, (thread, mark, first)).fetchall()
     found, mine = list[tuple[str, str, bool]](), False
     for status, times, begun in reversed(rows):
         mine = mine if begun is None else bool(begun)
@@ -574,18 +578,21 @@ class _Go:
             if to[0] != self.here:
                 heard_.append(one.id)
                 continue
-            if self.tells(to, one, text):
+            again = one.state == FIX and one.round < readings.ROUNDS
+            hand = next((hand for hand in hands if again and (hand.thread, hand.tip) == (to[1], one.tip)), None)  # fmt: skip
+            anew = partial(packet.along, to[1], hand.about.get("said", hand.at), hand.about["piece"].get("file", "")) if hand else None  # fmt: skip
+            if self.tells(to, one, text, anew):
                 heard_.append(one.id)
         if heard_:
             with readings.writing(self.state) as db:
                 ask = "UPDATE readings SET told = 2 WHERE id IN (SELECT value FROM json_each(?))"
                 db.execute(ask, (json.dumps(heard_),))
 
-    def tells(self, whom: Address, one: Reading, text: str) -> bool:
+    def tells(self, whom: Address, one: Reading, text: str, anew: Callable[[], str] | None = None) -> bool:  # fmt: skip
         """Wake a writer who rests for what came of their reading. T3 puts a helper to rest, and each thread that was begun from another
         machine, as soon as its turn ends. Its reader is something it still has out, so it hears that all the same."""
         self.its.world.alive[whom] = time.time()
-        return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True))  # fmt: skip
+        return bool(who_hears.wake(self.state, self.its.world, whom, {f"reading:{one.id}": text}, self.now, returning=True, anew=anew))  # fmt: skip
 
     def own(self, hand: Hand) -> Reading | None:
         """The reading that was begun for this very hand-in: for the same thread on this machine. Only that one is judged, stopped, closed

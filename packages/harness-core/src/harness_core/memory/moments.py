@@ -198,19 +198,15 @@ class Came(NamedTuple):
     """What was said in this thread already."""
 
 
-def _got(config: paths.HarnessPaths, db: sqlite3.Connection, me: str) -> frozenset[Key]:  # fmt: skip
-    """In this conversation. One that has begun anew with a packet knows nothing of what was said before."""
-    from harness_core import packet
-
-    ask = "SELECT DISTINCT store, name FROM lessons_got WHERE thread = ? AND at >= ?"
-    since = packet.anew_at(config.state, me)
-    return frozenset((store, name) for store, name in db.execute(ask, (me, since)))
+def _got(db: sqlite3.Connection, me: str) -> frozenset[Key]:
+    ask = "SELECT DISTINCT store, name FROM lessons_got WHERE thread = ?"
+    return frozenset((store, name) for store, name in db.execute(ask, (me,)))
 
 
 def _look(config: paths.HarnessPaths, me: str, body: str) -> Came | None:
     """The message, if it can be an order or give something to read. T3 is only asked then, and for a thread's first one."""
     with migration_view.opened(_store(config), WAIT_S) as db:
-        got = _got(config, db, me) if db else frozenset[Key]()
+        got = _got(db, me) if db else frozenset[Key]()
     link = _LINK.match(body)
     if got and not link and not _TO_READ.search(body) and not _NEXT.search(body[:1500]):  # fmt: skip
         return None
@@ -341,7 +337,7 @@ def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, b
     """Returns what is new for this thread. If it can't be kept, all of it is said, and comes once more."""
     with suppress(*neighbours.broken()):
         with migration_view.writing(config.state, _store(config), WAIT_S, also=_DDL) as db:  # fmt: skip
-            got = _got(config, db, me)
+            got = _got(db, me)
             new = {key: lacks for key, lacks in rows.items() if moment != ORDER or key not in got}  # fmt: skip
             said = new or ({} if got else {("", ""): False})
             db.execute("DELETE FROM lessons_got WHERE at < ?", (now - KEPT_S,))

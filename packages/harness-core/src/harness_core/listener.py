@@ -31,7 +31,6 @@ from harness_core import (
     inbox,
     leftovers,
     listener_checks,
-    packet,
     paths,
     places,
     rules_source,
@@ -81,9 +80,9 @@ class Limit(NamedTuple):
     holds: float = 0
 
 
-SEND_ONLY: Final = f"^mcp__t3-code__{packet.SEND}$"
+SEND_ONLY: Final = "^mcp__t3-code__t3_thread_send$"
 """An existing approved Codex command keeps this exact matcher and its position."""
-OTHER_CALLS: Final = f"{places.MATCHER}|^mcp__t3[-_]code__(tool_call|t3_thread_send_attachments|create_threads)$|^mcp__t3_code__{packet.SEND}$"
+OTHER_CALLS: Final = f"{places.MATCHER}|^mcp__t3[-_]code__(tool_call|t3_thread_send_attachments|create_threads)$|^mcp__t3_code__t3_thread_send$"
 BEFORE: Final = f"{SEND_ONLY}|{OTHER_CALLS}"
 
 LIMITS: Final[Mapping[str, Limit]] = {
@@ -96,9 +95,6 @@ LIMITS: Final[Mapping[str, Limit]] = {
     ),
     STEP: Limit(says=True, late=True),
     "UserPromptSubmit": Limit(soon=0.02, waits=1, says=True),
-    # The last words are kept after the answer. Whoever waits for them hears of them a moment later.
-    # Only in a thread in which a person has written the end is read, and the agent may go on because of it (`reader`). A reader that
-    # ends with findings is held until its writer has them (`packet.at_end`): T3 says that it has ended once this is answered.
     "Stop": Limit(waits=22, hard=60, holds=20),
     "StopFailure": Limit(waits=4),
     # Nobody waits for these. They are done after the answer.
@@ -116,8 +112,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PostToolUse": Limit(waits=5, says=True, late=True),
         "UserPromptSubmit": Limit(soon=0.02, waits=5, says=True),
         "SessionStart": _START,
-        # What a reader has to say comes as a message. Only what a reader has found for its writer is waited for.
-        "Stop": Limit(waits=5, hard=90, holds=4),
+        "Stop": Limit(soon=0, waits=5, hard=90),
         "PreToolUse": Limit(
             soon=14,
             waits=15,
@@ -132,7 +127,7 @@ ASKS: Final[Mapping[str, Mapping[str, Limit]]] = {
         "PreInvocation": Limit(soon=0.02, waits=5, says=True, late=True),
         "PostToolUse": Limit(waits=5, tools="^(write_file|edit_file)$"),
         "SessionStart": _START,
-        "Stop": Limit(waits=14, hard=90, holds=12),
+        "Stop": Limit(soon=0, waits=14, hard=90),
         # T3 gives it `delegate_task` itself. Which other tool of T3 it is stands in the call.
         "PreToolUse": Limit(
             soon=14,
@@ -299,6 +294,7 @@ class Front:
     async def work(self, asked: Asked) -> None:
         self.waiting += 1
         more = None
+        came = "nothing"
         if self.idle.empty() and self.there < MOST:
             more = asyncio.create_task(self.hire())
         try:
@@ -318,6 +314,9 @@ class Front:
                         self.reading += not asked.held
                         asked.held = True
                         asked.decided.set()
+                        continue
+                    if "cut" in row:
+                        self.costs.cut(row["cut"])
                         continue
                     if "end" in row:
                         asked.ready.set()
@@ -340,7 +339,8 @@ class Front:
                         and asked.limit.says
                         and asked.event not in _APART
                     )
-                    self.costs.part(row["part"], row["ms"], late)
+                    came = row["part"]
+                    self.costs.part(came, row["ms"], late)
                     if "did" in row and asked.window:
                         self.said.step(
                             asked.window, row["did"], row["failed"], len(asked.body)
@@ -372,7 +372,7 @@ class Front:
                         asked.texts += [(row["part"], row["said"])] if row["said"] else []  # fmt: skip
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
-            print(f"A worker was ended at {asked.event}.", file=sys.stderr, flush=True)
+            print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()

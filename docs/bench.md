@@ -101,7 +101,7 @@ saw the person come back twice as often. With the present one, on 40 cases of th
 
 ## Two halves
 
-What is finished is on for everybody, and is held against the week before (`harness reader`, `harness compact packets`, `harness numbers`). Two halves are for
+What is finished is on for everybody, and is held against the week before (`harness reader`, `harness numbers`). Two halves are for
 what nobody knows yet whether it is any good, and what a recording can't tell. [Our own texts](listener.md#what-changes-nothing-goes-by-itself) are tried like that:
 
 ```python
@@ -117,8 +117,8 @@ that counts pieces instead of threads gives the ID of the piece.
 `harness bench halves NAME` compares objections for 100 answers, tokens for a finished piece, and pieces that came back with a
 "no". What one person writes in one thread hangs together, so whole threads are drawn for the interval. With fewer than six on a side there is none: with
 three it was wrong in 19 of 100 cases. Beside it stands whether another lot of the threads would have set the two as far apart in fewer than 1 of 40 cases.
-`--since DAY` says when the part was switched on. The reader and the packet were tried like this until 27 December 2026. They are on for
-everybody now, so the command refuses their names.
+`--since DAY` says when the part was switched on. The reader was tried like this until 27 December 2026 and is on for everybody
+now. The packet for a new piece is gone. So the command refuses both names.
 
 **How many answers that takes** was tried with parts that never existed, so the true difference was nothing:
 
