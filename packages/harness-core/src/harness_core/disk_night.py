@@ -42,7 +42,10 @@ def hourly(
         said = disk.note(config, now())
     if room.paused(config):
         return None
+    from harness_core import ways_pictures
+
     disk_clean.hourly(config, True, now)
+    ways_pictures.expire(config, now())
     first = not said["looks"] and datetime.fromtimestamp(now()).hour in NIGHT
     if not (first or due(looked(said, now()), now())):
         return None
