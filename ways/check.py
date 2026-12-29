@@ -23,6 +23,16 @@ harness("4-reach", "reach", "origin/main..HEAD")
 )
 harness("5-comments", "verify-changed", "src/wait.py")
 harness("5-comments", "verify-changed", "--fix", "src/wait.py")
+MANY = [f"src/many{n}.py" for n in range(5)]
+for name in MANY:
+    (SHOP / name).write_text("def many(n: int) -> int:\n" + "    # The tax is rounded down since 2019.\n    n += 1\n" * 9 + "    return n\n")  # fmt: skip
+harness("5-comments", "verify-changed", *MANY)
+harness("5-comments", "verify-changed", "--json", MANY[0])
+git("add", *MANY)
+git("commit", "-qm", "Many")
+for name in MANY:
+    (SHOP / name).write_text((SHOP / name).read_text().replace("return n", "return -n"))
+harness("5-comments", "verify-changed", "--fix", *MANY)
 (SHOP / "src/nap.py").write_text("import time\n\n\ndef nap() -> None:\n    time.sleep(5)\n")  # fmt: skip
 git("add", "src/nap.py")
 git("commit", "-qm", "Wait for the other side")
