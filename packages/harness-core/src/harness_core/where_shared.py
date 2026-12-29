@@ -68,7 +68,6 @@ class Program(NamedTuple):
         with suppress(HarnessError):
             for first, (repo, _, tip) in self.repos.items():
                 before = row["commits"][row["prefixes"][first]]
-                # harness: allow-loop-io one ancestry question for each changed repository
                 if (
                     before != tip
                     and calm_git.look(repo, "merge-base", before, tip).decode().strip()
@@ -109,7 +108,6 @@ def pinned(
         starts = {}
         for repo, git in selected:
             with where.asks_git(repo):
-                # harness: allow-loop-io once per code repository at a new main line
                 starts[str(git)] = own_changes.identity(repo, lines[repo])
         files.atomic_write(at, json.dumps({"of": mark, "starts": starts}).encode())
     repos: dict[str, tuple[Path, Path, str]] = {}

@@ -342,7 +342,6 @@ def wake(
 
     began = time.monotonic()
     waits: list[float] = []
-    # harness: allow-loop-io one message per lead that rests, with all its matters, bounded by LONG_S
     for lead, mine in by_lead.items():
         pending = _pending(state, world, mine, now)
         waits.extend(one.ask for one in pending if one.ask > now)

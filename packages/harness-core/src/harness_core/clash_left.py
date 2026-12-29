@@ -44,7 +44,6 @@ def memories(repos: Sequence[Path]) -> list[str]:
     found: list[str] = []
     for repo in repos:
         with contextlib.suppress(HarnessError):
-            # harness: allow-loop-io one question for each repository
             if said := memory(repo):
                 found.append(said)
     return found

@@ -111,7 +111,6 @@ def _piece(opts: argparse.Namespace, state: Path, world: desk.World, me: Address
     )
     over: list[str] = []
     for where, those in [(project, repos)] * bool(project or repos) + [(other, ()) for other in others[:_OTHERS] if not project]:  # fmt: skip
-        # harness: allow-loop-io the project of this folder, and only if the piece isn't there one or two others
         graph, names = work_graph.whole(state, where, those, None, world, names=not opts.json)  # fmt: skip
         its = work_graph.find(graph, name)
         if len(its) == 1:

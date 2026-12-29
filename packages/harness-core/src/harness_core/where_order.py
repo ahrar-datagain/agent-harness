@@ -41,7 +41,6 @@ def _named(order: str) -> str:
     """The beginning of the first document that a short order names and that can be read here."""
     for name in _FILE.findall(order) if len(order) < SHORT else ():
         with suppress(OSError, RuntimeError):
-            # harness: allow-loop-io the few documents that a short order names, up to the first one that is there
             with Path(name).expanduser().open(encoding="utf-8", errors="replace") as file:  # fmt: skip
                 if text := file.read(FIRST):
                     return text

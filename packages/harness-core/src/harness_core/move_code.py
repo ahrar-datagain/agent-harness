@@ -416,7 +416,6 @@ def _open_work(
             f"{repo.name} has another repository inside that can't go along: {inner[0]}"
         )
     for sub in parts:
-        # harness: allow-loop-io one status per checked-out submodule
         if run_git(
             sub,
             "status",
@@ -432,7 +431,6 @@ def _open_work(
             raise No(
                 f"{repo.name}: the submodule {sub.relative_to(repo)} can have commits that lie only here. {hidden[0]}."
             )
-        # harness: allow-loop-io one entry per submodule that is checked out
         work, pushed = (
             run_git(sub, "rev-parse", *what).split()
             for what in (_ANY_WORK, ["--remotes"])
@@ -451,7 +449,6 @@ def _open_work(
     found = {"open": commit, "staged": commit}
     for key, one in (("open", tree), ("staged", staged)):
         if one != head:
-            # harness: allow-loop-io two fixed entries, the files and the index
             found[key] = run_git(
                 repo,
                 *_OWN,

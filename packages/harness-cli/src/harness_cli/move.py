@@ -180,7 +180,6 @@ def _several(
     waits: dict[str, bool] = {}
     for one in threads:
         try:
-            # harness: allow-loop-io one look at each thread that somebody has named
             waits[one] = move.works(one)
         except No as no:
             stayed[one] = str(no)

@@ -599,7 +599,6 @@ def _fetch(repo: Path, bundle: Path, area: str) -> None:
     quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
     for wait in (0.2, 0.5, 1.5, 0):
         try:
-            # harness: allow-loop-io the same fetch again, four times at most
             run_git(repo, "fetch", *quiet, str(bundle), f"+{area}/*:{area}/*")
             return
         except No:
@@ -777,7 +776,6 @@ def _lay_notes(
         for number, one in enumerate(note["notes"]):
             target = _note_place(one, note["home"], note["old"], folder)
             beside = Path.home() / "moved-notes" / move / str(number)
-            # harness: allow-loop-io one entry per folder of notes that was named
             _lay(stage / "notes" / str(number), target, beside, move)
             count = sum(1 for _ in _files(beside))
             row = {"from": printable(one), "to": printable(str(target))}
@@ -803,7 +801,6 @@ def _lay(root: Path, target: Path, beside: Path, move: str) -> None:
         if os.path.lexists(into):
             into = other
         try:
-            # harness: allow-loop-io one file at a time, as each has its own place
             _put(path, into, move)
         except OSError:
             _put(path, other, move)
@@ -837,7 +834,6 @@ def undo(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
         if not stage.exists():
             return {"undone": False}
         for number, row in enumerate(note.get("repos", [])):
-            # harness: allow-loop-io one entry per repository of the thread
             _drop(Path(row["home"]), move, number, stage / "code" / row["name"])
         shutil.rmtree(stage)
     return {"undone": True}
@@ -931,7 +927,6 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             loose = stage / "notes/loose"
             for path in sorted(loose.iterdir()) if loose.is_dir() else ():
                 other = Path.home() / "moved-notes" / move / path.name
-                # harness: allow-loop-io one entry per thing beside the repositories
                 _lay(path, folder / path.name, other, move)
             _share(Path(note["project"]), folder, note["linked"])
         told = {
@@ -1569,7 +1564,6 @@ def _receive(job: Mapping[str, Any], folder: Path, source: IO[bytes]) -> None:
         with tarfile.open(fileobj=source, mode="r|") as tar:
             tar.extractall(beside, filter="fully_trusted")
         for name, digest in job["repos"].items():
-            # harness: allow-loop-io one entry per repository of the project
             _whole(beside / name, digest)
         beside.rename(folder)
     except tarfile.TarError, EOFError:
@@ -1599,7 +1593,6 @@ def _way_back(folder: Path, name: str, origin: str, many: bool) -> str:
     if reached.returncode:
         return "no_ssh"
     for repo in [one for one in folder.iterdir() if is_repo(one)] if many else [folder]:
-        # harness: allow-loop-io one entry per repository of the project
         if not run_git(repo, "remote", "get-url", name, check=False):
             there = f"{origin}/{repo.name}" if many else origin
             url = f"ssh://{name}{quote(there)}"

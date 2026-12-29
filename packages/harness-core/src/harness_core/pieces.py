@@ -79,7 +79,6 @@ def _pages(*words: str, of: str) -> tuple[list[Row], int]:
     seen: list[Row] = []
     while not seen or seen[-1]["next"]:
         more = ["--cursor", seen[-1]["next"]] if seen else []
-        # harness: allow-loop-io one page after the other, as Colophon hands them out
         page = colophon_tickets.call([*words, *more, "--limit", "200"])
         seen += known([page], of, "next")
         found += seen[-1][of]
@@ -268,7 +267,6 @@ def _own_list(row: Row) -> list[str]:
     found = [f"work.{name}" for name, value in work.items() if name not in (*_COUNTS, "blocked_reasons") and value != 0]  # fmt: skip
     if not all(_REASON.fullmatch(str(one)) for one in work["blocked_reasons"]):
         found.append("work.blocked_reasons")
-    # harness: allow-loop-io one read, and only for a ticket that has a list
     items = _pages("work", "list", row["key"], of="items")[0] if work["todo_count"] or work["criterion_count"] else []  # fmt: skip
     for item in items:
         given = item["state"] == "open" and str(item.get("origin")).startswith("type:") and item.get("owner_mode") in (None, "unassigned")  # fmt: skip
@@ -325,7 +323,6 @@ def put(key: str, lines: Sequence[Row], anew: bool) -> list[Row]:
     for _ in range(3):
         version = 0
         try:
-            # harness: allow-loop-io again only if somebody has changed the ticket in between
             items, version = _pages("work", "list", key, of="items")
             there = {item["id"]: item for item in items}
             known = [one for one in lines if one["id"] in there and not (anew and any(there[one["id"]].get(k) != v for k, v in one.items()))]  # fmt: skip

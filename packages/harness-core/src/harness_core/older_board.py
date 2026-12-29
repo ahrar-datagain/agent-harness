@@ -176,7 +176,6 @@ class _Board:
         """The tickets of pieces that have a line about a fault. Asked only where nothing is known yet."""
         found: set[str] = set()
         for project in self.projects:
-            # harness: allow-loop-io once, a few pages for each project
             lines = pieces._pages("delivery", "todos", "--project", project, of="todos")[0]  # fmt: skip  # pyright: ignore[reportPrivateUsage]
             found |= {one["key"] for one in lines if _TITLE.match(one["title"])}
         return found
@@ -188,7 +187,6 @@ class _Board:
     def named(self, keys: Collection[str]) -> dict[str, Row]:
         found: dict[str, Row] = {}
         for some in batched(sorted(keys), 100):
-            # harness: allow-loop-io a hundred tickets with one question
             found |= self.lists(f"key in ({', '.join(some)})")
         return found
 
@@ -484,7 +482,6 @@ class _Board:
         for ops in batched(self.ops(one), 50):
             fresh = [op["id"] for op in ops if "title" in op and op["id"] not in one.items]  # fmt: skip
             try:
-                # harness: allow-loop-io fifty lines of one ticket with each call
                 row = self.call(["work", "update", one.key, "--if-version", str(mine["version"]), "--file", "-"], ops)  # fmt: skip
             except TicketCallError as exc:
                 if _GONE in exc.reason:
@@ -623,7 +620,6 @@ class _Board:
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
             why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
             folder = next((self.run.repos[repo] for repo, name in self.row["names"].values() if name == project and repo in self.run.repos), None)  # fmt: skip
-            # harness: allow-loop-io once for each project in which there is a new one
             told[project] = [first, who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder)]  # fmt: skip
             if not its:
                 del told[project]

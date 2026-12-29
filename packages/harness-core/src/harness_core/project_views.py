@@ -376,7 +376,6 @@ class _Run:
             at = self.area / "body.json"
             files.atomic_write(at, json.dumps(body, ensure_ascii=False).encode())
             try:
-                # harness: allow-loop-io five bodies at the most, and only those that say something new
                 colophon_tickets.call(["project", "view", "put", key, kind, "--file", str(at), "--json"], timeout=60)  # fmt: skip
             except colophon_tickets.TicketCallError as exc:
                 # One that isn't taken stops none of the others.
@@ -583,7 +582,6 @@ def _ended(run: _Run, why: str, *, held: bool = False) -> None:
     of: Row = {**was} if why else {}
     of |= {name: {"why": screen.line(why_, 300), "since": was.get(name, {}).get("since", run.now), "repos": [*one.whole] if one else []} for name, why_, one in its}  # fmt: skip
     for name in {"", *was} - of.keys() if before else ():
-        # harness: allow-loop-io the few that had failed
         who_hears.matter(state, _matter(name), "", "")
     if not of:
         run.sent.pop("failed", None)
@@ -645,7 +643,6 @@ def _lacks(state: Path, now: float, before: Row) -> Row:
                 found[key] = {**was, "of": kept}
             continue
         try:
-            # harness: allow-loop-io one question for each project, once an hour
             page = cast(Row, colophon_tickets.call(["project", "view", "get", key, "--json"], timeout=30))  # fmt: skip
             folder = one.root if one else _around_t3([homes[repo] for repo in repos])
             map_, work = cast(Row, page.get("map") or {}), cast(Row, page.get("work") or {})  # fmt: skip
@@ -683,7 +680,6 @@ def _map_is_old(of: Mapping[Path, Sequence[str]]) -> bool:
     """Whether the main line has something that the map lacks, by the commits that it has of each repository."""
     for root, known in of.items():
         with suppress(HarnessError):
-            # harness: allow-loop-io the few repositories of one project
             if calm_git.look(root, "rev-list", "--max-count=1", where.tip(root), "--not", *known).strip():  # fmt: skip
                 return True
     return False

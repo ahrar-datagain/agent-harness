@@ -94,7 +94,6 @@ def _line(repo: Path) -> tuple[str, list[_Move]]:
     named = [found for one in raw.decode(errors="replace").splitlines() if (found := _LINES.fullmatch(one))]  # fmt: skip
     if any(found[1] == "upstream" for found in named):
         return "", []
-    # harness: allow-loop-io the main lines of one repository, hardly ever more than three
     return max([("", list[_Move]()), *((found[0], _noted(repo, found[0])) for found in named)], key=lambda one: len(one[1]))  # fmt: skip
 
 
@@ -141,7 +140,6 @@ def changes(repo: Path, since: float) -> Found:
     before = seen[0].commit
     for n in range(0, len(by), _AT_ONCE):
         last = order[min(n + _AT_ONCE, len(by)) - 1]
-        # harness: allow-loop-io 60 changes with one question, so that no answer gets too large
         raw = calm_git.look(
             repo,
             *("-c", "core.quotePath=false", "log", "--first-parent", "-m", "--reverse"),

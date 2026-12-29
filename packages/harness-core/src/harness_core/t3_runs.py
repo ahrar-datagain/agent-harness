@@ -344,7 +344,6 @@ def models_at(
             for page in batched(requested, 1000):
                 data = json.dumps([(key[0], requested[key]) for key in page])
                 seen: set[int] = set()
-                # harness: allow-loop-io one indexed lookup per page of 1,000 pairs
                 rows = db.execute(_AT, (data,))
                 for pos, instance, declared, executed in rows:
                     result[page[pos]] = (
@@ -460,7 +459,6 @@ def working_in(folders: Collection[str], *, now: bool = False) -> dict[str, list
 def _check_sync(db: sqlite3.Connection) -> None:
     # Validate that the forced partial index excludes *all* non-error rows.
     for table, key in ((_THREADS, "thread_id"), (_RUNS, "run_id")):
-        # harness: allow-loop-io exactly two primary keys
         fields = db.execute(f"PRAGMA main.table_info({table})")
         if [r[1] for r in fields if r[5]] != [key]:
             raise HarnessError("t3_run_schema")

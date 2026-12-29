@@ -93,7 +93,6 @@ def label(state: Path) -> Labelled:
         tokens += cost
         with store.writing(state) as db:
             store.spend(db, cost, time.time())
-            # harness: allow-loop-io 400 at a time, kept before the next ones are asked
             db.executemany(
                 "UPDATE moments SET kind = :kind, about = :about, quote = :quote, why = :why WHERE id = :id",
                 [{"about": "", **row, "id": one} for one, row in labels.items()],

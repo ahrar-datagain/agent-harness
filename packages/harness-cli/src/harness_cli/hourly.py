@@ -177,7 +177,6 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
             else f"On {at}, `harness doctor` says how."
         )
         yield Line(_id(code), about, _fits(f"On {at}: {one['message']}", step))
-    # harness: allow-loop-io once an hour, for the projects that T3 has here
     for id_, root in threads.for_work()[0]:
         if Path(root).is_dir():
             for kind, text in radar.troubles(config, Path(root)).items():

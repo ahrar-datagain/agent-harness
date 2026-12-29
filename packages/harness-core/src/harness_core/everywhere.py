@@ -330,7 +330,6 @@ def _nameless(config: paths.HarnessPaths) -> dict[Path, list[str]]:
     for main in shared.repositories(config).values():
         if main.name.endswith(radar.MOVED):
             continue
-        # harness: allow-loop-io two short questions for each repository, once an hour
         if lacks := [key for key in _GIT if not git(main, "config", "--get", key, missing=True).strip()]:  # fmt: skip
             out[main] = lacks
     return out
@@ -639,7 +638,6 @@ def _give_names(config: paths.HarnessPaths, id_: str, kept: _Kept) -> None:
         given = there.get(main, {})
         for key in keys:
             if given.get(key):
-                # harness: allow-loop-io once for each repository, and never again
                 git(main, "config", "--local", key, given[key])
         kept.note(f"{id_}:{main}", "" if all(given.get(key) for key in keys) else why)
 

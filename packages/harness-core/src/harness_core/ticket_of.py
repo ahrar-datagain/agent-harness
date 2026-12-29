@@ -275,7 +275,6 @@ def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], he
         "threads": look(config, open_, keys, now),
         "keys": own,
         **pages,
-        # harness: allow-loop-io one small file for each thread that a ticket has started
         "orders": {one.id: text for one in open_ if (text := written(one))},
     }
     with suppress(HarnessError, sqlite3.Error, OSError):

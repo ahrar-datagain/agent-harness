@@ -861,7 +861,6 @@ def _places(folder: Path | None, base: str, text: str, order: str, room: int, le
     room -= _count(text)
     way = f"With `git diff {base[:12]} -- FILE`"
     for name, line in tops if base else ():
-        # harness: allow-loop-io the few files that one message names, twelve at most
         change = _near(_git(folder or Path(), "diff", "--no-ext-diff", "--no-textconv", "-U4", base, "--", name), line)  # fmt: skip
         if change and room < 60:
             left.out("what you have changed in other files", way, 1)

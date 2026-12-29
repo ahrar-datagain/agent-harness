@@ -405,7 +405,6 @@ class UserServices:
                 continue
             label, age = "", None
             try:
-                # harness: allow-loop-io one small file per occupied service, bounded by this room's places
                 with (folder / unit).open("rb") as stream:
                     made = os.fstat(stream.fileno()).st_mtime
                     age = now - made if 0 < made <= now else None

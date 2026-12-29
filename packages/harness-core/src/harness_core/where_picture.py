@@ -71,7 +71,6 @@ def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[
     links: where_parts.Links = {}
     named: list[tuple[str, dict[str, list[str]], dict[str, list[str]]]] = []
     for prefix, one in maps:
-        # harness: allow-loop-io the few repositories of one project
         for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
             if not where.COPIED.search(path):
                 size[prefix + path], says[prefix + path] = lines, said
@@ -195,7 +194,6 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
     moved: dict[str, str] = {}
     for prefix, (repo, now) in repos.items():
         if (before := kept["commits"].get(prefix)) and before != now:
-            # harness: allow-loop-io the few repositories of one project
             moved |= _moved(repo, before, now, prefix)
 
     def renamed(some: Sequence[str]) -> list[str]:
@@ -356,7 +354,6 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     week: dict[int, Row] = {}
     for prefix, (repo, commit) in repos.items():
-        # harness: allow-loop-io the few repositories of one project
         for part, row in _week(repo, commit, prefix, of).items():
             if was := week.get(part):
                 row = {"commits": was["commits"] + row["commits"], "lines": was["lines"] + row["lines"], "last": max(was["last"], row["last"]), "says": (was["says"] + row["says"])[:3]}  # fmt: skip
