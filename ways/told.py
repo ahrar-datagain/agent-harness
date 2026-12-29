@@ -9,7 +9,7 @@ import sys
 import time
 from typing import Any
 
-from invented import ENV, HOME, SHOP, git, harness, migration, note, shop, t3
+from invented import ENV, HOME, SHOP, git, harness, migration, note, put, shop, t3
 
 shop()
 store = t3(
@@ -155,22 +155,52 @@ try:
         "linkedSender": {"threadId": "mcp:orders", "environmentId": "away"},
     }
     owner = {"createdBy": "user", "creationSource": "web"}
+    first = "Fix the SQL queries in src/prices.py."
+    quoted = f"{header}\n\n{report}\n\n{order}"
+    notice = "The background command has finished."
     with sqlite3.connect(store) as db:
         db.execute(
             "UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json, '$.userMessageId', 'first-lead') WHERE run_id='run-lead'"
         )
+        db.execute(
+            "UPDATE orchestration_v2_projection_messages SET run_id='run-lead', payload_json=? WHERE message_id='first-lead'",
+            (json.dumps({**owner, "text": first}),),
+        )
+        lead = {"thread_id": "mcp:lead", "run_id": "run-lead"}
+        for n, (who, text) in enumerate(((linked, report), (owner, quoted)), 2):
+            message = f"steer-{n}"
+            data = json.dumps({**who, "text": text, "messageId": message})
+            put(
+                db,
+                "orchestration_v2_projection_messages",
+                **lead,
+                message_id=message,
+                role="user",
+                payload_json=data,
+            )
+            put(
+                db,
+                "orchestration_v2_projection_turn_items",
+                **lead,
+                turn_item_id=message,
+                ordinal=n,
+                type="user_message",
+                status="pending",
+                payload_json=data,
+            )
+        put(
+            db,
+            "orchestration_v2_projection_turn_items",
+            **lead,
+            turn_item_id="notice",
+            ordinal=4,
+            type="notification",
+            status="pending",
+            payload_json=json.dumps({"text": notice}),
+        )
     for provider in ("claude", "codex", "antigravity"):
         shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))  # fmt: skip
-        for who, prompt in (
-            (owner, "Fix the SQL queries in src/prices.py."),
-            (linked, f"{header}\n\n{report}"),
-            (owner, f"{header}\n\n{report}\n\n{order}"),
-        ):
-            with sqlite3.connect(store) as db:
-                db.execute(
-                    "UPDATE orchestration_v2_projection_messages SET run_id='run-lead', payload_json=? WHERE message_id='first-lead'",
-                    (json.dumps({**who, "text": report if who is linked else prompt}),),
-                )
+        for prompt in (first, f"{header}\n\n{report}", quoted, notice):
             if provider == "antigravity":
                 reply = asks(
                     provider,
