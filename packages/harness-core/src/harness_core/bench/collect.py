@@ -149,7 +149,8 @@ def _tasks(
     known: Mapping[str, tuple[int, int, int]],
     bases: Mapping[str, float],
 ) -> tuple[list[Task], dict[str, tuple[int, int, int]]]:
-    """What is new in the files of threads to which a person has written, in pieces, and how each file stands now."""
+    """What is new in the files of threads to which a person has written, in pieces, and how each file stands now. Codex packs
+    what is old, and that can only be read from the beginning."""
     tasks, now = list[Task](), dict[str, tuple[int, int, int]]()
     for name, source in history_sessions.sources(_homes()).items():
         thread = threads.get(source.native, name)
@@ -166,7 +167,6 @@ def _tasks(
                 end, codex = info.st_size, name.startswith("codex:")
                 now[str(path)] = info.st_ino, end, begin
                 if path.suffix == ".zst":
-                    # Codex packs what is old. It can only be read from the beginning.
                     begin, end = 0, _WHOLE
                 step = end if end == _WHOLE else PIECE
                 tasks += [
@@ -208,7 +208,8 @@ def cut_up(
     now: float,
 ) -> tuple[list[dict[str, Any]], float]:
     """The moments of a thread since ``base``, and from where the next run goes on. The last thing a person wrote is left for later as
-    long as something can still be added to it."""
+    long as something can still be added to it. A step in the same answer has its time. Whatever comes later shows that the
+    agent went on."""
     times = [step[0] for step in steps]
     asked = _asked((one for one in words if one[0] >= base), times)
     if asked and now - asked[-1].last < TOGETHER_S and len(times) - bisect_right(times, asked[-1].last) < TOGETHER_STEPS:  # fmt: skip
@@ -219,7 +220,6 @@ def cut_up(
         if len(mine) < WORK:
             continue
         last = shown[bisect_right(said, before.last) : bisect_left(said, after.first)][-1:]  # fmt: skip
-        # A step in the same answer has its time. Whatever comes later shows that the agent went on.
         over = bool(last and last[0][2] and mine[-1][0] <= last[0][0] + 1)
         until = bisect_right(words, before.last, key=lambda one: one[0])
         found.append(
@@ -248,7 +248,9 @@ def _cut(
     projects: Mapping[str, str],
     now: float,
 ) -> Counter[str]:
-    """The moments of what was read now and what an earlier run has left. Only what lies behind the last moment of a thread is kept."""
+    """The moments of what was read now and what an earlier run has left. Only what lies behind the last moment of a thread is
+    kept. That a turn was over can be said only in the last record of an answer, or only in a later run than the message
+    itself."""
 
     def whose(one: Read, session: str) -> str:
         """A copy names the conversation it was made of, and T3 may have forgotten that one: then it is the same thread."""
@@ -262,7 +264,6 @@ def _cut(
         for x in one.steps:
             steps.setdefault(x.id, (whose(one, x.session), x.at, x.line, x.folder))
         for y in one.shown:
-            # The last record of an answer can be the only one that says that the turn was over.
             over = y.ended or bool(shown.get(y.id, (0,))[-1])
             shown[y.id] = whose(one, y.session), y.at, y.text, over
     did, said = defaultdict[str, list[Any]](list), defaultdict[str, list[Any]](list)
@@ -287,7 +288,6 @@ def _cut(
             [
                 (id_, *row)
                 for id_, row in whole.items()
-                # That a turn was over can be said only in a later run than the message itself.
                 if old.get(id_) != row and row[1] >= bases.get(row[0], 0.0)
             ],  # fmt: skip
         )

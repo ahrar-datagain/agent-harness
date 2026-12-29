@@ -53,6 +53,7 @@ def _question(system: str) -> str:
 
 
 def _of_a_trial(state: Path, name: str) -> tuple[str, list[tuple[str, str]], str]:
+    """What both sides have said alike is one case."""
     with store.writing(state) as db:
         rows = db.execute(
             "SELECT id FROM trials WHERE ? IN ('', id) ORDER BY at DESC LIMIT 1",
@@ -71,7 +72,6 @@ def _of_a_trial(state: Path, name: str) -> tuple[str, list[tuple[str, str]], str
             one, _, n = key.partition("#")
             if came := points[one][int(n)].get("came"):
                 found.append((text, str(came)))
-    # What both sides have said alike is one case.
     return name, [*dict(found).items()], _question(trial.JUDGE)
 
 

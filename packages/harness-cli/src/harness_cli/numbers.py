@@ -61,6 +61,7 @@ def _table(config: paths.HarnessPaths, project: str, as_json: bool) -> int:
 
 
 def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
+    """It fails if it has counted nothing: whoever watches the timers hears of that (`late`)."""
     from harness_core import room
     from harness_core.numbers import night
 
@@ -71,7 +72,6 @@ def _count(config: paths.HarnessPaths, gives_way: bool) -> int:
     print("\n".join(said))
     for one in trouble:
         print(screen.line(one), file=sys.stderr)
-    # Whoever watches the timers hears of a run that has counted nothing (`late`).
     return 0 if good else 1
 
 

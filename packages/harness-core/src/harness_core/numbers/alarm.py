@@ -64,16 +64,15 @@ def worse(project: table.Project, key: str, until: str = "") -> Ring | None:
 
 
 def rings(said: table.Said) -> list[Ring]:
-    """What has got worse now, without what somebody has seen to since."""
+    """What has got worse now, without what somebody has seen to since. A version reaches all projects at once, so what a person
+    says is only judged in all of them together, where it shows sooner. What was done has to have had both days to show."""
     ends, found, known = table.gone(said), list[Ring](), table.together(said)
-    # A version reaches all projects at once, and in all of them together it shows sooner in what a person says.
     for project in (table.all_(known), *known) if known else ():
         for key in project.keys:
             if key == "objections" and project.name != table.ALL:
                 continue
             one = worse(project, key) if ends[key] > project.until else None
             acted = max((days.part(m.said, "acted").get(key, [0])[0] for m in said.values()), default=0)  # fmt: skip
-            # What was done has to have had both days to show.
             if one and days.day_of(acted) < one.first:
                 found.append(one)
     return sorted(found, key=lambda one: -(one.now / max(one.before, 1e-9)))
@@ -99,7 +98,8 @@ def versions(config: paths.HarnessPaths, one: Ring) -> list[tuple[float, str, st
 
 
 def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
-    """Put it on the desk of whoever leads the harness, or take it away again. It is the same line until something new gets worse."""
+    """Put it on the desk of whoever leads the harness, or take it away again. It is the same line until something new gets
+    worse. It is said again each night: if nobody led the harness yesterday, somebody hears it today."""
     if (place := shared.place(config)) and not place.here:
         return []
     said, developed = table.everywhere(config, now), table.versions(config)[0]
@@ -109,7 +109,6 @@ def look(config: paths.HarnessPaths, now: float) -> list[Ring]:
     names = sorted(one.name for one in found)
     if not found or not {*names} <= {*rung.get("of", ())}:
         rung = {"of": names, "text": _text(config, found) if found else ""}
-    # Said again each night: if nobody led the harness yesterday, somebody hears it today.
     who_hears.matter(config.state, _PART, "THE NUMBERS", str(rung["text"]))
     who_hears.matter(config.state, f"{_PART}-go", "THE NUMBERS", _goes(said, days.day_of(now)))  # fmt: skip
     who_hears.matter(config.state, f"{_PART}-stopped", "THE NUMBERS", _stopped(said))

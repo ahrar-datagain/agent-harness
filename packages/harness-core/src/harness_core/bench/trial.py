@@ -143,6 +143,7 @@ def then(moment: Moment) -> Moment:
 
 
 def _run(job: Part, moment: Moment) -> Answer:
+    """Only the kind of an error is kept: its text can hold what the person has said."""
     began = time.monotonic()
     try:
         said = job(then(moment))
@@ -151,7 +152,6 @@ def _run(job: Part, moment: Moment) -> Answer:
         seconds = float(said.get("seconds") or time.monotonic() - began)
         return Answer(points, int(said.get("tokens") or 0), seconds, error)
     except Exception as exc:
-        # Its text can hold what the person has said.
         return Answer([], 0, time.monotonic() - began, type(exc).__name__)
 
 
@@ -182,7 +182,7 @@ def real(moments: Iterable[Moment], at: str, but: str = "") -> Counter[Group]:
 def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, second: bool, but: str = "") -> list[Moment]:  # fmt: skip
     """Half with an objection as far as there are so many, and the rest without one about the course. Each project gives the same number as far as it has
     them, and no two are from the same stretch. ``used`` is what of the second sample was seen before, and ``but`` the
-    project the part comes from."""
+    project the part comes from. Those with an objection come first: they are rare, and one without can be found beside each."""
     by = defaultdict[Group, list[Moment]](list)
     for one in moments:
         if _fits(one, at, but) and _first(one) != second and one["id"] not in used:
@@ -206,7 +206,6 @@ def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, s
                     waiting.append(project)
                     break
 
-    # Those with an objection first: they are rare, and one without can be found beside each.
     add(True, most // 2)
     add(False, most)
     return chosen
@@ -241,7 +240,8 @@ def cases(moments: Iterable[Moment], points: Mapping[str, Sequence[Mapping[str, 
 
 
 def _judge(moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]]) -> tuple[int, str]:  # fmt: skip
-    """Say of each point whether the person came back to it. The points of both sides are mixed, and what both say is asked once."""
+    """Say of each point whether the person came back to it. The points of both sides are mixed, and what both say is asked
+    once. Whoever can't copy the words has only guessed, so that is a no."""
     ask, where = dict[str, str](), defaultdict[str, list[dict[str, Any]]](list)
     words = typed()
     for answers in sides.values():
@@ -258,7 +258,6 @@ def _judge(moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]]) ->
         if came not in CAME:
             came = ""
         elif came != "no" and not _stands(quote, ask[name]):
-            # Whoever can't copy the words has only guessed.
             came = "no"
         for point in points:
             point["came"], point["quote"] = came, quote
@@ -319,6 +318,7 @@ def _worth(answer: Answer) -> int:
 
 
 def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]], happened: Mapping[Group, int]) -> Row:  # fmt: skip
+    """Of a kind of moment that nobody has tried nothing is known, so nothing is known of the part either."""
     of = weights(moments, happened)
     by = defaultdict[str, list[tuple[float, float]]](list)
     for one in moments:
@@ -330,7 +330,6 @@ def _row(project: str, moments: Sequence[Moment], sides: Mapping[str, dict[str, 
     def mean(some: Sequence[tuple[float, float]]) -> float:
         return sum(gain for gain, _ in some) / max(1e-9, sum(many for _, many in some))
 
-    # Of a kind of moment that nobody has tried nothing is known, so nothing is known of the part either.
     between = sure.drawn(threads, mean) if of else None
     old, new = (_side(moments, sides[name], of) for name in ("old", "new"))
     chance, verdict = sure.signs([gain for gain, _ in threads]), OPEN
@@ -359,7 +358,8 @@ def rule(tried: Tried) -> tuple[bool | None, str]:
 
 def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "both", second: bool = False, but: str = "", about: str = "") -> Tried:  # fmt: skip
     """Try ``new`` against ``old`` on one sample, and keep what each has said. Whatever of the second sample any trial has seen is used up, also
-    under another name or from another file, unless both have said what they are ``about`` and it isn't the same."""
+    under another name or from another file, unless both have said what they are ``about`` and it isn't the same. What nobody
+    has judged can't be counted for one side or the other."""
     jobs = {"old": part(old) if old else silent, "new": part(new)}
     with store.writing(state) as db:
         seen = db.execute("SELECT DISTINCT moment, coalesce(json_extract(t.said, '$[8]'), '') FROM answers a JOIN trials t ON t.id = a.trial WHERE t.sample = 2")  # fmt: skip
@@ -380,7 +380,6 @@ def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "
     whole = [one for one in moments if not any(sides[side][one["id"]].error for side in sides)]  # fmt: skip
     errors = Counter(answer.error for answers in sides.values() for answer in answers.values() if answer.error)  # fmt: skip
     cost, why = _judge(whole, sides)
-    # What nobody has judged can't be counted for one side or the other.
     judged = [one for one in whole if all(point["came"] for side in sides for point in sides[side][one["id"]].points)]  # fmt: skip
     by = defaultdict[str, list[Moment]](list)
     for one in judged:
