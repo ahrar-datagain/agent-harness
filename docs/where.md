@@ -29,7 +29,10 @@ that was read, and how many files of your own were read on top of it.
 
 ## Everybody begins with the picture
 
-Whoever begins a conversation in a program finds there what the program consists of: each part with its name, one sentence and the file it hangs on, [the ways through it](#the-ways-through-a-program)
+For a [project lead with captains](listener.md#what-is-asked-when), the picture shows who handles each subject, their current work and
+how to reach them. It comes again when the owner writes. The lead sends the wish to the captain of that subject.
+
+For everyone else the picture shows what the program consists of. Each part has its name, one sentence and the file it hangs on, [the ways through it](#the-ways-through-a-program)
 with the place where each one begins, and the two commands that say more. Claude, Codex and Gemini, typed by a person or sent by an agent, in T3 or in a terminal. Nobody has to ask for it.
 
 ```text
@@ -114,7 +117,8 @@ before. Is one of them among the first five files?
 **When they come.** Nobody waits for them. The prompt goes on after 20 ms, and the places come with the next step. 107 of 114 helpers
 hadn't searched for anything until then. If there is no map yet, that order goes without, and the next one has it.
 
-**All others get what their message names itself** (`where_named.py`): what a person types, in T3 or in a terminal, and what another agent writes: an order to look at something, or a word in the middle of a piece.
+**Other messages can bring the code they name** (`where_named.py`). This works for a person typing in T3 or a terminal and for another
+agent writing in the middle of a piece. A project lead who gets the captains for this work gets no code suggestions.
 
 ```text
 Named in this message, looked up by a program:
@@ -213,7 +217,7 @@ most stays with the rest, and all other parts keep their number and name.
 - Subjects that are joined first, so that all of the large part is in new ones, were worse: 27 of 40.
 
 **A part with more than a tenth of the lines says which subjects are in it:** "Publishing and review: Uploads and approval, Sharing and versions, Visits and limits, Page comments".
-They stand in `harness where --parts` and in [what everybody begins with](#everybody-begins-with-the-picture), and are named in the same question to the model.
+They stand in `harness where --parts` and in [the program map](#everybody-begins-with-the-picture), and are named in the same question to the model.
 
 **Whoever knows the picture finds it again.** The parts of a new commit begin from those before. A file stays where it is, unless it
 clearly belongs elsewhere now. A part keeps its number, and gets a new name only if more than a third of its files are others.

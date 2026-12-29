@@ -35,6 +35,7 @@ from harness_core import (
     places,
     rules_source,
     said_once,
+    scale,
 )
 from harness_core.errors import HarnessError
 from harness_core.listener_cost import HOUR_S, Costs, folder
@@ -58,7 +59,7 @@ STEP: Final = "PostToolBatch"
 
 
 _NAMED_S: Final = 0.1
-"""If a finished check lies here for whoever asks, the step waits so long for the part that says what they have just edited."""
+"""How long to identify the captains at a prompt, or the edited files when a finished check is waiting."""
 _GONE_S: Final = 0.22
 """By then it has its answer. The small program that asks for some providers goes on after 250 ms, and what comes later is lost."""
 
@@ -249,6 +250,7 @@ class Front:
         self.waiting = self.there = self.busy = self.reading = 0
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
+        self.routed = set[tuple[str, str]]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
         self.last = dict[tuple[str, str], float]()
@@ -427,6 +429,10 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
+            if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():  # fmt: skip
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
+                        await asked.ready.wait()
             if limit.holds and asked.held:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + limit.holds - time.monotonic()):
@@ -461,8 +467,22 @@ class Front:
         texts, rest = asked.texts, asked.more
         if not rest.pop("go_on", False) and not asked.limit.says:
             texts, rest = [], {}
+        routed = rest.pop("routed", None)
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
+            if routed is not None:
+                if routed:
+                    self.routed.add(asked.who)
+                else:
+                    self.routed.discard(asked.who)
+                late = [one for one in late if one[1] != "captains"]
+            if asked.who in self.routed:
+                late = [
+                    one
+                    for one in late
+                    if one[1] not in said_once.HELPS
+                    and not (one[1] == "scale" and one[2].startswith(scale.PLAN))
+                ]
             texts = [(part, text) for _, part, text in late] + texts
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
@@ -621,6 +641,7 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
+            self.routed.discard(who)
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

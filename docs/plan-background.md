@@ -573,7 +573,10 @@ They answer "who calls this function", and well. A wish names no function. So ou
 sentence, once. 14, 12 and 10 parts, six seconds and 7,500 tokens a project. Each fits what the project does. From the list of who changes what on which machine it is known in
 which part each thread is at work, without asking anybody.
 
-**Using the map**
+**Using the map when working in the code**
+
+When a project has captains, its lead sends the owner's wish to the captain who handles that subject. The [listener](listener.md#what-is-asked-when)
+gives the lead their current work and addresses. The following steps are for whoever investigates or changes the code.
 
 - *At the start* read the [overview](where.md#everybody-begins-with-the-picture). Use `harness where --parts` for the components and `harness where --ways` to follow a workflow through the code.
   Use [`harness ways`](ways.md) for the project's declared ways and their last results, and `harness ways run` to compare two versions.
