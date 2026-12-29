@@ -92,38 +92,25 @@ In seven days the harness had this fault three times (25, 27 and 29 December 202
 
 ## `arch.comment`
 
-**In this repository** `"strict_python_comments": true` in `.harness-sensors.json` extends the same check to Python
-comments and standalone strings, including docstrings. Even a one-line description for the map goes. Use a clearer name,
-a smaller function or a type. Repair what a remark excuses.
+Only new or changed comments count. Use a clearer name, a smaller function or a type. Fix what a note excuses.
+The same four exceptions apply in every project.
 
-Keep licences, tool directives, verified external constraints with a source link, and public interface contracts.
-For a constraint record what you tried and the link together. The check looks for `tried`, `tested`, `checked` or
-`verified` and a URL. A reader checks the claim. Put command help in the command. A docstring read directly through
-`__doc__` or `getdoc` in the same file stays whole. Assigned, passed and returned strings are program data.
-Edit standalone strings by hand. The automatic fix never removes them.
-**Without that setting, and for other languages,** a comment may stay in any of these cases.
+- A licence or copyright notice.
+- A directive that a tool reads, including a formatter mark or the expected output of a Go example.
+- A verified external constraint with a source link. The check recognises the link. The reader checks what you tried and what the source proves.
+- A public interface contract. Put command help in the command. The check recognises explicit interface annotations
+  such as `@public` and `@param`.
 
-1. It has a link.
-2. A tool or the law needs it, such as `noqa`, `eslint-disable`, `shellcheck`, `//go:build`, `/** @public */` or a licence. The list is in `comments.py`.
-   With a licence, `// Output:` in a Go example or C above `import "C"`, all lines of the comment stay.
-   So does the first comment of a shell script, which says how to call it.
-3. It is one line of up to 100 characters at the top of the file or right above a definition.
+In the harness itself the rule also checks standalone Python strings, including docstrings. Direct reads of `__doc__`
+or `getdoc` in the same file keep that text whole. Assigned, passed and returned strings are program data.
+Other projects can build API documentation from their docstrings, so their quoted text stays out of the check.
 
-New and changed comments count, plus older ones in the innermost function edited. During a merge only text
-that neither side supplied counts. `harness verify-changed --fix PATH` removes ordinary comments only when the code stays the same.
+Editing nearby code never makes an old note new. During a merge, text from either side stays out of the findings.
+The [listener](listener.md#new-comments) names the lines. Remove only your own new text by hand.
+`harness verify-changed --fix PATH` only formats code. `--json` lists all findings.
 
-It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read
-them. After 30 lines it names the `git diff` that shows the others.
-
-More than 200 at once don't go: it changes nothing and says the number. Look at them first. If they are meant, name it:
-`harness verify-changed --fix --comments 240 PATH`. The answer has that call ready, with its number. A number that is named has to be
-right, also below 200.
-
-**Whoever writes such a comment hears it with one of their next steps,** in every project on Linux, [by the listener](listener.md#new-comments).
-
-Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts with no ending or a strange one, by their first line.
-Line ends alone are no change. `ast-grep-ignore` silences rules and never hides a comment. A note in JSX beside other code or between two
-texts stays red, because people would see another blank without it: take it out by hand.
+Checked languages are Python, TypeScript, JavaScript, Go, CSS and shell, including scripts recognised by their first line.
+`ast-grep-ignore` cannot hide a comment.
 
 ## The checks in Python, and their marks
 

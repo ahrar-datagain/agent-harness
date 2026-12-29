@@ -297,7 +297,7 @@ On Linux every checkout gets a quick look at its new comments, also without an e
 and lines and asks writers to remove only their own new comment text by hand. Nothing is said about older ones, nor again at the hand-in. Any other
 finished look is thrown away when its writer edits on. This one is kept, because whoever edits at each step would never hear of it: each comment
 that still stands between the same two lines is told with its line of now. One that has changed, or something right beside it, is left to the
-next look, because it may be a good one by then. What counts as just written is what the newest commit doesn't have. Shell scripts without an
+next look, because it may be a good one by then. The latest commit supplies the old text. During a merge both sides do. Shell scripts without an
 ending are only seen by `verify-changed`. Of more than 12 repositories in one folder only those count that `host.toml` names or that the writer
 has changed something in.
 

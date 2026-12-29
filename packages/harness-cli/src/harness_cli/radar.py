@@ -15,7 +15,6 @@ from typing import Any, Final, cast
 from harness_core import (
     change_shown,
     code_rules,
-    comments,
     gc,
     needs,
     parity,
@@ -594,15 +593,12 @@ def run_brief(argv: Sequence[str]) -> int:
     return 0
 
 
-def _print_findings(report: dict[str, Any], named: Path | None) -> None:
-    """Few findings of a rule one by one, and first. Many of them get one line, so that all of it fits on a screen."""
+def _print_findings(report: dict[str, Any]) -> None:
     rows: dict[str, list[dict[str, Any]]] = {}
     for kind in ("leak", "format", "lint", "sensor", "older"):
         for one in report["leak_hits" if kind == "leak" else f"{kind}_findings"]:
             rule = kind if kind in ("leak", "older") else str(one["rule"])
             rows.setdefault(rule, []).append(one)
-            if rule == comments.RULE and not report["comments_can_go"]:
-                rows[rule][-1] = one | {"fix": comments.BY_HAND}
     room, many = 10, list[str]()
     for rule in sorted(rows, key=lambda rule: (rule == "older", len(rows[rule]))):
         its = rows[rule]
@@ -618,25 +614,10 @@ def _print_findings(report: dict[str, Any], named: Path | None) -> None:
         found = [(str(one["path"]), int(one["line"])) for one in its]
         files = sorted({path for path, _ in found})
         said = says[0] if len({*says}) == 1 else says[0].replace(" — ", " — the first: ", 1)  # fmt: skip
-        if rule == comments.RULE:
-            said = f"\n    {comments.KEEP}\n    fix: {_comments_out(report, files, len(its), named)}"
         many.append(f"  [{rule}] {len(its)} in {len(files)} file{'s' if len(files) > 1 else ''}: {code_rules.places(found)}{said}")  # fmt: skip
     print("\n".join(many[:12]), end="\n" if many else "")
     if len(many) > 12:
         print(f"  … and {len(many) - 12} more rules: `--json` has them all")
-
-
-def _comments_out(
-    report: dict[str, Any], files: list[str], count: int, named: Path | None
-) -> str:
-    """The call that takes these comments out, with their number if it needs that, as it has to be typed here."""
-    ws, here = Path(report["workspace"]), Path.cwd()
-    at = ws if named or not here.is_relative_to(ws) else here
-    if not (going := report["comments_can_go"]):
-        return comments.BY_HAND
-    call = comments.command((os.path.relpath(ws / one, at) for one in files), going)
-    left = f" {going} of them go, the others only by hand." if going < count else ""
-    return typed_here(f"{call}{left}", ws, paths.resolve())
 
 
 def _json(report: dict[str, Any]) -> str:
@@ -658,25 +639,7 @@ def _json(report: dict[str, Any]) -> str:
     return json.dumps({"rules": says, **brief})
 
 
-def _print_deleted(report: dict[str, Any]) -> None:
-    old = report["deleted_old_comments"]
-    if not old:
-        return
-    print(f"  Read the old comments removed below. {comments.KEEP}")
-    room, ws = 30, Path(report["workspace"])
-    for n, one in enumerate(old):
-        text = str(one["text"]).split("\n")
-        if (room := room - len(text)) < 0:
-            files = [str(other["path"]) for other in old[n:]]
-            for repo, its in verify.group_by_repo(ws, files).items():
-                at = () if repo == Path.cwd() else ("-C", os.path.relpath(repo))
-                call = ("git", *at, "diff", "HEAD", "--", *its)
-                print(f"    … and more: `{shlex.join(call)}`")
-            break
-        print(f"    {one['path']}:{one['line']} " + "\n      ".join(text))
-
-
-def _print_comparison(report: dict[str, Any], named: Path | None) -> None:
+def _print_comparison(report: dict[str, Any]) -> None:
     print(f"  {report['older_count']} older finding(s)")
     for step in report.get("steps", []):
         if step.get("comparison") == "not compared":
@@ -685,7 +648,7 @@ def _print_comparison(report: dict[str, Any], named: Path | None) -> None:
         print(f"  [unverified] {error}")
     for note in report["comparison_notes"]:
         print(f"  [note] {note}")
-    _print_findings(report, named)
+    _print_findings(report)
 
 
 def _quick_files(
@@ -850,7 +813,7 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             f"{len(arch_hits)} arch sensor hit(s), "
             f"{report['unrelated_dirty_count']} unrelated dirty file(s){rcpt_tag})"
         )
-        _print_comparison(report, opts.workspace)
+        _print_comparison(report)
         print_strict_evidence(report)
         if rcpt and rcpt.get("unselected_importers") is not None:
             print(
@@ -1006,19 +969,10 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     cli.add_argument(
         "--fix",
         action="store_true",
-        help="Delete the comments that arch.comment names, then auto-format only the target files.",
-    )
-    cli.add_argument(
-        "--comments",
-        type=int,
-        default=0,
-        metavar="N",
-        help="With --fix: delete the comments only if they are exactly so many. Needed above 200.",
+        help="Auto-format only the target files.",
     )
     cli.add_argument("--json", action="store_true", help="Print JSON output.")
     opts = cli.parse_args(list(argv))
-    if opts.comments and not opts.fix:
-        cli.error("--comments needs --fix")
     config = paths.resolve()
     ws = _resolve_ws(opts.workspace, config)
     if opts.unmapped:
@@ -1054,7 +1008,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         targets,
         run_tests=not opts.no_tests,
         fix_format=opts.fix,
-        comments_named=opts.comments,
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )
@@ -1083,12 +1036,11 @@ def run_verify_changed(argv: Sequence[str]) -> int:
             print_unproved(proof)
         elif proof and proof["grade"] == "surroundings":
             print("  " + proof["message"])
-        _print_comparison(report, opts.workspace)
+        _print_comparison(report)
         _print_import_gaps(report["import_gaps"], opts.no_tests)
         for fw in cast(list[str], report.get("flaky_warnings", [])):
             print(f"  [FLAKY] {fw}")
         _print_input_notes(steps)
-        _print_deleted(report)
         for step in steps:
             mark = step.get("status", "passed" if step["ok"] else "failed")
             runtime = f" {step['runtime']}" if step.get("runtime") else ""

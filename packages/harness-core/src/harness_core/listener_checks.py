@@ -717,12 +717,15 @@ class Work:
             lines.append((os.path.relpath(self.repo / path, self.cwd), int(number)))
         n = len(new)
         many, it = (f"{n} comments", "them") if n > 1 else ("A comment", "it")
-        return "\n".join(
-            (
-                f"{many} can't stay. `verify-changed` and `land-check` refuse {it} at {code_rules.places(lines)}",
-                comments.KEEP,
-                "By hand, remove only the comment text you just wrote.",
-            )
+        places = code_rules.places(lines)
+        more = (
+            " See all lines with `harness verify-changed --json PATHS`."
+            if "(+" in places
+            else ""
+        )
+        return (
+            f"{many} can't stay. `verify-changed` and `land-check` refuse {it} at {places}.{more}\n"
+            f"Remove only your own new comments. {comments.KEEP}"
         )
 
     def take(self, *, dated: bool = False) -> str:
