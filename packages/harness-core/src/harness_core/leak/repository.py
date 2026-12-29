@@ -38,10 +38,10 @@ def offline(env: Mapping[str, str] | None = None) -> dict[str, str]:
     Without it Git fetches what a partial clone lacks, wherever it is asked. Then an
     object that is missing is an answer of its own, and never the same as one that is not
     there.
+    The file for grafts can't be there: if there is one, even an empty one, Git says each time that such files are deprecated.
     """
     return dict(os.environ if env is None else env) | {
         "GIT_NO_REPLACE_OBJECTS": "1",
-        # Nothing can be there. If there is a file, even an empty one, Git says each time that such files are deprecated.
         "GIT_GRAFT_FILE": os.path.join(os.devnull, "none"),
         "GIT_NO_LAZY_FETCH": "1",
         "GIT_TERMINAL_PROMPT": "0",
@@ -96,10 +96,10 @@ def git(
 
     Only `warned` gets what Git says beside its answer, line by line and in English. It has names in it.
     With `anyway` that counts as an answer also where Git calls it an error.
+    Whoever watches Git by `GIT_TRACE` would have all of that in `warned` too, so it is left out there.
     """
     env = offline(env)
     if warned is not None:
-        # Somebody who watches Git would have all of that in here too.
         env = {k: v for k, v in env.items() if not k.startswith("GIT_TRACE")}
         env["LC_ALL"] = "C"
     try:
@@ -147,8 +147,8 @@ def lines(ids: Sequence[str]) -> bytes:
     return "".join(i + "\n" for i in ids).encode("ascii")
 
 
-# With more than these Git can take longer to compare each with all others than to read the whole history once.
 _FEW: Final = 64
+"""With more, Git can need longer to compare each with all others than to read the whole history once."""
 
 
 def overlooked(
@@ -164,8 +164,9 @@ def overlooked(
 
     What comes back stands in the whole history of `without`, so nothing is taken for published that is not. Git is
     asked by `ask`, which raises if there is no answer. If neither question has one, this raises too.
+    What is below a commit that is there is there too. So if none of the lowest is, none of them is.
+    Git can have lost a commit far below, where `none` doesn't go. So that one may still have an answer.
     """
-    # What is below a commit that is there is there too. So if none of the lowest is, none of them is.
     low = [c for c, parents in above.items() if above.keys().isdisjoint(parents)]
     if not low or not without:
         return set()
@@ -176,11 +177,11 @@ def overlooked(
         return {*raw.decode("ascii").split()}
 
     def none() -> bool:
+        """Git names what was given twice only once, and a tag by its commit. So one that it leaves out can be one of these
+        itself, unless it is named here too or lies right below them. It can also lie below another one."""
         said = highest(*without, *low)
         if not said.issuperset(low):
             return False
-        # What is given twice is named once, and a tag by its commit. So one that is left out can be one of these
-        # itself, unless it is named here too or lies right below them. It can also lie below another one.
         clear = said.union(*above.values()) - above.keys()
         return clear.issuperset(without) or above.keys().isdisjoint(highest(*without))
 
@@ -197,7 +198,6 @@ def overlooked(
     try:
         return some()
     except HarnessError:
-        # Git can have lost a commit far below, where this question does not go.
         if none():
             return set()
         raise
@@ -261,7 +261,7 @@ class Repository:
         return result
 
     def strict(self) -> bool:
-        # Recognise a checkout even when it moved or is a shallow clone.
+        """By our own files, so that a checkout that was moved or has little history is known too."""
         return all(
             (self.root / p).exists()
             for p in (
@@ -272,6 +272,7 @@ class Repository:
         )
 
     def tree_paths(self) -> list[str]:
+        """If a tracked folder has become a link, the link is looked at and never what lies behind it."""
         tracked = self.run("ls-files", "--stage", "-z")
         paths = {
             os.fsdecode(row.partition(b"\t")[2])
@@ -283,8 +284,6 @@ class Repository:
             for p in self.run("ls-files", "-o", "--exclude-standard", "-z").split(b"\0")
             if p and not p.endswith(b"/")
         )
-        # A tracked directory can have been replaced with a link. Inspect
-        # that link, never a previously tracked path below it.
         present: set[str] = set()
         for name in paths:
             current = self.root
@@ -309,8 +308,7 @@ class Repository:
         return self.run("cat-file", "blob", "HEAD:leak-allow-binary").decode("utf-8")
 
     def tracked(self) -> list[BlobRef]:
-        # Only committed content can establish an existing use. Never let
-        # an accidental change in the index grant itself an exemption.
+        """Only what is committed proves that something was used before. What was staged by mistake must not allow itself."""
         if not self.run("rev-parse", "--verify", "--quiet", "HEAD", missing=True):
             return []
         rows = self.run("ls-tree", "-rz", "HEAD").split(b"\0")
@@ -323,13 +321,12 @@ class Repository:
         ]
 
     def staged(self) -> Selection:
+        """`diff-tree` shows both sides only of a finished commit. For the index `diff -c TREE HEAD OTHERS` says the same."""
         merge = self.gitdir / "MERGE_HEAD"
         if merge.is_file():
             parents = [
                 oid(value) for value in merge.read_text(encoding="ascii").splitlines()
             ]
-            # diff-tree expects a finished commit for combined output. For
-            # an index the equivalent is diff -c <tree> HEAD <other tips>.
             tree = oid(self.run("write-tree").decode().strip())
             raw = self.run("diff", "-c", "-r", *_RAW, tree, "HEAD", *parents, "--")
         else:
@@ -346,14 +343,17 @@ class Repository:
         *,
         address: str = "",
     ) -> Selection:
-        """What the first have and the second don't. `address` is asked what it has if one of the second is not here."""
+        """What the first have and the second don't. `address` is asked what it has if one of the second is not here. If one of
+        the second isn't here, the range only gets longer, and nothing is overlooked. An ID of zeros and one that isn't here any
+        more, as after a forced push, both count as missing. For messages of tags only the tips and their chains of tags are
+        walked, and no old commit. The hint for a command names the tip that goes out, which need not be HEAD. With several ends
+        it names rather too much. What a merge has kept comes first, so that a finding is named by the commit that made the
+        change if there is one."""
         selection = Selection(
             refs=refs, range_hint=positive[0] if len(positive) == 1 else ""
         )
         if not positive:
             return selection
-        # Validate all positive tips and peel tags in one call. Missing
-        # exclusions can only expand the walk, never suppress a finding.
         queries = [*positive, *(s + "^{}" for s in positive), *negative]
         objects = (
             self.run(
@@ -379,8 +379,6 @@ class Repository:
             else:
                 raise LeakError("leak_tag_tree", rule="G.2")
         if any(o.endswith(" tag") for o in objects[:n]):
-            # Only the tip objects and their annotated tag chains. Avoid
-            # walking old commits just to identify the tag messages.
             candidates = (
                 self.run(
                     "rev-list",
@@ -408,16 +406,12 @@ class Repository:
             ]
         if not roots:
             return selection
-        # Both zero (new ref) and an unavailable old object (force push)
-        # produce a missing row.
         past = objects[2 * n :]
         exclude = [
             "^" + oid(row.split()[0])
             for row in past
             if row.endswith((" commit", " tag"))
         ]
-        # A command hint must use the outgoing tip, which need not be HEAD.
-        # With multiple exclusions a walk from the tip is a safe superset.
         if selection.range_hint and len(exclude) == 1:
             selection.range_hint = exclude[0][1:] + ".." + selection.range_hint
         above = None
@@ -427,7 +421,6 @@ class Repository:
             above = self._parents(roots + exclude)
         selection.commits = [*above]
         kept = self._kept(roots, above)
-        # They come first, so that a finding is named by the commit that made the change if there is one.
         selection.parse(
             self._changes([" ".join(row) for row in kept]),
             [f"{merge} {n}" for n, (_, merge, _, _) in enumerate(kept)],
@@ -450,6 +443,8 @@ class Repository:
         Our last fetch is no proof: somebody can have deleted or replaced a branch there since. What the remote has and
         we lack goes into a folder that is gone afterwards, and nothing in the repository changes. Nobody is asked for
         a password, because whoever gave one for the push would have to give it twice.
+        A rule for fetching can lead away from where the push goes, for example to a mirror.
+        The name of a branch can have any bytes, so where it stands now is read from the end of the line.
         """
         ask = ("fetch", "--dry-run", "--porcelain", "--no-auto-maintenance", "--")
         refs = [f"refs/{kind}/*:refs/there/{kind}/*" for kind in ("heads", "tags")]
@@ -461,13 +456,11 @@ class Repository:
                 "SSH_ASKPASS_REQUIRE": "never",
             }
             try:
-                # A rule for fetching can lead away from where the push goes, for example to a mirror.
                 goes = self.run("ls-remote", "--get-url", "--", address)
                 if os.fsdecode(goes) != address + "\n":
                     return None, "elsewhere"
                 with within(ASK_S):
                     rows = git(self.root, *words, env=env).splitlines()
-                # A name there can have any bytes. Before it stands where it is now.
                 there = [row.rsplit(b" ", 2)[1].decode("ascii") for row in rows]
                 asked = [*asked, *("^" + commit for commit in there)]
                 return self._parents(asked, env), ""
@@ -487,6 +480,9 @@ class Repository:
         No commit shows that as a change, because the merge is like its other side, and that one always had it. But what
         both sides go on from has it, the one side has it no more, and the merge has it again. A later commit can have
         taken it out for good. So each row is that side, the merge, what both go on from, and an end that has the merge.
+        If nothing lies below the range, whoever brought it is in there too.
+        Each pair has two bits, one for each side, that go down to all that lies below. What both go on from is where they meet
+        first.
         """
         pairs = [
             (merge, sides)
@@ -494,13 +490,11 @@ class Repository:
             for sides in combinations(dict.fromkeys(parents), 2)
         ]
         edge = {c for parents in above.values() for c in parents} - above.keys()
-        # If nothing lies below the range, whoever brought it is in there too.
         if not pairs or not edge:
             return []
         asked = ("merge-base", "--octopus", *sorted(edge))
         lowest = self.run(*asked, missing=True).decode().split()
         below = self._parents([*edge, *(f"^{commit}^@" for commit in lowest)])
-        # Each pair has two bits, one for each side, and they are given down to all that lies below.
         sides, met = defaultdict[str, int](int), defaultdict[str, int](int)
         for n, (_, (one, other)) in enumerate(pairs):
             sides[one] |= 1 << 2 * n
@@ -514,7 +508,6 @@ class Repository:
                 sides[parent] |= sides[commit]
                 met[parent] |= both
                 ends[parent] |= ends[commit]
-            # The two sides of these come together here, and nowhere above.
             new = both & ~met[commit]
             while new:
                 merge, pair = pairs[new.bit_length() // 2]
@@ -549,22 +542,22 @@ class Repository:
 class Change:
     before: list[BlobRef] = field(default_factory=list[BlobRef])
     after: list[BlobRef] = field(default_factory=list[BlobRef])
-    # Of a merge that can have kept something: the file before one side took it out, and at the end. It must be in both.
     also: list[list[BlobRef]] = field(default_factory=list[list[BlobRef]])
+    """A merge has kept something only if both have it: the file before one side took it out, and the last."""
 
 
 @dataclass
 class Selection:
     range_hint: str = ""
-    # By the ID of a commit. Some go on after it: see `parse`.
     changes: dict[str, Change] = field(default_factory=dict[str, Change])
+    """By the ID of a commit. Some go on after it: see `parse`."""
     commits: list[str] = field(default_factory=list[str])
     tags: list[str] = field(default_factory=list[str])
     refs: list[str] = field(default_factory=list[str])
     direct: list[BlobRef] = field(default_factory=list[BlobRef])
     gitlinks: list[str] = field(default_factory=list[str])
-    # Why the remote did not say what it has, if it was asked: it was "slow", is "unreadable", or lies "elsewhere".
     unanswered: str = ""
+    """Why the remote, if it was asked, didn't say what it has: "slow", "unreadable" or "elsewhere"."""
 
     def parse(self, raw: bytes, names: Sequence[str] = ()) -> None:
         """N parent modes, result mode, N old IDs, result ID, status and raw path.
@@ -604,9 +597,9 @@ class Selection:
 
 
 def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
-    """Extract the requested Git objects with bounded memory and no checkout edits."""
+    """Extract the requested Git objects with bounded memory and no checkout edits. Git has to end well before any of it is
+    unpacked. A folder gets no mode, or nothing more could be written into it."""
     root.mkdir(mode=0o700)
-    # Git writes to a private file. Check its exit before consuming any members.
     with NamedTemporaryFile(dir=root.parent) as source:
         repo.run(
             "archive",
@@ -620,5 +613,4 @@ def export(repo: Repository, commit: str, root: Path, *paths: Path) -> None:
             for entry in archive:
                 if not (entry.isdir() or entry.isfile()):
                     raise HarnessError("release_nonregular")
-                # A child directory must remain writable for subsequent members.
                 archive.extract(entry, root, set_attrs=entry.isfile(), filter="data")

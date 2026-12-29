@@ -45,9 +45,8 @@ WORD_HINT: Final = (
 SALT_MIN_BYTES: Final = 16
 """A shorter salt could be brute-forced, and then every sealed name dictionary-checked. 16 bytes is 128 bits."""
 
-# Join tags begin with an integer offset. Edge permissions use the same
-# opaque v3 profile without colliding with any punctuation or exposing stars.
 OPEN_LEFT: Final = "edge:left"
+"""No tag of a join looks like this one, because those begin with a number."""
 OPEN_RIGHT: Final = "edge:right"
 
 _JOIN_LABEL: Final = b"agent-harness/leak/join/v3"
@@ -67,14 +66,14 @@ PREFIX_CHARS: Final = hashlib.blake2b().block_size // 4
 
 
 def _prefix_length(lengths: Iterable[int]) -> int:
-    # Each distinct window is memoized. A 64 KiB q-gram per offset could
-    # retain over 60 GiB for one segment. Keep the prefilter within one
-    # BLAKE2b data block (128 bytes / 4 bytes per UTF-8 character). The
-    # final HMAC still covers every character, regardless of prefix length.
+    """Each different window is kept, so 64 KiB for each place could cost over 60 GiB for one segment. This fits into one block
+    of BLAKE2b: 128 bytes, at four for each sign. The last digest covers every sign all the same."""
     return min(PREFIX_CHARS, min(lengths, default=0))
 
 
 def _read_text(path: Path, missing: str) -> str:
+    """Counts lines as `parse` does. The sign in place of the bad byte makes its own line count, also if it is the first
+    there."""
     try:
         data = path.read_bytes()
     except FileNotFoundError:
@@ -86,8 +85,6 @@ def _read_text(path: Path, missing: str) -> str:
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as error:
-        # Count with parse()'s line boundaries, including CRLF. A stand-in
-        # for the bad byte counts the current line even at its first byte.
         number = len((data[: error.start].decode("utf-8") + "?").splitlines())
         raise LeakError(
             "leak_list_not_utf8", rule="S10", detail={"line": number}
@@ -163,7 +160,9 @@ class Denylist:
 
     @classmethod
     def parse(cls, text: str) -> Self:
-        """Parse S10 text. A bad line is refused loudly with its line number only."""
+        """Parse S10 text. A bad line is refused loudly with its line number only. A star with a gap beside it is refused,
+        because a list in Markdown begins like that and would widen the name. An entry has to fit into what two windows of a
+        long line share, counted in bytes with all signs and gaps."""
         literals: list[tuple[int, str, int, Profile]] = []
         regexes: list[tuple[int, re.Pattern[str]]] = []
         seen: set[tuple[str, Profile]] = set()
@@ -184,7 +183,7 @@ class Denylist:
                     OverflowError,
                     RecursionError,
                     ValueError,
-                ):  # its message quotes the pattern: never shown
+                ):
                     raise LeakError(
                         "leak_denylist_bad_regex", rule="S10", detail={"line": number}
                     ) from None
@@ -203,13 +202,10 @@ class Denylist:
             if entry.endswith("*"):
                 capture.add(OPEN_RIGHT)
                 entry = entry[:-1]
-            # A Markdown list bullet must not silently widen a name.
             if not entry or entry != entry.strip() or "*" in entry:
                 raise LeakError(
                     "leak_denylist_bad_star", rule="S10", detail={"line": number}
                 )
-            # Every exact spelling must fit in the overlap of two long-line
-            # windows. Count source bytes, including punctuation and blanks.
             if len(entry.encode("utf-8", "surrogatepass")) > OVERLAP_BYTES:
                 raise LeakError(
                     "leak_denylist_entry_too_long",

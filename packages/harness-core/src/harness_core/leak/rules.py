@@ -97,6 +97,9 @@ class Ruleset:
         salt: Salt | None,
         on_allowed_literal: Callable[[], None] | None = None,
     ) -> None:
+        """In ordinary code a name counts as a whole word, and somebody's own login and home are told apart from examples. The
+        cache holds only for the same names, so the name in the system counts beside those that a container sets. Names and
+        patterns have the same form of ID, and only the names are private."""
         unknown = classes - ALL_CLASSES
         if unknown:
             raise LeakError(
@@ -113,7 +116,6 @@ class Ruleset:
             sealed is not None and salt is not None
         )
         self.classes = classes
-        # In ordinary code a name counts as a whole word, and a dev's own login and home are told apart from examples.
         self._ordinary = classes in (PRODUCT, AGENTS)
         self._allow = allow_binary if allow_binary is not None else AllowBinary.empty()
         self._rules: tuple[tuple[int, ValueRule], ...] = tuple(
@@ -140,8 +142,6 @@ class Ruleset:
         ]
         self._logins: frozenset[str] | None = None
         if self._ordinary:
-            # Cache entries are only valid for the same home names. Include
-            # the OS identity as well as environment overrides in containers.
             names = {
                 Path.home().name,
                 os.environ.get("LOGNAME", ""),
@@ -170,8 +170,6 @@ class Ruleset:
                 (f"denylist:L{line}", rx) for line, rx in denylist.regexes()
             )
             if on_allowed_literal is not None:
-                # Literal and regex line IDs share the same prefix. Only the
-                # former are private names, even if both match the same span.
                 self._allowed_literals = frozenset(
                     pid for profiles in self._local_profiles for pid, _ in profiles
                 )
@@ -280,7 +278,9 @@ class Ruleset:
     ) -> list[Span]:
         """Every match in ``text`` as (start, end, pattern id), sorted. ``substring`` turns CI's substring windows on
         (changed blobs); the local pass always runs in full. ``denylist=False`` skips the deny-list (the configured
-        identity's own name in commit metadata) but keeps every active built-in class."""
+        identity's own name in commit metadata) but keeps every active built-in class. Where a long line is cut is no edge of a
+        word: the next window has what belongs to it. Of two kinds of key at one place the first counts, because a key of
+        Anthropic looks like a bare one of OpenAI too."""
         found: list[tuple[int, int, int, str]] = []
         for prio, rule in self._rules:
             for start, end, cls in rule.find(text):
@@ -295,8 +295,6 @@ class Ruleset:
             if self._q:
                 deny += self._sealed(text, substring)
             if self._ordinary and (cut_start or cut_end):
-                # A cut through a long line or binary string is not a word
-                # boundary. Its overlapping window has the missing context.
                 deny = [
                     span
                     for span in deny
@@ -313,7 +311,7 @@ class Ruleset:
         for start, _, end, pid in found:
             if pid.startswith("token."):
                 if start in token_starts:
-                    continue  # two token rules at one place (an Anthropic key is also a bare OpenAI-shaped key): keep the first
+                    continue
                 token_starts.add(start)
             out.append((start, end, pid))
         return out
@@ -326,8 +324,8 @@ class Ruleset:
         profiles: Profiles,
         mac: str | None = None,
     ) -> str | None:
-        # Keep the ordinary path constant-time. All exceptions must belong
-        # to one spelling, even if several profiles have the same letters.
+        """All exceptions have to belong to one spelling, also if several have the same letters. Where none is needed, nothing
+        is searched."""
         left = self._ordinary and a not in line.starts
         right = self._ordinary and b not in line.ends
         if not left and not right and line.bad[b - 1] == line.bad[a]:
@@ -346,6 +344,7 @@ class Ruleset:
         return next((pid for pid, profile in profiles if required <= profile), None)
 
     def _local_literals(self, text: str) -> list[Span]:
+        """The ends come in order, but the beginnings can go back. So it goes by the ends, and no text is read twice."""
         automaton = self._automaton
         assert automaton is not None
         glued = glue(text)
@@ -356,9 +355,6 @@ class Ruleset:
         g_newlines = [m.start() for m in _NEWLINE_BYTES.finditer(data)]
         t_newlines = newline_offsets(text)
         out: list[Span] = []
-        # The DFA emits nondecreasing ends. Starts can move backwards for
-        # overlapping literals. Advance by ends and subtract the character
-        # length, so no match needs another pass over a UTF-8 prefix.
         k = gs = ts = byte_pos = char_pos = 0
         ascii_line = True
         line: GluedLine | None = None
@@ -390,6 +386,8 @@ class Ruleset:
         return out
 
     def _sealed(self, text: str, substring: bool) -> list[Span]:
+        """Of what is no name only the short ones are kept. Long ones can begin alike and differ at every place, and all their
+        ends would stay in memory."""
         salt = self._salt
         assert salt is not None
         glued = glue(text)
@@ -443,8 +441,6 @@ class Ruleset:
                     h.update(piece.encode("utf-8", "surrogatepass"))
                     digest = h.hexdigest()
                     mac = digest if digest in self._ci_macs else None
-                    # Long negative candidates can share a prefix and still
-                    # differ at every offset. Do not retain all their tails.
                     if mac is not None or length <= PREFIX_CHARS:
                         macs[piece] = mac
                 if mac is not None:
