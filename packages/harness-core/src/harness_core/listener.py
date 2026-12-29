@@ -263,7 +263,7 @@ class Front:
         self.began = time.time()
         self.runs = release(config)
         self.asked = 0.0
-        self.rules = cast(tuple[int, int] | None, None)
+        self.rules: rules_source.Watch | None = None
 
     async def hire(self) -> None:
         """A new worker, forked from the program that has everything loaded and does nothing else."""
@@ -464,6 +464,7 @@ class Front:
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
+        texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]  # fmt: skip
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
