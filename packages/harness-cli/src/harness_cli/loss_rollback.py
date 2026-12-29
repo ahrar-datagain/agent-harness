@@ -379,8 +379,8 @@ def remember(
         previous = active.previous
         found = False
         for folder in data.glob("runtime-before-????????"):
-            earlier = folder / site.relative_to(data / "runtime")
             try:
+                [earlier] = (folder / prefix.name / "lib").glob("python*/site-packages")
                 wheel = _wheel(earlier)
                 old = wheel.revision
                 if folder.name != f"runtime-before-{old[:8]}" or (

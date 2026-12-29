@@ -27,6 +27,7 @@ from harness_core import (
     installation,
     neighbours,
     paths,
+    processes,
     rules_look,
     selection,
     shared,
@@ -309,6 +310,8 @@ def show(config: paths.HarnessPaths) -> bool:
 
 
 def nightly(config: paths.HarnessPaths) -> None:
+    if (keeper := shared.place(config)) and keeper.here:
+        processes.apart([sys.executable, "-m", "harness_cli.newest"])
     with suppress(HarnessError, OSError, ValueError, sqlite3.Error):
         rules_look.nightly(config)
     with suppress(FileNotFoundError):

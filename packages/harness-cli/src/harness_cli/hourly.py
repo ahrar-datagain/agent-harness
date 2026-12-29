@@ -24,6 +24,7 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
+    version_there,
     versions,
     ways_pictures,
     ways_try,
@@ -107,6 +108,8 @@ def _joined(all_: Iterable[Line]) -> dict[str, Line]:
 
 
 def lines(config: paths.HarnessPaths) -> Iterator[Line]:
+    with suppress(OSError, ValueError):
+        version_there.retry()
     everywhere.put_right(config)
     rules_bring.put_right(config)
     said, at = io.StringIO(), neighbours.name_here(config.state) or os.uname().nodename
