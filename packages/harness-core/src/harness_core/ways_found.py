@@ -236,6 +236,11 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
     named: Row = {}
     if new and not busy:
         more, named = _tell(project, new, names, [one.name for one in told.values() if one], _asked(all_, links))  # fmt: skip
+        previous = {tuple(row["keys"]): row for row in old if row["keys"]}
+        for n, choice in more.items():
+            if choice and (same := previous.pop(tuple(choice.keys), None)):
+                ids[n] = same["id"]
+                more[n] = choice._replace(name=same["name"], says=same["says"])
         told |= more
     calls = {(link.a, link.b) for link in links if link.by != where_steps.INSIDE}
     ways: list[tuple[Way, Row]] = []
