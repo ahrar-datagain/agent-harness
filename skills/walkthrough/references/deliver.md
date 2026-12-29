@@ -14,14 +14,14 @@ the recording time. For other recordings supply an offset-aware timestamp
 from the actual capture record. Example inputs here are fictional.
 
 ```sh
-python3 -I -B scripts/delivery.py title --workflow "Export" --environment QA --started "2026-12-14T09:30:12+00:00" --zone UTC --role "Editor" --role "Reviewer"
+python3 -I -B scripts/delivery.py title --workflow "Export" --environment "Example A" --started "2026-12-14T09:30:12+00:00" --zone UTC --role "Editor" --role "Reviewer"
 ```
 
 The example prints two lines:
 
 ```text
-Title on the page: Export walk 14 Dec 2026 09-30-12 UTC — Editor + Reviewer [QA]
-Name of the file: export-walk-14-dec-2026-09-30-12-utc-editor-reviewer-qa.mp4
+Title on the page: Export walk 14 Dec 2026 09-30-12 UTC — Editor + Reviewer [Example A]
+Name of the file: export-walk-14-dec-2026-09-30-12-utc-editor-reviewer-example-a.mp4
 ```
 
 Write the title above the recording on the page, and call the file by its
