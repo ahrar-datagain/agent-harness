@@ -2175,7 +2175,7 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
 def hook() -> None:
     """At the end of a turn (`harness handed hooks`). It never says anything: a word from a hook at this place would let the turn
     go on."""
-    from harness_core import handed_turns, waiting
+    from harness_core import handed_turns, unsaid, waiting
 
     event, state = sys.argv[2], Path(sys.argv[3]).parent
     payload: Row = {}
@@ -2185,7 +2185,7 @@ def hook() -> None:
     me = os.environ.get("T3CODE_THREAD_ID", "")
     inside = waiting._helper(payload)  # pyright: ignore[reportPrivateUsage]
     if event in EVENTS and me and not inside and neighbours.switched_on():
-        with suppress(OSError, ValueError, sqlite3.Error, HarnessError):
+        with unsaid.noted("turn ended"):
             handed_turns.at_end(event, payload, state, me, time.time())
     if sys.argv[4:] == ["acp"]:
         print("{}")

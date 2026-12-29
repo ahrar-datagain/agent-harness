@@ -3295,7 +3295,9 @@ def hook() -> None:
         sqlite3.Error,
         RecursionError,
         OverflowError,
-    ):
-        message = ""
+    ) as exc:
+        from harness_core import unsaid
+
+        unsaid.note(event, exc)
     if message or acp:
         inbox.emit(inbox.context(event, acp, message))
