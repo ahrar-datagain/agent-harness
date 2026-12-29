@@ -9,10 +9,11 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
@@ -71,6 +72,8 @@ SURE_S: Final = 10
 COUNTS_S: Final = 2
 KEPT: Final = 400
 _LOOKED, _NEXT_LOCK = "looked.json", "next.lock"
+_RELEASE_PUT: Final = "harness release put $COMMIT $PLACE"
+_RETRY_PUT: Final = "harness release put --if-still $LIVE $COMMIT $PLACE"
 
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
 _HEX: Final = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -143,6 +146,9 @@ class Run:
     was: dict[str, str] = field(default_factory=dict[str, str])
     had: list[str] = field(default_factory=list[str])
     missed: list[str] = field(default_factory=list[str])
+    outstanding: list[str] = field(default_factory=list[str])
+    diverged: list[str] = field(default_factory=list[str])
+    retry_at: float = 0
     decision: str = ""
     told: list[str] = field(default_factory=list[str])
 
@@ -288,8 +294,8 @@ class Seen(NamedTuple):
 
     @property
     def commit(self) -> str:
-        all_ = [*self.places.values()]
-        return max(all_, key=all_.count) if all_ else ""
+        counts = Counter(self.places.values())
+        return max(counts, key=counts.__getitem__) if counts else ""
 
 
 def places(root: Path, how: Plan, log: Path) -> Seen:
@@ -301,13 +307,16 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
     found, away = dict[str, str](), dict[str, str]()
     for line in filter(None, map(str.strip, said.text.splitlines())):
         if one := _PLACE.fullmatch(line):
-            found[one[1]] = _commit(root, one[2]) or one[2]
+            found[one[1]] = one[2]
         elif one := _AWAY.fullmatch(line):
             away[one[1]] = one[2] or "it doesn't answer"
         elif at := next(filter(None, (_commit(root, x) for x in _HEX.findall(line))), ""):
             found.setdefault("", at)
     if not found:
         raise Unseen("live_names_no_commit", f"`seen` names no commit: {said.last}")
+    if names := [name for name in found if name]:
+        full = who_has.commits_of(root, [found[name] for name in names])
+        found.update({name: at for name, at in zip(names, full, strict=True) if at})
     return Seen(found, away)
 
 
@@ -341,7 +350,57 @@ def store(config: paths.HarnessPaths, root: Path) -> Path:
 def runs(config: paths.HarnessPaths, root: Path) -> list[Run]:
     kept = cast(Row, files.read_state(store(config, root), default={"runs": []}))
     known = {*Run.__dataclass_fields__}
-    return [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
+    all_ = [Run(**{k: v for k, v in one.items() if k in known}) for one in kept["runs"]]
+    if one := _current(all_):
+        _outstanding(one, one.places)
+    return all_
+
+
+def _current(all_: Sequence[Run]) -> Run | None:
+    last = next((one for one in reversed(all_) if one.state in (LIVE, BACK, NO_WAY)), None)
+    return last if last and last.state == LIVE else None
+
+
+def _outstanding(one: Run, places: Mapping[str, str]) -> None:
+    left, changed = set(one.outstanding), set(one.diverged)
+    for name, at in places.items():
+        if at == one.new:
+            left.discard(name)
+        elif name:
+            left.add(name)
+            if at not in (one.old, one.was.get(name)):
+                changed.add(name)
+    one.outstanding, one.diverged = sorted(left), sorted(changed)
+    if one.state in (WATCHED, LIVE) and (not one.why or one.why.startswith("It isn't on ")):
+        one.why = f"It isn't on {', '.join(one.outstanding)} yet." if left else ""
+
+
+def _sees(one: Run, now: Seen) -> None:
+    one.places, one.away = now.places, now.away
+    one.had = sorted({*one.had} | {name for name, at in now.places.items() if at == one.new})
+    if one.state == LIVE or one.new in now.places.values():
+        _outstanding(one, now.places)
+
+
+def _observe(config: paths.HarnessPaths, root: Path, how: Plan, one: Run, now: Seen, *, locked: bool = False) -> None:
+    if not now.places:
+        return
+    before = replace(one)
+    if how.put == _RELEASE_PUT:
+        one.missed = [name for name in one.missed if name not in now.places]
+    _sees(one, now)
+    if (before.outstanding, before.diverged, before.had, before.missed) == (one.outstanding, one.diverged, one.had, one.missed):
+        return
+    if locked:
+        _keep(config, root, one)
+    elif mine(config, how):
+        try:
+            with files.exclusive_lock(store(config, root).with_name("one.lock"), timeout_s=0):
+                if _current(runs(config, root)) == before:
+                    _keep(config, root, one)
+        except HarnessError as exc:
+            if exc.code not in ("state_lock_busy", "state_lock_reentrant"):
+                raise
 
 
 @contextmanager
@@ -485,10 +544,69 @@ def _owed(how: Plan, all_: Sequence[Run]) -> list[tuple[Run, str]]:
     found = list[tuple[Run, str]]()
     for one in reversed(all_):
         command = {LIVE: how.put, BACK: how.back}.get(one.state, "")
-        found += [(one, place) for place in one.missed if "PLACE" in command]
+        if "PLACE" in command:
+            names = one.missed
+            if command == _RELEASE_PUT and one.state == LIVE:
+                if one is not _current(all_):
+                    break
+                names = [*names, *one.outstanding]
+            found += [(one, place) for place in dict.fromkeys(names)]
         if one.state in (LIVE, NO_WAY):
             break
     return found
+
+
+def _late(config: paths.HarnessPaths, one: Run) -> set[str]:
+    last = config.state / "releases" / "last.json"
+    try:
+        if not one.at or last.stat().st_mtime < one.at:
+            return set()
+        receipt = cast(Row, files.read_state(last))
+        if receipt["commit"] != one.new or receipt["was"] != one.old:
+            return set()
+        if not any(result["has"] == one.new and result["word"] in ("took it", "has it") for result in receipt["said"].values()):
+            return set()
+        return {
+            name
+            for name, result in receipt["said"].items()
+            if result["word"] in ("late", "away") and result["has"] == "" and type(result["bad"]) is list and result["bad"] and result["steps"] == []
+        }
+    except OSError, HarnessError, AttributeError, KeyError, TypeError:
+        return set()
+
+
+def may_retry(config: paths.HarnessPaths, root: Path, old: str, new: str, place: str) -> bool:
+    from harness_core import landing, live_setup
+
+    how = plan(root)
+    if (how.put, how.seen, how.look) != (_RELEASE_PUT, "harness release seen", "harness release look") or how.staging:
+        return False
+    if not (all_ := runs(config, root)) or (one := all_[-1]).state != LIVE or (one.old, one.new) != (old, new):
+        return False
+    if not one.seen_at or how.yes != NOBODY or not mine(config, how) or _line(root, how) != new or _commit(root, "refs/remotes/origin/main") != new:
+        return False
+    if place not in one.outstanding or place in one.had or not one.was or one.was.get(place, old) != old or place not in _late(config, one):
+        return False
+    if place in one.diverged or any(note.startswith(_WENT) for note in one.notes):
+        return False
+    who_read.hears(config.state, now := time.time())
+    found = ready(config, root, how, old, now)
+    if found.commit != new:
+        return False
+    facts = landing.said(config.state, now, found.commits)
+    world = facts.world
+    commits = set(found.commits)
+    lines = [x for x in world.lines if x.ready and x.tip in commits]
+    if not live_setup.permitted(config, root, how, world) or landing.Lands(config, root).held(facts, landing.Piece(new, lines)):
+        return False
+    units = {w.unit for w in facts.words if any(x.rpartition("..")[2] in commits for x in w.ids)}
+    lead = world.now((desk.PART, own_changes.identity(root)))
+    return not any(
+        ask.kind == desk.DONT
+        and world.open(ask)
+        and (ask.unit in units or ask.unit == "LIVE" and (not desk.is_thread(lead) or lead in (world.now(ask.sender), world.now(ask.lead))))
+        for ask in world.asks
+    )
 
 
 def _barred(config: paths.HarnessPaths, root: Path, old: str, commit: str, since: Mapping[str, _Commit]) -> Run | None:
@@ -722,6 +840,8 @@ class Go:
             if one.state in OPEN - {ASKS}:
                 now = self._now_live(one)
                 there = now and one.new in now.places.values()
+                if now and there:
+                    _sees(one, now)
                 one.why = "It broke off in the middle" + (", and it runs." if there else ", and it doesn't run.")
                 self._end(one, LIVE if there else NOT_OUT)
                 self._drops()
@@ -803,7 +923,8 @@ class Go:
                 all_[:] = [x for x in all_ if x.state not in NEXT or but and x.id == but.id]
 
     def one(self) -> Run | None:
-        asked = next((x for x in reversed(runs(self.config, self.root)) if x.state == ASKS), None)
+        all_ = runs(self.config, self.root)
+        asked = next((x for x in reversed(all_) if x.state == ASKS), None)
         log = self.folder / "seen.log"
         log.unlink(missing_ok=True)
         try:
@@ -819,6 +940,9 @@ class Go:
             raise
         who_hears.matter(self.config.state, f"live.seen.{self.folder.name}", "", "")
         self.now, now = old, time.time()
+        current = _current(all_)
+        if current:
+            _observe(self.config, self.root, self.how, current, old, locked=True)
         if self._later(now):
             self.now = None
             return None
@@ -833,6 +957,8 @@ class Go:
             found = found._replace(commit=ahead.new)
             (self.folder / _LOOKED).unlink(missing_ok=True)
         if not found.commit:
+            return None
+        if current and found.commit == current.new and (current.new in old.places.values() or self.how.put == _RELEASE_PUT):
             return None
         if asked and asked.new != found.commit:
             asked.why = f"{found.commit[:9]} goes in its place."
@@ -971,11 +1097,6 @@ class Go:
     def _env(self, one: Run, place: str = "") -> dict[str, str]:
         return {"COMMIT": one.new, "LIVE": one.old, "PLACE": place}
 
-    @staticmethod
-    def _sees(one: Run, now: Seen) -> None:
-        one.places, one.away = now.places, now.away
-        one.had = sorted({*one.had} | {name for name, at in now.places.items() if at == one.new})
-
     def _by_hand(self, one: Run, now: Seen) -> dict[str, str]:
         found = {name: at for name, at in now.places.items() if at not in (one.old, one.new, one.was.get(name))}
         if found.keys() <= one.was.keys():
@@ -1054,7 +1175,7 @@ class Go:
     def _there(self, one: Run) -> bool:
         if not (now := self._now_live(one)):
             return False
-        self._sees(one, now)
+        _sees(one, now)
         return one.new in now.places.values()
 
     def _watches(self, one: Run, before: Look) -> None:
@@ -1065,9 +1186,7 @@ class Go:
             if worse and not self._place_by_place(one, worse):
                 self._goes_back(one, [*worse.values()])
                 return
-        said = " ".join(one.notes)
-        stays = [name for name, at in one.places.items() if at != one.new and f" on {name}," not in said]
-        one.why = f"It isn't on {', '.join(stays)}, which answers." if stays else ""
+        _outstanding(one, one.places)
         self._end(one, LIVE)
         self._quiet(one)
         its = [x for x in one.notes if not x.startswith(_WENT)]
@@ -1088,7 +1207,7 @@ class Go:
         bad = dict[str, str]()
         if one.new not in now.places.values():
             bad["gone"] = f"It doesn't run any more: {now.commit[:9]} does."
-        self._sees(one, now)
+        _sees(one, now)
         its = _looks(self.root, self.how, one, self._log(one))
         one.steps = its.steps
         hand = self._by_hand(one, now)
@@ -1118,6 +1237,7 @@ class Go:
 
     def _goes_back(self, one: Run, why: Sequence[str]) -> None:
         one.why = " ".join(why)
+        one.outstanding = []
         self._drops()
         now = self._now_live(one)
         its = [name for name, at in now.places.items() if at == one.new] if now else []
@@ -1163,12 +1283,20 @@ class Go:
             self._says(one, f"WORSE, AND IT COULD NOT GO BACK: `back` {self._how(said)}: {said.last} {bars} Seen: {one.why}")
 
     def _come_back(self, now: Seen) -> None:
-        for one, place in _owed(self.how, runs(self.config, self.root)):
+        all_ = runs(self.config, self.root)
+        latest = _current(all_)
+        late = _late(self.config, latest) if latest and self.how.put == _RELEASE_PUT and (latest.missed or latest.outstanding) else set[str]()
+        due = latest and time.time() >= max(latest.ended, latest.retry_at) + AWAY_S
+        for one, place in _owed(self.how, all_):
             if place not in now.places:
                 continue
             forward = one.state == LIVE
             command, want = (self.how.put, one.new) if forward else (self.how.back, one.old)
-            one = next(x for x in runs(self.config, self.root) if x.id == one.id)
+            guarded = forward and command == _RELEASE_PUT
+            if guarded and now.places[place] != want:
+                if one is not latest or not due or place not in late or place in one.had or now.places[place] != one.old or place in now.away:
+                    continue
+                command = _RETRY_PUT
             others = {name: at for name, at in now.places.items() if name not in one.missed}
             hand = self._by_hand(one, now) if forward else {}
             if forward and others and want not in others.values():
@@ -1176,23 +1304,40 @@ class Go:
             if forward:
                 hand |= {name: at for name, at in others.items() if name in one.had and at == one.old}
             if hand and now.places[place] != want:
+                if guarded:
+                    continue
                 its = "that" if place in hand else f"another one to {', '.join(hand)}"
                 said = f"{self.root.name}: {place} was away, answers again and has {now.places[place][:9]}, not {want[:9]}. Somebody has sent {its} by hand, so {place} stays as it is until the next version goes out."
                 who_hears.matter(self.config.state, f"{self._part(one)}.{place}", "LIVE", threads.one_line(said, desk.LETTERS), folder=self.root)
             elif forward and now.places[place] != want or not forward and now.places[place] == one.new:
                 before = _looks(self.root, self.how, one, self._log(one))
+                if guarded:
+                    if before.unsure or before.bad.keys() - set(one.known) or any(x.startswith(f"{place}: ") or ": " not in x for x in before.steps):
+                        continue
+                    fresh = self._now_live(one)
+                    if fresh and fresh != now:
+                        _observe(self.config, self.root, self.how, one, fresh, locked=True)
+                        return
+                    if not fresh or want not in fresh.places.values() or not may_retry(self.config, self.root, one.old, want, place):
+                        continue
+                    one.retry_at = time.time()
+                    if not self._keeps(one):
+                        return
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)
                 there = self._now_live(one)
-                if not there or place in there.away:
+                if not there or place not in there.places or place in there.away:
                     continue
-                now.places[place] = there.places.get(place, "")
+                now = there
                 if now.places[place] != want:
-                    self._says(one, f"{place} was away, answers again, and still has {now.places[place][:9]}: {said.last}")
+                    self._says(one, f"{place} still has {now.places[place][:9]}: {said.last}")
                 elif forward:
-                    self._sees(one, there)
+                    _sees(one, there)
                     worse, _ = self._bad_twice(one, before)
                     self._place_by_place(one, {x: said for x, said in worse.items() if _of_place(said, one.places) == place})
+                    now = Seen(one.places, one.away)
             one.missed = [x for x in one.missed if x != place]
+            if forward and now.places.get(place) != want:
+                _sees(one, now)
             self._keeps(one)
 
     def _part(self, one: Run) -> str:
@@ -1339,18 +1484,17 @@ def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, no
     for one in runs(config, root):
         if one.state == ASKS and not one.yes:
             _hears(config, root, world, one)
-    open_ = [one for one in runs(config, root) if one.state in OPEN]
+    all_ = runs(config, root)
+    open_ = [one for one in all_ if one.state in OPEN]
     signs = {
         "tip": _line(root, how),
         "words": max((w.at for w in who_read.known(config.state, now)[0]), default=0),
         "yes": [one.id for one in open_ if one.yes],
     }
     stuck = [one for one in open_ if one.state != ASKS and now - one.at > LATE_S]
-    later = any(
-        one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in [x for x in runs(config, root) if x.seen_at][-1:]
-    )
-    unsure = any(one.state == NOT_OUT and one.unsure for one in runs(config, root)[-1:])
-    asks_s = AWAY_S if unsure or _owed(how, runs(config, root)) else 3600
+    later = any(one.state == LIVE and one.later < len(LATER_S) and now - one.seen_at >= LATER_S[one.later] for one in [x for x in all_ if x.seen_at][-1:])
+    unsure = any(one.state == NOT_OUT and one.unsure for one in all_[-1:])
+    asks_s = AWAY_S if unsure or _owed(how, all_) else 3600
     if before.get("signs") == signs and not stuck and not later and now - before.get("at", 0) < asks_s:
         return
     if busy(last.with_name("one.lock")):
@@ -1489,7 +1633,15 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
     if not title and _commit(root, old):
         title = calm_git.look(root, "log", "-1", "--no-merges", "--format=%s", old, missing=True).decode(errors="replace").strip()
     found = ready(config, root, how, old, now)
-    found = found._replace(waits=(*landing.Lands(config, root).kept.get("waits", ()), *found.waits))
+    current = _current(all_)
+    outstanding = dict[str, str]()
+    waits = list[str]()
+    if current:
+        _observe(config, root, how, current, its)
+        if current.outstanding:
+            outstanding = dict.fromkeys(current.outstanding, current.new)
+            waits.append(f"Still waiting for {current.new[:9]} on {', '.join(current.outstanding)}.")
+    found = found._replace(waits=(*waits, *landing.Lands(config, root).kept.get("waits", ()), *found.waits))
     going = next((one for one in reversed(all_) if one.state in OPEN), None)
     follows = next((one for one in reversed(all_) if one.state in NEXT and one.old == (going.new if going else old)), None)
     way = [one for one in (going, follows) if one]
@@ -1526,6 +1678,7 @@ def shown(config: paths.HarnessPaths, root: Path, now: float) -> tuple[Row, list
         "live": old,
         "places": its.places,
         "away": its.away,
+        "outstanding": outstanding,
         "ready": found._asdict(),
         "runs": [asdict(one) for one in all_[-20:]],
     }, lines
