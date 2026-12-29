@@ -895,8 +895,10 @@ SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
 TOO_MUCH: Final = "TOO MUCH"
 """What nobody needs goes out again the same day, so it is counted and filed with what is due then. Every answer to `reading_order` has it."""
-_REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\b(?:FOR GOOD|GROWS)\b|\bHERE\W+[1-9][\d.,]* of\W+(?:\w+ )?[1-9]|^{re.escape(MISSING)}\b")  # fmt: skip
-"""How a finding is real. One with none of them stops nothing and gets no line in a ticket, and its reader is asked once."""
+_REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\bHERE\W+[1-9][\d.,]* of\W+(?:\w+ )?[1-9]|^{re.escape(MISSING)}\b")  # fmt: skip
+"""What stops a piece: it was seen with nothing made for it, or what was made is there without the reader too."""
+_TWICE: Final = re.compile(r"\bTWICE\W+\w")
+"""What was there before gets a line in a ticket if it has hurt somebody twice. Its reader is asked once about any other."""
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
@@ -1092,13 +1094,13 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     )
 
 
-def real(answer: str, finding: str) -> bool:
-    return f"## {TOO_MUCH}" not in answer or bool(_REAL.search(finding))
+def real(answer: str, finding: str, beside: bool = False) -> bool:
+    return f"## {TOO_MUCH}" not in answer or bool((_TWICE if beside else _REAL).search(finding))  # fmt: skip
 
 
 def _beside(answer: str) -> str:
     """How many findings an answer has that hold up nothing, and which older ones are critical."""
-    today, older = ([one for one in _under(answer, name) if real(answer, one)] for name in (SAME_DAY, OLDER))  # fmt: skip
+    today, older = ([one for one in _under(answer, name) if real(answer, one, True)] for name in (SAME_DAY, OLDER))  # fmt: skip
     today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]  # fmt: skip
     said = [
