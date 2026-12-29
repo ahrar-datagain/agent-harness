@@ -26,7 +26,6 @@ LOCK_WAIT_S = 120.0
 
 type State = Literal["ok", "unmanaged", "no_release", "no_bundle", "bundle_invalid"]
 """unmanaged: no installed release on this machine. Only ok can be a source of skills."""
-type Source = Literal["installed", "candidate"]
 
 
 def _reached(written: Path, walked: Path) -> None:
@@ -105,7 +104,6 @@ class Emitted:
 class Reference:
     """The release that placements are compared with, or why there is none."""
 
-    source: Source
     state: State
     reason: str | None = None
     revision: str | None = None
@@ -114,16 +112,6 @@ class Reference:
     manifest: Manifest | None = None
     closed: bool = False
     """Until this run closed it, it could be written in."""
-
-    def to_dict(self) -> dict[str, object]:
-        return {
-            "source": self.source,
-            "state": self.state,
-            "reason": self.reason,
-            "revision": self.revision,
-            "release_id": self.release_id,
-            "skills": len(self.manifest.skills) if self.manifest else None,
-        }
 
 
 def verified(root: Path, pin: str) -> Manifest:
@@ -314,14 +302,6 @@ def emit(source: Path, store: Store, *, revision: str, pin: str) -> Emitted:
     )
 
 
-def installed(config: paths.HarnessPaths, store: Store) -> Reference:
-    """Resolve the installed release's bundle and verify it. Opens nothing for writing."""
-    found = installation.installed(config)
-    if not installation.managed(config, found):
-        return Reference("installed", "unmanaged", found.reason)
-    return _resolved(found, store)
-
-
 def source(config: paths.HarnessPaths) -> tuple[Reference, Store | None]:
     """The installed release as this machine's source of skills, with its store.
 
@@ -332,50 +312,27 @@ def source(config: paths.HarnessPaths) -> tuple[Reference, Store | None]:
     """
     found = installation.installed(config)
     if not installation.managed(config, found):
-        return Reference("installed", "unmanaged", found.reason), None
+        return Reference("unmanaged", found.reason), None
     try:
         store = Store.of(config)
     except HarnessError as failure:
-        return Reference("installed", "no_release", failure.code, found.revision), None
+        return Reference("no_release", failure.code, found.revision), None
     return _resolved(found, store), store
 
 
 def _resolved(found: installation.Installation, store: Store) -> Reference:
     revision = found.revision
     if revision is None:
-        return Reference("installed", "no_release", found.reason)
+        return Reference("no_release", found.reason)
     try:
         release_id = recorded(store, revision)
     except HarnessError as failure:
-        return Reference("installed", "bundle_invalid", failure.code, revision)
+        return Reference("bundle_invalid", failure.code, revision)
     if release_id is None:
-        return Reference("installed", "no_bundle", "skill_bundle_unrecorded", revision)
+        return Reference("no_bundle", "skill_bundle_unrecorded", revision)
     root = store.root(release_id)
     try:
         spec = verified(root, release_id)
     except HarnessError as failure:
-        return Reference(
-            "installed", "bundle_invalid", failure.code, revision, release_id
-        )
-    return Reference("installed", "ok", None, revision, release_id, root, spec)
-
-
-def records_dir(config: paths.HarnessPaths, root: Path) -> Path:
-    """Where the receipts of placements made from the tree at ``root`` are kept.
-
-    A tree in the store is a release, and its placements have a folder of
-    records of their own. Every other tree is a checkout or an older release.
-    """
-    try:
-        if os.path.samefile(root.parent, config.skill_releases_dir):
-            return config.skill_release_records_dir
-    except OSError:
-        pass
-    return config.skills_dir
-
-
-def candidate(source: Path, pin: str) -> Reference:
-    """A tree to compare with before it is installed, verified exactly as `emit` verifies its source."""
-    root = source.resolve()
-    spec = verified(root, pin)
-    return Reference("candidate", "ok", None, None, spec.release_id, root, spec)
+        return Reference("bundle_invalid", failure.code, revision, release_id)
+    return Reference("ok", None, revision, release_id, root, spec)

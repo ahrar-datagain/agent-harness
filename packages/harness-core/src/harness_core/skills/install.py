@@ -409,7 +409,7 @@ def withdraw(dest: Destination, discovery: set[Path]) -> bool:
     """Take away a link into one of our own releases whose skill the installed one no longer has. False if by now something else
     stands there, or a copy: that stays."""
     with files.exclusive_lock(dest.private / "install.lock"):
-        record, old = dest.read({}), identify(dest.path)
+        record, old = dest.read(), identify(dest.path)
         if record and record.pending and record.pending.phase == "retiring":
             record = settle_link(dest, record, old, write=True)
         if record is None or old is None:

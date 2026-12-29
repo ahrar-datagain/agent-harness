@@ -21,6 +21,7 @@ RULES: Final = (
     "uv run --no-sync pyright --threads 2",
     "uv run --no-sync harness skills validate",
     "uv run --no-sync python -m harness_cli.switched_off",
+    "uv run --no-sync python promises/compare.py",
 )
 _ALL: Final = 'r=0; while read -r c; do o=$($c 2>&1 </dev/null) || { r=1; echo "$o" | tail -15; echo "FAIL $c"; }; done <<"X"\n%s\nX\nexit $r'
 
