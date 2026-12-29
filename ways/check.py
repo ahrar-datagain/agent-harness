@@ -1,4 +1,4 @@
-"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key and an excuse in a comment are found."""
+"""A change is looked at before it's committed: a good one passes, also when it is asked again, a swallowed error, a query in a loop, a key, an excuse in a comment and a mark that allows nothing are found."""
 
 from invented import SHOP, git, harness, shop
 
@@ -36,6 +36,12 @@ git("commit", "-qm", "Many")
 for name in MANY:
     (SHOP / name).write_text((SHOP / name).read_text().replace("return n", "return -n"))
 harness("5-comments", "verify-changed", "--fix", *MANY)
+MARK = "    # harness: allow-loop-io a few at most\n"
+(SHOP / "src/mark.py").write_text(
+    f"def load(db, ids):\n    for one in ids:\n    {MARK}        db.execute('SELECT ?', (one,))\n"
+    f"\n\ndef all_of(db, ids):\n{MARK}    return db.execute('SELECT * FROM json_each(?)', (ids,))\n"
+)
+harness("7-marks", "verify-changed", "src/mark.py")
 (SHOP / "src/nap.py").write_text("import time\n\n\ndef nap() -> None:\n    time.sleep(5)\n")  # fmt: skip
 git("add", "src/nap.py")
 git("commit", "-qm", "Wait for the other side")

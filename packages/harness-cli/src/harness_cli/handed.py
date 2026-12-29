@@ -72,7 +72,6 @@ def _run(opts: argparse.Namespace, config: paths.HarnessPaths, mine: Address, no
     words: list[str] = opts.command[opts.command[:1] == ["--"] :]
     if not words:
         raise handed.No("handed_empty", "Say what is to run, after two dashes: harness handed run -- COMMAND")  # fmt: skip
-    # harness: allow-text it goes into the script that is run
     command = words[0] if len(words) == 1 else shlex.join(words)
     name = opts.name
     if not name:

@@ -1,7 +1,7 @@
 """Fast architectural AST/static sensors with actionable remediation hints.
 
 Turns recurring engineering prose rules into <100ms mechanical backpressure:
-- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O once for each row of a loop (`loops.py` says which loops have none).
+- arch.n_plus_one_loop: DB/HTTP/ORM/LLM/cache I/O once for each row of a Python loop (`loops.py` says which loops have none).
 - arch.silent_except: bare or broad except blocks that swallow failures silently.
 - arch.raw_thread_equality: comparing one actor ID where an alias may own the work.
 - arch.alembic_multi_head: multiple migration heads in touched Alembic directories.
@@ -11,6 +11,7 @@ Turns recurring engineering prose rules into <100ms mechanical backpressure:
 - arch.broad_git_stage: shared-checkout-destroying git add -A / reset --hard in scripts.
 - arch.conflict_marks: the marks of a clash that nobody has solved, in a file of any kind.
 - arch.comment: a touched comment without a link, a tool or the map that needs it (`comments.py`, only in a change).
+- arch.idle_mark: a touched `harness: allow-` where nothing would go off (only in a change).
 
 Configurable per workspace via `.harness-sensors.json` (disable specific rules or add
 path ignore globs without code edits). Strictly advisory/pre-landing — never a PreToolUse block.
@@ -24,7 +25,8 @@ import fnmatch
 import json
 import re
 import subprocess
-from collections.abc import Callable, Collection, Mapping, Sequence
+import traceback
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Final, cast
@@ -43,7 +45,20 @@ ALL_RULES: Final[tuple[str, ...]] = (
     "arch.broad_git_stage",
     "arch.conflict_marks",
     "arch.comment",
+    "arch.idle_mark",
 )
+
+IDLE: Final = "arch.idle_mark"
+STUMBLED: Final = "arch.stumbled"
+"""No rule that anybody can switch off: a check of ours went wrong in this file."""
+_MARK: Final = re.compile(r"\bharness: allow-([\w-]+)")
+_ALLOWS: Final[Mapping[str, str]] = {
+    "loop-io": "arch.n_plus_one_loop",
+    "raw-thread-equality": "arch.raw_thread_equality",
+    "silent-except": "arch.silent_except",
+    "tenant-branch": "arch.hardcoded_customer_branch",
+    "broad-git": "arch.broad_git_stage",
+}
 
 _MODEL_VERSION = re.compile(
     r"(?<![a-z0-9_])(?:(?:chatgpt|gpt|gemini|grok|mai-code|claude(?:-(?!code-)[a-z]+)?)-[0-9]"
@@ -114,10 +129,6 @@ _IGNORE_TENANT_LITERALS: Final[frozenset[str]] = frozenset(
 )
 _BROAD_GIT_RE: Final = re.compile(
     r"\bgit\s+(?:add\s+(?:-A|--all|\.(?:\s|$))|reset\s+--hard|checkout\s+--\s+\.|restore\s+\.(?:\s|$)|clean\s+-[a-zA-Z]*f)"
-)
-_TS_LOOP_RE: Final = re.compile(r"\b(?:for|while)\s*\(")
-_TS_IO_RE: Final = re.compile(
-    r"\bawait\s+(?:fetch|axios\.\w+|prisma\.\w+\.\w+|db\.\w+|client\.\w+|redis\.\w+)\s*\("
 )
 
 
@@ -552,42 +563,6 @@ def _scan_python(
     return findings
 
 
-def _scan_ts_js(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
-    findings: list[SensorFinding] = []
-    if "arch.n_plus_one_loop" in cfg.disabled_rules or (
-        not cfg.check_tests and _is_test_path(rel)
-    ):
-        return findings
-    lines = text.splitlines()
-    # Track simple brace-scoped loop nesting for awaited I/O calls.
-    loop_braces: list[int] = []
-    depth = 0
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if stripped.startswith("//"):
-            continue
-        if _TS_LOOP_RE.search(line):
-            loop_braces.append(depth)
-        if loop_braces and _TS_IO_RE.search(line):
-            if not _has_inline_allow(lines, idx, "harness: allow-loop-io"):
-                findings.append(
-                    SensorFinding(
-                        rule="arch.n_plus_one_loop",
-                        path=rel,
-                        line=idx,
-                        message="Awaited network/DB I/O call inside a loop.",
-                        fix=(
-                            "Batch the operation (bulk endpoint / Promise.all with bounded concurrency / "
-                            "set-based query), or annotate with '// harness: allow-loop-io <reason>'."
-                        ),
-                    )
-                )
-        depth += line.count("{") - line.count("}")
-        while loop_braces and depth <= loop_braces[-1]:
-            loop_braces.pop()
-    return findings
-
-
 def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
     if "arch.broad_git_stage" in cfg.disabled_rules or (
         not cfg.check_tests and _is_test_path(rel)
@@ -615,6 +590,58 @@ def _scan_shell(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
                 )
             )
     return findings
+
+
+def _scan(rel: str, text: str, cfg: SensorConfig) -> list[SensorFinding]:
+    """What the checks find in one file. One that goes wrong in it says so, and the other files are looked at as ever."""
+    ending = Path(rel).suffix.lower()
+    if ending not in (".py", ".sh", ".bash"):
+        return []
+    try:
+        return (_scan_python if ending == ".py" else _scan_shell)(rel, text, cfg)
+    except Exception as exc:
+        last = traceback.extract_tb(exc.__traceback__)[-1]
+        where = f"{type(exc).__name__} at {Path(last.filename).name}:{last.lineno}"
+        return [
+            SensorFinding(
+                STUMBLED,
+                rel,
+                1,
+                f"The harness's own checks went wrong in this file ({where}) and have found nothing in it.",
+                "This is a fault of the harness, not of the file. Hand it on with `harness work add --text`.",
+                "warn",
+            )
+        ]
+
+
+def idle_marks(
+    rel: str, text: str, comments: Iterable[tuple[int, str]], cfg: SensorConfig
+) -> list[SensorFinding]:
+    """The marks in these comments, given with their lines, that allow nothing: without them no check would go off there."""
+    marks = [
+        (first + said.count("\n", 0, one.start()), one[1])
+        for first, said in comments
+        for one in _MARK.finditer(said)
+    ]
+    if not marks or IDLE in cfg.disabled_rules:
+        return []
+    if rel.endswith(".py"):
+        try:
+            ast.parse(text)
+        except SyntaxError, ValueError, RecursionError:
+            return []
+    bare = _scan(rel, _MARK.sub(lambda one: one[0].replace("-", "_", 1), text), cfg)
+    if any(one.rule == STUMBLED for one in bare):
+        return []
+    red = {(one.rule, one.line) for one in bare}
+    found: list[SensorFinding] = []
+    for line, name in marks:
+        rule = _ALLOWS.get(name)
+        if rule in cfg.disabled_rules or {(rule, line), (rule, line + 1)} & red:
+            continue
+        why = f"`{rule}` finds nothing on its line or the one below" if rule else "no check knows it"  # fmt: skip
+        found.append(SensorFinding(IDLE, rel, line, f"`harness: allow-{name}` allows nothing here: {why}.", "Take the mark out."))  # fmt: skip
+    return found
 
 
 MIGRATION_FOLDERS: Final = (("alembic", "versions"), ("migrations", "versions"))
@@ -949,7 +976,8 @@ def scan_paths(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Run all enabled architectural sensors on the specified workspace-relative paths."""
+    """Run all enabled architectural sensors on the specified workspace-relative paths. A file that can't be read is passed
+    over."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     findings: list[SensorFinding] = []
@@ -971,22 +999,16 @@ def scan_paths(
             alembic_dirs.add(full.parent)
             touched_migrations.append(rel)
         if CLASH not in cfg.disabled_rules:
-            with contextlib.suppress(OSError):  # As with the text below.
+            with contextlib.suppress(OSError):
                 left = clash_left.clashes(full.read_bytes())
                 findings.extend(clash_finding(rel, line) for line, _ in left)
-        suffix = full.suffix.lower()
-        if suffix not in (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".bash"):
+        if full.suffix.lower() not in (".py", ".sh", ".bash"):
             continue
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if suffix == ".py":
-            findings.extend(_scan_python(rel, text, cfg))
-        elif suffix in (".ts", ".tsx", ".js", ".jsx", ".mjs"):
-            findings.extend(_scan_ts_js(rel, text, cfg))
-        elif suffix in (".sh", ".bash"):
-            findings.extend(_scan_shell(rel, text, cfg))
+        findings.extend(_scan(rel, text, cfg))
 
     if alembic_dirs:
         findings.extend(

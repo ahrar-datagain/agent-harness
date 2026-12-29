@@ -1085,7 +1085,6 @@ def at_event(event: str, payload: Mapping[str, Any], state: Path) -> str:
         note = _note_of(state, conversation)
         with suppress(OSError):
             has = note.read_text()
-            # harness: allow-private-unlink A mark in our own private state, for the one step that reads it.
             note.unlink()
     elif event == "PostToolUse" and conversation and has:
         files.ensure_private_dir(state / "migrations", base=state)

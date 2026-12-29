@@ -425,7 +425,6 @@ class Destination:
     def forget(self) -> None:
         # The destination lock is held. Never remove lock files or backups.
         with tree.directory(self.private, owned=True) as fd:
-            # harness: allow-private-unlink Private skill ownership receipt under its destination lock.
             os.unlink(self.receipt.name, dir_fd=fd)
             os.fsync(fd)
 

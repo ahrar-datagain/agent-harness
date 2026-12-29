@@ -109,7 +109,6 @@ def later(folder: Path, who: str) -> str:
     mark = _waits(who)
     if not who or not mark.exists() or (text := said(folder)) is None:
         return ""
-    # harness: allow-private-unlink A mark in our own private state, for the one step that reads it.
     mark.unlink(missing_ok=True)
     return text
 

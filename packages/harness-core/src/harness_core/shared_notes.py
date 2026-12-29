@@ -504,13 +504,12 @@ def _here(store: stores.Store) -> dict[str, tuple[Path, str, int]]:
 
 
 def _came(coming: Path) -> dict[str, Path]:
-    """What an earlier visit has brought before it was cut off."""
+    """What an earlier visit has brought before it was cut off. A text that isn't whole is thrown away."""
     found: dict[str, Path] = {}
     for file in coming.iterdir():
         if folders.sha256(file.read_bytes()) == file.name:
             found[file.name] = file
         else:
-            # harness: allow-private-unlink A part of a text that the harness itself was just writing.
             file.unlink()
     return found
 
@@ -637,7 +636,6 @@ def _forget(old: Path, new: Path) -> None:
     names = {one.name for one in new.iterdir()}
     for one in [*old.iterdir()]:
         if one.name not in names and not one.is_dir():
-            # harness: allow-private-unlink The harness's own copy. All else that lay there is in the new state.
             one.unlink()
     marks = Path(folders.AREA) / folders.MARKS
     for one in [*(old / marks).glob("*")]:
@@ -651,9 +649,9 @@ def _forget(old: Path, new: Path) -> None:
 
 def _tidy(top: Path, state: str, now: float) -> None:
     """Take away what nobody can be reading any more, and at once what the place has taken back: that can be a name which may
-    not lie here."""
+    not lie here. The time of a folder says for how long nobody new has come there, and that goes on. One with other folders in
+    it stays, because the harness makes none there."""
     for text in (top / _NEXT).iterdir():
-        # harness: allow-private-unlink The text lies in the copy by now.
         text.unlink()
     for left in top.glob(f"{_STATE}*"):
         if left.name == state:
@@ -661,17 +659,14 @@ def _tidy(top: Path, state: str, now: float) -> None:
         since = left.lstat()
         if not left.is_symlink():
             _forget(left, top / state)
-            # It says for how long nobody new has come there, and that goes on.
             os.utime(left, ns=(since.st_atime_ns, since.st_mtime_ns))
         if now - since.st_mtime < KEPT_S:
             continue
         if left.is_dir() and any(
             one.is_dir() and one.name != folders.AREA for one in left.iterdir()
         ):
-            # The harness makes no other folder there.
             continue
         if left.is_symlink():
-            # harness: allow-private-unlink A link of the harness that was not put in its place.
             left.unlink()
         else:
             shutil.rmtree(left)

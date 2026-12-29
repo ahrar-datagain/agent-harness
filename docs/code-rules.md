@@ -79,12 +79,13 @@ A comment may stay if a program can see one of these:
    For Go, CSS and shell, which the map doesn't have, the same places count.
 
 Everything else that is new or changed is red, and so are the old ones in the innermost function that the change is in. Whoever only takes
-comments out there has not changed it, so the others stay as they are. It never judges what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
+comments out there has not changed it, so the others stay as they are. It never judges what a sentence means. `harness verify-changed --fix PATH` deletes what is red, and
 leaves a file as it is if its code would not be the same afterwards.
 
 It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read
 them. After 30 lines it names the `git diff` that shows the others. In 24 of 60 old ones of the harness stood something that the code can't
-say, such as why a value is what it is. That goes into a name, or into one line with a link.
+say, such as why a value is what it is. Move that first: into a name, into the sentence at the top of the function, or behind a link to the
+ticket or page that explains it. In Python that sentence is the docstring, and it may be longer than 100 characters.
 
 More than 200 at once don't go: it changes nothing and says the number. Look at them first. If they are meant, name it:
 `harness verify-changed --fix --comments 240 PATH`. The answer has that call ready, with its number. A number that is named has to be
@@ -95,3 +96,21 @@ right, also below 200.
 Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts with no ending or a strange one, by their first line.
 Line ends alone are no change. `ast-grep-ignore` silences rules and never hides a comment. A note in JSX beside other code or between two
 texts stays red, because people would see another blank without it: take it out by hand.
+
+## The checks in Python, and their marks
+
+Beside these rules stand a few checks that follow the code. The first lines of `sensors.py` name them all, and `harness sensors PATH` shows
+what they find in a whole file. Where one is wrong, a mark on that line or the one above it lets the place pass:
+
+| Mark | Lets pass |
+| --- | --- |
+| `# harness: allow-loop-io WHY` | `arch.n_plus_one_loop`, a query for each row. It looks only at Python. |
+| `# harness: allow-raw-thread-equality WHY` | `arch.raw_thread_equality` |
+| `# harness: allow-silent-except WHY` | `arch.silent_except` |
+| `# harness: allow-tenant-branch WHY` | `arch.hardcoded_customer_branch` |
+| `# harness: allow-broad-git WHY` | `arch.broad_git_stage`, in shell scripts |
+
+**A mark that allows nothing is a finding, `arch.idle_mark`,** once a change touches the mark or the line below it: no check would go off there,
+or none has that name. Take it out. Old marks elsewhere in the file stay as they are, and so do those of a check that the project has switched off.
+
+If a check of ours goes wrong in a file, `verify-changed` says so in a note, with the place in our code, and still looks at all the others.

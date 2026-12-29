@@ -394,9 +394,9 @@ def _copies(config: paths.HarnessPaths, name: str) -> list[bytes]:
 
 
 def _tidy(config: paths.HarnessPaths, names: Collection[str]) -> None:
+    """Take away the copy of each machine that no longer takes part."""
     for old in _folder(config).glob("*.z"):
         if old.stem.rpartition(".")[0] not in names:
-            # harness: allow-private-unlink The copy of a machine that no longer takes part.
             old.unlink(missing_ok=True)
 
 

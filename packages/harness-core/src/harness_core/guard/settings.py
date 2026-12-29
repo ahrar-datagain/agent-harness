@@ -211,7 +211,6 @@ class Change:
             if _snapshot(self.path)[1] != self.after:
                 raise Edited
             if self.forget:
-                # harness: allow-private-unlink Private per-event ownership receipt under the settings publisher lock.
                 self.record.unlink(missing_ok=True)
             elif files.read_state(self.record) != self.receipt:
                 files.atomic_write(self.record, compact(self.receipt).encode())

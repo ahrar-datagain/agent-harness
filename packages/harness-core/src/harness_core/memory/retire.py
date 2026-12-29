@@ -100,7 +100,6 @@ def put(store: stores.Store, rel: str, sha: str, said: Record | None = None) -> 
             return False
         finally:
             with contextlib.suppress(FileNotFoundError):
-                # harness: allow-private-unlink The harness's own file, which only this call knows.
                 os.unlink(fresh, dir_fd=where)
         os.fsync(where)
     return True
@@ -171,7 +170,6 @@ def take(store: stores.Store, rel: str, sha: str) -> bool:
         for taken in filter(_TAKEN.fullmatch, os.listdir(where)):
             with contextlib.suppress(FileNotFoundError):
                 if _read(where, taken) is not None:
-                    # harness: allow-private-unlink The harness's own mark. The note it is about stays.
                     os.unlink(taken, dir_fd=where)
         os.fsync(where)
     return True
