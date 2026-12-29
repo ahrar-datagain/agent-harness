@@ -26,8 +26,10 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 
 ## Which Command When
 
-**Project lead with captains** — Forward the owner's words to the responsible captain immediately. Keep owner contact, decisions across subjects, genuine escalations and authorized releases.
+**Project lead with captains** — Forward the owner's words to the responsible captain immediately. Assign a captain to any new subject. Keep owner contact, decisions across subjects, genuine escalations and authorized releases.
 The captain owns analysis, code, writers, provider choices and checks. In a project without captains the lead keeps those duties.
+
+`harness --help` lists every command. `harness COMMAND --help` shows how to call it. The list below says when.
 
 - **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
 - **Who does what, what waits for what and what comes next:** `harness desk graph`, [one screen for the whole project](docs/graph.md). With the name
