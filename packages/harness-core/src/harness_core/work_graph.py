@@ -544,9 +544,9 @@ class Look:
         return hand.tip in self.goes or said and hand.tip not in self.landed
 
     def _of(self, address: Address) -> list[Unit]:
-        """The pieces of one thread: what it works on now, and what it has handed in and isn't live yet."""
+        """A thread's hand-ins can outlast it. A newer hand-in includes earlier work unless that work is already going live.
+        A repair is already listed. Otherwise continued activity after a hand-in can be a new piece."""
         who = self.who(address)
-        # A helper that has done its task is over. What it has handed in isn't.
         open_ = address in self.world.states and address not in self.world.done
         name = self.names.get(address, "")
         mine = {unit: hand for (one, unit), hand in self.hands.items() if one == address}  # fmt: skip
@@ -555,22 +555,19 @@ class Look:
         self.old += [unit for unit, hand in left.items() if unit not in waiting and self.now - hand.when < desk.KEPT_S]  # fmt: skip
         found: list[Unit] = []
         taken = set[str]()
-        # The newest first. What lies under a newer one of the same thread went into it, and so did the same commit under another name.
         for unit, hand in sorted(waiting.items(), key=lambda one: -one[1].when):
             if hand.tip not in taken:
-                taken |= {hand.tip, *self._below(hand.tip)}
+                taken.add(hand.tip)
+                taken.update(self._below(hand.tip) - self.goes)
                 found.append(self._handed(who, unit, hand, open_))
         if not open_ or any(one.state in (REPAIR, STUCK) for one in found):
-            # It repairs what came back, and that stands there already.
             return found
         lines = [line for (one, unit), line in self.lines.items() if one == address and unit not in waiting]  # fmt: skip
         line = max(lines, key=lambda one: one.when, default=None)
         handed = max((hand.when for hand in mine.values()), default=0.0)
-        # Whoever is still at it a while after they have handed something in has begun something else, also within one long turn.
         began = max(self.world.began.get(address, 0.0), who.last - QUIET_S)
         state = self.how(address)
         works = state in desk.WORKS or state == "queued"
-        # Whoever has handed something in and rests has nothing else in hand, unless they have said something else since.
         if mine and not (line and line.when > handed) and not (works and began > handed):  # fmt: skip
             return found
         if not works and not self._speaks(line, address, bool(mine)):
