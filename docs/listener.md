@@ -294,8 +294,9 @@ In every list what breaks when the program runs stands before what is only untid
 On Linux every checkout gets a quick look at its new comments, also without an entry in `host.toml`. It asks what `harness verify-changed` asks
 ([`arch.comment`](code-rules.md#archcomment)), about the files that were just changed, and takes about 0.3 seconds. The writer hears once which
 comments can't stay, with file, lines and the call that takes them out. Nothing is said about older ones, nor again at the hand-in.
-Any other finished look is thrown away when its writer edits on. This one is kept and its lines are looked up again, because whoever edits at
-each step would never hear of it. Shell scripts without an ending are only seen by `verify-changed`. Of more than 12 repositories in one folder
+Any other finished look is thrown away when its writer edits on. This one is kept, because whoever edits at each step would never hear of it:
+each comment that still stands between the same two lines is told with its line of now. One that has changed, or something right beside it, is
+left to the next look, because it may be a good one by then. What counts as just written is what the newest commit doesn't have. Shell scripts without an ending are only seen by `verify-changed`. Of more than 12 repositories in one folder
 only those count that `host.toml` names or that the writer has changed something in.
 
 `harness listener` shows hourly queue times,
