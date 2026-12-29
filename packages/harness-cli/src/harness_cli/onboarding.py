@@ -99,7 +99,10 @@ class Links:
             self.shut = report.found.closed
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
-                for home, name in report.retired
+                for home, name, *_ in (
+                    *report.retired,
+                    *(() if repair else report.removed),
+                )
             ]
         else:
             if self.root is None:

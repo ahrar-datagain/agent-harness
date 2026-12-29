@@ -2,7 +2,8 @@
 
 What comes from a release, and every copy, goes through `placing` instead, where
 what it replaces is kept. A link from a checkout is only its text, and one that
-is replaced goes. The steps the two share are here.
+is replaced goes. The steps the two share are here, and so is the end of a link
+whose skill no release has any more.
 """
 
 import os
@@ -409,3 +410,20 @@ def retire(
                 raise HarnessError("skill_path_occupied")
         _discard(dest, pending, plan, old)
     dest.forget()
+
+
+def withdraw(dest: Destination, discovery: set[Path]) -> bool:
+    """Take away a link into one of our own releases whose skill the installed one no longer has. False if by now something else
+    stands there, or a copy: that stays."""
+    with files.exclusive_lock(dest.private / "install.lock"):
+        record, old = dest.read({}), identify(dest.path)
+        if record and record.pending and record.pending.phase == "retiring":
+            record = settle_link(dest, record, old, write=True)
+        if record is None or old is None:
+            return old is None
+        if record.pending or old != record.identity:
+            return False
+        if not (old.target and dest.approved_link(old.target)):
+            return False
+        retire(dest, record, old, discovery)
+    return True

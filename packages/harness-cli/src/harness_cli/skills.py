@@ -19,6 +19,7 @@ from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
 from harness_core.skills import (
     bundle,
+    install,
     kept,
     manifest,
     move,
@@ -1195,8 +1196,8 @@ class ReleaseRows:
     names: tuple[str, ...]
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
-    # Whose and which: what a release has placed and the installed one has no more.
-    retired: list[tuple[int, str]]
+    retired: list[tuple[int, str, str]]
+    removed: list[tuple[int, str]]
 
 
 def _ways(
@@ -1507,7 +1508,7 @@ def _release_rows(
 ) -> ReleaseRows:
     spec, root, pin = found.manifest, found.root, found.release_id
     if spec is None or root is None or pin is None:
-        return ReleaseRows(found, (), [], {}, [])
+        return ReleaseRows(found, (), [], {}, [], [])
     config = paths.resolve()
     seen = placements.inventory(
         homes,
@@ -1522,12 +1523,11 @@ def _release_rows(
     names = tuple(spec.skills)
     position = {name: index for index, name in enumerate(names)}
     notes: dict[tuple[int, int], Refusal] = {}
-    retired: list[tuple[int, str]] = []
+    retired: list[tuple[int, str, str]] = []
+    removed: list[tuple[int, str]] = []
     earlier: set[str] = set()
     listed: dict[tuple[int, int], placements.Placement] = {}
     inside = [home.skills_dir.resolve() for home in homes]
-    # A repair writes where the rule says so. A home that could not be read has no
-    # place in this list, so nothing is written there.
     places = {
         inside[row.home] / row.skill
         for row in seen.placements
@@ -1541,9 +1541,24 @@ def _release_rows(
     for row in seen.placements:
         held = row.release_receipt
         if row.skill not in position:
-            # Somebody's own by now, or gone: then a release has nothing to say about it.
-            if row.kind != "missing" and row.release_record in placements.EQUAL:
-                retired.append((row.home, row.skill))
+            begun = held is not None and held.pending is not None and held.pending.phase == "retiring"  # fmt: skip
+            if (
+                row.kind != "missing"
+                and row.release_record in placements.EQUAL
+                or begun
+            ):
+                place = inside[row.home] / row.skill
+                link = ownership.Destination(place, records, root / "skills" / row.skill, store.releases, "link")  # fmt: skip
+                goes, why = row.kind == "release_link" or begun, ""
+                if goes and repair:
+                    try:
+                        goes = install.withdraw(link, {*inside, *agents})
+                    except (OSError, HarnessError) as exc:
+                        goes, why = False, getattr(exc, "code", "skill_io_error")
+                if goes:
+                    removed.append((row.home, row.skill))
+                else:
+                    retired.append((row.home, row.skill, why))
             continue
         listed[row.home, position[row.skill]] = row
         if held is not None:
@@ -1553,8 +1568,6 @@ def _release_rows(
         note = _left_alone(row, _ways(homes[row.home], display, row.skill))
         if note is not None:
             notes[row.home, position[row.skill]] = note
-    # What a release placed follows to this one by its own record, whatever
-    # release its neighbours came from.
     report = skills.check(
         root,
         homes,
@@ -1566,7 +1579,6 @@ def _release_rows(
         places=places,
     )
     if report.issue:
-        # Verified a moment ago and no longer what the digest names.
         raise HarnessError("skill_bundle_damaged")
     for row in report.rows:
         if row.state == "ok":
@@ -1585,7 +1597,7 @@ def _release_rows(
             )
             if note is not None:
                 notes[row.home, row.skill] = note
-    return ReleaseRows(found, names, list(report.rows), notes, retired)
+    return ReleaseRows(found, names, list(report.rows), notes, retired, removed)
 
 
 def row_words(
@@ -1656,7 +1668,6 @@ def _install_release(
         print(
             "No agent found. Set up an agent or choose its skills folder with --home PROVIDER=DIR."
         )
-        # What belongs to the machine and not to an agent comes all the same.
         return 3 if not args.dry_run and _always() else 0
     report = release_homes(
         found, store, homes, repair=not args.dry_run, display=scanner.display
@@ -1666,7 +1677,6 @@ def _install_release(
         print(f"{refusal.what} {refusal.fix} [{refusal.code}]", file=sys.stderr)
         return 3
     blocked = False
-    # So whoever installs a release sees at the end what came of it, however many lines there are.
     placed = there = left = begun = 0
     for row in report.rows:
         label = scanner.display(homes[row.home].provider)
@@ -1678,7 +1688,6 @@ def _install_release(
             release=True,
         )
         blocked |= needs_user
-        # With something unexpected in the way the skill was placed all the same, and what came is kept.
         if row.state == "ok" or row.reason == "skill_kept_unexpected":
             there += row.action == "none"
             placed += row.action != "none"
@@ -1689,12 +1698,17 @@ def _install_release(
         else:
             placed += 1
         print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
-    for home, name in report.retired:
+    for home, name in report.removed:
+        print(
+            f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
+            f"{'would be ' if args.dry_run else ''}taken away. The installed release no longer has this skill."
+        )
+    for home, name, why in report.retired:
         blocked = True
         left += 1
         print(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
-            f"{RETIRED.what} {RETIRED.fix} [{RETIRED.code}]"
+            f"{RETIRED.what} {RETIRED.fix} [{why or RETIRED.code}]"
         )
     for item in _left_open(homes, report.names, scanner.display):
         blocked = True
