@@ -5,7 +5,7 @@ requirements. Compare a keyed relational read or existing projection on
 the same permission scopes and expected results first. Keep authoritative
 edits in the owning store.
 
-- Choose one versioned input per document. Map the stable identity, tenant,
+- Choose one versioned input per document. Map the stable ID, access scope,
   queryable fields, analyzer, keywords, sortable values and nested data
   from actual queries. Bound field growth from customizable attributes.
   Avoid mapping every arbitrary input key. Reindex when mapping changes
@@ -18,7 +18,7 @@ edits in the owning store.
   refresh interval, rejection rate, merge pressure and freshness.
 - Apply access filters before hits, highlights, facets, counts and exports.
   Avoid trusting stale index permissions after revocation. Test a move
-  between tenants. Report approximate totals explicitly. For consistent
+  between access scopes. Report approximate totals explicitly. For consistent
   deep pagination use a stable tie breaker and [point in time with search after](https://docs.opensearch.org/latest/search-plugins/searching-data/paginate/).
   Close the search context when done.
 - Measure shard sizes and fan-out, hot shards, heap, disk, query tail latency
