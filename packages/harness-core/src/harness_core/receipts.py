@@ -24,7 +24,7 @@ import subprocess
 import time
 import warnings
 import zlib
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -102,44 +102,6 @@ CREATE INDEX IF NOT EXISTS step_history_flake
 CREATE INDEX IF NOT EXISTS step_history_time
   ON step_history(created_at);
 
-CREATE TABLE IF NOT EXISTS review_receipts(
-  review_id TEXT PRIMARY KEY,
-  repo TEXT NOT NULL,
-  tree_sha TEXT NOT NULL,
-  targets_hash TEXT NOT NULL,
-  author_provider TEXT NOT NULL,
-  reviewer_provider TEXT NOT NULL,
-  reviewer_model TEXT NOT NULL DEFAULT '',
-  cross_provider INTEGER NOT NULL DEFAULT 0,
-  verdict TEXT NOT NULL DEFAULT 'pass',
-  summary TEXT NOT NULL DEFAULT '',
-  thread_id TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
-) STRICT;
-CREATE INDEX IF NOT EXISTS review_receipts_lookup
-  ON review_receipts(repo, tree_sha, created_at DESC);
-CREATE INDEX IF NOT EXISTS review_verdicts
-  ON review_receipts(repo, tree_sha, verdict, cross_provider);
-CREATE INDEX IF NOT EXISTS review_receipts_time
-  ON review_receipts(created_at);
-
--- A review is a verdict on each repository it was given, at that repository's tree. Its
--- row in `review_receipts` names them together, which is all an older build writes and reads.
-CREATE TABLE IF NOT EXISTS review_trees(
-  seq INTEGER PRIMARY KEY,
-  review_id TEXT NOT NULL,
-  repo TEXT NOT NULL,
-  tree_sha TEXT NOT NULL,
-  verdict TEXT NOT NULL,
-  cross_provider INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  UNIQUE(review_id, repo)
-) STRICT;
-CREATE INDEX IF NOT EXISTS review_trees_verdicts
-  ON review_trees(repo, tree_sha, verdict, cross_provider, seq);
-CREATE INDEX IF NOT EXISTS review_trees_newest
-  ON review_trees(repo, tree_sha, seq);
-
 CREATE TABLE IF NOT EXISTS visual_receipts(
   visual_id TEXT PRIMARY KEY,
   repo TEXT NOT NULL,
@@ -205,57 +167,8 @@ CREATE INDEX IF NOT EXISTS review_dispatches_work
   ON review_dispatches(work_id, contract_gen, created_at DESC);
 CREATE INDEX IF NOT EXISTS review_dispatches_created ON review_dispatches(created_at);
 
-CREATE TABLE IF NOT EXISTS walkthrough_receipts(
-  walkthrough_id TEXT PRIMARY KEY,
-  attempt_seq INTEGER NOT NULL DEFAULT 0,
-  work_id TEXT NOT NULL DEFAULT '',
-  contract_gen INTEGER NOT NULL DEFAULT 0,
-  repo TEXT NOT NULL,
-  tree_sha TEXT NOT NULL,
-  targets_hash TEXT NOT NULL,
-  policy_hash TEXT NOT NULL,
-  environment TEXT NOT NULL DEFAULT 'local',
-  base_url TEXT NOT NULL DEFAULT '',
-  deployed_frontend_sha TEXT NOT NULL DEFAULT '',
-  deployed_backend_sha TEXT NOT NULL DEFAULT '',
-  deployment_id TEXT NOT NULL DEFAULT '',
-  effective_role TEXT NOT NULL DEFAULT '',
-  certified_eligible INTEGER NOT NULL DEFAULT 1,
-  routes_json TEXT NOT NULL DEFAULT '[]',
-  steps_json TEXT NOT NULL DEFAULT '[]',
-  observations_json TEXT NOT NULL DEFAULT '[]',
-  assertions_json TEXT NOT NULL DEFAULT '[]',
-  manifest_sha TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL DEFAULT 'started',
-  ok INTEGER NOT NULL DEFAULT 0,
-  review_verdict TEXT NOT NULL DEFAULT 'pending',
-  author_provider TEXT NOT NULL DEFAULT '',
-  author_thread TEXT NOT NULL DEFAULT '',
-  reviewer_provider TEXT NOT NULL DEFAULT '',
-  reviewer_model TEXT NOT NULL DEFAULT '',
-  reviewer_thread TEXT NOT NULL DEFAULT '',
-  reviewer_run_id TEXT NOT NULL DEFAULT '',
-  dispatch_id TEXT NOT NULL DEFAULT '',
-  cross_provider INTEGER NOT NULL DEFAULT 0,
-  review_summary TEXT NOT NULL DEFAULT '',
-  thread_id TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-) STRICT;
-CREATE INDEX IF NOT EXISTS walkthrough_receipts_lookup
-  ON walkthrough_receipts(repo, tree_sha, created_at DESC, attempt_seq DESC);
-CREATE INDEX IF NOT EXISTS walkthrough_receipts_work
-  ON walkthrough_receipts(work_id, contract_gen, created_at DESC, attempt_seq DESC);
-CREATE INDEX IF NOT EXISTS walkthrough_scope
-  ON walkthrough_receipts(repo, tree_sha, work_id, contract_gen, created_at, attempt_seq);
-CREATE INDEX IF NOT EXISTS walkthrough_rejected
-  ON walkthrough_receipts(repo, tree_sha, created_at, attempt_seq) WHERE review_verdict='fail';
-CREATE INDEX IF NOT EXISTS walkthrough_verdicts
-  ON walkthrough_receipts(repo, tree_sha, review_verdict, cross_provider, updated_at, created_at, attempt_seq);
 CREATE INDEX IF NOT EXISTS visual_rejected
   ON visual_receipts(repo, tree_sha, created_at) WHERE review_verdict='fail';
-CREATE INDEX IF NOT EXISTS walkthrough_receipts_time
-  ON walkthrough_receipts(created_at);
 
 CREATE TABLE IF NOT EXISTS walks(
   id INTEGER PRIMARY KEY,
@@ -284,16 +197,10 @@ def db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
     return config.state / "receipts" / (radar.workspace_id(workspace) + ".sqlite3")
 
 
-# What every program that writes to this store keeps to, whatever version it is: SQLite
-# runs these for each of them. A run and a review go only when nothing recorded before
-# them is left. An older build removes by the clock, and after that has stepped back it
-# would take a rejection and leave the pass before it, which would then count again. Its
-# statement passes over such a row, and ends as before.
 RULES: Final = {
-    f"{table}_go_in_order": f"""BEFORE DELETE ON {table}
-      WHEN EXISTS (SELECT 1 FROM {table} WHERE rowid < OLD.rowid)
+    "receipts_go_in_order": """BEFORE DELETE ON receipts
+      WHEN EXISTS (SELECT 1 FROM receipts WHERE rowid < OLD.rowid)
       BEGIN SELECT RAISE(IGNORE); END"""
-    for table in ("receipts", "review_receipts")
 }
 
 
@@ -344,18 +251,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                     )
-            wt_cols = {
-                r["name"]
-                for r in conn.execute("PRAGMA table_info(walkthrough_receipts)")
-            }
-            if "evaluator_identity_source" not in wt_cols:
-                conn.execute(
-                    "ALTER TABLE walkthrough_receipts ADD COLUMN evaluator_identity_source TEXT NOT NULL DEFAULT ''"
-                )
-            if "version_url" not in wt_cols:
-                conn.execute(
-                    "ALTER TABLE walkthrough_receipts ADD COLUMN version_url TEXT"
-                )
             vis_cols = {
                 str(r["name"])
                 for r in conn.execute("PRAGMA table_info(visual_receipts)").fetchall()
@@ -374,7 +269,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
             for table, columns in (
                 ("receipts", verification_cols),
                 ("visual_receipts", vis_cols),
-                ("walkthrough_receipts", wt_cols),
             ):
                 if "author_model" not in columns:
                     # harness: allow-loop-io bounded one-time DDL migration
@@ -384,17 +278,12 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
                     )
-            for table, columns in (
-                ("visual_receipts", vis_cols),
-                ("walkthrough_receipts", wt_cols),
-            ):
-                for column, kind in (
-                    ("host_model", "TEXT"),
-                    ("host_model_at", "INTEGER"),
-                ):
-                    if column not in columns:
-                        # harness: allow-loop-io bounded one-time DDL migration
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+            for column, kind in (("host_model", "TEXT"), ("host_model_at", "INTEGER")):
+                if column not in vis_cols:
+                    # harness: allow-loop-io bounded one-time DDL migration
+                    conn.execute(
+                        f"ALTER TABLE visual_receipts ADD COLUMN {column} {kind}"
+                    )
             for column in ("issuer_ids_json", "reviewer_ids_json"):
                 if column not in disp_cols:
                     # harness: allow-loop-io bounded one-time DDL migration
@@ -414,28 +303,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                     conn.execute(
                         f"ALTER TABLE visual_receipts ADD COLUMN {col_name} {col_ddl}"
                     )
-            rev_cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(review_receipts)").fetchall()
-            }
-            for col_name, col_ddl in (
-                ("author_thread", "TEXT NOT NULL DEFAULT ''"),
-                ("reviewer_thread", "TEXT NOT NULL DEFAULT ''"),
-                ("reviewer_run_id", "TEXT NOT NULL DEFAULT ''"),
-                ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
-                ("authenticated", "INTEGER NOT NULL DEFAULT 0"),
-                ("targets_json", "TEXT"),
-                ("by_repository", "INTEGER NOT NULL DEFAULT 0"),
-            ):
-                if col_name not in rev_cols:
-                    # harness: allow-loop-io bounded one-time DDL schema migration
-                    conn.execute(
-                        f"ALTER TABLE review_receipts ADD COLUMN {col_name} {col_ddl}"
-                    )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS review_verdicts_joined ON review_receipts("
-                "repo, tree_sha, verdict, cross_provider) WHERE by_repository=0"
-            )
             _number_capture_verdicts(conn)
             put_rules_in(conn, RULES)
             try:
@@ -903,23 +770,16 @@ _PAST_ITS_DAYS: Final = """DELETE FROM {0} WHERE rowid < COALESCE(
 
 
 def _prune_conn(conn: sqlite3.Connection, *, now: int) -> None:
-    """Remove the runs and reviews that are past their days, oldest recorded first.
+    """Remove the runs that are past their days, oldest recorded first.
 
-    A run and a review are judged in the order they were recorded, so they go in that
+    A run is judged in the order it was recorded, so it goes in that
     order too: none goes while one recorded before it stays. After the clock has stepped
-    back, a failure or a rejection carries an earlier time than the pass before it.
+    back, a failure carries an earlier time than the pass before it.
     Removed by its time it would go first, and that pass would count again. A row whose
     time does not fit its place is therefore kept longer, never less long.
     """
     cutoff = now - RETENTION_DAYS * 86_400
     conn.execute(_PAST_ITS_DAYS.format("receipts"), (cutoff,))
-    conn.execute(_PAST_ITS_DAYS.format("review_receipts"), (cutoff,))
-    # A review's repositories go with it, and so do those of a review that an older
-    # build removed.
-    conn.execute(
-        """DELETE FROM review_trees WHERE NOT EXISTS (
-             SELECT 1 FROM review_receipts r WHERE r.review_id=review_trees.review_id)"""
-    )
     conn.execute("DELETE FROM step_history WHERE created_at < ?", (cutoff,))
     r_cnt = int(conn.execute("SELECT COUNT(*) FROM receipts").fetchone()[0])
     if r_cnt > MAX_RECEIPTS:
@@ -1424,37 +1284,6 @@ def _failed_later(
     return cancelled
 
 
-def get_receipts(
-    config: paths.HarnessPaths, workspace: Path, receipt_ids: Sequence[str]
-) -> dict[str, dict[str, Any]]:
-    """One indexed lookup batch. Missing references are absent from the result.
-
-    `failed_later` names the later failed run that cancels the receipt (`_failed_later`),
-    if there is one.
-    """
-    if not receipt_ids:
-        return {}
-    with open_db(config, workspace) as conn:
-        if conn is None:
-            return {}
-        try:
-            rows = conn.execute(
-                """SELECT r.rowid AS n, r.* FROM json_each(?) ids JOIN receipts r
-                   ON r.receipt_id = ids.value""",
-                (json.dumps(list(dict.fromkeys(receipt_ids))),),
-            ).fetchall()
-            failed = _failed_later(conn, workspace, rows)
-            return {
-                r["receipt_id"]: {
-                    **_row_to_receipt(r),
-                    "failed_later": failed.get(r["receipt_id"], ""),
-                }
-                for r in rows
-            }
-        except sqlite3.Error as exc:
-            raise HarnessError("receipt_read_failed") from exc
-
-
 def latest_passing_ts(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -1871,36 +1700,6 @@ class _ReviewSubject:
         )
 
 
-@dataclass(frozen=True)
-class EvaluationProducers:
-    """Who produced an item, and so who is not independent of it.
-
-    Two levels, each stated here and nowhere else. No hand in the item: none of a
-    thread's IDs is in `threads`, the IDs recorded for anyone who acted on it in any
-    role. An independent judge of the item: no hand in it, and a model family that is
-    known and is none of `families`, every family that its owner, whoever handed it in,
-    and the author of the evidence being judged can be of.
-
-    `unknown` names a producer that can be of any family. Then nobody can be shown to be
-    an independent judge of the item, and `families` is empty.
-    """
-
-    threads: frozenset[str]
-    families: frozenset[str]
-    exclusions: dict[str, str]
-    # The capture's model: the one it saved, or the one the host recorded for it.
-    capture_model: str = ""
-    unknown: str = ""
-
-    def conflict(
-        self, reviewer_ids: frozenset[str], family: frozenset[str] | None
-    ) -> str:
-        """Why a reviewer with these IDs and this family is no independent judge. Empty when it is."""
-        if not reviewer_ids.isdisjoint(self.threads):
-            return "self_review_rejected"
-        return _lineage_conflict(self.families, family)
-
-
 RunModels = Mapping[tuple[str, float], t3_runs.ModelAt | None]
 
 
@@ -1959,82 +1758,10 @@ def _capture_note(capture: Mapping[str, Any]) -> _Note:
     )
 
 
-def _producer_notes(rows: Sequence[sqlite3.Row]) -> list[_Note]:
-    """An owner or submitter note is one row per ID the author had. Read it back as one.
-
-    A row that saved no model carries every time its thread acted, and each is its own
-    question to the host. A row from a store that an older build last wrote names neither
-    the thread that acted nor a time: its saved model is all it proves.
-    """
-    notes: set[_Note] = set()
-    for r in rows:
-        if r["role"] not in ("owner", "submitter"):
-            continue
-        keys = r.keys()
-        thread = str(r["actor_thread"]) if "actor_thread" in keys else ""
-        try:
-            seen: object = json.loads(r["seen_json"]) if "seen_json" in keys else []
-        except ValueError as exc:
-            raise HarnessError("work_provenance_incomplete") from exc
-        if not isinstance(seen, list) or not all(
-            isinstance(v, int) for v in cast(list[object], seen)
-        ):
-            raise HarnessError("work_provenance_incomplete")
-        for instant in (cast(list[int], seen) if thread else []) or [0]:
-            notes.add(
-                _Note(
-                    str(r["role"]), thread, str(r["provider"]), str(r["model"]), instant
-                )
-            )
-    return sorted(notes)
-
-
 def _read_runs(notes: Iterable[_Note]) -> RunModels:
     """One read for every record that saved no model, however many there are."""
     pairs = sorted({pair for note in notes if (pair := note.read())})
     return t3_runs.models_at(pairs) if pairs else {}
-
-
-def item_producers(
-    rows: Sequence[sqlite3.Row],
-    runs: RunModels | None = None,
-) -> EvaluationProducers:
-    """Who produced the item these rows are about, as the one object every verdict is judged against.
-
-    `rows` are the item's parties. A producer that can be of any family is an answer, not an error:
-    `unknown` names it. `runs` is the `lineage_runs` answer of a caller that
-    read the host once.
-    """
-    threads = {str(r["thread_id"]).strip() for r in rows} - {""}
-    try:
-        notes = _producer_notes(rows)
-    except HarnessError as exc:
-        if exc.code != "work_provenance_incomplete":
-            raise
-        return EvaluationProducers(
-            frozenset(threads), frozenset(), {}, unknown="producer"
-        )
-    if runs is None:
-        runs = _read_runs(notes)
-    by_role: dict[str, set[str]] = {}
-    models: dict[str, str] = {}
-    unknown = ""
-    for note in notes:
-        model, resolved = note.resolve(runs)
-        if not resolved:
-            unknown = unknown or note.role
-            continue
-        models.setdefault(note.role, model)
-        by_role.setdefault(note.role, set()).update(resolved)
-    return EvaluationProducers(
-        frozenset(threads),
-        frozenset()
-        if unknown
-        else frozenset(f for group in by_role.values() for f in group),
-        {k: ".".join(sorted(v)) for k, v in by_role.items()},
-        models.get("capture", ""),
-        unknown,
-    )
 
 
 def _actor_aliases(raw: object) -> frozenset[str]:
@@ -3423,37 +3150,6 @@ def _number_capture_verdicts(conn: sqlite3.Connection) -> None:
         WHERE review_verdict IN ('pass','fail') AND NOT EXISTS (
           SELECT 1 FROM capture_verdicts WHERE kind='visual' AND receipt_id=c.visual_id)
         ORDER BY updated_at, created_at, rowid""")
-
-
-def covers_files(files: Sequence[str]) -> Callable[[Iterable[str]], bool]:
-    """Whether some paths cover every one of these files.
-
-    A path covers a file when it is that file or a folder above it. No paths cover
-    nothing, and nothing covers an empty list of files. The work is the paths plus
-    the files times their depth, not their product.
-    """
-    chains = [
-        ["/".join(parts[:depth]) for depth in range(len(parts), 0, -1)]
-        for parts in (file.split("/") for file in files)
-    ]
-
-    def covered(paths_given: Iterable[str]) -> bool:
-        given = set(paths_given)
-        return bool(chains) and all(not given.isdisjoint(c) for c in chains)
-
-    return covered
-
-
-def touching(paths: Iterable[str]) -> Callable[[Iterable[str]], bool]:
-    """Whether some files have one in common with these paths. Either can be a folder above the other."""
-    given = {str(path) for path in paths}
-    above = {folder for path in given for folder in _above(path)}
-
-    @functools.cache
-    def one(file: str) -> bool:
-        return file in given or file in above or not given.isdisjoint(_above(file))
-
-    return lambda files: any(map(one, files))
 
 
 def standing_rejection(
