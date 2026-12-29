@@ -370,7 +370,7 @@ class Look:
         return repo in self.repos if repo else self.world.now(lead) in {self.lead, *self.its}  # fmt: skip
 
     def _git(self) -> None:
-        """What stands on the main line, and which commit lies on top of which. One round of questions for each repository."""
+        """Compare hand-ins with the main line, the running version and later hand-ins by the same writer in one batch per repository."""
         hands = {key: hand for key, hand in self.hands.items() if self._recent(hand)}
         tips = {hand.tip for hand in hands.values()} | {line.tip for key, line in self.lines.items() if line.tip and key[0] in self.its}  # fmt: skip
         self.missing = {hand.tip for hand in hands.values()}
@@ -387,14 +387,17 @@ class Look:
                 self.bare |= {hand.tip for hand in hands.values() if was.get(full[hand.tip], hand.when) < hand.when}  # fmt: skip
                 above = parity.outside(runs.repo, there, [runs.line]) if there else {}
                 self.above |= above
-                # Whoever hands in several pieces often puts the earlier ones anew into a later one.
                 later = self._later(hands, full)
                 own = self._own(there & above.keys())
                 self.own |= {name: (repo, runs.repo, own[one]) for name, one in full.items() if one in own}  # fmt: skip
-                pairs = {(part, new) for one, its in own.items() for new in (runs.line, *later.get(one, ())) for part in its if len(above[part]) < 2}  # fmt: skip
-                has = self._asks_git(runs.repo, runs.line, pairs)
-                # Where the project says how to see what runs, being on the line is only half the way.
                 waits = parity.outside(runs.repo, there, [runs.tip]) if runs.sees and runs.tip and runs.tip != runs.line else {}  # fmt: skip
+                pairs = set[tuple[str, str]]()
+                for one, parts in own.items():
+                    targets = {runs.line, *later.get(one, ())}
+                    if one in waits:
+                        targets.add(runs.tip)
+                    pairs.update((part, new) for part in parts if len(above[part]) < 2 for new in targets)  # fmt: skip
+                has = self._asks_git(runs.repo, runs.line, pairs)
                 landed: dict[str, list[str]] = {}
                 for name, one in full.items():
                     if one and (one not in above or _stands(has, own[one], runs.line)):
@@ -402,7 +405,9 @@ class Look:
                         landed[name] = own.get(one) or [one]
                         if runs.sees and not runs.tip:
                             self.unseen.add(name)
-                        if one in waits and one not in above:
+                        if one in waits and (
+                            one not in above or not _stands(has, own[one], runs.tip)
+                        ):
                             self.goes.add(name)
                     elif any(_stands(has, own.get(one, ()), new) for new in later.get(one, ())):  # fmt: skip
                         self.went_in.add(name)

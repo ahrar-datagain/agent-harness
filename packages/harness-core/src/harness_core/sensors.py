@@ -1027,7 +1027,8 @@ def scan_paths(
     if TRAVELS not in cfg.disabled_rules:
         from harness_core import travels
 
+        fix = f"Add it to the list that [travels] in {travels.SETTINGS} names. If this line never runs there, it goes into the function that needs it, and why into [travels.stays]."
         gaps = travels.gaps(ws, {*rel_paths})
-        findings += [SensorFinding(TRAVELS, *gap) for gap in gaps]
+        findings += [SensorFinding(TRAVELS, *gap, fix) for gap in gaps]
 
     return sorted(findings, key=lambda f: (f.path, f.line, f.rule))
