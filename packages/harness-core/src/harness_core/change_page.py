@@ -183,7 +183,9 @@ def records(
     wanted = set(tickets.values()) - {""}
     wishes = wish_to_live.of(config.state, world, wanted, repository=root) if wanted else {}
     out = {versions[c][0] for c in shown}
-    trials = {x["new"]: x for x in ways.rows(root) if x["new"] in out}
+    history = ways.rows(root)
+    trials = {x["new"]: x for x in history if x["new"] in out}
+    pictures = change_pictures.match(history, runs, commits, versions, hands)
     results = {v: x["ways"] for v, x in trials.items()}
     scripts = {(v, f"ways/{name}.py"): row for v, rows in results.items() for name, row in rows.items() if re.fullmatch(r"[\w-]+", name)}
     for at, body in older_git.blobs(root, scripts):
@@ -223,6 +225,7 @@ def records(
             ways=results.get(version, {}),
             own=own.get(c, []),
             machine="" if who[0] == world.here else world.told.get(who[0], ("", 0))[0],
+            picture=pictures.get(c),
             writer=who,
             earlier=earlier,
             expired=not s.people,
