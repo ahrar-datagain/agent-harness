@@ -1535,9 +1535,11 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
         came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
         begins = lands.get(about["id"], {}).get("since", math.inf)
-        now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]], sorted(mine)]
+        heads = [*about["lines"], *([runs.tip] if runs and runs.sees else []), *[*came.values()][-1:]]
         at, known = seen.get(git, ([], []))
-        new = [mine[id_] for id_ in (mine.keys() if at != now_[git][0] else mine.keys() - {*known})]
+        checked = mine.keys() & set(known) if at == heads else set[str]()
+        new = sorted((x for id_, x in mine.items() if id_ not in checked), key=lambda x: x.when, reverse=True)[:40]
+        now_[git] = [heads, sorted(checked | {x.short for x in new})]
         full = dict(zip(new, who_has.commits_of(repo, [x.tip for x in new]), strict=True)) if new else {}
         if not runs or not any(full.values()) or not (live := older_git.version(repo).tip):
             continue
