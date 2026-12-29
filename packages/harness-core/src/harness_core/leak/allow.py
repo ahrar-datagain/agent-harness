@@ -1,12 +1,3 @@
-"""``leak-allow-binary``: the committed list of binary files a repository may hold (G.1).
-
-One entry per line, ``<path glob> <reason>``; ``#`` starts a comment line. The glob is a repository-relative POSIX
-glob (``**`` spans folders); it names a path (its first segment has no wildcard) and a literal extension (its
-last segment ends in ``.<letters or digits>`` with no wildcard after the dot). The reason is required. A bad line is
-refused loudly with its line number. An allowed binary is still checked: a SQLite store is refused whatever the list
-says, and its printable strings are scanned like text.
-"""
-
 import re
 from pathlib import Path, PurePosixPath
 from typing import Final, Self, final
@@ -50,23 +41,18 @@ class AllowBinary:
                 or not _EXTENSION.fullmatch(last)
                 or _WILDCARDS & set(ext)
             ):
-                raise LeakError(
-                    "leak_allow_binary_bad_line", rule="G.1", detail={"line": number}
-                )
+                raise LeakError("leak_allow_binary_bad_line", rule="G.1", detail={"line": number})
             entries.append((number, glob, reason))
         return cls(tuple(entries))
 
     @classmethod
     def load(cls, path: Path) -> Self:
-        """Load the file; a repository without one allows no binary."""
         try:
             data = path.read_bytes()
         except FileNotFoundError:
             return cls.empty()
         except OSError as exc:
-            raise LeakError(
-                "leak_list_unreadable", rule="G.1", detail={"errno": exc.errno or 0}
-            ) from None
+            raise LeakError("leak_list_unreadable", rule="G.1", detail={"errno": exc.errno or 0}) from None
         try:
             return cls.parse(data.decode("utf-8"))
         except UnicodeDecodeError:
@@ -77,10 +63,7 @@ class AllowBinary:
         return any(p.full_match(glob) for _, glob, _ in self._entries)
 
     def canonical(self) -> str:
-        """The entries in a stable form, for the ruleset hash."""
-        return "\n".join(
-            sorted(f"{glob}\t{reason}" for _, glob, reason in self._entries)
-        )
+        return "\n".join(sorted(f"{glob}\t{reason}" for _, glob, reason in self._entries))
 
     def __repr__(self) -> str:
         return f"AllowBinary(entries={len(self._entries)})"

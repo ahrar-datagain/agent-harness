@@ -61,9 +61,7 @@ def call_kind(call: ast.Call) -> str | None:
         "count",
         "filter",
     }:
-        receiver = (
-            getattr(f.value, "id", getattr(f.value, "attr", "")).lower().strip("_")
-        )
+        receiver = getattr(f.value, "id", getattr(f.value, "attr", "")).lower().strip("_")
         return RECEIVERS.get(receiver)
     return None
 
@@ -111,11 +109,7 @@ def inspect_python(source: str) -> list[Hit]:
                 visit(node.elt, scope, depth)
             return
         if isinstance(node, ast.Compare) and depth:
-            if any(
-                isinstance(op, (ast.In, ast.NotIn))
-                and isinstance(seq, (ast.List, ast.ListComp))
-                for op, seq in zip(node.ops, node.comparators)
-            ):
+            if any(isinstance(op, (ast.In, ast.NotIn)) and isinstance(seq, (ast.List, ast.ListComp)) for op, seq in zip(node.ops, node.comparators)):
                 hits.append(Hit(scope, "linear_membership", node.lineno))
         if isinstance(node, ast.Call):
             kind = call_kind(node)
@@ -196,20 +190,14 @@ def inspect_file(p: Path) -> list[Hit]:
 
 
 def main() -> int:
-    cli = argparse.ArgumentParser(
-        description="Offline file review. Compare one source file with its earlier version without executing either."
-    )
+    cli = argparse.ArgumentParser(description="Offline file review. Compare one source file with its earlier version without executing either.")
     cli.add_argument("file", type=Path)
     cli.add_argument("--before", type=Path)
     args = cli.parse_args()
     try:
         if args.before and args.before.suffix != args.file.suffix:
             raise ValueError
-        prior = (
-            Counter((h.scope, h.kind) for h in inspect_file(args.before))
-            if args.before
-            else Counter()
-        )
+        prior = Counter((h.scope, h.kind) for h in inspect_file(args.before)) if args.before else Counter()
         seen = Counter()
         rows = []
         for scope, kind, line in sorted(inspect_file(args.file), key=lambda h: h.line):

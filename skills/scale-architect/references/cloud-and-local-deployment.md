@@ -2,9 +2,9 @@
 
 Record environment, build, active versions, role, mode, effective settings,
 topology and observation window. Check producer, consumer, storage and
-returned business result independently. Compare local, test and deployed
+returned result independently. Compare local, test and deployed
 observations side by side. Keep private identifiers local. Never list
-secret values, inspect message contents or enumerate customer keys.
+secret values, inspect message contents or enumerate stored keys.
 
 ## Local and self-managed
 

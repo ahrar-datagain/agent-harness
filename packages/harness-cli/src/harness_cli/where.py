@@ -9,17 +9,17 @@ from harness_core import needs, screen, where
 
 
 def _parts(found: dict[str, Any], working: Sequence[dict[str, Any]]) -> str:
-    said = [f"{screen.name(found['project'])} at {found['commit']}: {found['files']:,} files in {len(found['parts'])} parts"]  # fmt: skip
+    said = [f"{screen.name(found['project'])} at {found['commit']}: {found['files']:,} files in {len(found['parts'])} parts"]
     if found["alone"]:
         said[0] += f", and {found['alone']} that belong to none"
     for part in sorted(found["parts"], key=lambda part: -part["lines"]):
         week = part["week"].get("commits", 0)
-        said.append(f"\n{part['id']:2}. {part['name']}  ({part['files']} files, {part['lines']:,} lines, {week} changes in 7 days)")  # fmt: skip
+        said.append(f"\n{part['id']:2}. {part['name']}  ({part['files']} files, {part['lines']:,} lines, {week} changes in 7 days)")
         said += [f"    {part['does']}"] if part["does"] else []
         said += [f"    In it: {', '.join(part['within'])}"] if part["within"] else []
-        said += [f"    At work: {screen.line(one['title'], 90)} ({screen.line(one['state'])})" for one in working if part["id"] in one["parts"]]  # fmt: skip
+        said += [f"    At work: {screen.line(one['title'], 90)} ({screen.line(one['state'])})" for one in working if part["id"] in one["parts"]]
     if why := found["named"].get("why_not"):
-        said.append(f"\nSome names come from folders for now ({why}). The model will be asked again.")  # fmt: skip
+        said.append(f"\nSome names come from folders for now ({why}). The model will be asked again.")
     return "\n".join(said)
 
 
@@ -45,24 +45,20 @@ def run(argv: Sequence[str]) -> int:
         action="store_true",
         help="the ways through the program, step by step, with the data that each step reads and changes",
     )
-    parser.add_argument(
-        "--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout"
-    )
+    parser.add_argument("--repo", type=Path, default=Path(), metavar="FOLDER", help="another checkout")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if bool(args.words) + bool(args.show) + args.parts + args.ways != 1:
-        parser.error(
-            'say one of these: "a few words", --show FILE:NAME, --parts, --ways'
-        )
+        parser.error('say one of these: "a few words", --show FILE:NAME, --parts, --ways')
     root = args.repo.resolve()
     try:
         if not needs.fits("harness where", root):
-            print(f"{needs.lacks('harness where', root)} Search with `git grep`.", file=sys.stderr)  # fmt: skip
+            print(f"{needs.lacks('harness where', root)} Search with `git grep`.", file=sys.stderr)
             return 1
         if args.ways:
             from harness_core import ways_found
 
-            data, text = (ways_found.data(root), "") if args.json else ({}, ways_found.told(root))  # fmt: skip
+            data, text = (ways_found.data(root), "") if args.json else ({}, ways_found.told(root))
         elif args.parts:
             parts, working = where.parts(root), where.working(root)
             data, text = {**parts, "working": working}, _parts(parts, working)
@@ -73,7 +69,7 @@ def run(argv: Sequence[str]) -> int:
                     data, text = where.data(maps, found), where.shown(found)
                 else:
                     found, also = where.look(maps, " ".join(args.words))
-                    data, text = where.data(maps, found, also), where.text(maps, found, also, root=root)  # fmt: skip
+                    data, text = where.data(maps, found, also), where.text(maps, found, also, root=root)
                 data["ways"] = where.ways_at(root, [where.at(one) for one in found])
     except where.NoAnswer as exc:
         print(exc.why, file=sys.stderr)

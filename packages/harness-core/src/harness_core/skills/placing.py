@@ -1,16 +1,3 @@
-"""Put a skill from a release into its place with one exchange, and keep what stood there.
-
-An installation is five steps. It is prepared where what it replaces will be
-kept, and its record names it from the start. The list says what will lie there.
-Then comes the one exchange, and then the record is settled.
-
-A stop can only lie between two of them. `settle` ends it by what is at the two
-places now and needs no word from anybody. It makes no exchange, so nobody's
-unfinished order is ever carried out by somebody else. Only what a run has just
-built itself, and nobody saw in public, is deleted, and by that very run. What a
-command that is gone had prepared is kept and listed like everything else.
-"""
-
 import os
 from collections.abc import Callable
 from dataclasses import replace
@@ -21,7 +8,7 @@ from harness_core import clock, files, fs
 from harness_core.errors import HarnessError
 
 from . import install, kept, ownership, swap, tree
-from .kept import Entry, Why
+from .kept import Entry
 from .manifest import Manifest, load
 from .ownership import Destination, Identity, Pending, Receipt, identify
 from .snapshot import Visit
@@ -29,24 +16,17 @@ from .swap import publish
 
 
 class Ended(NamedTuple):
-    """How an exchange came out."""
-
     placed: bool
-    """The recorded object stands in its place."""
     kept: Path | None
-    """What it replaced, or what never got there."""
 
 
 class Unexpected(HarnessError):
-    """Something nobody had listed was in the way for a moment. It lies in ``kept`` now."""
-
     def __init__(self, place: Path) -> None:
         super().__init__("skill_kept_unexpected")
         self.kept = place
 
 
 def _look(path: Path, proof: bool = True) -> Identity | None:
-    """What is there. With ``proof`` a folder that this volume cannot tell from another one is no answer."""
     found = identify(path)
     if proof and found is not None and found.mode == "copy" and found.copy_id is None:
         raise HarnessError(ownership.identity_unavailable())
@@ -54,11 +34,6 @@ def _look(path: Path, proof: bool = True) -> Identity | None:
 
 
 def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
-    """End an exchange that was begun, by what is at both places now. The destination lock is held.
-
-    A place that cannot be read raises, and then everything stays as it is.
-    Only a folder that was recorded with a proof is asked for one.
-    """
     plan = record.pending
     if plan is None:
         raise HarnessError("skill_pending_conflict")
@@ -83,9 +58,7 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
                 kept.strike(undone)
     if here is not None:
         kept.sync(dest.path.parent)
-    dest.save(
-        replace(record, pending=None) if placed else install.prior_receipt(record, plan)
-    )
+    dest.save(replace(record, pending=None) if placed else install.prior_receipt(record, plan))
     if entry is not None and entry.why == "unexpected":
         raise Unexpected(place)
     return Ended(placed, place if entry else None)
@@ -98,7 +71,6 @@ def _withdraw(
     entry: Entry | None,
     previous: Receipt | None,
 ) -> None:
-    """Delete what this very run has built, as long as it never stood in public. Else its record stays, and says so."""
     if identify(stage) != made or identify(dest.path) == made:
         return
     with tree.directory(stage.parent, owned=True) as fd:
@@ -125,14 +97,7 @@ def place(
     timer: clock.Clock,
     verify_source: Callable[[], None],
     discovery: set[Path],
-    why: Why,
 ) -> Path | None:
-    """The five steps. Returns where what stood in the place is kept. The destination lock is held.
-
-    ``old`` is what the caller found there and decided about. If something else
-    is there by now, nothing is changed.
-    Only a copy of ours has to be told from an equal one made later. So a link can take a folder's place on every system.
-    """
     if swap.closed(dest.path):
         raise HarnessError("skill_folder_closed")
     dest.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -156,15 +121,7 @@ def place(
     except FileExistsError:
         raise HarnessError("skill_stage_occupied") from None
     made = _look(stage)
-    if (
-        made is None
-        or made.mode != dest.mode
-        or (
-            os.listdir(stage)
-            if made.mode == "copy"
-            else made.target != str(dest.source)
-        )
-    ):
+    if made is None or made.mode != dest.mode or (os.listdir(stage) if made.mode == "copy" else made.target != str(dest.source)):
         raise HarnessError("skill_stage_occupied")
     record = Receipt(
         dest.key,
@@ -187,7 +144,7 @@ def place(
         if made.mode == "copy":
             install.copy_tree(dest.source, stage, writable=True)
         if old is not None:
-            entry = kept.add(dest, stage, dest.path, old, why, timer)
+            entry = kept.add(dest, stage, dest.path, old, "repair", timer)
         install.verify(dest, stage, record, manifest, visit)
         verify_source()
         if identify(dest.path) != old or identify(stage) != made:
@@ -206,24 +163,16 @@ def place(
 
 
 def is_ours(dest: Destination) -> bool:
-    """Whether a recorded copy still is, byte for byte, what its own release has."""
-    record, here = dest.read({}), identify(dest.path)
-    if (
-        dest.releases_root is None
-        or record is None
-        or record.pending
-        or record.identity.mode != "copy"
-        or here != record.identity
-    ):
+    record, here = dest.read(), identify(dest.path)
+    if dest.releases_root is None or record is None or record.pending or record.identity.mode != "copy" or here != record.identity:
         return False
     pin = record.release_id
     its = load(dest.releases_root / pin, pin).skills.get(dest.path.name)
-    return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None  # fmt: skip
+    return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None
 
 
 def was_moved(dest: Destination) -> bool:
-    """Whether `put_aside` was stopped after its move, with the receipt still here. A copy that somebody else took away wasn't."""
-    record = dest.read({})
+    record = dest.read()
     if record is None or record.pending or identify(dest.path) is not None:
         return False
     listed = kept.entries(dest.private)[0]
@@ -238,10 +187,6 @@ def forget_moved(dest: Destination) -> bool:
 
 
 def put_aside(dest: Destination, timer: clock.Clock, discovery: set[Path]) -> bool:
-    """Keep a copy of ours elsewhere whose skill the installed release no longer has. False if it isn't ours to the last byte.
-
-    The list names it before it moves. A stop in between leaves an entry without its object, and the next run strikes that.
-    """
     with files.exclusive_lock(dest.private / "install.lock"):
         if not is_ours(dest) or (old := identify(dest.path)) is None:
             return False

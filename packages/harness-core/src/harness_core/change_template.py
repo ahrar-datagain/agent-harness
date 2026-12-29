@@ -1,5 +1,3 @@
-"""The page a person sees, from the sentence for people to the way back to the ticket."""
-
 import re
 import sys
 from collections import Counter
@@ -26,11 +24,7 @@ def date(at: float, form: str = "%-d %B, %H:%M") -> str:
 
 
 def _duration(seconds: float) -> str:
-    n, unit = (
-        (round(seconds / 3600), "hour")
-        if seconds >= 3600
-        else (round(seconds / 60), "minute")
-    )
+    n, unit = (round(seconds / 3600), "hour") if seconds >= 3600 else (round(seconds / 60), "minute")
     return f"{n} {unit}{'s' if n != 1 else ''}" if n else "less than a minute"
 
 
@@ -55,10 +49,7 @@ def _timeline(ticket: Row, version: str) -> str:
             line += f'<div class="wait" style="left:{(a - start) * scale:.3f}%;width:{(b - a) * scale:.3f}%"></div>'
             key += f'<p class="key"><i aria-hidden="true"></i><span>This part waited {_duration(b - a)} {what}.</span></p>'
     line += '<div class="axis"></div><div class="word" style="left:0"></div>'
-    line += "".join(
-        f'<div class="at{" first" if i == 0 else ""}" style="left:{(t - start) * scale:.3f}%"></div>'
-        for i, t in enumerate(times)
-    )
+    line += "".join(f'<div class="at{" first" if i == 0 else ""}" style="left:{(t - start) * scale:.3f}%"></div>' for i, t in enumerate(times))
     label = ", ".join(map(date, [*times, at]))
     return f"""<section class="time"><h2>{title}</h2>
 <div class="line" role="img" aria-label="Parts went live on {label}">{line}<div class="at this" style="left:100%"></div></div>
@@ -79,21 +70,13 @@ def _ways(rows: Row, tip: str) -> str:
         text = ""
         if row["state"] != ways_go.SAME:
             by = row.get("by", set())
-            kind = (
-                "own"
-                if tip in by
-                else "other"
-                if by and "" not in by and not row.get("left_out")
-                else "unknown"
-            )
+            kind = "own" if tip in by else "other" if by and "" not in by and not row.get("left_out") else "unknown"
             text = f" <strong>{descriptions[kind]}</strong>"
             counts[kind] += 1
         items += f"<li>{escape(row.get('about') or name)}{text}</li>"
     reasons = {
         "own": "because of this change",
-        "other": "because of "
-        + ("another change" if counts["other"] == 1 else "other changes")
-        + " in the same version",
+        "other": "because of " + ("another change" if counts["other"] == 1 else "other changes") + " in the same version",
         "unknown": ("is" if counts["unknown"] == 1 else "are") + " not explained yet",
     }
     n = len(rows) - same
@@ -104,22 +87,14 @@ def _ways(rows: Row, tip: str) -> str:
         why = f"<p>{other.capitalize()} {verb}, and that isn’t explained yet.</p>"
     elif n:
         reasons_here = [f"{counts[k]} {v}" for k, v in reasons.items() if counts[k]]
-        text = (
-            " " + reasons[next(iter(counts))]
-            if len(counts) == 1
-            else ": " + ", ".join(reasons_here)
-        )
+        text = " " + reasons[next(iter(counts))] if len(counts) == 1 else ": " + ", ".join(reasons_here)
         why = f"<p>{other.capitalize()} {verb}{text}.</p>"
     return f'<section class="ways"><h2>{same} of {len(rows)} main ways came out as before</h2>{why}<details><summary>What the {len(rows)} ways do</summary><ul>{items}</ul></details></section>'
 
 
 def _number(value: str, side: str) -> str:
     count = int(value) if value.isdecimal() and len(value) <= 2 else 0
-    dots = (
-        '<div class="dots" aria-hidden="true">' + "<i></i>" * count + "</div>"
-        if 0 < count <= 20
-        else ""
-    )
+    dots = '<div class="dots" aria-hidden="true">' + "<i></i>" * count + "</div>" if 0 < count <= 20 else ""
     return f'<td><div class="n {side}{" zero" if value == "0" else ""}"><b>{escape(value)}</b>{dots}</div></td>'
 
 
@@ -129,13 +104,7 @@ def _numbers(a: str, b: str) -> str:
     rows = ""
     fields = re.split(r", +| {2,}| *[|] *", a.strip())
     if len(fields) > 1 and all(len(_DIGIT.findall(x)) == 1 for x in fields):
-        return "".join(
-            _numbers(x, y)
-            for x, y in zip(
-                fields, re.split(r", +| {2,}| *[|] *", b.strip()), strict=True
-            )
-            if x != y
-        )
+        return "".join(_numbers(x, y) for x, y in zip(fields, re.split(r", +| {2,}| *[|] *", b.strip()), strict=True) if x != y)
     for old, new in zip(_DIGIT.finditer(a), _DIGIT.finditer(b), strict=True):
         if old[0] != new[0]:
             label = (a[: old.start()] + a[old.end() :]).strip(" :=")
@@ -151,11 +120,7 @@ def _texts(before: str, now: str, own: list[Pair]) -> str:
         blocks, heading = "", ""
         for how, i, j, k, end in SequenceMatcher(None, a, b).get_opcodes():
             if how == "equal":
-                heading = (
-                    a[i]
-                    if not i or j < len(a) and end < len(b) and _numbers(a[j], b[end])
-                    else ""
-                )
+                heading = a[i] if not i or j < len(a) and end < len(b) and _numbers(a[j], b[end]) else ""
             else:
                 blocks += _block(heading, zip_longest(a[i:j], b[k:end], fillvalue=""))
                 heading = ""
@@ -215,18 +180,13 @@ def _screen(shots: Row) -> str:
     figures = ""
     for kind, caption in (("before", "Before"), ("fold", "Now")):
         images = shots[kind]
-        sources = "".join(
-            f'<source media="(max-width:{max(480, width)}px)" srcset="{src}">'
-            for width, src in images[:-1]
-        )
+        sources = "".join(f'<source media="(max-width:{max(480, width)}px)" srcset="{src}">' for width, src in images[:-1])
         mark = ""
         if kind == "fold" and "focus" in shots:
             y, h, small_y, small_h = shots["focus"]
             mark = f'<span class="new" style="--top:{y}%;--height:{h}%;--small-top:{small_y}%;--small-height:{small_h}%"></span>'
         figures += f'<figure class="{"now" if kind == "fold" else ""}"><figcaption>{caption}</figcaption><div class="frame"><picture>{sources}<img src="{images[-1][1]}" alt="{escape(shots["route"])} {caption.lower()}"></picture>{mark}</div></figure>'
-    note = (
-        '<p class="note">Cut to the part that changed.</p>' if shots.get("cut") else ""
-    )
+    note = '<p class="note">Cut to the part that changed.</p>' if shots.get("cut") else ""
     return f'<section class="shots-section"><h2>{escape(shots["route"])}</h2><div class="shots">{figures}</div>{note}</section>'
 
 
@@ -235,9 +195,7 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
 
     def clean(value: str) -> str:
         def replace(match: re.Match[str]) -> str:
-            return aliases.setdefault(
-                match[0].casefold(), "machine " + chr(65 + len(aliases))
-            )
+            return aliases.setdefault(match[0].casefold(), "machine " + chr(65 + len(aliases)))
 
         value = names.sub(replace, value)
         if value and leak.scan_text(rules, value).hits:
@@ -257,15 +215,9 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
         quote = clean(asked["words"]) if asked["from"] == wish_to_live.WORDS else ""
         name = clean(ticket["name"])
         key = ticket["ticket"]
-        if not re.match(
-            r"Known faults that nobody has sorted yet, part \d+", name, re.I
-        ):
+        if not re.match(r"Known faults that nobody has sorted yet, part \d+", name, re.I):
             if quote or name:
-                caption = (
-                    f"<figcaption>Asked for on {date(asked['at'])}</figcaption>"
-                    if asked["at"]
-                    else ""
-                )
+                caption = f"<figcaption>Asked for on {date(asked['at'])}</figcaption>" if asked["at"] else ""
                 text = f"“{quote}”" if quote else name
                 wish = f'<figure class="wish"><blockquote>{escape(text)}</blockquote>{caption}</figure>'
             time = _timeline(ticket, row["version"])
@@ -290,21 +242,12 @@ def draw(row: Row, rules: leak.Ruleset, names: re.Pattern[str]) -> str:
         elif max(len(shown.before.splitlines()), len(shown.now.splitlines())) <= 4:
             before, now = clean(shown.before), clean(shown.now)
             if (before or not shown.before) and (now or not shown.now):
-                own = [
-                    (clean(x), clean(y))
-                    for x, y in row["own"][:4]
-                    if clean(x + "\n" + y)
-                ]
+                own = [(clean(x), clean(y)) for x, y in row["own"][:4] if clean(x + "\n" + y)]
                 comparison = _texts(before, now, own)
         example = "<section>" + comparison + "</section>"
     more = (
         _ways(
-            {
-                clean(k): dict(
-                    v, about=clean(v.get("about", "")), state=clean(v["state"])
-                )
-                for k, v in row["ways"].items()
-            },
+            {clean(k): dict(v, about=clean(v.get("about", "")), state=clean(v["state"])) for k, v in row["ways"].items()},
             row["tip"],
         )
         + time

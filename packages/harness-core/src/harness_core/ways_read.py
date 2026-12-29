@@ -1,8 +1,3 @@
-"""What a way has left behind, as something that can be compared place by place: text, JSON, tables, spreadsheets, documents, PDF.
-
-Everything here needs only Python, and for a PDF `pdftotext` where the machine has it. What nobody can read as text becomes a `Blob`:
-whether two of them are the same is known all the same, only not what is different."""
-
 import csv
 import gzip
 import hashlib
@@ -19,35 +14,28 @@ from typing import Any, Final, NamedTuple
 from xml.etree import ElementTree
 
 type Plain = Callable[[str], str]
-"""Takes out what the harness itself has made different in each run, such as the folder and the port."""
 
 LARGEST: Final = 30_000_000
-"""Of a file that is larger only whether it is the same is looked at."""
 _PDF_S: Final = 30
 
 
 class Num(str):
-    """A number as it was written: 1 and 1.0 are two answers."""
-
     __slots__ = ()
 
 
 class Lines(list[str]):
-    """The lines of a text. Another list has members."""
+    pass
 
 
 NO_PROGRAM: Final = "a PDF, and this machine has no pdftotext to read it"
 
 
 class Blob(NamedTuple):
-    """What can't be read as text. `why` says so to a person, `mark` tells one from another."""
-
     why: str
     mark: str
 
 
 def read(data: bytes | Blob, name: str, plain: Plain) -> Any:
-    """A tree of dicts, lists, `Lines`, strings, `Num`, bools and None, or a `Blob`."""
     if isinstance(data, Blob):
         return data
     try:
@@ -90,9 +78,7 @@ def _read(data: bytes, name: str, plain: Plain) -> Any:
     if name.endswith(".tar"):
         with tarfile.open(fileobj=io.BytesIO(data)) as packed:
             return {
-                plain(one.name): _read(file.read(), one.name.lower(), plain)
-                if (file := packed.extractfile(one))
-                else f"link to {one.linkname}"
+                plain(one.name): _read(file.read(), one.name.lower(), plain) if (file := packed.extractfile(one)) else f"link to {one.linkname}"
                 for one in packed
                 if not one.isdir()
             }
@@ -113,7 +99,6 @@ def _text(data: bytes) -> str | None:
 
 
 def _of_text(text: str, name: str) -> Any:
-    """A page of HTML is often one line, so it is broken between its tags."""
     start = text.lstrip()[:1]
     if start in ("{", "["):
         try:
@@ -139,17 +124,11 @@ def _json(text: str) -> Any:
 def _table(text: str, by: str) -> Any:
     first = text.partition("\n")[0]
     by = by or max(",;\t|", key=first.count)
-    rows = [
-        row for row in csv.reader(io.StringIO(text, newline=""), delimiter=by) if row
-    ]
+    rows = [row for row in csv.reader(io.StringIO(text, newline=""), delimiter=by) if row]
     if not rows:
         return []
     names, body = rows[0], rows[1:]
-    if (
-        len(set(names)) < len(names)
-        or not all(names)
-        or any(len(row) != len(names) for row in body)
-    ):
+    if len(set(names)) < len(names) or not all(names) or any(len(row) != len(names) for row in body):
         return rows
     return {
         "columns": names,
@@ -165,23 +144,15 @@ def _archive(data: bytes, plain: Plain) -> Any:
         if "xl/workbook.xml" in inside:
             return _sheets(packed, plain)
         for body in ("word/document.xml", "content.xml"):
-            if body in inside and ("[Content_Types].xml" in inside or "mimetype" in inside):  # fmt: skip
-                return Lines(plain("\n".join(_paragraphs(packed.read(body)))).splitlines())  # fmt: skip
+            if body in inside and ("[Content_Types].xml" in inside or "mimetype" in inside):
+                return Lines(plain("\n".join(_paragraphs(packed.read(body)))).splitlines())
         slides = sorted(
             (n for n in inside if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
             key=lambda n: int(re.sub(r"\D", "", n)),
         )
         if slides:
-            return {
-                f"slide {i}": Lines(
-                    plain("\n".join(_paragraphs(packed.read(n)))).splitlines()
-                )
-                for i, n in enumerate(slides, 1)
-            }
-        return {
-            plain(name): _read(packed.read(name), name.lower(), plain)
-            for name in inside
-        }
+            return {f"slide {i}": Lines(plain("\n".join(_paragraphs(packed.read(n)))).splitlines()) for i, n in enumerate(slides, 1)}
+        return {plain(name): _read(packed.read(name), name.lower(), plain) for name in inside}
 
 
 def _local(tag: str) -> str:
@@ -189,24 +160,17 @@ def _local(tag: str) -> str:
 
 
 def _paragraphs(xml: bytes) -> list[str]:
-    """The text of a document, a line for each paragraph and heading."""
     every = ElementTree.fromstring(xml).iter()
     return ["".join(one.itertext()) for one in every if _local(one.tag) in ("p", "h")]
 
 
 def _sheets(packed: zipfile.ZipFile, plain: Plain) -> dict[str, Any]:
-    """Each sheet with its rows, each row with its cells by the letter of the column. Values and formulas, no looks."""
     names = set(packed.namelist())
     shared: list[str] = []
     if "xl/sharedStrings.xml" in names:
         for item in ElementTree.fromstring(packed.read("xl/sharedStrings.xml")):
-            shared.append(
-                "".join(t.text or "" for t in item.iter() if _local(t.tag) == "t")
-            )
-    links = {
-        one.get("Id"): one.get("Target", "")
-        for one in ElementTree.fromstring(packed.read("xl/_rels/workbook.xml.rels"))
-    }
+            shared.append("".join(t.text or "" for t in item.iter() if _local(t.tag) == "t"))
+    links = {one.get("Id"): one.get("Target", "") for one in ElementTree.fromstring(packed.read("xl/_rels/workbook.xml.rels"))}
     sheets: dict[str, Any] = {}
     for one in ElementTree.fromstring(packed.read("xl/workbook.xml")).iter():
         if _local(one.tag) != "sheet":
@@ -238,15 +202,13 @@ def _cell(cell: ElementTree.Element, shared: list[str]) -> str:
     if kind == "s" and value:
         value = shared[int(value)]
     elif kind == "inlineStr" and "is" in parts:
-        value = "".join(t.text or "" for t in parts["is"].iter() if _local(t.tag) == "t")  # fmt: skip
+        value = "".join(t.text or "" for t in parts["is"].iter() if _local(t.tag) == "t")
     if "f" in parts and parts["f"].text:
         value = f"={parts['f'].text} → {value}"
     return value
 
 
 def _pdf(data: bytes, plain: Plain) -> Any:
-    """Without the program that reads it: is what stands on the pages the same? The date and the number that each file gets
-    don't count."""
     program = shutil.which("pdftotext")
     if program:
         done = subprocess.run(
@@ -259,10 +221,7 @@ def _pdf(data: bytes, plain: Plain) -> Any:
         if done.returncode == 0:
             text = done.stdout.decode(errors="replace")
             pages = text.removesuffix("\f").split("\f")
-            return {
-                f"page {i}": Lines(plain(page).rstrip().splitlines())
-                for i, page in enumerate(pages, 1)
-            }
+            return {f"page {i}": Lines(plain(page).rstrip().splitlines()) for i, page in enumerate(pages, 1)}
     mark = hashlib.sha256()
     for part in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", data, re.DOTALL):
         try:
