@@ -35,7 +35,8 @@ our_words = [
 
 [ways]
 # What agents do with the harness most, by their recorded commands, once for an empty home, and once more with what they read broken. More: docs/ways.md.
-build = "uv sync -q --frozen --no-dev"
+# The harness goes to another machine only out of a commit, so the copy gets one.
+build = "uv sync -q --frozen --no-dev && { test -e .git || { git init -q && git add . && git -c user.name=ways -c user.email=ways@example.org commit -qm ways; }; }"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
 lands = ".venv/bin/python ways/lands.py"
@@ -47,6 +48,7 @@ install = ".venv/bin/python ways/install.py"
 commands = ".venv/bin/python ways/commands.py"
 strange = ".venv/bin/python ways/strange.py"
 unread = ".venv/bin/python ways/unread.py"
+real = ".venv/bin/python ways/real.py"
 
 [ways.room]
 cores = 3

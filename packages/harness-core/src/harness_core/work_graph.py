@@ -483,9 +483,9 @@ class Look:
         """What `stands_there` says of two commits holds as long as there are commits, so Git is asked for the new ones only. A look that
         comes every minute would compare thousands of lines each time otherwise. If that can't be kept, the graph is right
         without it, only later."""
-        file = self.state / "graph" / "stands.json"
+        file, name = self.state / "graph" / "stands.json", f"{line} {older_git.COUNTS}"
         try:
-            known: Row = cast(Row, files.read_state(file)).get(line, {})
+            known: Row = cast(Row, files.read_state(file)).get(name, {})
         except HarnessError, AttributeError:
             known = {}
         new = [(one, other) for one, other in pairs if f"{one} {other}" not in known]
@@ -497,8 +497,8 @@ class Look:
             def keep(before: Any) -> Any:
                 """One line for each repository. An older one is asked for by nobody any more."""
                 kept = cast(dict[str, Row], before or {})
-                last = {name: row for name, row in kept.items() if row.get("repo") != str(repo)}  # fmt: skip
-                return {**last, line: {**known, "repo": str(repo)}}
+                last = {one: row for one, row in kept.items() if row.get("repo") != str(repo)}  # fmt: skip
+                return {**last, name: {**known, "repo": str(repo)}}
 
             with suppress(HarnessError, OSError):
                 files.ensure_private_dir(file.parent, base=self.state)

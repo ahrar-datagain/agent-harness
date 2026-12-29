@@ -17,6 +17,7 @@ from typing import Any, Final
 
 from harness_core import (
     actor,
+    machine_sample,
     machines,
     migration_view,
     neighbours,
@@ -38,12 +39,11 @@ MOST: Final = 3
 _GIB: Final = 1 << 30
 
 
-def _busy() -> float:
-    """The share of the last minute, in percent, in which somebody waited for a processor. A Mac doesn't measure it. There it
-    counts how much more wants to run than there are processors."""
-    with suppress(OSError, IndexError, ValueError):
-        text = Path("/proc/pressure/cpu").read_text()
-        return float(text.split("avg60=", 1)[1].split()[0])
+def _busy(wait: float | None = None) -> float:
+    if wait is None:
+        wait = machine_sample.cpu_wait()
+    if wait is not None:
+        return wait
     return min(100.0, max(0.0, 100 * (os.getloadavg()[0] / (os.cpu_count() or 1) - 1)))
 
 
@@ -164,7 +164,7 @@ def _taken(config: HarnessPaths) -> Row:
 def disk_room(config: HarnessPaths, *, sample: Row | None = None) -> int:
     """Whole GiB available for a start. Never round a nearly full backing drive up across a threshold. The numbers of the disk
     are always new, also if the drive has gone from the settings. If it can't be read, only new starts are refused."""
-    from harness_core import host, machine_sample
+    from harness_core import host
 
     if sample is not None:
         for key in ("disk_backed", "disk_free_gb", "disk_total_gb"):
@@ -230,8 +230,9 @@ def offer(
         found.append({**about, "repos": sorted(filter(None, repos))})
     catalog = Catalog()
     ready = catalog.ready()
+    local = machine_share.local(config)
     has: Row = {
-        "busy": round(_busy() / 5) * 5,
+        "busy": round(_busy(local.get("host", {}).get("cpu_wait")) / 5) * 5,
         "memory": _memory(),
         "disk": disk_room(config),
         "projects": found,
@@ -242,7 +243,7 @@ def offer(
         **_taken(config),
         **listener_cost.pressure(config.state),
         **limits_read.said(catalog, ready, state=config.state),
-        **machine_share.local(config),
+        **local,
     }
     return has, known, [git for git in all_ if git not in known]
 
@@ -640,7 +641,7 @@ def _way(one: Row) -> str:
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
     """The thread that asks is no neighbour of what it begins. A repository that can't be read is named in `lacks`. What was
     asked gets one line each, because a terminal shows it as it is."""
-    from harness_core import places, radar, threads
+    from harness_core import places, radar, start_provider, threads
 
     now = time.time()
     ws = radar.canonical_workspace(radar.resolve_workspace(folder))
@@ -689,17 +690,34 @@ def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:
         if any(not machines.permits(shut, store) for store in stores):
             excluded[machine] = "by the settings here it gets nothing of this project"
     model = threads.about(more["by"])[1] if more["by"] else None
-    return place(
+    wish = start_provider.read(config, now)
+    wish = start_provider.for_call(wish, {"title": plain["what"]})
+    active = wish.covers(ids)
+    answer = place(
         all_,
         here,
         ids,
         plain | more,
         now,
         silent,
-        model=model,
+        model=None if active else model,
         excluded=excluded,
         pending=pending.values(),
     )
+    if active and (start := answer["start"]):
+        offer_ = all_.offers.get(start["environmentId"], {})
+        project = project_of(offer_, ids)
+        if (
+            project
+            and wish.covers(project["repos"])
+            and (
+                target := places.writer(
+                    offer_, wish.provider, now, required=wish.required
+                )
+            )
+        ):
+            start["modelSelection"] = start_provider.model(target)
+    return answer
 
 
 def _plain(text: str) -> str:
@@ -775,7 +793,8 @@ def render(answer: Row, now: float) -> str:
             if held and held[0]["environment"] == at:
                 where += ", where the first one is"
         own = "As a thread of its own" if held else "To begin it"
-        out.append(f"{own}, {where}: `t3_thread_launch` with a model of your choice")
+        model = "" if start.get("modelSelection") else " with a model of your choice"
+        out.append(f"{own}, {where}: `t3_thread_launch`{model}")
         out.append(json.dumps(start, indent=2, ensure_ascii=False))
         if "baseRef" not in start["workspaceStrategy"]:
             out.append(

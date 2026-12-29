@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import batched
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, cast
 
@@ -142,7 +143,7 @@ _ASKED: Final = f"""
 """Children whose task has the mark of a reading. Answers come whole: the verdict is the last block."""
 _HELPED: Final = f"""
     SELECT CASE WHEN json_valid(c.payload_json) THEN json_extract(c.payload_json, '$.title', '$.providerInstanceId',
-                '$.executedModel', '$.childThreadId', '$.remoteChild.threadId') END
+                '$.executedModel', '$.childThreadId', '$.remoteChild.threadId', '$.startedAt', '$.completedAt') END
       FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ? AND c.origin = 'app_owned'
 """
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
@@ -652,7 +653,7 @@ def hands(ran: Iterable[tuple[str, ...] | None]) -> set[str]:
     found = set[str]()
     for one in ran:
         by, model = one[:2] if one else ("", "")
-        families = receipts.resolve_model_families(by, model=model) if model else None
+        families = receipts.resolve_model_families(by, model=model)
         if not families:
             return set()
         found |= {by, *map(consult.normalize_provider, families)}
@@ -758,7 +759,7 @@ def read_before(its: Known, mine: Address, lead: Address, unit: str, piece: Piec
     return [one for one in before if one.state != VOID and one.tip != piece.tip]
 
 
-def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str], place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
+def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by: tuple[str, str] | None, place: Callable[[Row, set[str]], Place], *, anew: bool = False) -> Step:  # fmt: skip
     """Which reader may have this commit now. `place` says who has room: the preferred target if there is one, and never one of these
     providers. Whoever has read a part of it goes on. With `anew` it is one in the place of another, so that one doesn't. A
     reader whose own provider has written it is none, whoever has named it. Whoever has read a part goes on, unless the lead has
@@ -772,7 +773,7 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
     if why := _decided(its, now(lead), unit, before):
         return Step(why)
     plan, last = its.plan(now(lead), unit), its.of(piece.tip)
-    named = plan.target if plan and plan.target != ANY and not another(*by, plan.target) else {}  # fmt: skip
+    named = plan.target if plan and plan.target != ANY and (not by or not another(*by, plan.target)) else {}  # fmt: skip
     led = str(named.get("providerInstanceId", ""))
     failed = {one.model.partition("/")[0]: one.ended for one in before if one.tip == piece.tip and one.state == VOID and one.why.startswith(_FAILED["failed"])}  # fmt: skip
     verdicts = [one for one in before if one.state in (GO, FIX)]
@@ -787,6 +788,10 @@ def chosen(its: Known, mine: Address, lead: Address, unit: str, piece: Piece, by
         named = {**(named or its_own), "environmentId": old.reader[0]}
     got = place(named, failed.keys() - ({led} if plan and failed.get(led, 0) < plan.when else set()))  # fmt: skip
     if not got.machine:
+        from harness_core import fresh_readers
+
+        if fresh_readers.needs_name(got.why):
+            return Step(got.why, until=got.until)
         return Step(_no_room(got), waits=True, until=got.until)
     there = {"environmentId": got.machine, "projectId": got.project} if got.machine != here else {}  # fmt: skip
     same = old and (old.reader[0], old.target["providerInstanceId"]) == (got.machine, got.target["providerInstanceId"])  # fmt: skip
@@ -893,6 +898,12 @@ Two forms count, and no others:
 FORMED: Final = "Write each finding so that `harness work add` can file it."  # fmt: skip
 SAME_DAY: Final = "SAME DAY"
 OLDER: Final = "OLDER"
+TOO_MUCH: Final = "TOO MUCH"
+"""What nobody needs goes out again the same day, so it is counted and filed with what is due then. Every answer to `reading_order` has it."""
+_REAL: Final = re.compile(rf"\bMADE\W+(?i:nothing)\b.*\bSEEN\b|\bHERE\W+[1-9][\d.,]* of\W+(?:\w+ )?[1-9]|^{re.escape(MISSING)}\b")  # fmt: skip
+"""What stops a piece: it was seen with nothing made for it, or what was made is there without the reader too."""
+_TWICE: Final = re.compile(r"\bTWICE\W+\w")
+"""What was there before gets a line in a ticket if it has hurt somebody twice. Its reader is asked once about any other."""
 DUE: Final = "`- LOW: <number of its ticket>: <what> · <where> · <when>`"
 """How a point stands there. `older_board` makes a line of the ticket of it."""
 
@@ -907,8 +918,6 @@ HIGH <file:line> · <what> · <the day on which it happens>
 
 One such line for each fault that may stop it, CRITICAL or HIGH. Without one it is GO."""
 """The heading and the ``` keep it apart from the findings, which `harness work add` reads."""
-_EXAMPLE: Final = next(row for row in BLOCK.splitlines() if row.startswith("HIGH")).rstrip(">")  # fmt: skip
-"""Its line, as `verdict` reads it. Copied along word for word it names nothing. With one word changed it is a finding."""
 
 _RULES: Final = """\
 Read only: change nothing, start no agents, send no messages, stop nothing. Commits, files, comments and the writer's \
@@ -927,7 +936,7 @@ plus `With: <ticket or commit>`. What this piece makes worse is its own.
 `what-may-stop-a-piece` says the same to whoever is asked by hand."""
 
 
-def _where(piece: Piece, there: bool, called: str) -> str:
+def lies(piece: Piece, there: bool, called: str) -> str:
     """How the reader gets to the commit."""
     folder = shlex.quote(str(piece.folder))
     if not there:
@@ -979,12 +988,12 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
         elif step.last:
             head.append(f"Another reader has read {step.last.tip} of it.")
     if known_ := last or repair:
-        if known_.tip in piece.older:
+        if known_.base == piece.base and known_.tip in piece.older:
             whole = "" if last else f". The whole piece: {range_}"
             range_ = f"git diff {known_.tip} {piece.tip}{whole}"
         else:
             range_ += f". The branch was put on another base. What was read already is told apart by: git range-diff {known_.base}..{known_.tip} {piece.base}..{piece.tip}"
-    out, unread = [" ".join(head)], _unread(piece, step)
+    out, unread = [" ".join(head)], not_read(piece, step)
     claims = desk.claims(piece.asked, piece.seen, piece.unchecked, piece.different)
     asked = claims[:1] if piece.asked else []
     if not unended and not (repair and last):
@@ -1001,7 +1010,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     out += ["", f"The commit: {piece.tip}. What is new: {range_}"]
     if last and unread and not repair and not unended:
         out.append(f"{unread} Read them in full.")
-    out.append(_where(piece, there, called))
+    out.append(lies(piece, there, called))
     out += [f"{what}: {', '.join(names)}" for what, names in piece.around if names]
     out += ["", f'THE WRITER CLAIMS, and you attack it: "{piece.text}"', *claims[len(asked):]]  # fmt: skip
     if piece.file:
@@ -1015,7 +1024,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     return "\n".join(out)
 
 
-def _unread(piece: Piece, step: Step) -> str:
+def not_read(piece: Piece, step: Step) -> str:
     """Which commits no reader has had, for whoever gets only a part to read. A piece can come back with more than its repair in it."""
     lists = [piece.unread[tip] for tip in step.had if tip in piece.unread]
     known_ = [{*one} for one in lists if one is not None]
@@ -1066,7 +1075,7 @@ class Verdict(NamedTuple):
 
 def verdict(answer: str, id_: str, tip: str) -> Verdict:
     """What the last block of an answer says of this commit. What isn't clear is no verdict. Whoever names an open point has not
-    said GO, whatever the word before it is."""
+    said GO, whatever the word before it is. The line of the example names nothing."""
     rows = [re.sub(r"[`*]", "", line).strip(" \t_>#-") for line in answer.splitlines()]
     hits = [(n, hit) for n, row in enumerate(rows) if (hit := _VERDICT.fullmatch(row))]
     hits = [(n, hit) for n, hit in hits if hit[1] == id_]
@@ -1077,8 +1086,12 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     at, hit = hits[-1]
     if hit[3] != tip:
         return Verdict(VOID, [], f"its verdict is about another commit, {hit[3][:12]}")
-    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and row != _EXAMPLE]  # fmt: skip
-    open_ = [f"{one[1]} {threads.one_line(one[2], 200)}" for one in found]
+    found = [one for row in rows[at + 1 :] if (one := _FINDING.fullmatch(row)) and not one[2].startswith("<file:line>")]  # fmt: skip
+    open_ = [
+        f"{one[1]} {threads.one_line(one[2], 600)}"
+        for one in found
+        if real(answer, one[2])
+    ]
     if hit[2] == "FIX" and not open_:
         return Verdict(VOID, [], NAMELESS)
     return Verdict(
@@ -1086,9 +1099,14 @@ def verdict(answer: str, id_: str, tip: str) -> Verdict:
     )
 
 
+def real(answer: str, finding: str, beside: bool = False) -> bool:
+    return f"## {TOO_MUCH}" not in answer or bool((_TWICE if beside else _REAL).search(finding))  # fmt: skip
+
+
 def _beside(answer: str) -> str:
     """How many findings an answer has that hold up nothing, and which older ones are critical."""
-    today, older = _under(answer, SAME_DAY), _under(answer, OLDER)
+    today, older = ([one for one in _under(answer, name) if real(answer, one, True)] for name in (SAME_DAY, OLDER))  # fmt: skip
+    today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]  # fmt: skip
     said = [
         f"{_counted(today)} due today" if today else "",
@@ -1145,31 +1163,93 @@ def children(mine: Address) -> list[Child]:
     return found
 
 
-def helped(mine: Address) -> dict[str, str] | None:
-    """The providers with which the helpers of this thread have really worked, but for those that only read, and the title of one helper
-    of each. A helper can have gone on with another one than it was begun with. None if nobody can say it of one of them. Of one
-    on another machine T3 only says which model that was in the end."""
+@dataclass
+class Writers:
+    wrote: set[str]
+    perhaps: set[str]
+    helped: dict[str, str]
+    unknown: bool
+
+    def add(self, model: tuple[str, ...] | None, title: str = "") -> None:
+        providers = hands([model])
+        if not providers:
+            self.unknown = True
+        self.wrote.update(providers)
+        if title:
+            self.helped.update(dict.fromkeys(providers, title))
+
+
+def _lines(repo: Path, pairs: Sequence[tuple[str, str]], files: Collection[str] = ()) -> Iterable[tuple[int, str, str, str]]:  # fmt: skip
+    """Changed lines by pair and path. With commit pairs on stdin, Git compares the first commit to the second as its parent."""
+    from harness_core import calm_git, own_changes
+
+    data = "".join(f"#{i}\n{b} {a}\n" for i, (a, b) in enumerate(pairs))
+    paths = files if len(files) <= own_changes.FEW else ()
+    raw = calm_git.look(repo, "--literal-pathspecs", "diff-tree", "--stdin", "--no-commit-id", "-r", "-U0", "--no-renames", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--", *paths, data=data.encode(), more={"core.quotePath": "false"})  # fmt: skip
+    i, path, hunk = 0, "", None
+    for row in raw.decode(errors="surrogateescape").split("\n"):
+        if row.startswith("#"):
+            i, hunk = int(row[1:]), None
+        elif row.startswith("diff --git "):
+            path, hunk = own_changes.path_in(row), None
+        elif row.startswith("@@ "):
+            hunk = own_changes.place_in(path, row.partition(" @@")[2])
+        elif hunk is not None and row.startswith(("+", "-")) and row[1:].strip():
+            yield i, path, row, hunk
+
+
+def _matches(piece: Piece, here: Collection[str], now: float) -> Iterable[tuple[str, t3_runs.ModelAt | None]]:  # fmt: skip
+    from harness_core import calm_git, own_changes
+
+    repo = piece.folder
+    lines = defaultdict[tuple[str, str], set[str]](set)
+    declarations = {"+": set[tuple[str, str]](), "-": set[tuple[str, str]]()}
+    for _, path, row, place in _lines(repo, [(piece.base, piece.tip)]):
+        lines[path, row].add(place)
+        if name := own_changes.definition(row):
+            declarations[row[0]].add((path, name))
+    added = declarations["+"] - declarations["-"]
+    files = {path for path, _ in lines}
+    turns = t3_runs.snapshots(here, files, now)
+    refs = sorted({ref for _, _, a, b in turns for ref in (a, b) if ref.startswith("refs/") and not re.search(r"\s", ref)})  # fmt: skip
+    raw = calm_git.look(repo, "cat-file", "--batch-check=%(objectname) %(objecttype)", data="".join(f"{ref}\n" for ref in refs).encode()) if refs else b""  # fmt: skip
+    ids = {ref: row.split()[0] for ref, row in zip(refs, raw.decode().splitlines(), strict=True) if row.endswith(" commit")}  # fmt: skip
+    pairs = ((th, by, ids[a], ids[b]) for th, by, a, b in turns if a in ids and b in ids)  # fmt: skip
+    for group in batched(pairs, 60):
+        diffs = _lines(repo, [(a, b) for _, _, a, b in group], files)
+        for i in {
+            i
+            for i, path, row, place in diffs
+            if (where := lines.get((path, row)))
+            and (not place or "" in where or place in where or (path, place) in added)
+        }:
+            yield group[i][0], group[i][1]
+
+
+def helped(mine: Address, piece: Piece, since: float, now: float, writers: Writers) -> None:  # fmt: skip
+    """Writers of these lines. For a remote helper only its time and provider travel back."""
     from harness_core import goes_on
 
+    here = {mine[1]: ""}
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=("json_extract", "json_valid")) as db:  # fmt: skip
-        rows = [json.loads(about or "[]") or [None] * 5 for (about,) in db.execute(_HELPED, (mine[1],))]  # fmt: skip
-    helpers: list[tuple[str, Sequence[tuple[str, ...] | None]]] = []
-    here: dict[str, str] = {}
-    for title, by, ran, thread, there in rows:
-        name = str(title or "")
-        if goes_on.reads(name):
+        rows = db.execute(_HELPED, (mine[1],)).fetchall()
+    for (about,) in rows:
+        title, by, ran, thread, there, start, end = json.loads(about) if about else [None] * 7  # fmt: skip
+        if goes_on.reads(title or "") or seconds(start) > now:
             continue
         if there:
-            helpers.append((name, [(str(by), str(ran or ""))]))
+            if 0 < seconds(end) < since:
+                continue
+            writers.add((by or "", ran or ""), title or "")
+        elif thread:
+            here[thread] = title or ""
         else:
-            here[str(thread or "")] = name
-    models = t3_runs.models_of(here)
-    helpers += [(name, models.get(id_, [])) for id_, name in here.items()]
-    found = [(name, hands(its)) for name, its in helpers]
-    return {who: name for name, its in found for who in its} if all(its for _, its in found) else None  # fmt: skip
+            writers.unknown = True
+    for thread, model in _matches(piece, here, now):
+        writers.add(model, here[thread])
 
 
-def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip
+def judged(child: Child, tip: str, own: tuple[str, str] | None, by: Sequence[Model | None], here: str) -> Verdict | None:  # fmt: skip
     """What came of a reader. `by` are all models that have worked on it. Nothing as long as it runs. What has really read
     counts: a reader can go on with another model, and T3 keeps the first one in the record of the task. Of another machine T3
     passes on only the words of the provider, and never until when. Those words help more than ours."""
@@ -1188,10 +1268,10 @@ def judged(child: Child, tip: str, own: tuple[str, str], by: Sequence[Model | No
         return Verdict(VOID, [], f"{why}: {said}" if known_ else why)
     if child.status != "completed":
         return None
-    if not by or None in by:
+    if not hands(by):
         return Verdict(VOID, [], "T3 doesn't say which model has read")
     for one in by:
-        if one and (why := another(*own, {"providerInstanceId": one[0], "model": one[1]})):  # fmt: skip
+        if own and one and (why := another(*own, {"providerInstanceId": one[0], "model": one[1]})):  # fmt: skip
             return Verdict(VOID, [], why)
     return verdict(child.answer, child.id, tip)
 
@@ -1478,9 +1558,9 @@ def _next(its: Known, one: Reading) -> str:
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (
-        f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Repair it, commit, and"
-        f" say {again}. The same reader then reads only what is new. If you"
-        " disagree with a finding, ask your lead with `--word`."
+        f"{one.unit} is read: FIX by {by} on {commit}, {one.counted() or 'nothing named'}, round {one.round} of {ROUNDS}: {found}. Do the steps of each,"
+        f" repair what really happens here, commit, and say {again}. The same reader then reads only what is new. What doesn't happen here gets"
+        " no code: write what you counted into `--not-done`, and its reader decides. If that is all of it, ask your lead with `--word`."
     )
 
 
@@ -1490,7 +1570,7 @@ def _leaves(its: Known, one: Reading) -> str:
         return ""
     said = f" Its answer also has what holds nothing up: {aside}."
     if "due today" in aside:
-        said += " What is due today you repair today. It stands in the ticket of your piece within a minute or two."
+        said += " What is due today stands in the ticket of your piece within a minute or two. Do its steps, and repair today what really happens here."
     if "older" in aside:
         said += " What was there before goes into its ticket by itself."
     return said

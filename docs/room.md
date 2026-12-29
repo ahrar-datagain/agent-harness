@@ -24,6 +24,8 @@ CPU is the percentage used across the whole machine, including processors
 outside the set reserved for runs. RAM and disk show available GiB. I/O is
 the percentage of the last minute in which at least one task waited for I/O.
 CPU and memory waits can also decide the state where the kernel measures them.
+On Linux, the table and automatic placement use CPU wait from the agents’
+cgroup and fall back to the whole machine if that reading is unavailable.
 A question mark means unknown. An `empty` reading needs CPU use and core count,
 RAM, free disk and I/O wait. On systems without I/O wait accounting, both
 disk rates must be known instead. They measure throughput and never supply
@@ -194,27 +196,6 @@ direct answers and warns that helpers, agent counts and provider availability
 may be missing. The JSON output includes that warning in `unknown`.
 
 **Where to see the report.** Use `harness machines` at the command line.
-This version has no caller for `machine_view.body`. Publishing the table
-on the Harness project page requires a separate sender.
-
-`machine_view.body` accepts only the Harness project with its sole repository.
-It can use `machine_table.public` to prepare a table from the same readings.
-A successful read with no machines produces an empty table. A missing, busy
-or unreadable list produces no view. In either case a sender should leave
-the previous table in place.
-If a single report is unreadable, the other machines keep their readings.
-Without a current sample, the prepared table marks that machine `away`
-and explains that its report could not be read.
-
-The prepared table uses a configured machine name when one is available.
-If the only name is a hostname with capitals, dots or other characters
-outside the machine naming rules, the table shows a stable `host-` code
-until the machine gets a usable name. The code grants no route for work.
-
-A sender must check every text field before publishing, including machine
-identifiers, and replace private identifiers with stable codes. The table
-includes measurements, agent counts, filtered run names and elapsed times.
-It omits private provider status, thread names, addresses and unknown values.
 
 **T3** shows the share of one processor used by the server's main thread over the last two to three
 minutes. The listener samples user and system time on the main task of `t3 serve` in its regular pass.

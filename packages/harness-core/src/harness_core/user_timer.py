@@ -197,6 +197,9 @@ class Timer(NamedTuple):
     def timer(self) -> str:
         return f"harness-{self.area}.timer"
 
+    def _error(self, what: str) -> str:
+        return f"{self.area.replace('-', '_')}_{what}"
+
     def present(self) -> dict[str, str]:
         """Our files that are there."""
         found: dict[str, str] = {}
@@ -206,7 +209,7 @@ class Timer(NamedTuple):
             except FileNotFoundError:
                 continue
             if not text.startswith(self.mark):
-                raise HarnessError(f"{self.area}_unit_foreign", paths=[folder() / name])
+                raise HarnessError(self._error("unit_foreign"), paths=[folder() / name])
             found[name] = text
         return found
 
@@ -247,9 +250,9 @@ class Timer(NamedTuple):
         gone = ("inactive", "failed", "unknown")
         on = ("enabled", "enabled-runtime", "")
         if asks("active", self.timer) not in gone or asks("enabled", self.timer) in on:
-            raise HarnessError(f"{self.area}_timer_on")
+            raise HarnessError(self._error("timer_on"))
         if asks("active", self.service) not in gone:
-            raise HarnessError(f"{self.area}_run_at_work")
+            raise HarnessError(self._error("run_at_work"))
         for name in present:
             (folder() / name).unlink(missing_ok=True)
         systemctl("daemon-reload")

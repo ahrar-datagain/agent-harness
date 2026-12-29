@@ -4,12 +4,12 @@ The bodies come from where they are worked out anyway: `harness where --parts` a
 where to. The look that runs once a minute on every machine asks whether anything has happened (`look`), and begins a process of its own
 if so (`send`). One machine sends for all projects, the one that writes the tickets. Nothing goes out that says the same as before.
 
-Colophon takes each body by itself (`colophon project view put`). As long as the program there doesn't know that, all projects stand on one
-page, which the machine that writes the tickets publishes. That page is private, always: no setting and no answer makes another one of it."""
+Colophon takes each body by itself (`colophon project view put`) and draws the project page."""
 
 import hashlib
 import json
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -26,18 +26,15 @@ from harness_core import (
     colophon_tickets,
     desk,
     files,
-    fs,
     late,
     leak,
     older,
     own_changes,
     paths,
     processes,
-    project_page,
     screen,
     stopping,
     threads,
-    walks,
     where,
     where_shared,
     where_start,
@@ -46,14 +43,9 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import since
-from harness_core.walk_folder import Stop
 
 type Row = dict[str, Any]
 
-PAGE: Final = "project-map"
-PRIVATE: Final = "private"
-KEEP: Final = 5
-"""So many versions of the page stay. One goes out nearly every minute, and nobody reads an old one."""
 _UNKNOWN: Final = re.compile(r"\b404\b|\bnot[ _]found\b|\bunknown\b", re.I)
 UNKNOWN_S: Final = 6 * 3600
 """So long a kind isn't sent again that Colophon doesn't know yet."""
@@ -73,10 +65,6 @@ _NAMES: Final = frozenset({"name", "does", "says", "project", "main_files", "at"
 
 
 _BROKEN: Final = (HarnessError, OSError, LookupError, TypeError, ValueError)
-
-
-class Held(Stop):
-    """Nothing goes out until somebody has looked."""
 
 
 class Project(NamedTuple):
@@ -252,7 +240,6 @@ class _Maps:
     def __init__(self, config: paths.HarnessPaths, stop: stopping.Stopping) -> None:
         self.config, self.stop, self.now = config, stop, time.time()
         self.area = files.ensure_private_dir(_folder(config.state), base=config.state)
-        self.data = files.ensure_private_dir(self.area / "data", base=config.state)
         self.kept = cast(Row, files.read_state(self.area / "maps.json", default={}))
 
     def keeps(self) -> None:
@@ -351,7 +338,6 @@ class _Run:
     def __init__(self, config: paths.HarnessPaths, stop: stopping.Stopping) -> None:
         self.config, self.stop, self.now = config, stop, time.time()
         self.area = files.ensure_private_dir(_folder(config.state), base=config.state)
-        self.data = files.ensure_private_dir(self.area / "data", base=config.state)
         self.sent = cast(Row, files.read_state(self.area / "sent.json", default={}))
         self.said: list[str] = []
         self.its: list[Project] = []
@@ -373,8 +359,6 @@ class _Run:
         commit = {"commit": drawn["map"]["commit"]} if drawn else {}
         found = {kind: body for kind in ("map", "ways") if (body := cast(Row, drawn.get(kind)))}  # fmt: skip
         found |= {"work": work_graph.work(graph) | commit, "live": work_graph.live(self.config.state, graph, one.repos)}  # fmt: skip
-        for kind, body in found.items():
-            files.atomic_write(at.with_name(f"{kind}.json"), json.dumps(body, ensure_ascii=False).encode())  # fmt: skip
         return found
 
     def puts(self, one: Project, key: str, bodies: Mapping[str, Row]) -> None:
@@ -385,7 +369,7 @@ class _Run:
             last_: Row = before.get(kind, {})
             if self.now < last_.get("again", 0) or not _due(last_, (is_ := news(body)), self.now):  # fmt: skip
                 continue
-            if kind == "map" and (places := self._places(one)):
+            if kind == "map" and (places := self._places(one, body)):
                 body = {**body, "places": places}
             at = self.area / "body.json"
             files.atomic_write(at, json.dumps(body, ensure_ascii=False).encode())
@@ -401,71 +385,34 @@ class _Run:
                 self.keeps()
                 continue
             before[kind] = {"news": is_[0], "slow": is_[1], "at": self.now}
-            self._went(one, f"in the project {key} of Colophon")
+            self.sent.setdefault("projects", {})[one.name] = {
+                "repos": [*one.whole],
+                "at": self.now,
+                "place": f"in the project {key} of Colophon",
+            }
+            self.keeps()
             self.said.append(f"{one.name}: {kind} is in Colophon ({key}).")
         if failed:
             raise failed
 
-    def _places(self, one: Project) -> Row:
-        """Where the parts lie, so that they stay where a person knows them."""
-        with suppress(HarnessError, OSError):
-            project_page.draw(self.data, self.area / "index.html")
-            return cast(Row, files.read_state(self.data / one.name / "places.json", default={}))  # fmt: skip
+    def _places(self, one: Project, body: Row) -> Row:
+        """Where the parts lie, starting from this project's last map."""
+        at = _drawn_at(self.config.state, one).with_name("map.json")
+        files.atomic_write(at, json.dumps(body, ensure_ascii=False).encode())
+        kept = at.with_name("places.json")
+        with suppress(HarnessError, OSError, subprocess.SubprocessError):
+            done = self.stop.run(
+                ["node", str(Path(__file__).with_name("layout.mjs")), str(at.parent)],
+                timeout=120,
+                env=None,
+            )
+            if done.returncode:
+                sys.stderr.write(done.stderr)
+                return {}
+            if done.stdout:
+                files.atomic_write(kept, done.stdout.encode())
+            return cast(Row, files.read_state(kept))
         return {}
-
-    def _went(self, one: Project, place: str) -> None:
-        self.sent.setdefault("projects", {})[one.name] = {"repos": [*one.whole], "at": self.now, "place": place}  # fmt: skip
-        self.keeps()
-
-    def page(self, its: Mapping[str, tuple[Project, Mapping[str, Row]]]) -> None:
-        """The page of all projects that have no place in Colophon yet. The first one waits for the maps, unless they don't
-        come."""
-        is_ = [_digest(all_) for all_ in zip(*(news(body) for _, bodies in its.values() for _, body in sorted(bodies.items())), strict=True)]  # fmt: skip
-        before: Row = self.sent.setdefault("page", {})
-        if not _due(before, is_, self.now):
-            return
-        if "at" not in before and not all("map" in bodies for _, bodies in its.values()):  # fmt: skip
-            if self.now - before.setdefault("begun", self.now) < SLOW_S:
-                self.said.append(
-                    "The maps come first, and the page with the next look."
-                )
-                return
-        out = self.area / "out"
-        fs.owned_tree(out, root=self.config.state)
-        folder = files.ensure_private_dir(out / "site", base=self.config.state)
-        try:
-            project_page.draw(self.data, folder / "index.html")
-            url = self._publishes(folder, before.get("url", ""))
-        finally:
-            fs.owned_tree(out, root=self.config.state)
-        before |= {"news": is_[0], "slow": is_[1], "at": self.now, "url": url}
-        for one, _ in its.values():
-            self._went(one, f"at {url}")
-        self.said.append(f"{', '.join(its)}: {url}")
-        if before.get("keep") != KEEP:
-            done = colophon_tickets.run(["keep-versions", PAGE, str(KEEP), "--yes"], timeout=60)  # fmt: skip
-            if not done.returncode:
-                before["keep"] = KEEP
-        self.keeps()
-
-    def _publishes(self, folder: Path, was: str) -> str:
-        """Send the page, and see that nobody can open it who isn't signed in. It always goes with its access: if somebody
-        deletes the page right now, Colophon would make one that others can open."""
-
-        def there() -> dict[str, str]:
-            return next((site for site in colophon_tickets.list_sites(timeout=30) if site["slug"] == PAGE), dict[str, str]())  # fmt: skip
-
-        site = there()
-        if was and site.get("url") != was:
-            raise Held(f"The page {was} isn't in the workspace that is signed in here, so nothing goes out. Which one is it? `colophon switch` says it.")  # fmt: skip
-        done = colophon_tickets.publish_folder(folder, PAGE, name="" if site else "Projects", visibility=PRIVATE, key="", timeout=120, stopping=self.stop)  # fmt: skip
-        if done.returncode:
-            raise Stop(f"Colophon hasn't taken the page: {colophon_tickets.ticket_reason(done.stderr or done.stdout)}")  # fmt: skip
-        url = site.get("url") or there().get("url", "")
-        if not url:
-            raise Stop("The page isn't in Colophon's list after it was sent.")
-        walks.Service(self.config, self.stop, signed_out=True).door(url, "index.html", (0, ""), "", everyone=False)  # fmt: skip
-        return url
 
     def all(self) -> None:
         """What can't be read or sent of one project takes nothing from the others."""
@@ -476,28 +423,25 @@ class _Run:
         if not ticket_writer.writes(state, world):
             self.said.append("It isn't the turn of this machine. The one that writes the tickets sends.")  # fmt: skip
             return
-        direct = _takes_views()
+        program = colophon_tickets.resolve_binary()
+        if not program:
+            raise HarnessError("colophon_not_installed")
+        if not shutil.which(program):
+            raise HarnessError("colophon_exec_failed")
         key_of, its = project_keys(state, _homes(state))
-        on_page: dict[str, tuple[Project, Mapping[str, Row]]] = {}
         keys: set[str] = set()
         for drawn in projects(state):
             key = key_of(drawn.repos)
             one = drawn._replace(whole=sorted({*drawn.repos, *its.get(key, ())}))
             try:
-                if direct and (not key or key in keys):
+                if not key or key in keys:
                     self.said.append(f"{one.name}: nobody has said which project of Colophon it is, so nobody sees it there.")  # fmt: skip
                     continue
                 keys.add(key)
                 self.its.append(one)
-                bodies = self.bodies(one, world)
-                if direct:
-                    self.puts(one, key, bodies)
-                else:
-                    on_page[one.name] = one, bodies
+                self.puts(one, key, self.bodies(one, world))
             except _BROKEN as exc:
                 self.failed[one.name] = one, _why(exc)
-        if on_page:
-            self.page(on_page)
 
 
 def project_keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Collection[str]], str], Mapping[str, set[str]]]:  # fmt: skip
@@ -523,12 +467,6 @@ def project_keys(state: Path, homes: Mapping[str, Path]) -> tuple[Callable[[Coll
     return key_of, its
 
 
-def _takes_views() -> bool:
-    """Whether the program of Colophon here can take each body by itself."""
-    done = colophon_tickets.run(["help", "project"], timeout=20)
-    return "project view put" in done.stdout
-
-
 def send(config: paths.HarnessPaths) -> list[str]:
     """Send what is new, for every project whose turn it is here. Of two runs at once the second one ends. Whatever hangs ends
     with the alarm, so the next look can begin again. It can also begin while this one still looks after the maps."""
@@ -548,7 +486,7 @@ def send(config: paths.HarnessPaths) -> list[str]:
                 run.all()
                 _ended(run, "")
             except _BROKEN as exc:
-                _ended(run, _why(exc), held=isinstance(exc, Held))
+                _ended(run, _why(exc))
         with _alone(area / "maps.lock") as mine:
             if mine:
                 _Maps(config, stop).all(run.its)
@@ -572,17 +510,15 @@ def _alone(lock: Path) -> Generator[bool]:
 
 
 def _why(exc: Exception) -> str:
-    if isinstance(exc, Stop):
-        return " ".join(exc.lines)
     if isinstance(exc, colophon_tickets.TicketCallError):
         return f"Colophon hasn't taken it: {exc.reason}"
     return exc.code if isinstance(exc, HarnessError) else type(exc).__name__
 
 
-def _ended(run: _Run, why: str, *, held: bool = False) -> None:
+def _ended(run: _Run, why: str) -> None:
     """Note how it went, for each project by itself, and with `why` for all of them together. Whoever leads the project hears of what has
-    failed for an hour, and whoever leads the harness of what is about all, at once if only somebody can say how it goes on. A
-    run that got nowhere says nothing new of a single project."""
+    failed for an hour. The lead of the harness hears of failures affecting all projects. A run that got nowhere says nothing new
+    of a single project."""
     state, before = run.config.state, cast(Row, run.sent.get("failed") or {})
     was: Row = before.get("of", {})
     its: list[tuple[str, str, Project | None]] = [(name, why_, one) for name, (one, why_) in run.failed.items()]  # fmt: skip
@@ -601,7 +537,7 @@ def _ended(run: _Run, why: str, *, held: bool = False) -> None:
     run.keeps()
     for name, why_, one in its:
         run.said.append(f"{name}: {why_}" if name else why_)
-        if held or run.now - of[name]["since"] >= TOLD_S:
+        if run.now - of[name]["since"] >= TOLD_S:
             who_hears.matter(state, _matter(name), "PAGE", f"What people see of {name or 'the projects'} doesn't go out: {screen.line(why_, 200)}", folder=one.root if one else None)  # fmt: skip
 
 

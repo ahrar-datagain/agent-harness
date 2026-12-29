@@ -1,5 +1,3 @@
-"""Each command of the harness is used once, from beginning to end, in an invented project. Whoever adds a command adds it here."""
-
 import json
 import shutil
 import sqlite3
@@ -9,6 +7,10 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, shop, t3
+
+from harness_core import own_changes
+
+ABOUT = "Each command of the harness is used once, from beginning to end, in an invented project."
 
 STEPS = {
     "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work status", "radar threads"),  # fmt: skip
@@ -81,3 +83,13 @@ history.chmod(0o600)
 harness("numbers", "numbers", "count")
 harness("numbers", "numbers")
 harness("numbers", "numbers", "--json")
+
+history.with_name("rules.md").write_text(
+    "# General rules\n\n## Work\n\n- Work by path.\n  <!-- why: shared files | whose: the owner -->\n\n<!-- end -->\n"
+)
+history.with_name("starts.toml").write_text(
+    'provider = "codex"\nuntil = 2099-01-01T00:00:00+05:30\n[repos]\n'
+    f'"{own_changes.identity(SHOP)}" = "Shop"\n'
+)
+harness("rules", "rules", "show", "--for", "codex")
+harness("rules", "rules", "show", "--for", "leads")

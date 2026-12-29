@@ -1,5 +1,3 @@
-"""Compare both answers on the same resolved histories. Run from this folder with --many for the full sweep."""
-
 import argparse
 import itertools
 import json
@@ -113,7 +111,9 @@ def compare(rows):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Compare both answers on the same resolved histories. Run from this folder with --many for the full sweep."
+    )
     parser.add_argument("--many", action="store_true")
     many = parser.parse_args().many
     with tempfile.TemporaryDirectory() as tmp:

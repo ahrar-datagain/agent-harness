@@ -1,14 +1,9 @@
-"""What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and
-Gemini ask for it. The real listener answers, under an invented home.
-
-What takes a moment, such as the picture of the program or what a message names, comes with one of the next steps, because nobody waits
-for it. No model answers here, so a part of the program is called after its folder, and this Colophon only keeps what is sent to it."""
-
 import http.client
 import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -17,8 +12,9 @@ from typing import Any
 from invented import ENV, HOME, SHOP, git, harness, migration, note, shop, t3
 
 shop()
-t3(
+store = t3(
     ("lead", "LEAD · the shop", ""),
+    ("orders", "CAPTAIN · Orders · dispatch", "lead"),
     *(
         (f"{one}-one", f"ORDERS {one} · the list loads at once", "lead")
         for one in ("claude", "codex", "gemini")
@@ -44,7 +40,9 @@ harness("before", "where", "--parts")
 
 os.environ.clear()
 os.environ.update(ENV)
-from harness_core import listener, paths  # noqa: E402
+from harness_core import listener, neighbours_look, paths  # noqa: E402
+
+ABOUT = "What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and Gemini ask for it."
 
 state = paths.resolve().state
 assert state.is_relative_to(HOME), state
@@ -144,6 +142,46 @@ try:
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
+    neighbours_look.look(paths.resolve(), asked=())
+    harness("before", "desk", "take-over", "project", me="mcp:lead")
+    harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")
+    neighbours_look.look(paths.resolve(), asked=())
+    order = "Show when an order leaves the shop."
+    header = '[T3 Code: the agent in T3 thread "mcp:orders" on linked environment "away" sent this message, not the user. You are running on "here", not on that environment.]'
+    report = "The list shows the dispatch time."
+    linked = {
+        "createdBy": "agent",
+        "creationSource": "mcp",
+        "linkedSender": {"threadId": "mcp:orders", "environmentId": "away"},
+    }
+    owner = {"createdBy": "user", "creationSource": "web"}
+    with sqlite3.connect(store) as db:
+        db.execute(
+            "UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json, '$.userMessageId', 'first-lead') WHERE run_id='run-lead'"
+        )
+    for provider in ("claude", "codex", "antigravity"):
+        shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))  # fmt: skip
+        for who, prompt in (
+            (owner, "Fix the SQL queries in src/prices.py."),
+            (linked, f"{header}\n\n{report}"),
+            (owner, f"{header}\n\n{report}\n\n{order}"),
+        ):
+            with sqlite3.connect(store) as db:
+                db.execute(
+                    "UPDATE orchestration_v2_projection_messages SET run_id='run-lead', payload_json=? WHERE message_id='first-lead'",
+                    (json.dumps({**who, "text": report if who is linked else prompt}),),
+                )
+            if provider == "antigravity":
+                reply = asks(
+                    provider,
+                    "PreInvocation",
+                    "lead",
+                    invocationNum=0,
+                    lastUserInput=prompt,
+                )
+            else:
+                reply = asks(provider, "UserPromptSubmit", "lead", prompt=prompt)
+            shows(provider, prompt, reply)
     page = HOME / "page"
     page.mkdir()
     (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)
@@ -151,7 +189,6 @@ try:
     colophon.write_text(f'''#!{sys.executable}
 import shutil, sys
 match sys.argv[1:]:
-    case ["help", *_]: print("colophon project view put KEY KIND --file FILE")
     case ["project", "view", "put", _, kind, "--file", file, *_]: print("{{}}", shutil.copy(file, {str(page)!r} + "/" + kind) and "")
     case ["issue", "list", *_]: print("[]")
     case _: sys.exit("no answer")

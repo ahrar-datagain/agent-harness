@@ -5,10 +5,11 @@ description: "Use to coordinate linked tasks, route a changed decision to affect
 
 # Lead handoff
 
-**Active project lead with captains** — Forward the owner's words to the
-responsible captain immediately, including changes, stops and any provider
-choice. Skip analysis and writer instructions. Keep the owner conversation,
-cross-subject decisions, genuine escalations and authorized releases.
+**Active project lead with captains** — Assign a captain to any unowned
+subject. Forward the owner's words to its captain immediately, including
+changes, stops and provider choices. Skip analysis and writer instructions.
+Keep the owner conversation, cross-subject decisions, genuine escalations
+and authorized releases.
 
 **Captain** — Own the subject, analysis, provider choices, writers, checks
 and decisions up to release. In a project without captains the lead keeps
@@ -28,7 +29,8 @@ In an independent, unassigned user thread, take the work directly. Respect
 active claims and controls. Keep the investigator's first assessment
 independent. Use the [T3 host procedure](references/hosts/t3-code.md) for
 authorized starts and the [coordination workflow](references/coordination.md)
-for shared work. Resolve an uncertain result before repeating an action.
+for shared work. Do not have the user carry messages between agents.
+Resolve an uncertain result before repeating an action.
 
 Leave the next authorized lead able to act without guessing or duplicating
 work. Start with the requested action. Preparing a handoff produces a draft.
@@ -81,7 +83,9 @@ Other work and checks can continue. Helpers skip this step.
    transferred desk and report gaps to the responsible captain where present.
 4. Until the old lead writes "handed over", they alone publish, release and
    answer the user. The new one reads and prepares.
-5. The old lead returns only their own claims, locks, reservations and edits.
+5. The outgoing lead returns only their own claims, locks, reservations and
+   edits. Find them with `harness work status`, `harness lock list`,
+   `harness migration status` and `git status`.
 
 ## Close or resume
 

@@ -1,6 +1,5 @@
-"""Make private pages of changes that have gone live, on request, from the records of a project."""
-
 import argparse
+import ast
 import json
 import os
 import re
@@ -103,6 +102,16 @@ def released(root: Path, releases: Path | None) -> list[live.Run]:
     )
 
 
+type _Hand = tuple[threads.Address, str, board.Shown]
+
+
+def by_commit(state: Path, world: desk.World) -> dict[str, _Hand]:
+    newest: dict[str, _Hand] = {}
+    for (who, unit, tip), hand in board.for_people(state, world).items():
+        newest.setdefault(tip, (who, unit, hand))
+    return newest
+
+
 def records(
     root: Path,
     project: str,
@@ -132,8 +141,8 @@ def records(
         return {}, set()
     full = {c[: board.SHORT]: c for c in versions}
     latest: set[tuple[threads.Address, str, str]] = set()
-    hands: dict[str, tuple[threads.Address, str, board.Shown]] = {}
-    for (who, unit, short), shown_one in board.for_people(config.state, world).items():
+    hands: dict[str, _Hand] = {}
+    for short, (who, unit, shown_one) in by_commit(config.state, world).items():
         if tip := full.get(short):
             key = world.now(who), unit, versions[tip][0]
             if key not in latest or last.get(tip, {}).get("url"):
@@ -143,22 +152,23 @@ def records(
         if c in versions and row.get("title") and not row.get("shown"):
             machine, thread = row["writer"]
             hands.setdefault(c, ((machine, thread), "", board.Shown()))
-    shown: dict[str, tuple[threads.Address, str, board.Shown]] = {}
-    for c, entry in hands.items():
+    shown: dict[str, _Hand] = {}
+    for c, (who, unit, hand) in hands.items():
         earlier = last.get(c, {})
-        hand = entry[2]
         if not hand.people:
-            if earlier.get("shown") or not earlier.get("title"):
+            if not earlier.get("title") or (not hand.now and earlier.get("shown")):
                 continue
+            if hand.now:
+                hand = hand._replace(people=earlier["title"])
         elif board.unnoticed(hand.people):
             if not earlier:
                 continue
         elif not earlier.get("url") and world.verdicts.get(c) == readings.FIX:
             continue
-        if earlier.get("at") != versions[c][1] or earlier.get(
-            "shown"
-        ) != neighbours_list.digest(hand):
-            shown[c] = entry
+        if earlier.get("at") != versions[c][1] or neighbours_list.digest(
+            hand
+        ) != earlier.get("shown"):
+            shown[c] = who, unit, hand
     if not shown:
         return {}, set()
     keys = {
@@ -192,6 +202,18 @@ def records(
                 .rstrip(".")
                 + "."
             )
+        elif b"ABOUT" in body:
+            module = ast.parse(body)
+            for node in module.body:
+                match node:
+                    case ast.Assign(
+                        targets=[ast.Name(id="ABOUT")],
+                        value=ast.Constant(value=str(about)),
+                    ):
+                        scripts[at]["about"] = about
+                        break
+                    case _:
+                        continue
     own = _changes(commits, versions, hands.keys(), results)
     names = {name for name, _ in world.told.values() if name} | set(
         machines.load(config)
@@ -222,9 +244,9 @@ def records(
             writer=who,
             earlier=earlier,
             expired=not s.people,
-            words=neighbours_list.digest([s.before, s.now])
-            if s.people
-            else earlier["words"],
+            words=earlier["words"]
+            if not s.now and earlier.get("words")
+            else neighbours_list.digest([s.before, s.now]),
         )
         if run:
             names.update(run.places)
@@ -402,7 +424,10 @@ def _retain(
     images = _images(previous)
     if not images and (
         (row["earlier"].get("rows") and not row.get("expired"))
-        or not ("<table>" in previous or 'class="lines"' in previous)
+        or (
+            row["shown"].now
+            and not ("<table>" in previous or 'class="lines"' in previous)
+        )
         or "<table>" in html
         or 'class="lines"' in html
     ):
@@ -545,7 +570,9 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes], base: str) -> lis
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Make private pages of changes that have gone live, on request, from the records of a project."
+    )
     parser.add_argument("project")
     parser.add_argument("commit", nargs="+")
     parser.add_argument("--releases", type=Path)

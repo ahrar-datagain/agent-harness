@@ -59,7 +59,7 @@ def comparisons(state: Path, world: desk.World, known: Row) -> dict[str, str]:
     }
     return {
         tip: change_template.mask(names, {}, f"Before\n{row.before}\nNow\n{row.now}")
-        for (_, _, tip), row in board.for_people(state, world).items()
+        for tip, (_, _, row) in change_page.by_commit(state, world).items()
         if tip in known["urls"]
         and tip not in hidden
         and row.before
@@ -176,15 +176,8 @@ def follow(config: paths.HarnessPaths, now: float) -> None:
     policy = config.leak_denylist.stat().st_mtime_ns
     if saved.get("policy") != policy:
         published = {c: row | {"shown": ""} for c, row in published.items()}
-    all_shown = board.for_people(state, world)
-    digest = neighbours_list.digest(
-        [
-            sorted(
-                (c, shown) for (_, _, c), shown in all_shown.items() if shown.people
-            ),
-            world.verdicts,
-        ]
-    )
+    all_shown = change_page.by_commit(state, world)
+    digest = neighbours_list.digest([list(all_shown.items()), world.verdicts])
     for repo, root in homes.items():
         source = state / "live" / repo[:16] / "runs.json"
         external = config.home / ".local/share" / f"{root.name}-live" / "state.json"

@@ -100,11 +100,18 @@ def _below(lines: Sequence[str], plain: Sequence[str], a: int, b: int) -> str:
     return found[1] if found else ""
 
 
-def _says(text: str) -> str:
+def says(text: str) -> str:
     """What a file says about itself in its first words."""
     head = text[:3000]
     found = next((m for rule in _FIRST if (m := rule.match(head))), None)
     return " ".join(found[1].replace("*", " ").split())[:200] if found else ""
+
+
+def description(
+    path: str, lines: Sequence[str], plain: Sequence[str], a: int, b: int
+) -> str:
+    below = _below(lines, plain, a, b) if path.endswith((".py", ".pyi")) else ""
+    return " ".join(f"{_above(lines, a)} {below}".split())
 
 
 def reads(path: str, text: str) -> set[int]:
@@ -191,7 +198,6 @@ def _parse(path: str, text: str) -> _File:
     for itself, for what it was called before `as`, and for the file that it comes from."""
     places: list[_Place] = []
     lines = text.split("\n")
-    python = path.endswith((".py", ".pyi"))
     some = reach.brings(path, text)
     stands: dict[str, set[str]] = {name: {name} for name, _ in some}
     for name, of in some:
@@ -205,8 +211,7 @@ def _parse(path: str, text: str) -> _File:
         a, b = at[0]
         left.difference_update(*(range(n, m + 1) for n, m in at))
         body = "\n".join("\n".join(lines[n - 1 : m]) for n, m in at)
-        below = _below(lines, whole.lines, a, b) if python else ""
-        said = " ".join(f"{_above(lines, a)} {below}".split())
+        said = description(path, lines, whole.lines, a, b)
         goes = {(n, of) for m, n in _THROUGH.findall(body) if n in one.names or len(n) < 4 for of in stands.get(m, ()) if of}  # fmt: skip
         if "getattr(" in body:
             goes |= {(n, of) for m, n in _BY_NAME.findall(body) for of in stands.get(m, ()) if of}  # fmt: skip
@@ -219,7 +224,7 @@ def _parse(path: str, text: str) -> _File:
             weak = frozenset(maybe - plain)
         places.append(_Place(one.name, a, b, said[:2000], one.names, frozenset(goes), weak, where_facts.of(path, body, some), apart(body[:60_000])))  # fmt: skip
     alone = where_facts.alone(path, "\n".join(lines[n - 1] for n in sorted(left)))
-    return _File(len(lines), _says(text), some, tuple(places), alone)
+    return _File(len(lines), says(text), some, tuple(places), alone)
 
 
 _KEEP_BYTES: Final = 4 * 1024 * 1024

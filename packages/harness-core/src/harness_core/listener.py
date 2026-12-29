@@ -35,9 +35,10 @@ from harness_core import (
     places,
     rules_source,
     said_once,
+    scale,
 )
 from harness_core.errors import HarnessError
-from harness_core.listener_cost import HOUR_S, Costs, folder
+from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
 
 type Row = dict[str, Any]
 
@@ -58,7 +59,7 @@ STEP: Final = "PostToolBatch"
 
 
 _NAMED_S: Final = 0.1
-"""If a finished check lies here for whoever asks, the step waits so long for the part that says what they have just edited."""
+"""How long to identify the captains at a prompt, or the edited files when a finished check is waiting."""
 _GONE_S: Final = 0.22
 """By then it has its answer. The small program that asks for some providers goes on after 250 ms, and what comes later is lost."""
 
@@ -251,6 +252,7 @@ class Front:
         self.waiting = self.there = self.busy = self.reading = 0
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
+        self.routed = set[tuple[str, str]]()
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
         self.last = dict[tuple[str, str], float]()
@@ -265,7 +267,7 @@ class Front:
         self.began = time.time()
         self.runs = release(config)
         self.asked = 0.0
-        self.rules = cast(tuple[int, int] | None, None)
+        self.rules: rules_source.Watch | None = None
 
     async def hire(self) -> None:
         """A new worker, forked from the program that has everything loaded and does nothing else. Without it nothing works
@@ -303,6 +305,7 @@ class Front:
             worker = await self.idle.get()
         finally:
             self.waiting -= 1
+        before, told, over = used_ms(worker.pid), 0.0, False
         try:
             async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
@@ -325,6 +328,7 @@ class Front:
                         asked.looked.set()
                         asked.decided.set()
                         self.costs.hour()["ms"] += row["end"]
+                        over = True
                         if row.get("goes"):
                             break
                         if more:
@@ -343,6 +347,7 @@ class Front:
                     )
                     came = row["part"]
                     self.costs.part(came, row["ms"], late)
+                    told += row["ms"]
                     if "did" in row and asked.window:
                         self.said.step(
                             asked.window, row["did"], row["failed"], len(asked.body)
@@ -366,7 +371,12 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
-                    if late and asked.who[0] and row["said"] and row["part"] != "clock":
+                    if (
+                        late
+                        and asked.who[0]
+                        and row["said"]
+                        and row["part"] not in ("clock", "captains")
+                    ):
                         self.late[asked.who].append(
                             (time.time(), row["part"], row["said"])
                         )
@@ -375,6 +385,9 @@ class Front:
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
             print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
+            took = 0.0 if over else max(0.0, used_ms(worker.pid) - before)
+            self.costs.part(f"ended after {came}", max(0.0, took - told), False)
+            self.costs.hour()["ms"] += took
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()
@@ -429,6 +442,10 @@ class Front:
                     async with asyncio.timeout(limit.soon):
                         await asked.ready.wait()
                         late = False
+            if late and event in ("UserPromptSubmit", "PreInvocation") and "routed" not in asked.more and not asked.looked.is_set():  # fmt: skip
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(began + _NAMED_S - time.monotonic()):
+                        await asked.ready.wait()
             if limit.holds and asked.held:
                 with suppress(TimeoutError):
                     async with asyncio.timeout(began + limit.holds - time.monotonic()):
@@ -463,9 +480,28 @@ class Front:
         texts, rest = asked.texts, asked.more
         if not rest.pop("go_on", False) and not asked.limit.says:
             texts, rest = [], {}
+        routed = rest.pop("routed", None)
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
+            if routed is not None:
+                if routed:
+                    self.routed.add(asked.who)
+                else:
+                    self.routed.discard(asked.who)
+            if routed is not None or asked.event in (
+                "SessionStart",
+                "UserPromptSubmit",
+            ):
+                late = [one for one in late if one[1] != "captains"]
+            if asked.who in self.routed:
+                late = [
+                    one
+                    for one in late
+                    if one[1] not in said_once.HELPS
+                    and not (one[1] == "scale" and one[2].startswith(scale.PLAN))
+                ]
             texts = [(part, text) for _, part, text in late] + texts
+        texts = [(part, rules_source.current(self.config, text) if part == "leads" else text) for part, text in texts]  # fmt: skip
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
@@ -621,6 +657,7 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
+            self.routed.discard(who)
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

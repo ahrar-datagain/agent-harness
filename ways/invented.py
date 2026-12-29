@@ -1,7 +1,3 @@
-"""What the ways of this repository share: an invented home with a small project in it, and the harness of this checkout in there.
-
-Each way is a program that does something from beginning to end and leaves in $OUT what came out. None of them says what is right."""
-
 import json
 import os
 import re
@@ -21,8 +17,10 @@ KEPT = HOME.parent / f"{HOME.name}-kept"
 """A copy of the home after `day`. With `back` the home is that again."""
 NOW = "2026-12-25T01:00:00.000Z"
 ENV = os.environ | {
+    "PATH": f"{HOME}/.local/bin:{os.environ['PATH']}",
     "HARNESS_COLOPHON_BIN": "/bin/false",
     "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONHASHSEED": "0",
     **{
         f"GIT_{who}_{what}": said
         for who in ("AUTHOR", "COMMITTER")

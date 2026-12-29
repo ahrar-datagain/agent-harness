@@ -52,7 +52,7 @@ _STAY: Final = (
 """The names that keep a commit, with the published line. Every other one goes by itself: T3 deletes its own, the open work of
 a folder gets a new one every few minutes, a branch of a remote goes when it is gone there, and `NEW` with the next transfer.
 The shared place throws nothing away that a branch ever had."""
-_BLOCK: Final = ("commits", "made_on", "on", "under", "said", "sent", "more_sent")
+_BLOCK: Final = ("commits", "made_on", "on", "under", "sent", "more_sent")
 ANSWER_S: Final = 30.0
 """How long an answer may take, from the first knock on. An ordinary one takes three or four seconds."""
 GIT_S: Final = 120.0
@@ -317,7 +317,7 @@ def _block(said: Row) -> Row:
         if row["kind"] not in shared.GOES.values():
             raise ValueError
         row |= {key: int(row[key]) for key in ("on_top", "since")}
-    who_has.block_lines(block, "", alone=False)
+    who_has.block_lines(block, alone=False)
     return block
 
 
@@ -345,7 +345,7 @@ def _only_more(repos: Sequence[Row], listed: Row) -> None:
         repo["blocks"] = [
             block
             for block in repo["blocks"]
-            if any(block.get(key) for key in ("sent", "said", "made_on"))
+            if any(block.get(key) for key in ("sent", "made_on"))
             or not known.issuperset(row["commit"] for row in block["commits"])
         ]
 
@@ -568,7 +568,7 @@ def lines_of(found: Row, ws: Path) -> list[str]:
         out.append(f"On {name}, where the commits of all machines lie:")
     for repo in found["repos"]:
         for block in repo["blocks"][: who_has.BLOCKS]:
-            out += who_has.block_lines(block, "", alone=False)
+            out += who_has.block_lines(block, alone=False)
         if over := len(repo["blocks"]) - who_has.BLOCKS:
             out += [f"And {over} more there. `--json` has them all."] * (over > 0)
     if found["why"]:

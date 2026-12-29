@@ -515,6 +515,9 @@ def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Tri
             dirs = good[0], good[1], fine[0]
 
             first, again, current = map(names, dirs)
+            if not (first or again or current):
+                one.notes.append("the way was asked for pictures but left none")
+                continue
             common = first & again & current
             counts[way] = 0
             if missing := (first | again | current) - common:
