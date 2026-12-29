@@ -134,7 +134,7 @@ def _stays(config: paths.HarnessPaths) -> None:
                 signal.alarm(HANGS_S)
                 if not feed.program:
                     with contextlib.suppress(HarnessError, OSError):
-                        feed.runs(held[-1]["next"] if held else ticket_writer.cursor(config.state, anew=feed.lost()))  # fmt: skip
+                        feed.runs(ticket_writer.cursor(config.state, anew=feed.lost()))
                 held += (new := feed.waits(5))
                 person = any(map(ticket_back.by_a_person, new))
                 if not person and time.monotonic() - last < LOOKS_S:

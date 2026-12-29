@@ -64,6 +64,8 @@ FIRST_S: Final = 60
 LONGEST_S: Final = 3600
 """So long at most until the next try, and after so long somebody hears that nothing arrives."""
 _PROJECTS_S: Final = 3600
+_READS_S: Final = 3600
+"""So long Colophon is asked again for the words of a person that it doesn't show."""
 TRIES: Final = 4
 _ALIKE: Final = 0.6
 """A step whose words are so much the same is the same one, said a bit differently."""
@@ -78,7 +80,7 @@ _REVIEW: Final = ("review", "reader", "reading")
 _LANDED: Final = ("landed", "merged", "ready to")
 BROKEN: Final = (HarnessError, *neighbours_list.ODD)
 """What can come of one ticket, and must stop none of the others."""
-_PLACE, _OF, _FEED, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\twords", "\tstarts"  # fmt: skip
+_PLACE, _OF, _FEED, _HEARD, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\theard", "\twords", "\tstarts"  # fmt: skip
 PART: Final = "tickets"
 FAULTS: Final = "\tfaults"
 """What `older_board` keeps here, and what every machine is told of it."""
@@ -165,9 +167,9 @@ def bring(config: paths.HarnessPaths, now: float, only: Collection[str] = (), pa
             if not turn(config.state, world, now):
                 return {}
             run = Run(config, now, world)
+            run.hears(pages or ())
             if pages:
-                missed = run.hears(pages)
-                pages[:] = [{"changes": missed, "next": pages[-1]["next"]}] if missed else []  # fmt: skip
+                pages.clear()
             return run.all(only)
     except HarnessError as exc:
         if exc.code != "state_lock_busy":
@@ -211,40 +213,52 @@ class Run:
                 self.save(_PLACE)
         return {*self.place.get("projects", ())} - {*self.place.get("alone", ())}
 
-    def hears(self, pages: Sequence[Row]) -> list[Row]:
-        """Keep each word of a person before Colophon is told that it was heard. So none is lost if the program ends just now. Returns the
-        changes that Colophon doesn't show, because the ticket is gone or it is out of order for a moment. They hold up none of the others."""
-        words: Row = self.kept.setdefault(_WORDS, {})
-        missed = list[Row]()
+    def hears(self, pages: Sequence[Row]) -> None:
+        """Keep each change of a person before Colophon is told that it was heard. So none is lost if the program ends just now. What they have
+        written in it is asked for afterwards (`reads`), so nothing that Colophon doesn't show holds up what comes behind it."""
+        heard: Row = self.kept.setdefault(_HEARD, {})
         for page in pages:
             for change in page.get("changes") or ():
                 try:
-                    self.hear(change, words)
-                except (TicketCallError, *neighbours_list.ODD) as exc:
-                    if unreachable(exc):
-                        raise
-                    print(f"A change in Colophon wasn't heard yet. {reason(exc)}", file=sys.stderr, flush=True)  # fmt: skip
-                    missed.append(change)
+                    self.hear(change, heard)
+                except neighbours_list.ODD as exc:
+                    print(f"A change was left out. {reason(exc)}", file=sys.stderr, flush=True)  # fmt: skip
             self.kept[_FEED] = {"next": page["next"]}
-            self.save(_WORDS, _FEED)
-        return missed
+            self.save(_HEARD, _FEED)
 
-    def hear(self, change: Row, words: Row) -> None:
-        name = f"{change['id']}"
+    def hear(self, change: Row, heard: Row) -> None:
         issue: Row = change.get("issue") or {}
-        mine: Row = self.kept.get(str(issue.get("key")), {})
+        name, key = f"{change['id']}", str(issue.get("key"))
+        mine: Row = self.kept.get(key, {})
         if not _by_us(change):
-            self.touched.add(str(issue.get("key")))
-        if change["kind"] == "deleted" and mine:
-            mine["gone"] = True
-            self.save(str(issue["key"]))
+            self.touched.add(key)
+        if change["kind"] == "deleted":
+            for one in [one for one in heard if heard[one]["issue"].get("key") == key]:
+                del heard[one]
+            if mine:
+                mine["gone"] = True
+                self.save(key)
         if mine.get("open") and not _by_us(change):
             mine["again"] = True
         self.starts.hears(change)
-        if change.get("via") == ticket_back.SCREEN and name not in words:
-            # harness: allow-loop-io a person writes a few of these in a day
-            if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
-                words[name] = said
+        if change.get("via") == ticket_back.SCREEN and issue and name not in self.kept.get(_WORDS, {}):  # fmt: skip
+            heard[name] = change
+
+    def reads(self) -> None:
+        """Ask Colophon what people have written in the changes that were heard. What it doesn't show now it is asked again with the next look.
+        After an hour whoever works there hears that there is something."""
+        heard: Row = self.kept.get(_HEARD, {})
+        if not heard:
+            return
+        words: Row = self.kept.setdefault(_WORDS, {})
+        for name, change in [*heard.items()]:
+            with suppress(*BROKEN):
+                late = self.now - colophon_tickets.ticket_time(change["at"]) > _READS_S
+                # harness: allow-loop-io a person writes a few of these in a day
+                if said := ticket_back.heard(change, self.projects(), self.place.get("user", ""), late=late):  # fmt: skip
+                    words[name] = said
+                del heard[name]
+        self.save(_HEARD, _WORDS)
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
         """Who works on each ticket now."""
@@ -252,6 +266,7 @@ class Run:
 
     def back(self, who: Mapping[str, list[Address]]) -> None:
         """One step further with what people have said, and with what they want to start."""
+        self.reads()
         words: Row = self.kept.setdefault(_WORDS, {})
         if not words:
             return

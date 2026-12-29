@@ -166,9 +166,10 @@ def starts(change: Row) -> bool:
     return change["kind"] == "transitioned" and issue.get("status_category") == "in_progress" and ("todo" in before or "to_do" in before or "backlog" in before)  # fmt: skip
 
 
-def heard(change: Row, projects: Collection[str], user: str = "") -> Row | None:
+def heard(change: Row, projects: Collection[str], user: str = "", *, late: bool = False) -> Row | None:  # fmt: skip
     """One word of a person, in the form in which it is kept until it has arrived. `user` is the one whose account this machine uses:
-    their word counts like one in a conversation, and that of anybody else as a colleague's."""
+    their word counts like one in a conversation, and that of anybody else as a colleague's. If it is `late` and Colophon still doesn't
+    show what it is, it says that."""
     issue = _row(change.get("issue"))
     if (
         change.get("via") != SCREEN
@@ -176,7 +177,12 @@ def heard(change: Row, projects: Collection[str], user: str = "") -> Row | None:
         or change.get("project") not in projects
     ):
         return None
-    text = words(change)
+    try:
+        text = words(change)
+    except (HarnessError, *neighbours_list.ODD):
+        if not late:
+            raise
+        text = "Colophon hasn't shown for an hour what it is. Look there."
     if not text and not starts(change):
         return None
     person = _row(_row(change.get("actor")).get("person"))
