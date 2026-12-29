@@ -86,7 +86,6 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "rules": NOTHING,
     "faults": NOTHING,
     "scale": NOTHING,
-    # Only in projects that `host.toml` names.
     "checks": NOTHING,
     # Of T3, of this machine or of the conversation, in whichever folder.
     **dict.fromkeys(

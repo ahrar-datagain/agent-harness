@@ -118,6 +118,14 @@ try:
         shows(provider, "goes on, on another branch", asks(provider, "SessionStart", talk, source="resume"))  # fmt: skip
         shows(provider, "after a summary", asks(provider, "SessionStart", talk, source="compact"))  # fmt: skip
         shows(provider, "opens the migration again", asks(provider, step, talk, **opens))  # fmt: skip
+        excuse = SHOP / "src/wait.py"
+        excuse.write_text("def wait() -> int:\n    # The other side is slow today.\n    return 1\n")  # fmt: skip
+        says, until = "", time.monotonic() + 20
+        while "can't stay" not in says and time.monotonic() < until:
+            says = asks(provider, step, talk, **after("Bash", {"command": "tee src/wait.py"}))  # fmt: skip
+            time.sleep(0.5)
+        excuse.unlink()
+        shows(provider, "has written a comment that can't stay", next((one for one in says.split("\n\n") if "can't stay" in one), "nothing"))  # fmt: skip
         shows(provider, "the end of its turn", asks(provider, "Stop", talk, stop_hook_active=False, last_assistant_message="Done."))  # fmt: skip
     # What a message names itself is looked up, whoever wrote it. It comes with one of the next steps.
     says = asks(
