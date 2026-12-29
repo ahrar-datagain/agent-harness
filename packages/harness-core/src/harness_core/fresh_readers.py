@@ -1,5 +1,6 @@
 import json
 import re
+import sqlite3
 import sys
 import time
 from collections import Counter, defaultdict
@@ -106,6 +107,18 @@ def _notes(state: Path, hand: Hand, **new: object) -> Hand:
             (*raw.values(), hand.thread, hand.tip),
         )
     return hand._replace(**cast(dict[str, Any], new))
+
+
+def _hold_failed_hosts(db: sqlite3.Connection, holds: Sequence[tuple[str, str, str, str]], now: float) -> dict[tuple[str, str], list[list[Any]]]:
+    if not holds:
+        return {}
+    ask = """UPDATE reading_hands SET avoid = json_insert(
+                 (SELECT json_group_array(json(old.value)) FROM json_each(avoid) old
+                   WHERE old.value ->> 2 IS NOT NULL OR (old.value ->> 0, old.value ->> 1) IS NOT (h.value ->> 2, h.value ->> 3)),
+                 '$[#]', json_array(h.value ->> 2, h.value ->> 3, NULL, json(?)))
+               FROM json_each(?) h WHERE thread = h.value ->> 0 AND tip = h.value ->> 1 AND over = 0
+               RETURNING thread, tip, avoid"""
+    return {(thread, tip): json.loads(avoid) for thread, tip, avoid in db.execute(ask, (json.dumps(now), json.dumps(holds)))}
 
 
 def keeps(
@@ -560,6 +573,7 @@ class _Go:
 
     def settles(self, hands: Collection[Hand]) -> bool:
         ended: list[tuple[Any, ...]] = []
+        failed: dict[str, tuple[str, str, str, str]] = {}
         sources: list[review_repairs.Source] = []
         titles: dict[str, Verdict] = {}
         for hand in hands:
@@ -575,18 +589,23 @@ class _Go:
                 titles[one.id] = said
                 if said.state in (GO, FIX):
                     sources.extend(review_repairs.findings(one, self.its.world.projects.get(one.reader, ""), stand["answer"]))
-                ended.append((said.state, self.now, model, json.dumps(said.found), said.why, said.until, one.id))
+                if said.state == VOID and said.why in readings.TRANSIENT:
+                    failed[one.id] = hand.thread, hand.tip, one.reader[0], one.target["providerInstanceId"]
+                ended.append((one.id, said.state, model, said.found, said.why, said.until))
         if not ended:
             return False
         with readings.writing(self.state) as db:
-            changed = db.executemany(
-                f"""UPDATE readings SET told = CASE WHEN state = 'void' THEN 0 ELSE told END,
-                           state = ?, ended = ?, model = ?, found = ?, why = ?, until = ? WHERE id = ? AND {readings.STILL}""",
-                ended,
-            ).rowcount
+            ask = f"""UPDATE readings SET told = CASE WHEN state = 'void' THEN 0 ELSE told END,
+                           state = value ->> 1, ended = ?, model = value ->> 2, found = value -> 3, why = value ->> 4, until = value ->> 5
+                        FROM json_each(?) WHERE readings.id = value ->> 0 AND {readings.STILL} RETURNING id"""
+            changed = {row[0] for row in db.execute(ask, (self.now, json.dumps(ended)))}
+            held = _hold_failed_hosts(db, [failed[id_] for id_ in changed if id_ in failed], self.now)
             review_repairs.remember(db, sources, self.now)
         if not changed:
             return False
+        for hand in hands:
+            if (hand.thread, hand.tip) in held:
+                hand.avoid[:] = held[hand.thread, hand.tip]
         readings.show(self.state, titles, self.now)
         for thread in {hand.thread for hand in hands}:
             readings.look(self.state, (self.here, thread), self.now, spreads=False)
