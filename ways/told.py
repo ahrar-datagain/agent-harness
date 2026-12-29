@@ -142,6 +142,16 @@ try:
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
+    rules = SHOP / "AGENTS.md"
+    rules.write_text("An old rule.\n" * 2000)
+    edit = {"name": "write_file", "args": {"file_path": str(rules)}}
+    asks(provider, "PostToolUse", talk, toolCall=edit)
+    shows(
+        "gemini",
+        "writes a long AGENTS.md",
+        asks(provider, "PreInvocation", talk, invocationNum=2),
+    )
+    rules.unlink()
     neighbours_look.look(paths.resolve(), asked=())
     harness("before", "desk", "take-over", "project", me="mcp:lead")
     harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")

@@ -28,6 +28,7 @@ from harness_core import (
     processes,
     radar,
     receipts,
+    rules_source,
     t3_runs,
     telemetry,
     watchdog,
@@ -37,8 +38,6 @@ from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
 from harness_core.skills import tree
 
 _T3_LOCK_RE: Final = re.compile(r"^index\.t3-refresh-(\d+)-\d+\.lock$")
-_RULE_MAX_LINES: Final = 250
-_RULE_MAX_BYTES: Final = 20_480
 _CUT_OFF_WALK_AGE_S: Final = 14 * 86_400
 _SAFE_LOCK_AGE_S: Final = 86_400
 """How old the lock of a process that is gone has to be before `--fix` removes it."""
@@ -146,39 +145,13 @@ def clean_dead_git_locks(
 
 
 def scan_rule_bloat(workspace: Path) -> list[dict[str, Any]]:
-    """Detect AGENTS.md / CLAUDE.md files exceeding the recommended ~250-line / 20 KB map budget."""
-    return _scan_rule_bloat(workspace)
-
-
-def _scan_rule_bloat(workspace: Path) -> list[dict[str, Any]]:
-    bloated: list[dict[str, Any]] = []
     ws = workspace.resolve()
-    candidates: list[Path] = []
-    for folder in [ws, *radar.discover_repos(ws)]:
-        for name in ("AGENTS.md", "CLAUDE.md"):
-            cand = folder / name
-            if not cand.is_symlink() and cand.is_file() and cand not in candidates:
-                candidates.append(cand)
-    for path in candidates:
-        try:
-            raw = path.read_bytes()
-        except OSError:
-            continue
-        size = len(raw)
-        lines = raw.count(b"\n") + (1 if raw and not raw.endswith(b"\n") else 0)
-        if lines > _RULE_MAX_LINES or size > _RULE_MAX_BYTES:
-            try:
-                rel = path.relative_to(ws).as_posix()
-            except ValueError:
-                rel = str(path)
-            bloated.append(
-                {
-                    "path": rel,
-                    "lines": lines,
-                    "bytes": size,
-                    "recommended_max_lines": _RULE_MAX_LINES,
-                }
-            )
+    bloated: list[dict[str, Any]] = []
+    for folder in dict.fromkeys([ws, *radar.discover_repos(ws)]):
+        named = [folder / name for name in rules_source.INSTRUCTIONS]
+        for file in [*named, *sorted((folder / ".agents/rules").glob("*.md"))]:
+            if issue := rules_source.too_long(file, ws):
+                bloated.append(issue)
     return bloated
 
 
@@ -640,7 +613,7 @@ def run_gc(
     expired_claims = _prune_all_radar_dbs(config, now=int(ts), apply=apply)
     read = [repo for repo in parity.members(ws) if repo not in broken]
     stale_locks = _scan_stale_git_locks(read, now=ts)
-    rule_bloat = _scan_rule_bloat(ws)
+    rule_bloat = scan_rule_bloat(ws)
 
     cleaned: list[str] = []
     if apply:
@@ -877,14 +850,8 @@ def format_gc_text(report: dict[str, Any]) -> str:
             lines.append(
                 f"  Scratch: {item['path']} — {item['size_mb']} MB, {item['age_hours']}h old{tag}"
             )
-    if report["rule_bloat"]:
-        lines.append(
-            "  Rule-file bloat (>250 lines or >20 KB; consider ~100-line Map + scoped docs):"
-        )
-        for rb in report["rule_bloat"]:
-            lines.append(
-                f"    - {rb['path']}: {rb['lines']} lines ({rb['bytes'] // 1024} KB)"
-            )
+    for rb in report["rule_bloat"]:
+        lines.append(f"  {rb['message']} {rb['next']}")
     wb = cast(dict[str, Any] | None, report.get("worktrees_and_branches"))
     if wb is not None:
         wts = cast(list[dict[str, Any]], wb.get("stale_worktrees", []))

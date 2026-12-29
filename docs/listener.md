@@ -22,6 +22,10 @@ Workers share loaded code and reopen replaced stores. Only local requests with t
 
 The separate [card hook](waiting-messages.md#the-hooks) enforces vault rules even during outages.
 
+After an edit the writer hears if an instruction file is too long, how large it is and how to shorten it. Claude and Codex show
+the warning with the edit and Antigravity at the next `PreInvocation`. The edit always stands. `harness gc` and onboarding
+use the same limits. Only `.agents/rules/agents-md-continued.md` beside an `AGENTS.md` counts as its continuation.
+
 **When the owner writes to a project lead with captains,** the answer starts with who handles each subject, what they are doing and
 the T3 call that reaches each one. The lead passes the request to the right captain at once. The captain investigates and directs the writers.
 The list comes once with each owner prompt. At session start and on messages from agents the lead gets neither the list nor the code map.

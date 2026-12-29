@@ -885,27 +885,18 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
 
     bloated = gc.scan_rule_bloat(ws)
-    if bloated:
-        top = bloated[0]
-        checks.append(
-            Check(
-                "workspace",
-                "workspace.rules_bloat",
-                "you",
-                f"Rule-file bloat detected in {top['path']} ({top['lines']} lines, {top['bytes'] // 1024} KB).",
-                "Trim root AGENTS.md/CLAUDE.md to a concise ~100-line map and move deep specs into docs/.",
-                True,
-            )
+    checks.append(
+        Check(
+            "workspace",
+            "workspace.rules_bloat",
+            "you" if bloated else "ok",
+            bloated[0]["message"]
+            if bloated
+            else "Instruction files are within their size limits.",
+            bloated[0]["next"] if bloated else "",
+            bool(bloated),
         )
-    else:
-        checks.append(
-            Check(
-                "workspace",
-                "workspace.rules_bloat",
-                "ok",
-                "Workspace AGENTS.md / CLAUDE.md files are within size budget.",
-            )
-        )
+    )
 
     checks.append(_worktree_check(ws, config, project))
     inventory = parity.leftovers_snapshot(config, ws, shown=True)
