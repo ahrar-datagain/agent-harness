@@ -22,11 +22,11 @@ class Kind(NamedTuple):
 
 
 KINDS: Final[dict[str, Kind]] = {
-    "fact": Kind("something to know, such as an address or a customer number", False, True),
+    "fact": Kind("something to know, such as an address", False, True),
     "test-account": Kind("a sign-in to a site for tests", True, False),
     "service-key": Kind("a key or a sign-in for a service", True, True),
     "unsorted": Kind("from a card without a name, until somebody sorts it", True, True),
-    "live-sign-in": Kind("a sign-in to a site that customers use", True, True, ready=False),
+    "live-sign-in": Kind("a sign-in to a live site", True, True, ready=False),
     "release-key": Kind("a key that only a release may use", True, True, ready=False),
 }
 USERS: Final = ("claude", "antigravity", "codex", "shell")

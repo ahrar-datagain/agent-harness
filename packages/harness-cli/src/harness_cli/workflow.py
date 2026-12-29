@@ -63,7 +63,7 @@ def run_lock(argv: Sequence[str]) -> int:
 
     cli = argparse.ArgumentParser(
         prog="harness lock",
-        description="Atomic cross-worktree singleton resource locks (e.g. qa-deploy, schema-gen).",
+        description="Lock a resource across worktrees so only one task can use it at a time.",
     )
     cli.add_argument("--workspace", type=Path, default=None)
     cli.add_argument("--json", action="store_true", default=False)
@@ -77,7 +77,7 @@ def run_lock(argv: Sequence[str]) -> int:
     )
 
     acq = sub.add_parser("acquire", parents=[sub_common], help="Atomically acquire or renew a lock.")
-    acq.add_argument("name", help="Lock name (e.g. qa-deploy).")
+    acq.add_argument("name", help="Lock name.")
     acq.add_argument("--ttl", default="20m", help="Lease duration (e.g. 20m, 1h, 300s).")
     acq.add_argument("--note", default="", help="Optional short reason.")
 

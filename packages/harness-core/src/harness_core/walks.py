@@ -125,7 +125,7 @@ def _wrong_words(call: Call) -> str:
     for value in call.shows:
         key, colon, prefix = value.partition(":")
         if not colon or not colophon_tickets.ISSUE_KEY_RE.fullmatch(key):
-            return "Use --shows KEY:OUTCOME, for example --shows SHOP-5:9bd6d814."
+            return "Use --shows KEY:OUTCOME with the ticket key and at least eight characters of the outcome ID."
         shape = re.sub(r"[0-9a-fA-F]", "0", prefix)
         if len(prefix) < 8 or not str(UUID(int=0)).startswith(shape):
             return (

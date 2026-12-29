@@ -104,18 +104,26 @@ def _reason(failure: str | None, by: object) -> tuple[str, str, float]:
     return desk.STOPPED, known, 0.0
 
 
-def read(found: Collection[threads.Thread], state: Path, now: float) -> list[Row]:
+def read(found: Collection[threads.Thread], state: Path, now: float, rested: Collection[threads.Thread] = ()) -> list[Row]:
     found = [one for one in found if not one.id.startswith(readings.OURS)]
     names = {one.id: one.title for one in found}
     failed = {one.id: one for one in found if one.state == "failed" and one.last > now - desk.KEPT_S}
     notices = goes_on.notices(state, found, now)
     failed.update((one.id, one) for one in found if one.id in notices)
     went = goes_on.gone_on(state, now)
-    if not failed and not went:
+    blocked = goes_on.blocked(state, {one.id for one in found if one.state == "starting"})
+    if not failed and not went and not blocked:
         return []
     here = threads.machine()
     world = desk.world(state, here)
     rows: list[Row] = []
+    for row in blocked:
+        thread = row["thread"]
+        text = f"{goes_on.NAMES.get(row['by'], row['by'])} could not begin. {row['why']}"
+        about = {"id": desk.key(thread, row["run"])[:6], "thread": thread, "unit": desk.unit_of(names[thread])}
+        rows.append(about | {"kind": desk.LIMIT, "text": text, "at": row["stopped"], "resets": 0, "to": _giver(world, thread)})
+    if went:
+        names.update((one.id, one.title) for one in rested)
     for one, stood, whom, since in went:
         if one in names and one not in failed:
             about = {"id": desk.key(one, f"went\n{since}")[:6], "thread": one, "unit": desk.unit_of(names[one])}
@@ -215,7 +223,7 @@ OWNER: Final = ""
 
 
 def _due(ask: Ask) -> float:
-    if ask.sender[1].startswith(desk.LANDS):
+    if ask.sender[1].startswith(desk.LANDS) or ask.kind == desk.WENT:
         return ask.when
     return ask.when + (desk.UNREAD_S if ask.kind in desk.KINDS else desk.STOOD_S)
 
@@ -223,7 +231,7 @@ def _due(ask: Ask) -> float:
 def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     found: list[tuple[Ask, Hears]] = []
     for ask in sorted(world.asks, key=lambda ask: ask.when):
-        if ask.kind != desk.WENT and world.open(ask) and world.at - ask.when < who_hears.OLD_S:
+        if (ask.kind != desk.WENT or ask.meanwhile == desk.RESULT) and world.open(ask) and world.at - ask.when < who_hears.OLD_S:
             hears = world.hears(ask)
             if not hears.whom or not world.read(ask, hears.whom):
                 found.append((ask, hears))

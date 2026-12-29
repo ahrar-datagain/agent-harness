@@ -53,6 +53,7 @@ STOPPED: Final = "stopped"
 LIMIT: Final = "limit"
 RESTS: Final = "rests"
 WENT: Final = "went"
+RESULT: Final = "launch result"
 OUTSIDE: Final = {
     **{STOPPED: "IS STUCK", LIMIT: "IS STUCK", RESTS: "RESTS"},
     WENT: "HAS GONE ON",
@@ -85,7 +86,7 @@ _ID: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 _GRAVEST: Final = (DONT, WORD, STUCK, STOPPED, LIMIT, RESTS, WENT)
 WORKS: Final = frozenset(("preparing", "starting", "running", "waiting"))
 ENDED: Final = frozenset(("completed",))
-_STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed",)}
+_STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed", "starting")}
 NO_STOPS: Final = "could not read which threads have stopped"
 NO_QUEUE: Final = "could not read which messages wait in T3's queue"
 NO_DESK: Final = "could not read what lies on the desks of the leads"
@@ -302,6 +303,7 @@ class World:
     old_notices: bool = False
     past: list[tuple[float, Address, Address]] = field(default_factory=list[tuple[float, Address, Address]])
     spoke: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
+    launches: dict[Address, tuple[Address, float]] = field(default_factory=dict[Address, tuple[Address, float]])
     reported: list[tuple[float, Address, Address, float]] = field(default_factory=list[tuple[float, Address, Address, float]])
     still: dict[Address, tuple[bool, str]] = field(default_factory=dict[Address, tuple[bool, str]])
     origins: dict[Address, tuple[str, Collection[str]]] = field(default_factory=dict[Address, tuple[str, Collection[str]]])
@@ -825,6 +827,11 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.blind.append(f"It can't be seen {where} right now which threads have stopped: {why}.")
     _stops(found, machine, said.get("desk", {}), shift)
     found.still |= {(machine, id_): (bool(wakes), last) for id_, (wakes, last) in said.get("still", {}).items()}
+    if machine == found.here:
+        for pair, when in said.get("told", {}).items():
+            parent, where, launched = pair.split("\t", 2)
+            if launched.startswith("mcp:launch:"):
+                found.launches[where, launched] = (machine, parent), when + shift
     for pair, when in chain(said["heard"].items(), said.get("told", {}).items()):
         to, _, sender = pair.partition("\t")
         found.spoke.append((when + shift, neighbours.address(sender), (machine, to), when))
@@ -1049,6 +1056,12 @@ def _led_by(world: World) -> None:
 
     kept: list[Ask] = []
     for ask in world.asks:
+        if ask.kind == WENT and ask.lead == NOBODY and (launch := world.launches.get(ask.sender)):
+            parent, told = launch
+            status = world.states.get(ask.sender, world.rested.get(ask.sender))
+            if status in ("completed", "failed") and min(told, world.began.get(ask.sender, 0)) >= ask.when - NEAR_S:
+                text = f'The thread you launched continued after its interruption and {status}. Read its result with t3_thread_read(threadId="{ask.sender[1]}", environmentId="{ask.sender[0]}").'
+                kept.append(ask._replace(id=key(ask.id, RESULT)[:6], lead=parent, text=text, meanwhile=RESULT))
         if ask.kind in (LIMIT, WENT, STOPPED) and ask.lead != NOBODY:
             if who_hears.also(world, ask.lead, ask.sender):
                 kept.append(ask)
@@ -1876,7 +1889,7 @@ def asked(world_: World, ask: Ask, now: float, *, answers: bool = True) -> str:
             f"{ask.unit} RESTS since {ago}, nothing will wake it, and it hasn't answered its last order, from {clock(ask.at)}.{last} If it is to go on: {way}"
         )
     if ask.kind == WENT:
-        return f"{ask.unit} {ask.text}. There is nothing to do."
+        return ask.text if ask.meanwhile == RESULT else f"{ask.unit} {ask.text}. There is nothing to do."
     if ask.kind == LIMIT and ask.meanwhile == AGAIN:
         return f"{ask.unit} IS STUCK since {clock(ask.at)}: {ask.text}, and there is room again by now. A message wakes it: {way}"
     if ask.kind == LIMIT and (said_ := _unanswered(world_, ask)):
@@ -1945,7 +1958,7 @@ def together(world_: World, asks: Sequence[Ask], now: float) -> dict[str, str]:
     groups: dict[tuple[str, str], list[Ask]] = {}
     for ask in asks:
         whose = ask.text.partition(" has no room left")[0]
-        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT else ("", ask.id)
+        key_ = (LIMIT, whose) if ask.kind == LIMIT and ask.meanwhile != AGAIN else (WENT, "") if ask.kind == WENT and ask.meanwhile != RESULT else ("", ask.id)
         groups.setdefault(key_, []).append(ask)
     said: dict[str, str] = {}
     for (kind, whose), its in groups.items():
@@ -2171,6 +2184,7 @@ def _for_lead(
     if not who_hears.may_lead(found, lead):
         return []
     lines, asks = found.of(lead)
+    asks = [ask for ask in asks if ask.kind != WENT or ask.meanwhile == RESULT]
     was = {line.key: line for line in lines}
     moved = landing.later(state, found, lines)
     lines = [x for x in moved if x == was[x.key] or x.when <= now]

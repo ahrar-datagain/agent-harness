@@ -95,3 +95,12 @@ for until in (now_at + timedelta(days=1), now_at):
     ):
         answer = places.decide(config, {"tool_name": tool, "tool_input": order}, one, time.time())
         note("9-owner", f"{tool} {json.dumps(answer, sort_keys=True)}")
+
+claude = profile | {"instanceId": "claudeAgent", "driver": "claudeAgent", "models": [{"slug": "claude-opus-5-6"}]}
+claude["usageLimits"] = {"checkedAt": stamp, "windows": [{"kind": "weekly", "usedPercent": 100}]}
+(t3_home / "caches/claudeAgent.json").write_text(json.dumps(claude))
+order = {"task": "List the prices", "target": {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6"}}
+for event in (places.DELEGATE, places.BULK):
+    call = order if event == places.DELEGATE else {"threads": [{"title": "Prices", "prompt": order["task"], "target": order["target"]}]}
+    answer = places.decide(config, {"tool_name": event, "tool_input": call}, one, time.time())
+    note("10-full", f"{event} {json.dumps(answer, sort_keys=True)}")
