@@ -37,7 +37,7 @@ from harness_core import (
     said_once,
 )
 from harness_core.errors import HarnessError
-from harness_core.listener_cost import HOUR_S, Costs, folder
+from harness_core.listener_cost import HOUR_S, Costs, folder, used_ms
 
 type Row = dict[str, Any]
 
@@ -301,6 +301,7 @@ class Front:
             worker = await self.idle.get()
         finally:
             self.waiting -= 1
+        before = used_ms(worker.pid)
         try:
             async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
@@ -373,6 +374,9 @@ class Front:
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
             print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
+            lost = max(0.0, used_ms(worker.pid) - before)
+            self.costs.part(f"ended after {came}", lost, False)
+            self.costs.hour()["ms"] += lost
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()
