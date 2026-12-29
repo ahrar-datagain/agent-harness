@@ -224,13 +224,14 @@ def _written(name: str, scope: ast.AST) -> bool:
 
 
 def _few(args: Sequence[ast.expr]) -> bool:
+    """Whether `range` with these arguments goes round a few times, or in steps."""
     numbers = [n.value for n in args if isinstance(n, ast.Constant)]
     if len(args) == 3 and not isinstance(args[2], ast.Constant):
         return isinstance(args[2], ast.Name | ast.Attribute)
     if len(args) == 3 and isinstance(numbers[-1], int) and numbers[-1] >= _FEW:
         return True
     whole = [n for n in numbers if isinstance(n, int)]
-    return len(whole) == len(args) and 0 not in whole[2:] and len(range(*whole)) <= _FEW
+    return len(whole) == len(args) and 0 not in whole[2:] and not range(*whole)[_FEW:]
 
 
 def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
@@ -258,7 +259,7 @@ def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
                 case "batched":
                     return True
                 case "range":
-                    return _few(args)
+                    return isinstance(func, ast.Name) and len(args) <= 3 and _few(args)
                 case "enumerate" | "reversed" | "sorted":
                     return _no_rows(first, scope)
                 case "split" | "strip" | "rstrip":
