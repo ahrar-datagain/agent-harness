@@ -1,5 +1,4 @@
 #!/bin/bash
-# The listener writes this client beside its address. Its path in approved commands stays the same across releases.
 LC_ALL=C
 provider=$1 event=$2 wait=1
 nothing() {

@@ -1,7 +1,3 @@
-"""harness commits: every commit goes to one place by itself. Here a person sees whether it does.
-
-`take`, `give`, `notes` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh."""
-
 import argparse
 import json
 import shutil
@@ -28,14 +24,10 @@ from harness_core import (
 from harness_core.errors import HarnessError
 
 _NOT_SET = (
-    "No machine is the place for the commits of all. Set `commits = true` in its [machines.NAME] of host.toml, on every "
-    "machine whose commits are to go there."
+    "No machine is the place for the commits of all. Set `commits = true` in its [machines.NAME] of host.toml, on every machine whose commits are to go there."
 )
 
-_TWO_WAYS = (
-    "Nothing goes from here: `copy = true` stands in host.toml with {}. It has to be exactly one other machine. What the others "
-    "send still arrives."
-)
+_TWO_WAYS = "Nothing goes from here: `copy = true` stands in host.toml with {}. It has to be exactly one other machine. What the others send still arrives."
 
 
 def _went(row: dict[str, Any]) -> str:
@@ -50,10 +42,7 @@ def _went(row: dict[str, Any]) -> str:
         if lost:
             text += f". Git can't read {len(lost)} {where}, such as {lost[0]}"
     if odd := said.get("odd"):
-        text += (
-            f". {len(odd)} can't go because of a sign in the name that nobody sees, such as {odd[0]}. "
-            "With another name it goes"
-        )
+        text += f". {len(odd)} can't go because of a sign in the name that nobody sees, such as {odd[0]}. With another name it goes"
     return f"{text}. {doubt}" if (doubt := said.get("doubt")) else text
 
 
@@ -89,7 +78,6 @@ def _show(config: paths.HarnessPaths, place: shared.Place, rows: dict[str, Any])
 
 
 def _here(config: paths.HarnessPaths, found: dict[str, Any], tidied: Any) -> None:
-    """What the others have sent to this machine: to the place for all, or a copy of what the place has made."""
     now, before = time.time(), 0
     for at, of in sorted(found.items()):
         print(f"  {at}")
@@ -104,11 +92,9 @@ def _here(config: paths.HarnessPaths, found: dict[str, Any], tidied: Any) -> Non
                 if since := count["since"]:
                     text += f", the first {neighbours.since(now - since)} ago"
             print(text)
-        names = sum(n for count in of.values() for key, n in count.items() if key != "since")  # fmt: skip
+        names = sum(n for count in of.values() for key, n in count.items() if key != "since")
         if names > shared_tidy.MANY:
-            print(
-                f"    These are {names:,} names. From about {shared_tidy.MANY:,} on they slow Git down here."
-            )
+            print(f"    These are {names:,} names. From about {shared_tidy.MANY:,} on they slow Git down here.")
     if not found:
         print("Nothing has come yet.")
         return
@@ -127,8 +113,6 @@ def _states(count: int) -> str:
 
 
 def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
-    """What was done with the names last, for a person. Only what went that night is counted. A repository that it didn't reach
-    has an older row."""
     if not repos:
         return "At night the names are put together, so that Git stays fast. That has not been done yet."
     last = max(row.get("at", 0) for row in repos.values())
@@ -136,11 +120,7 @@ def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
     if last:
         out = f"The names were last put together {neighbours.since(now - last)} ago, so that Git stays fast."
     night = 3600 * len(shared_tidy.NIGHT)
-    of_it = {
-        at: row["went"]
-        for at, row in repos.items()
-        if row.get("went") and last - row.get("at", 0) < night
-    }
+    of_it = {at: row["went"] for at, row in repos.items() if row.get("went") and last - row.get("at", 0) < night}
     if count := sum(map(len, of_it.values())):
         at, one = min(of_it), count == 1
         out += (
@@ -151,10 +131,7 @@ def _tidied(repos: dict[str, dict[str, Any]], now: float) -> str:
     if bad := {at: row["why"] for at, row in repos.items() if row.get("why")}:
         at = min(bad)
         why = _WHY.get(bad[at], "Git or the disk refused it")
-        out += (
-            f" In {len(bad)} of {len(repos)} repositories the last try failed, such as {at}: {why}. No name went "
-            "there, and the next night tries again."
-        )
+        out += f" In {len(bad)} of {len(repos)} repositories the last try failed, such as {at}: {why}. No name went there, and the next night tries again."
     return out
 
 
@@ -164,8 +141,7 @@ _WHY = {
 }
 _MESSAGES = {
     "commits_unit_foreign": "There is a file of the same name that the harness has not written. Nothing was changed.",
-    "commits_not_installed": "The service calls the installed harness, so set it up with it: "
-    "~/.local/bin/harness commits service --apply",
+    "commits_not_installed": "The service calls the installed harness, so set it up with it: ~/.local/bin/harness commits service --apply",
     "commits_service_on": "The service still runs, so its file stays. See `systemctl --user status harness-commits`.",
     "no_scheduler": "It needs systemd for this user, and that did not answer. What an agent commits goes without it.",
 }
@@ -182,9 +158,7 @@ def _service(args: argparse.Namespace) -> int:
         else:
             at = user_timer.folder() / shared_service.UNIT
             print(f"# {at}\n{shared_service.unit()}")
-            print(
-                "Nothing was changed. Add --apply to write this file and switch it on."
-            )
+            print("Nothing was changed. Add --apply to write this file and switch it on.")
     except HarnessError as exc:
         if exc.code not in _MESSAGES:
             raise
@@ -194,7 +168,6 @@ def _service(args: argparse.Namespace) -> int:
 
 
 def _by_itself() -> str:
-    """Whether commits from a shell are seen as well, and what changes that where something can."""
     said = "What a person commits in a shell goes only once an agent works on this machine."
     if not shutil.which("systemctl"):
         return said
@@ -206,8 +179,6 @@ def _by_itself() -> str:
 
 
 def run(argv: Sequence[str]) -> int:
-    """A machine that doesn't know its own name can be the place itself. So nothing goes then, and nothing is said of where its
-    commits go."""
     config = paths.resolve()
     if [*argv] == ["take"]:
         return shared_take.take(config, shared_tidy.begins)
@@ -230,7 +201,10 @@ def run(argv: Sequence[str]) -> int:
     if [*argv] == ["stay"]:
         shared_send.reader(stays=True)
         return 0
-    parser = argparse.ArgumentParser(prog="harness commits", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="harness commits",
+        description="harness commits: every commit goes to one place by itself. Here a person sees whether it does.\n\n`take`, `give`, `notes` and `secret` are typed by nobody. Another machine of the same owner starts them there over ssh.",
+    )
     does = ["status", "send", "service"]
     parser.add_argument("do", nargs="?", choices=does, default="status")
     parser.add_argument("--json", action="store_true")

@@ -1,8 +1,3 @@
-"""The lines in which two texts differ.
-
-Git compares them, outside of every repository and by no settings but those that stand here. It sees only what it is given, so
-nothing can be shown that has not passed the gate (`copies._Store.look`). Many texts are compared by one process."""
-
 import os
 import re
 import shutil
@@ -17,7 +12,6 @@ from harness_core.leak.repository import GIT_S
 _NOW: Final = ".now"
 _MANY: Final = 2_000
 MUCH: Final = 16_000_000
-"""So many texts and bytes wait at most until they are compared, because the answer is in memory at once."""
 
 _HOW: Final = (
     *(
@@ -35,13 +29,10 @@ _ONE: Final = re.compile(rb"^diff --git [ab]/(\d+) [ab]/\d+\n", re.M)
 
 
 def clear(root: Path) -> None:
-    """Take away what waits, also what a run left that was cut off."""
     shutil.rmtree(root / _NOW, ignore_errors=True)
 
 
 class Comparison:
-    """Pairs of texts that wait to be compared, in a folder of the copy that goes away afterwards."""
-
     def __init__(self, root: Path) -> None:
         self.root, self.at = root, root / _NOW
         self.many = self.size = self.differ = 0
@@ -60,7 +51,6 @@ class Comparison:
         self.many = self.size = self.differ = 0
 
     def add(self, before: bytes, now: bytes) -> int:
-        """The number under which `lines` has the answer."""
         self.many += 1
         self.size += len(before) + len(now)
         self.differ += before != now
@@ -74,9 +64,6 @@ class Comparison:
         return self.many >= _MANY or self.size >= MUCH
 
     def lines(self) -> dict[int, str]:
-        """What changed in each pair that waits, without the lines in which Git names the files. Then nothing waits any more.
-        Every line of a file has a sign before it, so none of them can look like the head of the next pair. Git ends with 1 if
-        there is a difference, but also if something went wrong. So the pairs are counted."""
         raw, differ = self._ask() if self.many else b"", self.differ
         self._empty()
         _, *parts = _ONE.split(raw)

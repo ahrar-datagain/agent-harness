@@ -41,7 +41,7 @@ Follow this sequence with private inputs.
 5. After the blind task, an independent reviewer rates each case by the
    [review criteria](review-person.md). Each case needs its own evidence.
    An unseen criterion stays open.
-6. Keep separate checks for application authority, money, permissions,
+6. Keep separate checks for application authority, calculations, permissions,
    integration and deployment. A measured journey replaces none of them.
 
 ## If something fails

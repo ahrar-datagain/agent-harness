@@ -1,6 +1,3 @@
-"""Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it.
-Where that line lies at GitHub, the pull request of a fourth one is merged."""
-
 import json
 import os
 import subprocess
@@ -20,11 +17,15 @@ from harness_core import (
     who_read,
 )
 
+ABOUT = "Three helpers hand in, two get their reader's yes and one a no."
+
 shop()
-t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip
+t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))
 git("switch", "-q", "main")
 runs = HOME / "runs"
-(SHOP / ".harness.toml").write_text(f'[live]\nput = "echo $COMMIT > {runs}"\nseen = "cat {runs}"\ncheck = "git grep -q price $COMMIT"\nyes = "nobody"\nread = "landed"\nline = "main"\n')  # fmt: skip
+(SHOP / ".harness.toml").write_text(
+    f'[live]\nput = "echo $COMMIT > {runs}"\nseen = "cat {runs}"\ncheck = "git grep -q price $COMMIT"\nyes = "nobody"\nread = "landed"\nline = "main"\n'
+)
 git("add", ".harness.toml")
 git("commit", "-qm", "Say how it goes live")
 git("config", "user.name", "a")
@@ -33,7 +34,7 @@ git("push", "-q", "origin", "main")
 
 
 def commit(name: str) -> str:
-    return subprocess.run(["git", "rev-parse", name], cwd=SHOP, env=ENV, check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
+    return subprocess.run(["git", "rev-parse", name], cwd=SHOP, env=ENV, check=True, capture_output=True, text=True).stdout.strip()
 
 
 runs.write_text(commit("main"))
@@ -54,13 +55,11 @@ live.begin = _nothing
 
 
 def look() -> None:
-    """What runs every minute on each machine. What it would begin is called below by its name."""
     neighbours.wants(config.state, str(SHOP), time.time())
-    neighbours_look.look(config, asked=neighbours.asked(config.state), memory=neighbours_look.Memory())  # fmt: skip
+    neighbours_look.look(config, asked=neighbours.asked(config.state), memory=neighbours_look.Memory())
 
 
 def catch_up() -> None:
-    """A new home reads what was said in steps, and nothing lands before it is through."""
     while any(one.itself for one in who_read.heard(config.state, time.time())[1]):
         who_read.look(config.state, threads.machine(), time.time(), at_once=True)
 
@@ -80,12 +79,52 @@ def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
         git("add", ".", at=at)
         git("commit", "-qm", f"Piece {name}", at=at)
         tips[name] = commit(f"t3/{name}")
-        harness(step, "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "The first item is in the list." if name=="one" else "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
+        harness(
+            step,
+            "desk",
+            "say",
+            f"Piece {name} is there.",
+            "--ready",
+            "--unit",
+            name.upper(),
+            "--asked",
+            "This piece.",
+            "--seen",
+            "It works at 10:30.",
+            "--not-done",
+            "nothing",
+            "--different",
+            "nothing",
+            "--people",
+            "The first item is in the list." if name == "one" else "nothing",
+            me=f"mcp:{name}",
+            at=at,
+        )
         now = time.time()
-        rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": first, "base": commit(line), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
+        rows.append(
+            {
+                "id": f"{n:08x}",
+                "thread": f"mcp:{name}",
+                "unit": name.upper(),
+                "lead": "environment-here\tmcp:lead",
+                "repo": first,
+                "base": commit(line),
+                "tip": tips[name],
+                "round": 1,
+                "target": "{}",
+                "own": "claudeAgent/claude-opus-5-6",
+                "at": now,
+                "state": said,
+                "began": now,
+                "ended": now,
+                "reader": "environment-here\tmcp:reader",
+                "model": "codex/gpt-6.3-astra",
+                "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else []),
+            }
+        )
     with readings.writing(config.state) as db:
         names = [*rows[0]]
-        db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)  # fmt: skip
+        db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)
     look()
 
 
@@ -94,8 +133,12 @@ harness("2-lands", "live", "go", "--by-itself", "--lands")
 until = time.monotonic() + 30
 while runs.read_text().strip() != commit("main") and time.monotonic() < until:
     time.sleep(0.5)
-there = [name for name, tip in tips.items() if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0]  # fmt: skip
-note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")  # fmt: skip
+there = [
+    name
+    for name, tip in tips.items()
+    if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0
+]
+note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")
 pages, names = change_page.records(SHOP, "SHOP")
 for site in change_page.make("SHOP", pages, names, {}).values():
     for path, body in site.items():
@@ -116,5 +159,5 @@ esac
 gh.chmod(0o755)
 (SHOP / ".harness.toml").write_text('[live]\nline = "origin/main"\n')
 harness("4-pull-request", "live", "go", "--by-itself", "--lands")
-at_github = subprocess.run(["git", "--git-dir", str(HOME / "hub.git"), "log", "--format=%s", "main"], env=ENV, capture_output=True, text=True).stdout  # fmt: skip
+at_github = subprocess.run(["git", "--git-dir", str(HOME / "hub.git"), "log", "--format=%s", "main"], env=ENV, capture_output=True, text=True).stdout
 note("4-pull-request", f"On the main line at GitHub:\n{at_github}")

@@ -1,10 +1,3 @@
-"""A set of tests in parts: found once, run side by side as the machine has room, and believed as one.
-
-The set has passed only if every test that was found has exactly one result over all parts. Both ends are in this
-file, like those of the trip that carries them (`harness_core.trip`). What a part has shown is sent as soon as it ends.
-So a set that breaks off says which tests still have no result.
-"""
-
 import json
 import os
 import threading
@@ -36,18 +29,12 @@ from harness_core.run_service import (
 )
 
 MOST: Final = 200
-# No test is free, also if its time says so.
 _LEAST_S: Final = 0.001
 _QUICK_S: Final = 0.5
-"""No longer than that is a quick test. Five of six here are, and they take a fifth of the time."""
-# So much longer the longest part may get for having the quick tests in front.
 _UNEVEN: Final = 1.2
 FIND: Final = "find"
-# The reason of a part for which no start was ever sent off.
 NOT_TRIED: Final = "not_tried"
-# The reason of a place that was given back, because nobody said in time which part it was for.
 LATE: Final = "names_timed_out"
-# What the whole says if its parts end in different ways: the first of these that any part has.
 _FIRST: Final = (
     "cancelled",
     "lost",
@@ -59,18 +46,13 @@ _FIRST: Final = (
     "incomplete",
     "finished",
 )
-# With each of these ends a command may not have begun, and the next one would fare no better.
 STOPS: Final = ("cancelled", "not_started", "no_room")
-# The form of what is said of a set: which tests are in which part, and how one part has ended.
 _PLAN: Final = {"parts": [[""]], "found": "", "outcome": OUTCOME}
 _PART: Final = {"part": 0, "outcome": OUTCOME, "rows": "", "changed": [["", ""]]}
 _SHOWN: Final = 200_000
 
 
 class Place(Protocol):
-    """One run in the room. `name` is that of its folder below `parts`. With `names` it waits for that file before the
-    command begins, and does not begin if the file has none. `mine` ends this one alone."""
-
     def __call__(
         self,
         name: str,
@@ -85,12 +67,6 @@ class Place(Protocol):
 
 
 class Turn:
-    """A set that several machines share. Whoever holds a place here asks for which part it is, and not before.
-
-    So no part belongs to a machine that has no room for it, and a slow one simply asks less often. If there is none
-    now, one may still come back from a machine that goes away. So nobody leaves before the set is `over`.
-    """
-
     def __init__(self, ask: Callable[[int], None]) -> None:
         self.ask, self.lock = ask, threading.Lock()
         self.answers: dict[int, Future[int]] = {}
@@ -99,7 +75,6 @@ class Turn:
         self.over.then(self.some.set)
 
     def next(self, slot: int) -> int:
-        """The number of the part for this place, or 0 if there is none for it."""
         with self.lock:
             answer = self.answers[slot] = Future[int]()
             if self.over.is_set():
@@ -108,7 +83,6 @@ class Turn:
         return answer.result()
 
     def hear(self, kind: bytes, body: bytes) -> None:
-        """What the caller says, in the order in which it was said."""
         if kind == b"o":
             self.over.set()
         elif kind == b"m":
@@ -120,7 +94,6 @@ class Turn:
             self.answers[slot].set_result(number)
 
     def end(self) -> None:
-        """Nobody answers any more."""
         self.over.set()
         with self.lock:
             for answer in self.answers.values():
@@ -133,19 +106,6 @@ def cut(
     count: int,
     seconds: Mapping[str, float] = MappingProxyType({}),
 ) -> list[list[str]]:
-    """Parts that take about as long as each other: first those with the quick tests, then the others, the longest first.
-
-    So an error is most often seen early, and nobody waits for a long part that began last. Of the nine red runs of
-    December 2026 six had one in a quick test. Which tests are near a change says less: for a release nearly all are.
-    A test without a time is new, or has never passed. So it goes with the quick ones.
-
-    `seconds` says how long a test took before. One without a time counts like the middle one, and without any time all
-    count the same. A wrong time makes a part longer and loses no test.
-
-    A file stays together unless it takes longer than a part's share. Then it is cut into pieces of that length, so its
-    loading and its set-up are paid once for each piece. Within a part the tests keep their order.
-    Each test is asked for once, so that no time, whatever it is, can leave one out.
-    """
     known = [seconds[name] for name in names if name in seconds]
     usual = median(known) if known else 1.0
     cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
@@ -166,9 +126,7 @@ def cut(
     return whole
 
 
-def _even(
-    names: Sequence[str], count: int, cost: Mapping[str, float]
-) -> list[list[str]]:
+def _even(names: Sequence[str], count: int, cost: Mapping[str, float]) -> list[list[str]]:
     share = sum(cost[name] for name in names) / count
     files: dict[str, list[str]] = {}
     for name in names:
@@ -196,7 +154,6 @@ def _even(
 
 
 def all_found(found: Outcome, text: str) -> list[str]:
-    """The tests, if really all are found: each of them once, nothing else, and nobody of the search is still there."""
     rows = results.read(text)
     names = [name for said, name in rows if said == "found"]
     good = found.exit_code == 0 and found.outcome == "finished" and found.ended
@@ -215,17 +172,6 @@ def run(
     seconds: Mapping[str, float] = MappingProxyType({}),
     turn: Turn | None = None,
 ) -> Outcome:
-    """Find the tests, cut them, and run the parts. Only one part at a time waits in line.
-
-    The next one joins when that one has started. Otherwise whoever comes a minute later waits for the whole set.
-    With a `turn` other machines run parts of the same set. Then a place waits in line, and gets its part when it has room.
-    `seconds` has the time of a test under what `results.timed` makes of its name.
-
-    What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say. So
-    he hears of every part, also of one that was never tried. Of one that he does not hear of, nobody knows anything.
-    If the search gives no plan, its own end says why. Once a part has ended in a way that the others would share, no more are
-    started. An error in one of them is an error of all.
-    """
     start, shown = time.monotonic(), threading.Lock()
 
     def one(
@@ -235,12 +181,6 @@ def run(
         begun: Callable[[], None],
         **more: Any,
     ) -> tuple[Outcome, str, list[Any]]:
-        """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed.
-
-        Which tests it is for is in a file. Without `only` somebody writes that later.
-        No error leaves the room once the command can have begun. So after one this run never has, but others may. A folder that
-        can't be cleared goes with the trip.
-        """
         part, short = own / "parts" / name, temp / name
         env = {
             "HOME": str(part / "home"),
@@ -290,9 +230,6 @@ def run(
         return done
 
     def shared(turn: Turn, begun: Callable[[], None], slot: int) -> Outcome:
-        """The same for a place whose part is not known before it has room. What it returns is only for the loop below. If it
-        got no room or was stopped, that is its end. If there was no part for it, or the answer came too late, that says nothing
-        about the next one."""
         names, given = own / f"names-{slot}", Future[int]()
         mine, held, lock = Stop(), threading.Event(), threading.Lock()
 
@@ -302,7 +239,6 @@ def run(
                     mine.set()
 
         def has_room() -> None:
-            """The next part is asked for beside this, because whoever has begun a run has to look after it."""
             with lock:
                 held.set()
             threading.Thread(target=ask, daemon=True).start()
@@ -357,7 +293,6 @@ def run(
 
 
 def _show(log: Path, label: str) -> None:
-    """What a part printed that did not pass. Its end says why, so a long one is cut at the front."""
     with suppress(OSError), log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - _SHOWN))
         with open(1, "wb", closefd=False) as to:
@@ -365,15 +300,12 @@ def _show(log: Path, label: str) -> None:
 
 
 def _rank(end: Outcome) -> int:
-    """Where this end stands in `_FIRST`. One that was never tried says less than any that was."""
     untried = end.outcome == "not_started" and end.reason == NOT_TRIED
     return _FIRST.index(NOT_TRIED if untried else end.outcome)
 
 
 @dataclass
 class Gathered:
-    """What the parts have shown so far. What does not fit is a ValueError: then nobody knows what has run."""
-
     found: Outcome | None = None
     parts: list[list[str]] = field(default_factory=list[list[str]])
     rows: list[list[str]] = field(default_factory=list[list[str]])
@@ -381,12 +313,8 @@ class Gathered:
     ends: dict[int, Outcome] = field(default_factory=dict[int, Outcome])
     changed: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
     doubted: set[int] = field(default_factory=set[int])
-    """The parts that something in `wrong` is said of."""
 
     def take(self, said: Any) -> None:
-        """What does not fit leaves nothing here. So what fitted before can still be told. A search that ended too early sends
-        no plan, and what never began has no results. A part is judged by the same rule as one run, with what it was given. A
-        test without a result is named later."""
         if self.found is None and exactly(said, _PLAN):
             found, text = Outcome.read(said["outcome"]), said["found"]
             plan: list[list[str]] = said["parts"]
@@ -424,15 +352,11 @@ class Gathered:
                 self.doubted.add(number)
 
     def give_up(self, number: int, end: Outcome) -> None:
-        """Nobody will run this part any more. `end` says how far somebody came with it, if anybody did."""
         self.ends[number] = end
         if len(self.ends) == len(self.parts):
             self.rows.append(["over", ""])
 
     def end(self) -> Outcome:
-        """How the search and its parts have ended together, from what was shown and from nothing else. While parts are missing
-        the others may be running, so only an end that is worse than that counts. That one part never began must not say that
-        nothing of the whole has run. Beside an end that is no finish an exit code would be read as one, so it is left out."""
         assert self.found is not None
         found, ends = self.found, [self.ends[number] for number in sorted(self.ends)]
         if not self.parts:
@@ -460,17 +384,13 @@ class Gathered:
         )
 
     def judge(self) -> dict[str, Any]:
-        """All parts as one run. `rest` are the tests without a result."""
         seen = results.judge(self.rows)
         failed = {*seen["not_passed"]}
         told = ("outcome", "exit_code", "reason", "waited_s", "ran_s", *USAGE)
 
-        good = {
-            name for what, name in self.rows if what in ("passed", "skipped")
-        } - failed
+        good = {name for what, name in self.rows if what in ("passed", "skipped")} - failed
 
         def again(number: int, end: Outcome) -> dict[str, list[str]]:
-            """The next run is cut in another way. So whoever wants a part once more has to know what was in it."""
             given = self.parts[number - 1]
             ended = end.outcome == "finished" and end.exit_code == 0 and end.looked
             passed = ended and number not in self.doubted and good.issuperset(given)
@@ -495,11 +415,7 @@ class Gathered:
 
 
 class Queue:
-    """The parts of one set for several machines, the longest first. Each belongs to one that has room for it."""
-
     def __init__(self) -> None:
-        """`plans` is what each machine has found. `broke` is which part was at work on one that went away, and how that
-        ended."""
         self.lock, self.shown = threading.Lock(), Gathered()
         self.left, self.given = list[int](), dict[int, str]()
         self.plans, self.broke = dict[str, Gathered](), list[tuple[int, str, Outcome]]()
@@ -508,37 +424,28 @@ class Queue:
 
     @property
     def others(self) -> set[str]:
-        """Who has found other tests than those that are shared out."""
         first = self.shown.parts
-        return {name for name, plan in self.plans.items() if first and plan.parts != first}  # fmt: skip
+        return {name for name, plan in self.plans.items() if first and plan.parts != first}
 
     @property
     def missed(self) -> set[str]:
-        """The tests that somebody has found and that are in no part."""
         plans = [self.shown, *self.plans.values()]
         shared, *found = [{n for part in plan.parts for n in part} for plan in plans]
         return set[str]().union(*found) - shared
 
     def back(self, *numbers: int) -> None:
-        """These have not run, or nobody will ever hear how. Whoever has room next gets them. Asked with the lock held."""
         self.left = sorted({*self.left, *numbers})
         for number in numbers:
             del self.given[number]
 
     def again(self) -> None:
-        """Wake those who were told that there is none now."""
         for tell in self.more:
             tell()
 
     def open(self, name: str) -> set[int]:
-        """The parts that this machine was given and has not told the end of."""
         return {n for n, to in [*self.given.items()] if to == name} - {*self.shown.ends}
 
     def gone(self, name: str, end: Outcome) -> None:
-        """This machine tells nothing more. What it has not told, it gives back. That may have run in part.
-
-        Each part is given again only once. If the next machine goes away with it too, it may be the part that does it.
-        """
         with self.lock:
             left, before = self.open(name), {number for number, *_ in self.broke}
             self.broke += [(number, name, end) for number in sorted(left)]
@@ -554,8 +461,6 @@ class Queue:
 
 
 class Share:
-    """What one of these machines says and gets. What does not fit is a ValueError."""
-
     def __init__(self, queue: Queue, name: str) -> None:
         self.queue, self.name = queue, name
 
@@ -565,19 +470,16 @@ class Share:
 
     @property
     def over(self) -> bool:
-        """There will never be a part for it, because it has found other tests."""
         with self.queue.lock:
             return self.name in self.queue.others
 
     @property
     def so_far(self) -> Gathered:
-        """What all machines have told until now, for whoever reads it while they go on telling."""
         with self.queue.lock:
             shown = self.queue.shown
             return replace(shown, rows=[*shown.rows], ends={**shown.ends})
 
     def take(self, said: Any) -> None:
-        """Its plan, or how one of its parts has ended. Only whoever was given a part can say how it went, and only once."""
         queue = self.queue
         with queue.lock:
             if exactly(said, _PLAN):
@@ -599,7 +501,6 @@ class Share:
             queue.all_in.set()
 
     def _plan(self, said: Any) -> None:
-        """The first plan is shared out. One without tests only counts if nobody finds any, and then it says why."""
         if self.planned:
             raise ValueError
         queue, mine = self.queue, Gathered()
@@ -610,7 +511,6 @@ class Share:
             queue.left = [*range(1, len(mine.parts) + 1)]
 
     def next(self) -> int:
-        """The next part, which is this machine's from now on, or 0 if there is none for it now."""
         queue = self.queue
         with queue.lock:
             if not self.planned or self.name in queue.others or not queue.left:
