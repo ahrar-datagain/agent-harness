@@ -184,6 +184,9 @@ checkouts already contained in the cached line. Patch equivalence alone
 does not permit automatic deletion. Review retained content, claims and
 failed cleanup in the report before retrying.
 
+The checkout of a T3 thread stays with its branch while the thread is open, or while
+a turn of it runs or waits, also if nobody has claimed anything there. A settled or
+archived thread keeps nothing. If T3's list can't be read, nothing is removed.
 
 Scratch cleanup requires both `harness gc --fix --scratch` and an unused,
 user-owned directory at least 12 hours old under the shared scratch root.
