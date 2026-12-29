@@ -16,8 +16,8 @@ _CLOCKS: Final = frozenset(
 _WAITS: Final = frozenset({"sleep", "wait", "wait_for"})
 _NUMBERS: Final = frozenset({"float", "int", "max", "min", "round"})
 _GROWS: Final = frozenset({"add", "append", "extend", "insert", "setdefault", "update"})
-_BATCH: Final = 10
-"""A `range` with at least such a step goes through batches."""
+_FEW: Final = 10
+"""So many rounds of a `range` in the code are no rows, and a step of so many makes batches."""
 _CONSTANT: Final = re.compile(r"_*[A-Z][A-Z0-9_]+")
 _TAKES: Final = frozenset(
     "advance get get_nowait next pop popitem popleft read readline recv send take".split()
@@ -148,17 +148,26 @@ def _asked_again(loop: ast.For | ast.AsyncFor | ast.While, call: ast.Call) -> bo
         and not touched & _names(n.context_expr).keys()
     }
 
-    def same(call: ast.Call) -> bool:
+    moved = {_place(n) for n in ast.walk(loop) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)}  # fmt: skip
+
+    def same(call: ast.Call, *behind: ast.Call) -> bool:
         if not call.args and not call.keywords:
             on = call.func.value if isinstance(call.func, ast.Attribute) else None
             on = once.get(on.id) if isinstance(on, ast.Name) else on
             on = on.value if isinstance(on, ast.Await) else on
             fetches = (last_name(call.func) or "").startswith(("fetch", "scalar"))
-            return fetches and isinstance(on, ast.Call) and same(on)
+            return (
+                fetches
+                and isinstance(on, ast.Call)
+                and on not in behind
+                and same(on, call, *behind)
+            )
         calls = (n for n in ast.walk(loop) if isinstance(n, ast.Call))
         whole = next(n for n in calls if any(part is call for part in _chain(n)))
         chain = [*_chain(whole)]
         if stored[last_name(chain[-1]) or ""] and last_name(chain[-1]) not in opened:
+            return False
+        if any(isinstance(n, ast.Attribute) and _place(n) in moved for n in chain):
             return False
         inner = [n for n in ast.walk(whole) if not any(n is part for part in chain)]
         own = {name for n in inner if isinstance(n, ast.comprehension) for name in _names(n.target, ast.Store)}  # fmt: skip
@@ -179,20 +188,49 @@ def _asked_again(loop: ast.For | ast.AsyncFor | ast.While, call: ast.Call) -> bo
     return same(call)
 
 
-def _literal(name: str, scope: ast.AST) -> ast.expr | None:
-    """What this name stands for in its function, if that is written there once and nothing is put in later."""
-    values = [value for its, value in _bound(scope) if its == name]
-    if len(values) != 1 or _names(scope, ast.Store)[name] != 1:
-        return None
-    if any(isinstance(n, ast.Attribute | ast.Subscript) and _place(n.value) == name and (isinstance(n, ast.Subscript) and not isinstance(n.ctx, ast.Load) or isinstance(n, ast.Attribute) and n.attr in _GROWS) for n in ast.walk(scope)):  # fmt: skip
-        return None
-    match values[0]:
-        case ast.Tuple(elts=[_, *_]) | ast.List(elts=[_, *_]) | ast.Set():
-            return values[0]
-        case ast.Dict(keys=[_, *_]):
-            return values[0]
-        case _:
-            return None
+def _inside(scope: ast.AST) -> Iterator[ast.AST]:
+    """What belongs to a function itself, without the functions and classes in it."""
+    todo = [*ast.iter_child_nodes(scope)]
+    while todo:
+        yield (one := todo.pop())
+        if not isinstance(one, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):  # fmt: skip
+            todo += ast.iter_child_nodes(one)
+
+
+def _written(name: str, scope: ast.AST) -> bool:
+    """Whether this name stands for items that its function names itself: given once, not by a caller, and nothing is put in later."""
+    if _names(scope, ast.Store)[name] != 1:
+        return False
+    for n in ast.walk(scope):
+        match n:
+            case ast.arg(arg=its) if its == name:
+                return False
+            case ast.Attribute(value=on, attr=attr) if attr in _GROWS and _place(on) == name:  # fmt: skip
+                return False
+            case ast.Subscript(value=on, ctx=ast.Store() | ast.Del()) if _place(on) == name:  # fmt: skip
+                return False
+            case _:
+                pass
+    for n in _inside(scope):
+        match n:
+            case ast.Assign(targets=[ast.Name(id=its)], value=value) | ast.AnnAssign(target=ast.Name(id=its), value=value) if its == name:  # fmt: skip
+                if isinstance(value, ast.Dict):
+                    return bool(value.keys) and None not in value.keys
+                items = value.elts if isinstance(value, ast.Tuple | ast.List | ast.Set) else []  # fmt: skip
+                return bool(items) and not any(isinstance(one, ast.Starred) for one in items)  # fmt: skip
+            case _:
+                pass
+    return False
+
+
+def _few(args: Sequence[ast.expr]) -> bool:
+    numbers = [n.value for n in args if isinstance(n, ast.Constant)]
+    if len(args) == 3 and not isinstance(args[2], ast.Constant):
+        return isinstance(args[2], ast.Name | ast.Attribute)
+    if len(args) == 3 and isinstance(numbers[-1], int) and numbers[-1] >= _FEW:
+        return True
+    whole = [n for n in numbers if isinstance(n, int)]
+    return len(whole) == len(args) and 0 not in whole[2:] and len(range(*whole)) <= _FEW
 
 
 def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
@@ -214,17 +252,13 @@ def _no_rows(over: ast.expr, scope: ast.AST) -> bool:
         case ast.Name(id=name) | ast.Attribute(attr=name) if _CONSTANT.fullmatch(name):
             return True
         case ast.Name(id=name):
-            value = _literal(name, scope)
-            return value is not None and _no_rows(value, scope)
+            return _written(name, scope)
         case ast.Call(func=func, args=[first, *_] as args):
             match last_name(func):
                 case "batched":
                     return True
                 case "range":
-                    step = args[2] if len(args) == 3 else None
-                    if isinstance(step, ast.Constant):
-                        return isinstance(step.value, int) and step.value >= _BATCH
-                    return isinstance(step, ast.Name | ast.Attribute) or all(isinstance(n, ast.Constant) for n in args)  # fmt: skip
+                    return _few(args)
                 case "enumerate" | "reversed" | "sorted":
                     return _no_rows(first, scope)
                 case "split" | "strip" | "rstrip":
@@ -264,7 +298,7 @@ def _goes_on(block: Sequence[ast.AST], call: ast.Call, ends: tuple[type[ast.stmt
             return False
         loop = isinstance(one, (ast.For, ast.AsyncFor, ast.While))
         quiet = isinstance(one, ast.With) and "suppress" in {last_name(n.func) for item in one.items for n in ast.walk(item) if isinstance(n, ast.Call)}  # fmt: skip
-        caught = isinstance(one, ast.Try) and one.handlers and any(n is call for part in one.body for n in ast.walk(part))  # fmt: skip
+        caught = isinstance(one, ast.Try | ast.TryStar) and one.handlers and any(n is call for part in one.body for n in ast.walk(part))  # fmt: skip
         blocks: list[list[ast.stmt]] = [part for name in ("body", "orelse", "finalbody") if isinstance(part := getattr(one, name, None), list)]  # fmt: skip
         blocks += [n.body for n in ast.iter_child_nodes(one) if isinstance(n, ast.ExceptHandler | ast.match_case)]  # fmt: skip
         its = (ast.Return, ast.Raise) if loop else ends
