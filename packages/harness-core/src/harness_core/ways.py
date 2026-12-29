@@ -380,8 +380,7 @@ class _Looks:
 
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
         """Which other machine has gone them, or none if it was this one, and how each came out. Nothing if nobody could who hasn't yet."""
-        own = task.plans["new"].wait_s
-        until = time.monotonic() + own
+        own, began = task.plans["new"].wait_s, time.monotonic()
         with _Folder(self.config) as folder:
             if not here:
                 wait = min(AGAIN_S if been else PATIENCE_S, own)
@@ -396,8 +395,9 @@ class _Looks:
                 config=self.config,
                 purpose=self.purpose,
                 wait=AGAIN_S if been else 3600,
-                waits=lambda why: self._say(f"wait for room here ({why})" if why else f"are gone here, started without room after {neighbours.since(own)}" if place.late else "are gone here"),
-                until=until,
+                waits=lambda why: self._say(f"wait for room here ({why})" if why else f"are gone here, started without room after {neighbours.since(own) if own >= 60 else f'{own:.0f} s'}" if place.late else "are gone here"),
+                patience=own,
+                idle=began,
             )  # fmt: skip
             for name, commit in zip(task.plans, task.commits, strict=True):
                 _export(self.root, commit, folder / name)

@@ -239,9 +239,10 @@ def alike(a: str, b: str) -> bool:
 
 
 def same(a: Fault, b: Fault) -> bool:
-    """Whether two reports say nearly the same words about one function, or about one file where neither names a function."""
+    """Whether two reports say nearly the same words about one function, or about lines near each other where there is none."""
     here, there = ((one.repo, one.path, one.place) for one in (a, b))
-    return here == there and alike(a.what, b.what)
+    near = bool(a.place) or abs(a.line - b.line) <= 40
+    return bool(a.path) and here == there and near and alike(a.what, b.what)
 
 
 # ---- What this machine keeps and tells -----------------------------------------------------------------------------------
