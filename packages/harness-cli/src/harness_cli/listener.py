@@ -108,14 +108,15 @@ def _old(provider: str, feature: str, event: str) -> settings.Registration:
 
 
 def _wanted(config: paths.HarnessPaths, home: hooks.Destination) -> dict[str, settings.Registration]:  # fmt: skip
+    """Codex ties approval to the exact matcher and position as well as the command, so an entry that hears only what is sent
+    stays as it is, also while its approval is pending. A copied entry for both may have no record here, and only an exact match
+    of it is safe."""
     provider = home.provider
     at = listener.address(config.state)
     asks = {ev: small(provider, ev, config.state) for ev in listener.ASKS[provider]}
     if provider == "claude" and at:
         asks |= {ev: entry(ev, at) for ev in listener.LIMITS}
     if provider == "codex":
-        # Codex ties approval to the exact matcher and position as well as the command.
-        # Keep an existing send-only entry intact, even if its approval is still pending.
         event, more = "PreToolUse", "PreToolUse-extra"
         whole = asks[event]
         send = replace(whole, entry=whole.entry | {"matcher": listener.SEND_ONLY})
@@ -124,7 +125,6 @@ def _wanted(config: paths.HarnessPaths, home: hooks.Destination) -> dict[str, se
         try:
             prior = _change(config, home.path, "listener", event, send)
         except settings.Edited:
-            # A copied combined entry may have no local receipt. Only an exact match is safe.
             if (
                 added.existing
                 or _change(config, home.path, "listener", event, whole).status
@@ -236,7 +236,9 @@ def check(
     repair: bool,
     approval: Approval,
 ) -> Check:
-    """For the doctor: whether somebody answers, and whether this agent asks there and starts nothing for the same any more."""
+    """For the doctor: whether somebody answers, and whether this agent asks there and starts nothing for the same any more. A
+    repair can add commands, so approval is read once more for the new positions. What a new entry takes the place of goes with
+    the next installation, so nothing has to be run after a person has approved it."""
     say = partial(Check, "agents", f"hooks.listener.{home.provider}.entries")
     fix = '"$HOME/.local/bin/harness" doctor --fix'
     if home.provider == "claude" and review_hooks.shut_off(home.path):
@@ -244,7 +246,6 @@ def check(
     try:
         if repair:
             listener_service.apply()
-            # A repair can add commands. Read approval for the new positions once.
             approval = cache(partial(review_hooks.ask_codex, config, home.path.parent))
             if wrong := enter(config, home, approval):
                 return say("you", f"{home.name} listener: {wrong}.", "Review these settings.")  # fmt: skip
@@ -264,7 +265,6 @@ def check(
     if waits:
         text = f"{home.name} has a new entry of the harness for {', '.join(waits)} and runs it once a person has approved it."
         text += " Until then it goes on as before." if old else ""
-        # Nothing has to be run afterwards. What it takes the place of goes with the next installation.
         return say("you", text, "Start `codex` in a terminal there, type /hooks and approve it. Nothing else has to be run.", note=bool(old))  # fmt: skip
     if new or old:
         text = [f"does not ask it at {', '.join(new)}"] * bool(new)
@@ -329,6 +329,7 @@ def _show(config: paths.HarnessPaths) -> int:
 
 
 def run(argv: Sequence[str]) -> int:
+    """`stay` begins without all that a command loads, because it stays for weeks."""
     parser = argparse.ArgumentParser(prog="harness listener", description=__doc__)
     parser.add_argument(
         "do", nargs="?", choices=("status", "texts", "stay"), default="status"
@@ -357,7 +358,6 @@ def run(argv: Sequence[str]) -> int:
         print(json.dumps(reply) if args.json else "\n".join(reply["findings"]))
         return 0
     if args.do == "stay":
-        # Without all that a command loads. This program stays for weeks.
         library = str(Path(listener.__file__).resolve().parents[1])
         os.execv(sys.executable, [sys.executable, "-I", "-S", "-c", listener.STAYS, library])  # fmt: skip
     if args.do == "texts":

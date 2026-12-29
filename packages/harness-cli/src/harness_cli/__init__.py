@@ -223,21 +223,20 @@ def _dispatch(argv: Sequence[str]) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Without a home folder the command itself says so. The name of a file need not be UTF-8, and printing it must not end the
+    command. Status 2 is a command that doesn't exist like this, and `doctor` and `onboard` name an old Git themselves."""
     if argv is None:
         given = sys.argv[1:]
-        # Without a home folder the command itself says so.
         with suppress(HarnessError):
             paths.look_as_an_agent()
     else:
         given = argv
     for stream in (sys.stdout, sys.stderr):
-        # The name of a file need not be UTF-8, and printing it must not end the command.
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
     status = value_free_main(lambda: _dispatch(given))
     if status != 2:
         _called(given)
-    # 2 is a command that does not exist like this. And these two say it themselves.
     says_it = {"doctor", "onboard"}.intersection(given[:1])
     if status not in (0, 2, 130) and not says_it:
         value_free_main(_name_an_old_git)

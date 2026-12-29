@@ -40,11 +40,12 @@ SESSION = re.compile(
 )
 AGENT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 SUMMARY = re.compile(r"^\[[^\]\n]+ ([0-9a-f]{7,40})\]", re.M)
-# A line of Git's own log: the id, the second and the subject. What a rebase or cherry-pick replays is no boundary.
 LOGGED = re.compile(
     r"([0-9a-f]{40,64}) HEAD@\{(\d+)\} commit(?: \((?:amend|initial|merge)\))?: (.*)"
 )
-LATE_S = 5  # so late a hook may start on a busy machine
+"""The id, the second and the subject. What a rebase or cherry-pick replays is no boundary."""
+LATE_S = 5
+"""So late a hook may start on a busy machine."""
 # With these `git commit` only shows something.
 SHOWS = frozenset(("--dry-run", "-h", "--help", "--short", "--long", "--porcelain"))
 KEEP = (
@@ -77,7 +78,8 @@ def _time(value: object) -> float | None:
 
 
 def commit(command: object, response: object) -> str | None:
-    """The short id of one certain, foreground `git commit`. Anything ambiguous is None."""
+    """The short id of one certain, foreground `git commit`. Anything ambiguous is None. Only direct Git steps and a leading
+    `cd` show who printed the summary: a nested shell can print an old one without running its commit at all."""
     out = _dict(response)
     if not isinstance(command, str) or out.get("interrupted") is not False:
         return None
@@ -93,8 +95,6 @@ def commit(command: object, response: object) -> str | None:
             top.append((args, op))
         depth += op in ("(", "$(")
         depth -= op == ")"
-    # Only direct Git steps and leading cd can establish who printed the summary.
-    # A nested shell can print an old summary without running its commit at all.
     if not top or top[-1][1] == "&":
         return None
     direct = 0
@@ -140,6 +140,9 @@ def logged(data: dict[str, Any], now: float) -> str | None:
     With `-q` Git prints no summary, and in a longer chain nobody can tell whose line one is. The log has the
     second of each commit, the call says how long it took, and the subject stands in the command. So the commit
     that somebody else made in a shared folder meanwhile is not taken for this one.
+    Between quotes a shell drops backslashes, so the subject is compared without them, and only as a whole line or from quote to
+    quote: `test` doesn't stand in `pytest`. The session may have followed a relative `cd` already, and then its own folder is
+    the right one. A folder that has nothing to do with it was named, and is the only one.
     """
     command = _dict(data.get("tool_input")).get("command")
     response, folder = _dict(data.get("tool_response")), data.get("cwd")
@@ -157,7 +160,6 @@ def logged(data: dict[str, Any], now: float) -> str | None:
     from harness_core import calm_git
     from harness_core.leak import repository
 
-    # Between quotes a shell drops backslashes, and Git has the subject without them. What stands before the commit is not of it.
     written = command[command.index("commit") :].replace("\\", "")
     try:
         made = [
@@ -169,8 +171,6 @@ def logged(data: dict[str, Any], now: float) -> str | None:
             return None
         there, own = (Path(os.path.normpath(one)) for one in (made[-1][0], folder))
         begins = _begins(made[-1][1])
-        # The session may have followed a relative `cd` already, and then its own folder is the right one. A folder that has
-        # nothing to do with it was named, and is the only one.
         near = there.is_relative_to(own) or own.is_relative_to(there)
         for place in dict.fromkeys((there, own) if near else (there,)):
             if not place.is_dir():
@@ -179,7 +179,7 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                 with repository.within(1):
                     log = calm_git.look(place, "reflog", "show", "-n20", "--date=unix", "--format=%H %gd %gs", "HEAD")  # fmt: skip
             except HarnessError:
-                continue  # No repository, or no answer in time.
+                continue
             for line in log.decode(errors="replace").splitlines():
                 if not (row := LOGGED.fullmatch(line)):
                     continue
@@ -190,7 +190,6 @@ def logged(data: dict[str, Any], now: float) -> str | None:
                 if (
                     now - spent / 1000 - LATE_S <= int(at) <= now + 1
                     and subject
-                    # As a whole line or from quote to quote: "test" does not stand in "pytest".
                     and (
                         begins is not None
                         or re.search(
@@ -348,13 +347,13 @@ def key(state: Path, kind: str, *parts: str) -> Path:
 
 
 def slots(data: dict[str, Any], state: Path) -> tuple[Path, Path] | None:
-    """The checkpoint follows the T3 thread, so a prepared compaction copy finds it. Advice follows the native session."""
+    """The checkpoint follows the T3 thread, so a prepared compaction copy finds it. Advice follows the native session. A native
+    agent with the name "main" is another one than a missing agent_id."""
     sid, agent = data.get("session_id"), data.get("agent_id")
     if not isinstance(sid, str) or not SESSION.fullmatch(sid):
         return None
     if agent is not None and (not isinstance(agent, str) or not AGENT.fullmatch(agent)):
         return None
-    # Keep a native agent named "main" distinct from a missing agent_id.
     identity = ("main",) if agent is None else ("agent", agent)
     thread = os.environ.get("T3CODE_THREAD_ID")
     owner = ("thread", thread) if thread else ("session", sid)
@@ -560,7 +559,8 @@ def _show(opened: _Paths, committed: _Paths, recorded: _Paths, full: bool) -> li
 
 
 def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
-    """For SessionStart after a summary, and in `full` for the command that shows the rest."""
+    """For SessionStart after a summary, and in `full` for the command that shows the rest. The listener looks up the thread of
+    a shared Codex process already, but a command runs outside it."""
     from harness_core import actor, neighbours, t3_runs, threads
     from harness_core.leak import repository
 
@@ -568,7 +568,6 @@ def own_work(state: Path, *, full: bool = False, agent: object = None) -> str:
     if agent or actor.is_native_child():
         return "Native helper. The parent thread's edits cannot be attributed to you." if full else ""  # fmt: skip
     if full and not thread and (session := os.environ.get("CODEX_THREAD_ID")):
-        # The listener already looks this up for a shared Codex process. A command runs outside it.
         try:
             thread = t3_runs.thread_of("codex", session)
         except neighbours.broken():
@@ -594,6 +593,8 @@ def handle(
     step: int,
     roots: list[Path],
 ) -> dict[str, Any] | str | None:
+    """What a hook gets back for one event. A retry that had nothing to commit finds the commit before it, and that is no new
+    one."""
     if data.get("hook_event_name") != event:
         return None
     slot = slots(data, state)
@@ -622,7 +623,6 @@ def handle(
         sha = commit(_dict(data.get("tool_input")).get("command"), response)
         if not sha and (sha := logged(data, now)):
             known = _dict(files.read_state(checkpoint, default={})).get("commit")
-            # A retry that had nothing to commit finds the commit before it.
             if isinstance(known, str) and known and sha.startswith(known):
                 sha = None
     moved, counts = task_result(tool, response)
@@ -672,6 +672,8 @@ def _advise(
     advise = False
 
     def decide(old: files.JSON) -> files.JSON:
+        """A compaction that was newly seen is written down also if nothing is advised. As long as the transcript hasn't caught
+        up with one, nothing is."""
         nonlocal advise
         mark = _dict(old)
         compacted = mark.get("compacted")
@@ -680,9 +682,9 @@ def _advise(
             mark.update(advised=0, compacted=seen)
             compacted = seen
         if compacted is not None and (sampled is None or sampled < compacted):
-            return mark  # The transcript has not caught up with the compaction yet.
+            return mark
         if tokens is None or tokens < soft:
-            return mark  # A newly seen compaction above is still recorded.
+            return mark
         last = _count(mark.get("advised")) or 0
         if last and tokens < last + step:
             return mark
@@ -727,7 +729,8 @@ SOFT, STRIDE = 200_000, 50_000
 
 def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] | None:
     """What a whole step has finished, for the listener. Only a commit and a finished task count: how many edits there were, and
-    how the list of tasks stands, is what `git status` and the list itself say better after a summary."""
+    how the list of tasks stands, is what `git status` and the list itself say better after a summary. A retry that had nothing
+    to commit finds the commit before it, and that is no new one."""
     now, sha, kind = datetime.now(UTC).timestamp(), None, None
     data: dict[str, Any] = {}
     for call in calls:
@@ -744,7 +747,6 @@ def after_step(calls: Iterable[dict[str, Any]], state: Path) -> dict[str, Any] |
     before = _dict(files.read_state(checkpoint, default={}))
     known = str(before.get("commit") or "-")
     if sha and (known.startswith(sha) or sha.startswith(known)):
-        # A retry that had nothing to commit finds the commit before it.
         return None
     point = {**before, "kind": kind, "at": now, **({"commit": sha} if sha else {})}
     _update(checkpoint, lambda _: point)
