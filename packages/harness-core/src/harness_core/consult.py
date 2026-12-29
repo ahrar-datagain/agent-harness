@@ -4,6 +4,7 @@ import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from secrets import token_hex
 from typing import Any, Final, cast
 
 from harness_core import (
@@ -1029,6 +1030,7 @@ def build_consult_packet(
         packet["delegate_task"] = {"role": "research", "mode": "async", "target": pick["target"], "title": title, "task": brief}
     else:
         launch = {
+            "clientRequestId": f"review-{token_hex(12)}",
             "title": title,
             "message": brief,
             "modelSelection": start_provider.model(pick["target"]),
