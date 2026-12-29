@@ -27,6 +27,12 @@ providerInstanceId = "antigravity"
 line = "gemini-neon"
 effort = "xhigh"
 
+[people]
+our_words = [
+  "piece", "hand-in", "reader", "desk", "lane", "unit", "tip", "plan", "captain", "verdict",
+  "lead", "writer", "thread", "hook", "listener", "commit", "main line",
+]
+
 [ways]
 # What agents do with the harness most, by their recorded commands, once for an empty home, and once more with what they read broken. More: docs/ways.md.
 build = "uv sync -q --frozen --no-dev"

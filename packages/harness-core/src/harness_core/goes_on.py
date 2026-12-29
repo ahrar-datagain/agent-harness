@@ -379,14 +379,20 @@ def _seconds(said: object) -> float:
 
 _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
-        (?:review(?:er|s)?|readers?|reading|evaluation)\b(?!['’]s)
-      | ^[^·]*\b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
+        (?:review(?:er|s)?|readers?|reading|reads|evaluation|attack)\b(?!['’]s)
+      | ^\W*read\s*· | ·\s*reads\b
+      | \b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
       | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
       | \b(?:another\s+provider\s+than|independent\s+review|recheck|second\s+eyes)\b""",
     re.IGNORECASE | re.VERBOSE,
 )
-"""How the title of a reader begins: "REVIEW K3 · …", "OUTSIDE READER 4 · …", "Neon xhigh · reads …"."""
+_WRITES: Final = re.compile(
+    r"^(?!\W*(?:reader\s+of|reviews?|reads)\b)[^·]*\b(?:fix|repair)\b|"
+    r"(?:^|[·,;:/(&–—-]|\b(?:and|then|also|but)\b)\s*(?:\w+ly\s+)?"
+    r"(?:fix(?:es|ed|ing)?|(?:mend|repair)(?:s|ed|ing)?|(?:re)?build(?:s|ing)?|writ(?:es?|ing))\b(?!\s+nothing\b)",
+    re.IGNORECASE,
+)
 _PINNED: Final = re.compile(
     r"\b(?:claude|opus|fable|sonnet|haiku|codex|astra|sol|gpt|gemini|neon)\b[^·();]{0,40}\bbecause\b",
     re.IGNORECASE,
@@ -399,7 +405,9 @@ _READER: Final = "it is a reader, which must not run on the provider of whoever 
 
 def reads(title: str) -> bool:
     """Whether a thread with this title only reads what others have written."""
-    return bool(_READS.search(title))
+    if re.match(r"^reading [0-9a-f]{8} · ", title):
+        return True
+    return bool(_READS.search(title) and not _WRITES.search(title))
 
 
 SECTION: Final = "moves"
@@ -429,7 +437,7 @@ def never(thread: str, root: str) -> str:
     return _NAMED if thread in said_ else ""
 
 
-def _only_readers() -> tuple[str, ...]:
+def reserved_for_readers() -> tuple[str, ...]:
     """Whose accounts this machine keeps for readers. If its settings can't be read, nothing in them holds, and `harness doctor` says so."""
     try:
         said_ = host.settings(paths.resolve()).get(SECTION, {})
@@ -446,7 +454,7 @@ def _never(names: Collection[str]) -> dict[str, str]:
         return {id_: why for id_, root in roots.items() if (why := never(id_, str(root or "")))}  # fmt: skip
 
 
-def _stays(title: str) -> str:
+def stays(title: str) -> str:
     if reads(title):
         return _READER
     if _PINNED.search(title):
@@ -485,7 +493,7 @@ def stops(names: Collection[str], ours: Collection[str] = ()) -> dict[str, Stop]
         found[id_] = Stop(
             *(id_, run, str(title or ""), str(by), now, _effort(now)),
             *(_seconds(ended), _seconds(again), alone),
-            *(_stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
+            *(stays(str(title or "")), _seconds(well), tuple(json.loads(filtered))),
             *(count := json.loads(unread))[:1],
             since=_seconds(count[1]),
             begins=at if (at := _seconds(newer)) > time.time() - BEGINS_S else 0,
@@ -1160,7 +1168,7 @@ def look(state: Path, world: World, now: float) -> float:
     named = _never(found) if found else {}
     words_ = {ask.sender[1]: desk.word(world, ask, found[ask.sender[1]].stood) for ask in world.asks if ask.kind == desk.LIMIT and ask.sender[0] == world.here and ask.sender[1] in found}  # fmt: skip
     leading = {world.now(lead) for lead in world.led.values()}
-    only_readers = _only_readers() if found else ()
+    only_readers = reserved_for_readers() if found else ()
 
     def turn(stop: Stop) -> tuple[int, float]:
         """Whoever leads others goes on first, and then what a release waits for."""

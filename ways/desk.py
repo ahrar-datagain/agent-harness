@@ -67,6 +67,7 @@ harness(
 (SHOP / "src/prices.py").write_text("def price(n: int) -> int:\n    return n * 4\n")
 git("commit", "-qam", "Show the right prices")
 harness("9-reader", "desk", "say", "The prices are right.", "--ready", "--unit", "PRICES", "--asked", "Show the right prices.", "--seen", "All twenty prices in the list.", "--not-done", "nothing", "--different", "nothing", "--people", "Each price in the list is the right one.", me=helper)  # fmt: skip
+harness("9-reader", "desk", "say", "--unit", "PRICES", "--people", "The price on the list now matches the price you pay.", me=helper)  # fmt: skip
 harness("9-reader", "desk", me=lead)
 harness("9-reader", "readings", "--days", "1", me=lead)
 harness("9-mine", "desk", "mine", helper, me=dispatch)

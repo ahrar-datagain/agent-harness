@@ -644,6 +644,19 @@ def names(world: World, mine: Address, to: Address) -> bool:
     return _matches(world, mine, to) is True
 
 
+def answers(world: World, mine: Address, to: Address) -> bool:
+    """Whether a report to somebody is only an answer between two writers, and names no lead: the same one has begun both, and neither leads
+    a writer. A reader that somebody has is no writer below them."""
+    from harness_core.leading import reads
+
+    known = _known(world)
+    starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
+    if starter == NOBODY or not same(world, starter, other):
+        return False
+    lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}  # fmt: skip
+    return lead.isdisjoint((whose(world, mine), whose(world, to)))
+
+
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
     """Use the same decision even for a thread not yet registered in the shared list."""
     if began and mine not in world.led:

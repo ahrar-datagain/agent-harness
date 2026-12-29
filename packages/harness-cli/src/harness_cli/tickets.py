@@ -181,7 +181,7 @@ def run(argv: Sequence[str]) -> int:
     starts.add_argument("--a-day", type=int, metavar="N", help="how many begin within a day")  # fmt: skip
     starts.add_argument("--first", type=int, metavar="N", help="how many orders wait for a yes before a silence is enough")  # fmt: skip
     starts.add_argument("--minutes", type=int, metavar="N", help="how long that silence is")  # fmt: skip
-    starts.add_argument("--model", metavar="PROVIDER/MODEL", help="instead of the one with which the lead works")  # fmt: skip
+    starts.add_argument("--model", metavar="PROVIDER/MODEL", help="override the temporary provider preference and the usual lead model")  # fmt: skip
     starts.add_argument("--off", action="store_true")
     hold = does.add_parser("hold", help="no agent begins with a ticket, in no project, until `go`")  # fmt: skip
     hold.add_argument("text", nargs="?", default="", metavar="why")

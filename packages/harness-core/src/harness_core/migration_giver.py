@@ -314,10 +314,11 @@ def refresh(config: paths.HarnessPaths, repos: Iterable[Path]) -> str:
 
 
 def refresh_if_old(config: paths.HarnessPaths, main: Path) -> None:
-    """For the reader in the background, and only there. A try that failed counts as well."""
+    """For the reader in the background, and only there. A try that failed counts as well. Without migrations there is nothing
+    to do."""
     age = time.time() - copied(config, main).get("tried", 0)
     if giver(config) and not 0 <= age < REFRESH_S:
-        if view.last(config.state, main, parity.store(main)):  # It has migrations.
+        if view.last(config.state, main, parity.store(main)):
             refresh(config, [main])
 
 

@@ -1,7 +1,7 @@
 """One machine goes the main ways of a program, on the old and on the new version, and says for each way how it came out (`ways`).
 
 It is the same program here and on another machine. There it runs inside of one place that holds all of it, gets both versions and what
-to do as one tree (`ways_away`), and compares by itself. So what came out never travels, and a second pair of runs needs no second journey."""
+to do as one tree (`ways_away`), and compares by itself. Only changed pictures and the verdict travel back unless somebody asks for the rest."""
 
 import json
 import math
@@ -10,19 +10,23 @@ import pwd
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+import zlib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from hashlib import sha256
+from heapq import nlargest
 from pathlib import Path
+from secrets import token_hex
 from typing import Any, Final, NamedTuple
 
 from harness_core import content, paths, processes
@@ -38,7 +42,7 @@ from harness_core.run_service import (  # fmt: skip
     Stop,
     Work,
 )
-from harness_core.ways_compare import Difference, Files, compare
+from harness_core.ways_compare import Difference, Files, compare, picture
 from harness_core.ways_read import LARGEST, NO_PROGRAM, Blob
 
 START, BUILD = "start", "build"
@@ -88,6 +92,7 @@ class Plan(NamedTuple):
     """What a machine has to say in its `[room] can`, or nobody goes there."""
     wait_s: float = math.inf
     """So long they wait for room. After that they go without it. A project that doesn't say it never goes without room."""
+    pictures: Sequence[str] = ()
 
 
 @dataclass
@@ -188,7 +193,8 @@ class _Trip:
         return {
             str(file.relative_to(root)): _data(file)
             for file in sorted(root.rglob("*"))
-            if file.is_symlink() or not file.is_dir()
+            if not file.is_relative_to(root / "pictures")
+            and (file.is_symlink() or not file.is_dir())
         }
 
     def end(self, way: str) -> str:
@@ -347,6 +353,7 @@ class Place:
             "source": str(trip.source),
             "start": wants.start,
             "ways": ways,
+            "pictures": wants.pictures,
             "limit": wants.limit_s,
             "beside": wants.cores,
         }
@@ -367,7 +374,7 @@ class Place:
 type _Trips = tuple[list[_Trip], list[_Trip]]
 
 
-def go(folder: Path, task: Task, place: Place) -> Gone:
+def go(folder: Path, task: Task, place: Place, back: Path | None = None) -> Gone:
     """All ways on both versions, which lie in `folder` as `old` and `new`. What isn't there a second time was chance."""
     plans, commits, names = task.plans, task.commits, task.names
     before, after = plans["old"], plans["new"]
@@ -406,6 +413,9 @@ def go(folder: Path, task: Task, place: Place) -> Gone:
             more = trips({"old": 1, "new": 1}, again)
             olds, news = [*olds, *more[0]], [*news, *more[1]]
             ways = [_look(way.name, before, after, olds, news, folder) if way.name in again else way for way in ways]  # fmt: skip
+    if ways and after.pictures:
+        allowed = set(before.pictures) & set(after.pictures)
+        _pictures(back or folder / "back", [w for w in ways if w.name in allowed], olds, news)  # fmt: skip
     return Gone(ways, (olds, news))
 
 
@@ -438,11 +448,25 @@ def _look(name: str, before: Plan, after: Plan, olds: list[_Trip], news: list[_T
         [one.plain for one in (*good, *fine)],
     )
     way.differences = list(seen.differences)
-    took = max(one.ways[name]["seconds"] for one in good), min(one.ways[name]["seconds"] for one in fine)  # fmt: skip
+
+    def elapsed(one: _Trip) -> float:
+        seconds = float(one.ways[name]["seconds"])
+        if name in after.pictures:
+            timing = one.folder / "out" / name / "pictures" / "seconds"
+            if timing.is_file(follow_symlinks=False):
+                try:
+                    spent = float(timing.read_text())
+                    if 0 <= spent <= seconds + 0.01:
+                        return round(max(0, seconds - spent), 2)
+                except OSError, ValueError:
+                    way.notes.append("could not read the time spent on pictures")
+        return seconds
+
+    took = max(map(elapsed, good)), min(map(elapsed, fine))
     way.seconds = took
     if took[1] > _SLOWER * took[0] and took[1] - took[0] > _SLOWER_S:
         way.differences.append(Difference(TIME, "", f"{took[0]:.1f} s", f"{took[1]:.1f} s"))  # fmt: skip
-    if not seen.files and not any(one.out(name) for one in fine):
+    if not seen.files and name not in after.pictures and not any(one.out(name) for one in fine):  # fmt: skip
         way.notes.append("leaves nothing in $OUT, so only its end was compared")
     way.notes += [f"nobody can say what is different in {one}" for one in seen.unread]
     way.notes += [f"{one} is something else each time, so little of it was compared" for one in seen.restless]  # fmt: skip
@@ -467,13 +491,81 @@ def _other(before: str, after: str, folder: Path) -> bool:
     return False
 
 
+PAIRS = 12
+
+
+def _pictures(back: Path, allowed: list[Way], olds: list[_Trip], news: list[_Trip]) -> None:  # fmt: skip
+    """Compare inside the worker. Only the strongest changes make the journey home."""
+    counts: dict[str, int] = {}
+
+    def folders(way: str, trips: list[_Trip]) -> list[Path]:
+        return [t.folder / "out" / way / "pictures" for t in trips if t.ways.get(way, {}).get("code") == 0]  # fmt: skip
+
+    def names(d: Path) -> set[str]:
+        if d.parent.is_symlink() or not d.is_dir(follow_symlinks=False):
+            return set()
+        return {p.name for p in d.glob("*.png") if p.is_file(follow_symlinks=False)}  # fmt: skip
+
+    def changes() -> Iterable[dict[str, Any]]:
+        for one in allowed:
+            way = one.name
+            good, fine = folders(way, olds), folders(way, news)
+            if len(good) < 2 or not fine:
+                continue
+            dirs = good[0], good[1], fine[0]
+
+            first, again, current = map(names, dirs)
+            if not (first or again or current):
+                one.notes.append("the way was asked for pictures but left none")
+                continue
+            common = first & again & current
+            counts[way] = 0
+            if missing := (first | again | current) - common:
+                one.notes.append(f"steps without pictures on both sides: {len(missing)}")  # fmt: skip
+            for name in common:
+                old, repeat, new = (d / name for d in dirs)
+                try:
+                    if change := picture(old, repeat, new):
+                        uses = new.with_suffix(".txt")
+                        used = uses.read_text().splitlines() if uses.is_file(follow_symlinks=False) else []  # fmt: skip
+                        counts[way] += 1
+                        yield dict(change, way=way, name=new.stem, uses=used, source=(old, new))  # fmt: skip
+                except (OSError, ValueError, struct.error, zlib.error) as exc:
+                    one.notes.append(f"picture unreadable ({type(exc).__name__})")
+
+    try:
+        top = nlargest(PAIRS, changes(), key=rank)
+        back.mkdir(exist_ok=True)
+        for row in top:
+            row["id"] = token_hex(12)
+            for source, name in zip(row.pop("source"), picture_names(row), strict=True):
+                shutil.copyfile(source, back / name)
+        (back / "pictures.json").write_text(json.dumps(dict(items=top, counts=counts)))
+    except OSError as exc:
+        for one in allowed:
+            one.notes.append(f"could not return pictures ({type(exc).__name__})")
+
+
+def rank(row: dict[str, Any]) -> tuple[int, str, str]:
+    return row["score"], row["way"], row["name"]
+
+
+def picture_names(row: dict[str, Any]) -> tuple[str, str]:
+    key = paths.safe_name(row["id"], what="picture")
+    return f"{key}-before.png", f"{key}-now.png"
+
+
+def _skip_pictures(folder: str, names: list[str]) -> list[str]:
+    return ["pictures"] if Path(folder).parent.name == "out" else []
+
+
 def keep(both: _Trips, to: Path) -> None:
     to.mkdir(parents=True)
     for which, trips in zip(("old", "new"), both, strict=True):
         for i, trip in enumerate(trips, 1):
             for part in ("out", "log"):
                 if (trip.folder / part).is_dir():
-                    shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True)  # fmt: skip
+                    shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True, ignore=_skip_pictures if part == "out" else None)  # fmt: skip
 
 
 SAID, KEPT = "ways.json", "kept.tar"
@@ -499,7 +591,7 @@ def there(wide: int, kept: bool) -> int:
         content.git(Path(), "archive", "--format=tar", f"--output={packed}", f"HEAD:{name}")  # fmt: skip
         unpack(packed, folder / name)
     env = environment(Path(pwd.getpwuid(os.getuid()).pw_dir))
-    gone = go(folder, task, Place(env, Stop(), wide))
+    gone = go(folder, task, Place(env, Stop(), wide), back)
     if kept and gone.trips:
         keep(gone.trips, folder / "kept")
         with tarfile.open(back / KEPT, "w") as tar:

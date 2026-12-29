@@ -61,7 +61,7 @@ def _fits(
     return exact, matches
 
 
-def _reads(who: Address, title: str) -> bool:
+def reads(who: Address, title: str) -> bool:
     """Whether it reads what somebody has written. Whoever has begun it leads nobody by that."""
     return who[1].startswith(readings.OURS) or goes_on.reads(title)
 
@@ -89,7 +89,7 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         if who in called
     }
     lead |= {who: world.now(one.lead) for who, one in left.items() if not lead[who] and one.lead[1]}  # fmt: skip
-    leads = {by for who, by in lead.items() if not _reads(who, called[who])}
+    leads = {by for who, by in lead.items() if not reads(who, called[who])}
     above, up = {me}, who_hears.leads(world, me)
     exact, chosen = _fits(world, names, called)
     _, excluded = _fits(world, but, called)
@@ -135,7 +135,7 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         if (names and not chosen(who)) or excluded(who):
             continue
         title, (many, last) = called[who], wrote.get(who, (0, 0.0))
-        if _reads(who, title):
+        if reads(who, title):
             kind = READS
         elif who in leads or (who not in exact and _LEADS.search(desk.unit_of(title))):  # fmt: skip
             kind = LEADS

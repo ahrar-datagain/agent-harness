@@ -293,8 +293,8 @@ In every list what breaks when the program runs stands before what is only untid
 ### New comments
 
 On Linux every checkout gets a quick look at its new comments, also without an entry in `host.toml`. It asks what `harness verify-changed` asks
-([`arch.comment`](code-rules.md#archcomment)), about the files that were just changed, and takes about 0.3 seconds. The writer hears once which
-comments can't stay, with file, lines and the call that takes them out. Nothing is said about older ones, nor again at the hand-in. Any other
+([`arch.comment`](code-rules.md#archcomment)), about the files that were just changed, and takes about 0.3 seconds. One notice names the files
+and lines and asks writers to remove only their own new comment text by hand. Nothing is said about older ones, nor again at the hand-in. Any other
 finished look is thrown away when its writer edits on. This one is kept, because whoever edits at each step would never hear of it: each comment
 that still stands between the same two lines is told with its line of now. One that has changed, or something right beside it, is left to the
 next look, because it may be a good one by then. What counts as just written is what the newest commit doesn't have. Shell scripts without an
@@ -342,8 +342,10 @@ machine, no look there reached the work that had come back. Its giver heard of i
 
 ## What it costs can't grow unseen
 
-`listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`).
-An hour over 20 ms per step alerts the lead once a day with the costliest part.
+`listener/costs.json` keeps 48 hourly totals. They include children collected later (`background`). A part that is ended after ten seconds can't say
+what it took. That stands there as `ended after PART`, with the last part that came before it.
+If they take more than 5 % of a machine in an hour, or an agent waits longer than 0.2 seconds for them at each step, whoever leads the harness gets
+one line a day with the dearest part. Until 29 December 2026 the line was 20 ms for each step. No hour ever kept it, so nobody looked any more.
 
 ## When something is wrong
 

@@ -60,7 +60,7 @@ harness desk                                                      # what your le
   [`harness ui attach --before`](walks.md). If you can't show the change, give the reason for its page with
   `--before "nothing: WHY"` without `--now`, with the hand-in or afterwards.
 - **The sentence for people and both outputs belong to the commit** and not to the line, so the next hand-in of the unit takes nothing away.
-  They are kept for 14 days, reach every machine with [the commits handed in](board.md#the-list-of-each-version), and stand below the
+  They are kept for 14 days, reach every machine with [the commits handed in](board.md), and stand below the
   hand-in in `harness desk`. An older harness doesn't show them, and a hand-in from one has none.
 - **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, `Different from the order:` and
   `For people:`.
@@ -76,7 +76,7 @@ harness desk                                                      # what your le
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
   desk. [Its reader begins by itself](readings.md#as-a-writer), and you go on with what is next.
-- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the board that people see](board.md).
+- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the project page](board.md).
 - 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
@@ -85,6 +85,8 @@ harness desk                                                      # what your le
   A shared repository counts even if project names differ. You can also return to a former lead, including whoever
   started you in another project or took over that desk. Each previous lead hears once when responsibility changes.
   If both sides have known repositories and none match, matching project titles do not establish a relationship.
+  If the same one began you both and neither of you leads a writer, your line is an answer and your lead stays the same. They lead you from
+  the first commit you hand in to them, or once they say `harness desk mine`.
 - An addressed question or warning stays with its recipient, even when they used to lead you. A report to one of
   your writers, including those several levels below you, or to another project is for that recipient alone.
   It lies on their desk as "ORDERS (note)", beside what you have said of ORDERS itself, and neither replaces the other.
@@ -142,10 +144,12 @@ it back, and nothing else does. What is handed in under that name later lies on 
 Nothing goes because it is old. In doubt it stays. On 29 December 2026 one desk had 42 open notices and 170 lines, and only seven of the
 notices were still true.
 
-**A hand-in is on the main line** as it is, as the same change under another number, or put together anew. Then at least half the lines of
-each of its commits stand there, or stood there when the commit came in under its old name. It stays if a commit adds nothing that can be
-looked for, if a small one isn't there whole, or if all of it is less than ten lines. `harness desk units --all` says what became of
-it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
+**A hand-in is on the main line** as it is or as the same change under another number. Where the harness [brings it there](parity.md#onto-the-line), it has
+noted as which commit, also for a pull request that was squashed. Only in a project without such a line, or if it was handed in before the project had one, it is compared, because somebody can have put
+it together anew. Then at least half the lines that were new with each of its commits stand there, each counted once, or stood there when the commit came in under its
+old name. What the file had before proves nothing. That stays a guess: a piece that has the same few lines again and
+again can count as there although they differ. It came up in none of 1,380 commits (29 December 2026). It stays if a commit adds nothing that can be looked for, if a small one isn't there whole, or if
+all of it is less than ten lines. `harness desk units --all` says what became of it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 
 What goes [onto the main line by itself](parity.md#onto-the-line) with its yes leaves the desk with that. Otherwise you have to have read the hand-in first if its
@@ -211,7 +215,7 @@ at five suggestions.
   did not distinguish an explicit question to the then-lead from an ordinary question. Those follow the work.
 - Notices last 14 days. The list keeps the current assignment while the writer or its work is active. At publication,
   choices for closed writers without work expire after 42 days. Older choices for active writers last up to 90 days,
-  as long as a question can remain open. The board needs a writer's current lead for up to 84 days after either
+  as long as a question can remain open. The desk keeps a writer's current lead for up to 84 days after either
   a description or a hand-in, even if nobody reviewed the commit. A missing machine is no evidence of closure.
 
 **What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each
@@ -600,5 +604,5 @@ whether the lead still rests.
 ## What it doesn't do
 
 It sends nothing by itself except [what wakes a lead that rests](#seen-from-outside), sorts no messages and stops nobody.
-It doesn't know what a line is worth, and never says that something is done. Lines are kept for 14 days, questions for 90. Each machine keeps only what its own threads have said, in
+It doesn't know what a line is worth, and never says that something is done. Lines are kept for 14 days, questions for 90. The newest 5,000 of each go to every machine, without the questions that were taken back more than 14 days ago. Each machine keeps only what its own threads have said, in
 `~/.local/state/agent-harness/desk/`.
