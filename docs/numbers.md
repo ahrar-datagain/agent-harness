@@ -5,7 +5,7 @@ machines, and a version that makes something worse is found without a person hav
 
 ```sh
 harness numbers                                 # all projects of all machines
-harness numbers --project shop --json           # one of them as data, with each of its days
+harness numbers --project acme --json           # one of them as data, with each of its days
 harness numbers why                             # what got worse, the versions that can have done it, three examples
 harness numbers did repaired "smaller changes"  # somebody has acted on a number
 harness numbers count                           # count now (each night does it at 00:20 and 03:20 UTC)
@@ -134,7 +134,7 @@ A smaller change shows in the weeks, not in two days.
 
 ```json
 {
-  "project": "shop",
+  "project": "acme",
   "until": "2026-12-26",
   "line": "worse in hours until it is out, the other 3 can't be told yet",
   "numbers": {
