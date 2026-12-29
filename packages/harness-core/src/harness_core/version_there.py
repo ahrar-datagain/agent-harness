@@ -17,6 +17,7 @@ import threading
 import time
 import tomllib
 import zipfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -459,18 +460,17 @@ def need(at: Path, *words: str) -> str:
     return said.strip()
 
 
-def tools(pin: dict[str, str], *, check: bool = False) -> dict[str, str]:
-    base, version = data(), pin["python"]
+def tools(pin: dict[str, str], *, check: bool = False, base: Path = data(), fetch: Callable[..., object] = need) -> dict[str, str]:
     base.mkdir(parents=True, exist_ok=True)
-    uv = base / f"uv-{pin['uv']}/bin/uv"
+    version, uv = pin["python"], base / f"uv-{pin['uv']}/bin/uv"
     if not uv.is_file():
         with tempfile.TemporaryDirectory(dir=base) as temp:
-            need(base, "uv", "--no-config", "pip", "install", "--target", temp, f"uv=={pin['uv']}")
+            fetch(base, "uv", "--no-config", "pip", "install", "--target", temp, f"uv=={pin['uv']}")
             uv.parent.mkdir(parents=True, exist_ok=True)
             Path(temp, "bin/uv").replace(uv)
     install, pattern = base / "python", f"cpython-{version}-*/bin/python3"
     if not any(install.glob(pattern)):
-        need(base, str(uv), "python", "install", "--no-bin", "--install-dir", str(install), version)
+        fetch(base, str(uv), "--no-config", "python", "install", "--no-bin", "--install-dir", str(install), version)
     python = str(next(install.glob(pattern), install / "missing").resolve(strict=True))
     found = {"python": python, "uv": str(uv)}
     if check:

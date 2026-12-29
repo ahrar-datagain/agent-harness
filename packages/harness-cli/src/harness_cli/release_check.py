@@ -75,13 +75,7 @@ def scan_outputs(rules: leak.Ruleset, tree: Path, wheels: tuple[Path, ...]) -> t
 
 def execute(command: Sequence[str], cwd: Path, env: dict[str, str], timeout: float = STEP_S) -> bytes:
     with subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
+        command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
     ) as process:
         try:
             stdout, stderr = process.communicate(timeout=timeout)
@@ -122,20 +116,10 @@ def observe(tree: Path, lib: Path, work: Path) -> dict[str, Any]:
     home = work / "home"
     home.mkdir()
     with TemporaryDirectory(dir="/dev/shm" if os.access("/dev/shm", os.W_OK | os.X_OK) else None) as temp:
-        env = {
-            "PATH": os.defpath,
-            "HOME": str(home),
-            "TMPDIR": temp,
-            "PYTHONNOUSERSITE": "1",
-        }
+        env = {"PATH": os.defpath, "HOME": str(home), "TMPDIR": temp, "PYTHONNOUSERSITE": "1"}
         packages = sorted(p.name for p in (tree / "packages").glob("*/src/*") if (p / "__init__.py").is_file())
         # Keeps the user's packages, editable installs and .pth files out: https://docs.python.org/3/using/cmdline.html#cmdoption-S
-        raw = execute(
-            [str(lib.parents[2] / "bin/python"), "-ISB", "-c", WORKER, str(lib), *packages],
-            home,
-            env,
-        )
-        return json.loads(raw)
+        return json.loads(execute([str(lib.parents[2] / "bin/python"), "-ISB", "-c", WORKER, str(lib), *packages], home, env))
 
 
 CORE = Path("packages/harness-core/src/harness_core")
