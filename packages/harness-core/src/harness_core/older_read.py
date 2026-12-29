@@ -38,7 +38,6 @@ class Said(NamedTuple):
 
 class Finding(NamedTuple):
     weight: str
-    """How grave it is, or `GONE`."""
     what: str
     path: str = ""
     line: int = 0
@@ -48,7 +47,6 @@ class Finding(NamedTuple):
     came: str = ""
     source: str = ""
     known: str = ""
-    mended: str = ""
     piece: str | None = None
     """The number or the name of the piece with which it is due the same day, empty if the reader names none."""
 
@@ -66,11 +64,12 @@ class Report(NamedTuple):
     wrong: list[str]
 
 
-GONE: Final = "GONE"
+_GONE: Final = "GONE"
+"""What readers wrote before a point that was repaired. Now only the commit that names it says that."""
 _FIELD: Final = re.compile(
-    r"(?:(?<=\s)|^)[*_]{0,2}(Where|When|From|With|Cause|Under|Ticket|Repair|Mended|Who|Until)[*_]{0,2}:[*_]{0,2}\s+"
+    r"(?:(?<=\s)|^)[*_]{0,2}(Where|When|From|With|Cause|Under|Ticket|Repair|Who|Until)[*_]{0,2}:[*_]{0,2}\s+"
 )
-_W: Final = rf"({'|'.join((*readings.ALL_WEIGHTS, GONE))})"
+_W: Final = rf"({'|'.join((*readings.ALL_WEIGHTS, _GONE))})"
 _BEGINS: Final = re.compile(
     rf"^\W*(?:[A-Z]?\d+[.)]\s+)?(?:OLDER\s+)?\W*{_W}\b(?:\s*\([^()]*\))?[\s:*·—–.\])-]*"
 )
@@ -121,8 +120,9 @@ def _tidy(text: str) -> str:
 
 
 def _finding(row: str, none: bool = False) -> Finding | None:
-    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more. Below a
-    "None" only a weight counts: what else stands there was looked at and is in order."""
+    """One entry in whatever form a reader has given it. It counts if it has a weight or a place, and nobody has to say more. With a place
+    alone it is a MEDIUM, because somebody has to look at it. Below a "None" only a weight counts: what else stands there was looked at and
+    is in order."""
     row = _LINK.sub(r"\1", row)
     row = _LETTER.sub(lambda hit: hit[0].upper(), row[:80]) + row[80:]
     if hit := _BEGINS.match(row):
@@ -132,7 +132,6 @@ def _finding(row: str, none: bool = False) -> Finding | None:
     elif (hit := _NEAR.match(row)) and (not _PASSING.match(hit[1]) or re.match(r"[*`)\]]*\s*[:·—–)\]]", hit[3])):  # fmt: skip
         weight, text = hit[2], f"{hit[1]} {'`' * hit[3].endswith('`')}{hit[4]}"
     elif not none and _PLACE.search(row):
-        # Somebody has to look at it to know how grave it is.
         weight, text = "MEDIUM", row
     else:
         return None
@@ -145,29 +144,24 @@ def _finding(row: str, none: bool = False) -> Finding | None:
         where = rest.pop(at) if at is not None else ""
         day = day or " · ".join(rest)
     where = where.replace("`", "")
-    # Without a field for it the place stands somewhere in the words, and it stays there.
     spot = _PLACE.search(where or what) or _FILE.search(where or what)
     also = where[: spot.start()] + where[spot.end() :] if where and spot else where
     base = _BASE.search(_PLACE.sub("", where or what))
     came = _CAME.match(said.get("With", ""))
-    known, mended = said.get("Repair", ""), said.get("Mended", "")
     if came:
         also = f"{also} {said['With'][came.end() :]}"
     elif said.get("With"):
-        # In words, so nobody can look it up.
         also = f"{also} it came with {said['With']}"
     elif base and where.lower().startswith("not live yet"):
         came = base
     if spot and not where and (end := _LAST.search(what)) and spot[0] in end[0]:
         what = what[: end.start()]
-    # What is left of a list or of the place in front of the words says nothing.
     what = _tidy(_FRONT.sub("", what))
     if spot and not where and (front := _HEADED.match(what)) and spot[1].strip("`") in front[0]:  # fmt: skip
         what = what[front.end() :]
     if not re.search(r"\w{3}", what) or what.startswith("="):
         return None
     if day and re.fullmatch(r"[\w-]*\d[\w-]*", what):
-        # Only a number stands there, so the day says what it is about.
         what = f"{what}: {_tidy(day)}"
     return Finding(
         weight,
@@ -179,8 +173,7 @@ def _finding(row: str, none: bool = False) -> Finding | None:
         _tidy(day),
         came[1] if came else "",
         said.get("From", ""),
-        known,
-        mended.lower() if re.fullmatch(r"[0-9a-fA-F]{7,64}", mended) else "",
+        said.get("Repair", ""),
     )  # fmt: skip
 
 
@@ -197,9 +190,9 @@ def _piece(what: str, known: set[str], rows: int) -> tuple[str, str]:
 
 
 def parse(text: str, file: bool = False, own: bool = True) -> Report:
-    """What stands under `## OLDER` and `## SAME DAY`. A file can also hold the findings alone, or one group with a heading."""
+    """What stands under `## OLDER` and `## SAME DAY`. A file can also hold the findings alone, or one group with a heading. The word about a
+    piece often stands right below its last point, and is no part of that."""
     said = read_words.said(text, own)
-    # The word about a piece often stands right below its last point, and is no part of that.
     ready = {one.line for one in said} | {*read_words.odd(text)}
     text = "\n".join("" if n in ready and not _STAYS.match(line) else line for n, line in enumerate(text.split("\n"), 1))  # fmt: skip
     clean = pieces.prose(text)
@@ -222,7 +215,7 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
         good, rest_, _ = pieces.findings(part)
         none = bool(_NONE.match(part.strip()))
         for row in (rows := [*good, *rest_]):
-            if not (one := _finding(row, none)) or (one.weight == GONE and not due):
+            if not (one := _finding(row, none)) or one.weight == _GONE:
                 continue
             if not safe(row):
                 wrong.append(f"An entry looks as if a key or a password stands in it, so it was left out: {one.path or 'without a place'}")  # fmt: skip

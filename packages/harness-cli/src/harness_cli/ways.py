@@ -1,5 +1,6 @@
 """`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the
-new version, and says for each in one line what is different and whether anybody had asked for that."""
+new version, and says for each in one line what is different and whether anybody had asked for that. `harness ways last` shows every
+line that was different in the last run."""
 
 import argparse
 import json
@@ -10,6 +11,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 from harness_core import (
     calm_git,
@@ -23,6 +25,7 @@ from harness_core import (
 )
 from harness_core.errors import HarnessError
 from harness_core.run_service import Stop
+from harness_core.ways_go import ASKED, UNASKED
 
 _BEGIN = """\
 This project names no ways yet. A way is one command that does what people do here every day, and leaves in $OUT what came out.
@@ -41,6 +44,9 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--new", default="HEAD", metavar="COMMIT")
     run.add_argument("--wish", default="", help="What somebody asked for, in their words. Otherwise the tickets that the commits name.")  # fmt: skip
     run.add_argument("--keep", type=Path, metavar="FOLDER", help="A new folder for all that came out.")  # fmt: skip
+    last = those.add_parser("last", help="Every line that was different in the last run, and what was said of it.")  # fmt: skip
+    last.add_argument("commit", nargs="?", default="", help="The last run with this one as the new version.")  # fmt: skip
+    last.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     return parser
 
 
@@ -54,6 +60,8 @@ def run(argv: Sequence[str]) -> int:
     root = Path(top.decode().rstrip("\n"))
     if args.action is None:
         return _last(root, as_json=args.json)
+    if args.action == "last":
+        return _lines(ways.last(root, args.commit), as_json=args.json)
     if args.keep and args.keep.exists():
         parser.error("--keep needs a new folder")
     stop = Stop()
@@ -82,7 +90,28 @@ def run(argv: Sequence[str]) -> int:
         print(done.why)
     for way in done.ways:
         _say(way.name, way.state, way.said, way.notes)
+    if any(len(way.differences) > 1 for way in done.ways):
+        print(f"Every line that is different: harness ways last {done.new[:9]}")
     return 0 if done.good or done.old == done.new else 1
+
+
+def _lines(row: dict[str, Any], *, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(row, ensure_ascii=False, indent=1))
+        return 0
+    when = words.told_at(row["at"])
+    print(f"Old {row['old'][:9]}, new {row['new'][:9]}. {when}, {row['seconds']:.0f} s" + (f", on {row['on']}." if row["on"] else "."))  # fmt: skip
+    if row["why"]:
+        print(row["why"])
+    for name, way in row["ways"].items():
+        its = [f"{screen.line(ways.difference(one).line(), 900)}\n    {one['is']}" + (f": {screen.line(one['why'])}" if one["why"] else "") for one in way.get("differences", ())]  # fmt: skip
+        said = "" if its else way["said"]
+        if left := way.get("left_out"):
+            its.append(f"and {left} more, which were not kept")
+        if "differences" not in way and way["state"] in (UNASKED, ASKED):
+            its.append("This run is from before every line was kept.")
+        _say(name, way["state"], said, [*its, *way["notes"]])
+    return 0
 
 
 def _say(name: str, state: str, said: str, notes: Sequence[str]) -> None:

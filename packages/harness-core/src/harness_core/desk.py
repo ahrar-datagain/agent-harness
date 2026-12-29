@@ -1649,7 +1649,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]  # fmt: skip
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
         # harness: allow-loop-io once for each repository from which somebody has handed something in
-        runs = running.of(state, repo, older_git.Version("", {})) if mine or said_ else None  # fmt: skip
+        runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None  # fmt: skip
         gone += [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]  # fmt: skip
         now_[git] = [[*about["lines"], *([runs.tip] if runs and runs.sees else [])], sorted(mine)]  # fmt: skip
         at, known = seen.get(git, ([], []))

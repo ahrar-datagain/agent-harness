@@ -8,6 +8,7 @@ it, together with what was asked for, and says whether somebody wanted that. The
 Each version lies in a clean folder of its own and gets an empty home, so nothing here reaches a checkout, a live system or what
 another run has left. All of it is gone afterwards."""
 
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ from harness_core import (
     files,
     inbox,
     machines,
+    neighbours,
     paths,
     room,
     ways_away,
@@ -62,6 +64,10 @@ BAD: Final = frozenset({UNASKED, FAILS})
 ROOM: Final = "room"
 MOST: Final = 20
 KEPT_S: Final = 90 * 86_400
+LINES: Final = 40
+"""So many differences of one way are kept with a run. The rest is counted."""
+LONG: Final = 300
+"""So much of a name and of a reason is kept. What came out is shorter already (`ways_compare.CUT`)."""
 
 _NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 _TIME: Final = re.compile(r"(\d+)\s*([smh])")
@@ -107,6 +113,7 @@ def _wrong(key: str, reason: str) -> HarnessError:
 
 
 def plan(table: Mapping[str, Any]) -> Plan:
+    """What stands in `[ways]`. A word in `needs` has to be one that a machine can say of itself, or nobody would ever go there."""
     ways: dict[str, str] = {}
     its: dict[str, Any] = {}
     for key, value in table.items():
@@ -123,14 +130,16 @@ def plan(table: Mapping[str, Any]) -> Plan:
     cores, memory, limit = its.get("cores", 2), its.get("memory", 4), its.get("limit", "10m")  # fmt: skip
     needs = its.get("needs", [])
     if not isinstance(needs, list) or not all(isinstance(one, str) and room.WORD.fullmatch(one) for one in cast(list[object], needs)):  # fmt: skip
-        # A machine can't say another kind of word of itself, so nobody would ever go there.
         raise _wrong(f"{ROOM}.needs", "expected_words_of_small_letters_digits_and_dashes")  # fmt: skip
-    if set(its) - {"cores", "memory", "limit", "needs"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
+    if set(its) - {"cores", "memory", "limit", "needs", "wait"} or type(cores) is not int or cores < 1 or not isinstance(memory, (int, float)) or memory <= 0:  # fmt: skip
         raise _wrong(ROOM, "expected_cores_memory_limit")
-    if not (at := _TIME.fullmatch(str(limit))):
-        raise _wrong(f"{ROOM}.limit", "expected_time")
-    seconds = int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
-    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds, cast(list[str], needs))  # fmt: skip
+
+    def seconds(name: str, said: object) -> int:
+        if not (at := _TIME.fullmatch(str(said))):
+            raise _wrong(f"{ROOM}.{name}", "expected_time")
+        return int(at[1]) * {"s": 1, "m": 60, "h": 3600}[at[2]]
+
+    return Plan(ways, table.get(START, ""), table.get(BUILD, ""), cores, float(memory), seconds("limit", limit), cast(list[str], needs), seconds("wait", its["wait"]) if "wait" in its else math.inf)  # fmt: skip
 
 
 def named(root: Path) -> Plan:
@@ -371,9 +380,12 @@ class _Looks:
 
     def _one(self, task: Task, keep: Path | None, been: Sequence[str], here: bool) -> tuple[str, list[Way]]:  # fmt: skip
         """Which other machine has gone them, or none if it was this one, and how each came out. Nothing if nobody could who hasn't yet."""
+        own = task.plans["new"].wait_s
+        until = time.monotonic() + own
         with _Folder(self.config) as folder:
             if not here:
-                away = ways_away.go(self.root, task, folder, been=been, wait=AGAIN_S if been else PATIENCE_S, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
+                wait = min(AGAIN_S if been else PATIENCE_S, own)
+                away = ways_away.go(self.root, task, folder, been=been, wait=wait, keep=keep, purpose=self.purpose, stop=self.stop, tell=self._say)  # fmt: skip
                 self.result.here = self.result.here or away.why
                 if away.on or self.stop.is_set() or machines.HERE in been:
                     return away.on, away.ways
@@ -384,10 +396,9 @@ class _Looks:
                 config=self.config,
                 purpose=self.purpose,
                 wait=AGAIN_S if been else 3600,
-                waits=lambda why: self._say(
-                    f"wait for room here ({why})" if why else "are gone here"
-                ),  # fmt: skip
-            )
+                waits=lambda why: self._say(f"wait for room here ({why})" if why else f"are gone here, started without room after {neighbours.since(own)}" if place.late else "are gone here"),
+                until=until,
+            )  # fmt: skip
             for name, commit in zip(task.plans, task.commits, strict=True):
                 _export(self.root, commit, folder / name)
             gone = ways_go.go(folder, task, place)
@@ -606,6 +617,14 @@ def _store(config: paths.HarnessPaths, root: Path) -> Path:
     return config.state / "ways" / f"{inbox.identity(content.common(root))}.json"
 
 
+def _lines(way: Way) -> dict[str, Any]:
+    """Each difference with what was said of it. What nobody had asked for goes first, so what is left out is the rest."""
+    both = sorted(zip(way.differences, way.verdicts, strict=True), key=lambda x: x[1][0] in (MEANT, VERSION))  # fmt: skip
+    rows = [one._asdict() | {"is": is_, "why": why} for one, (is_, why) in both[:LINES]]
+    cut = [{k: v[: LONG - 1] + "…" if isinstance(v, str) and len(v) > LONG else v for k, v in row.items()} for row in rows]  # fmt: skip
+    return {"differences": cut, "left_out": len(both) - len(rows)}
+
+
 def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
     file = _store(config, root)
     files.ensure_private_dir(file.parent, base=config.state)
@@ -626,6 +645,7 @@ def _note(config: paths.HarnessPaths, root: Path, result: Result) -> None:
                 "said": way.said,
                 "seconds": way.seconds,
                 "notes": way.notes,
+                **_lines(way),
             }
             for way in result.ways
         },  # fmt: skip
@@ -642,6 +662,19 @@ def rows(root: Path) -> list[dict[str, Any]]:
     config = paths.resolve()
     state = cast(dict[str, Any], files.read_state(_store(config, root), base=config.state))  # fmt: skip
     return state.get("runs", [])
+
+
+def difference(kept: Mapping[str, Any]) -> Difference:
+    return Difference(*(kept[name] for name in Difference._fields))
+
+
+def last(root: Path, new: str = "") -> dict[str, Any]:
+    """The last run, or the last one that had this version as the new one: with several at work, the last one is soon another's.
+    A way of an older run has no `differences`, and that isn't the same as none."""
+    new = _commit(root, new) or new
+    if found := next((row for row in reversed(rows(root)) if row["new"].startswith(new)), None):  # fmt: skip
+        return found
+    raise HarnessError("ways_no_run")
 
 
 def shown(result: Result) -> dict[str, Any]:

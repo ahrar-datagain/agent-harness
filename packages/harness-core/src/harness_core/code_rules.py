@@ -4,7 +4,7 @@ import difflib
 import json
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
@@ -35,6 +35,8 @@ class Change(NamedTuple):
     """New or other than before."""
     at: frozenset[int]
     """These, and the lines beside each place where something is gone."""
+    gone: Mapping[int, int]
+    """The last line with text above each place where something is gone, with the line that opens the block in which that stood, or 0."""
 
 
 def _ask(
@@ -84,26 +86,41 @@ def scan(
     return found
 
 
+def _around(now: Sequence[str], first: int, gone: Sequence[str]) -> tuple[int, int]:
+    def deep(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
+    its = next((deep(line) for line in gone if line.strip()), 0)
+    above = next((n for n in range(first, 0, -1) if now[n - 1].strip()), 0)
+    return above, next((n for n in range(above, 0, -1) if now[n - 1].strip() and deep(now[n - 1]) < its), 0)  # fmt: skip
+
+
 def change(before: str | None, after: str) -> Change:
     """Other line ends are no change: a checkout can have others than the commit."""
     now = after.replace("\r\n", "\n").split("\n")
     if before is None:
         every = frozenset(range(1, len(now) + 1))
-        return Change(every, every)
+        return Change(every, every, {})
     lines: set[int] = set()
-    gone: set[int] = set()
+    beside: set[int] = set()
+    gone: dict[int, int] = {}
     was = before.replace("\r\n", "\n").split("\n")
     match = difflib.SequenceMatcher(None, was, now)
-    for tag, old, _, first, end in match.get_opcodes():
+    for tag, old, old_end, first, end in match.get_opcodes():
         if tag == "delete":
-            gone.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
+            above, opens = _around(now, first, was[old:old_end])
+            gone[above] = max(opens, gone.get(above, 0))
+            beside.update((first, first + 1) if was[old][:1] in (" ", "\t") else (first + 1,))  # fmt: skip
         elif tag != "equal":
             lines.update(range(first + 1, end + 1))
-    return Change(frozenset(lines), frozenset(lines | gone))
+    return Change(frozenset(lines), frozenset(lines | beside), gone)
 
 
 def faults(hits: Sequence[Hit], where: Change) -> Iterator[Hit]:
+    """The hits that a change has touched. One is touched too if a line is gone from its middle or from the end of its block."""
     for hit in hits:
-        touched = not where.lines.isdisjoint(range(hit.first, hit.last + 1))
-        if touched and not hit.rule.startswith(PART):
+        same = where.lines.isdisjoint(range(hit.first, hit.last + 1))
+        whole = where.gone.keys().isdisjoint(range(hit.first, hit.last))
+        ends = where.gone.get(hit.last, 0) < hit.first
+        if not (same and whole and ends) and not hit.rule.startswith(PART):
             yield hit

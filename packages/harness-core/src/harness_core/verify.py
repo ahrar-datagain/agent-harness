@@ -324,6 +324,7 @@ def verify_changed(
     run_tests: bool = True,
     whole_tree: bool = False,
     fix_format: bool = False,
+    comments_named: int = 0,
     use_cache: bool = True,
     retry_flaky: bool = True,
     max_receipt_age_s: int = receipts.DEFAULT_RECEIPT_MAX_AGE_S,
@@ -367,11 +368,16 @@ def verify_changed(
     if fix_format:
         t_fix = time.monotonic()
         red = compare_paths(config, ws, grouped).comments
+        refused = ""
         if red:
-            count, gone = sum(len(some) for one in red.values() for some in one.values()), comments.delete(red)  # fmt: skip
+            try:
+                gone, in_files = comments.delete(red, comments_named)
+                told = f"{len(gone)} comments deleted from {in_files} files, {sum(one.old for one in gone)} of them old"  # fmt: skip
+            except comments.TooMany as many:
+                told, refused = "comments", str(many)
             took = round((time.monotonic() - t_fix) * 1000.0, 1)
-            steps.append(StepResult(f"{gone} of {count} comments deleted", ws.name, "passed", took, [], ""))  # fmt: skip
-        for repo, files in grouped.items():
+            steps.append(StepResult(told, ws.name, "failed" if refused else "passed", took, [], refused))  # fmt: skip
+        for repo, files in () if refused else grouped.items():
             py = [f for f in files if f.endswith(".py")]
             if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):  # fmt: skip
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))

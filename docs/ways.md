@@ -9,6 +9,8 @@ harness ways run                          # what is live against HEAD
 harness ways run NAME --old COMMIT --new COMMIT
 harness ways run --wish "…"               # the words of whoever asked. Otherwise the tickets and commits say it
 harness ways run --keep FOLDER            # everything that came out, to look at
+harness ways last                         # every line that was different in the last run, and what was said of it
+harness ways last COMMIT                  # the last run with this one as the new version, if others have gone theirs since
 ```
 
 It ends with 1 if something is different that nobody asked for, or a way fails that didn't fail before. Programs call
@@ -33,6 +35,7 @@ cores = 2
 memory = 4                                       # GB
 limit = "10m"                                    # for the start and for each way
 needs = ["docker"]                               # what a machine has to be able to do, in small letters. Without this line any may be asked
+wait = "2m"                                      # so long for room, then they go without it. Without this line they never do
 ```
 
 - **A way does what a person does, from beginning to end,** and leaves in `$OUT` what came out: answers, files, the text of a screen.
@@ -69,6 +72,9 @@ machine there needs no checkout, no harness and nothing of what came out before,
   what the first one had. That holds also for this machine if it is the most idle one and goes them first.
 - **If no two of three others agree, they go here,** for example because the old version can't be gone on any of them. They also go here where the settings name no other machine for this project, if none
   gets room within 15 minutes, or if a version can't travel, such as one with a submodule. The first line of the answer names the machines, or why it was this one.
+- **With `wait` nobody holds up a version.** Each look waits only so long for the others and for this machine. Then the ways go here all the same, one copy after the
+  other, with the weight of any other service: also while others use the processors or the disk, or [hold the pause](room.md#let-another-project-go-first). Only memory and
+  disk space have to be free. It is said with "started without room after 2 min".
 - **A way that fails or puts out something else on one machine and not on the other stops nothing,** and the lead reads it with the version.
   That it only took longer there stays below the way.
 - **The programs of a way** are looked for in `~/.local/bin` of that machine, in its usual places, and then in `~/.cargo/bin`, `~/go/bin`
@@ -105,5 +111,9 @@ machine there needs no checkout, no harness and nothing of what came out before,
 | `failed before too` | so nobody can compare it |
 
 A way that takes more than half as long again, and more than a second longer, is different too. Many changes of one kind are one line. What went furthest up and furthest down among them has a line of its own: 100 that became 105 says nothing of 200 that
-became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named. Each run is kept for 90 days: when, which versions, seconds,
-tokens and what each way said.
+became 999,999, and neither does 0 that became 5. What nobody can compare, such as a picture, is named.
+
+**Each run is kept for 90 days:** when, which versions, seconds, tokens, what each way said and every line that was different. `harness ways last`
+shows them, and `harness ways last --json` gives them to a program: file, place, old, new, how often, what was said (`is`) and why. Of one way 40
+are kept, first those that nobody had asked for, and `left_out` counts the others. A run from before 29 December 2026 has only its sentences, and
+says so. A line that only one machine had, while the way counts as the same, isn't among them: the note below the way has the shortest one.

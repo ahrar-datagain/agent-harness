@@ -147,6 +147,7 @@ CODE: Final = (
     "tools",
     "trip",
     "user_timer",
+    "waits",
     "workplace",
 )
 

@@ -105,8 +105,13 @@ The same graph goes to a page by itself, with the map of the program (`harness w
 - **What never goes out:** a word with a private name or a key in it. A machine without a list of private names sends nothing. On all but the one
   that sends, the last line of `harness desk graph` says which one that is.
 - **What Colophon doesn't know yet** (an older server answers 404 for a kind) is said once, tried again after six hours, and holds nothing else up.
-- **If it doesn't get through:** it tries again after four minutes, then later and later, and after an hour the lead of the harness hears of it.
-  `harness desk graph` says in its last line when it went out last, or since when it doesn't and why.
+- **If it doesn't get through:** it tries again after four minutes, then later and later, and after an hour whoever leads that project hears of
+  it, with why. What is about all pages at once goes to the lead of the harness. `harness desk graph` says in its last line when it went out
+  last, or since when it doesn't and why.
+- **If a page stands still:** once an hour the machine that sends asks Colophon what is on each page, and compares it with the project itself.
+  Its map is old if something landed more than an hour ago that the map lacks, by the log that Git keeps of the main line. Its work is old if an
+  open piece moved more than an hour ago and the page doesn't know it. Then it lies on the desk of whoever leads that project, once, until the
+  page moves again. A quiet project is no fault, and of a page that can't be read it says nothing.
 
 What was sent and where the parts of each map lie is kept in `views/` in the state folder. Without `places.json` there a part lies somewhere else
 in the next drawing.

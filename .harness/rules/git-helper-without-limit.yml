@@ -6,7 +6,9 @@ note: Give it a `timeout`, and say it as an error of its own when that is over.
 files: ["packages/*/src/**"]
 rule:
   any:
+    - pattern: subprocess.run([$$$BEFORE, *$MORE])
     - pattern: subprocess.run([$$$BEFORE, *$MORE], $$$REST)
+    - pattern: subprocess.check_output([$$$BEFORE, *$MORE])
     - pattern: subprocess.check_output([$$$BEFORE, *$MORE], $$$REST)
   regex: '^subprocess\.\w+\(\s*\[\s*"git"'
   not:
