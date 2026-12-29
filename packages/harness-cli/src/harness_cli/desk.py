@@ -20,6 +20,7 @@ from harness_core import (
     goes_on,
     in_hand,
     leading,
+    own_changes,
     parity,
     paths,
     threads,
@@ -240,6 +241,11 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
 
 def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
     """What came out before and what comes out now, and what their writer has to hear of them."""
+    if opts.before.startswith("nothing:") and not opts.now:
+        why = texts(
+            opts.before.removeprefix("nothing:"), "why it can't be shown", board.WIDTH
+        )
+        return "", texts.sees(partial(board.fits, why), "") if why else "", []
     if bool(opts.before) != bool(opts.now):
         texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}.")  # fmt: skip
     if not opts.before or not opts.now:
@@ -289,6 +295,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
     branch, tip = _branch() if text else ("", "")
     its = board.Shown(people, before, comes)
+    added = _ADDED if before else "People will see why this change can't be shown."
     if comes and not opts.ready and not board.adds(state, mine, unit, its._replace(people=""), now):  # fmt: skip
         raise desk.No("desk_not_handed_in", f"No commit of {unit} is handed in here yet, so there is nothing to add them to. Say them with --ready, or name another one with --unit.")  # fmt: skip
     noticed = people and not (opts.ready and desk.NOTHING.match(people))
@@ -297,7 +304,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         desk.spread(state, now)
         out = [f"So people read it on the board of your lead: {people}"] if people else []  # fmt: skip
         out += [board.OTHER] if other else []
-        out += [_ADDED, *cut] if comes else []
+        out += [added, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
     naming = world if given and text and who_hears.names(world, mine, given) else None
     uncertain = (
@@ -397,15 +404,36 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     if opts.ready and not tip and comes:
         out.append("There is no commit here, so what came out before and now was not kept.")  # fmt: skip
     elif comes:
-        out += [_ADDED, *cut]
-    elif opts.ready and tip:
+        out += [added, *cut]
+    elif opts.ready and tip and noticed and not _ways(branch, tip):
         named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
         out.append(_NOT_SHOWN.format(named))
     return answer, out
 
 
 _ADDED = "People see what came out before and what comes out now with this change."
-_NOT_SHOWN = f"To show people this change, add what came out before and what comes out now: `harness desk say --before FILE --now FILE{{}}`, {board.ROWS} rows each, and `--before {board.NOTHING}` for what is new. A screen: `harness ui attach` with `--before`. It goes live without them too."
+_NOT_SHOWN = (
+    "This change has a page for people. Without an example it will say “Nobody has shown what is different.” "
+    f"Show both results with `harness desk say --before FILE --now FILE{{0}}` ({board.ROWS} rows each, `--before nothing` for something new) "
+    'or a screen with `harness ui attach --before`. If you can’t show it, say `harness desk say --before "nothing: WHY"{0}`. '
+    "It goes live either way."
+)
+
+
+def _ways(branch: str, tip: str) -> bool:
+    with suppress(HarnessError, OSError, ValueError):
+        here = Path.cwd()
+        start = own_changes.since(here, branch, tip)
+        if start and start.commit:
+            return bool(
+                parity.read(
+                    here, "diff", "--name-only", start.commit, tip, "--", ":/ways/"
+                )
+            )
+        return bool(
+            parity.read(here, "diff-tree", "--root", "-r", tip, "--", ":/ways/")
+        )
+    return False
 
 
 _IN_TICKET = "Nobody leads this project right now, so it stands in the ticket. The answer of a person there comes into this conversation."
@@ -711,7 +739,7 @@ def run(argv: Sequence[str]) -> int:
     for name, what in _CLAIMS.items():
         also = ("--unchecked",) if name == "not_done" else ()
         say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=f"{what} (at most {_MOST[name]})")  # fmt: skip
-    say.add_argument("--before", default="", metavar="FILE", help=f"what came out before your change: a file with at most {board.ROWS} rows, or '{board.NOTHING}'. With --now, or alone for what you have handed in already")  # fmt: skip
+    say.add_argument("--before", default="", metavar="FILE", help=f"what came out before your change: a file with at most {board.ROWS} rows, or '{board.NOTHING}'. With --now, or use 'nothing: WHY' without --now if you can't show it")  # fmt: skip
     say.add_argument("--now", default="", metavar="FILE", help="what comes out now")
     say.add_argument("--file", default="", metavar="PATH", help=f"where more stands (at most {_FILES})")  # fmt: skip
     say.add_argument("--word", default="", metavar="QUESTION", help="you need your lead's word. With --until-then")  # fmt: skip
