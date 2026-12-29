@@ -116,8 +116,8 @@ def _all(state: Path) -> Row:
 
 
 def _ours(found: Iterable[str], keys: Collection[str]) -> list[str]:
-    """Only a ticket of a project that Colophon has. `UTF-8` and `SHA-256` look like one."""
-    return list(dict.fromkeys(one for one in (x.upper() for x in found) if one.rpartition("-")[0] in keys))  # fmt: skip
+    """Only a ticket of a project that Colophon has. `UTF-8` and `SHA-256` look like one, and so does the branch of a version 0.58.4."""
+    return list(dict.fromkeys(one for one in (x.upper() for x in found) if KEY.fullmatch(one) and one.rpartition("-")[0] in keys))  # fmt: skip
 
 
 def heading(text: str, keys: Collection[str]) -> str:
