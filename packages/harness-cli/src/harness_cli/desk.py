@@ -338,7 +338,8 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out += [one.replace("your lead answers, or ", "") for one in close]
     elif asks:
         details = desk.claims(asked, seen, unchecked, different)
-        line = desk.brings(unit, opts.ready, text, desk.short(*mine, unit, now), details) if text else ""  # fmt: skip
+        place = unit + desk.NOTE * (given is not None and not naming and not opts.ready)
+        line = desk.brings(place, opts.ready, text, desk.short(*mine, place, now), details) if text else ""  # fmt: skip
         said = [
             f"{unit} {desk.KINDS[kind]}: {what}{f' · until then: {until}' if until else ''} (harness desk answer {id_})"
             for id_, (kind, (what, until)) in zip(ids, asks.items(), strict=True)
@@ -417,10 +418,12 @@ def _close(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
 
 
 def _take(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
-    taken = desk.take(state, _world(state, mine), mine, opts.units, now)
+    taken, lost = desk.take(state, _world(state, mine), mine, opts.units, now)
     desk.spread(state, now)
     names = [threads.one_line(line.unit, 60) for line in taken]
-    return {"ok": True, "taken": names}, [f"Dealt with: {', '.join(names)}."]
+    out = [f"Dealt with: {', '.join(names)}."]
+    out += [f"Not on your desk, or not any more: {', '.join(lost)}."] if lost else []
+    return {"ok": True, "taken": names, "not_there": lost}, out
 
 
 def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:  # fmt: skip
