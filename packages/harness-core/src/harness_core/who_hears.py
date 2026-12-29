@@ -986,7 +986,7 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     to = to or belongs(world, repos, about)
     if len(old) == 1 and (old[0].text, old[0].lead) == (why, to):
         return True
-    same = quiet and [one.lead for one in old] == [to]
+    same = bool(why) and quiet and [one.lead for one in old] == [to]
     with desk.writing(state) as db:
         if same:
             db.execute("UPDATE desk_asks SET text = ? WHERE id = ?", (why, old[0].id))

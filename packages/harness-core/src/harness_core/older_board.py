@@ -604,27 +604,28 @@ class _Board:
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip
 
     def nobody(self) -> None:
-        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. A ticket is
-        news once a day. If one goes, or comes back within that day, the line on their desk says so and nobody is told."""
+        """Whoever leads a project hears which tickets have a grave fault that nobody repairs, each once. If one goes, or comes back within a
+        day, the line on their desk says so and nobody is told. Where that line is gone, one that came back is told a day after it lay there."""
         late = defaultdict[str, dict[str, str]](dict)
         open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
         for key, grave in older.alone(open_, self.row["who"].keys()).items():
             late[self.there[key].project][key] = older.many(grave)
         named: Row = self.row["named"]
-        for project in {*late, *named}:
+        part, world = "faults:", self.run.world
+        lies = {x.sender[1].removeprefix(part) for x in world.asks if x.sender[0] == world.here and x.sender[1].startswith(part) and not x.over}  # fmt: skip
+        for project in {*late, *named, *lies}:
             its, was = late.get(project, {}), named.get(project, {"at": {}, "text": ""})
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
             why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
-            if its and why == was["text"]:
-                continue
             folder = next((self.run.repos[repo] for repo, name in self.row["names"].values() if name == project and repo in self.run.repos), None)  # fmt: skip
-            at = {
-                key: when for key, when in was["at"].items() if self.now - when < _DAY
-            }
+            stands = its.keys() if project in lies else ()
+            at = {key: self.now if key in stands else when for key, when in was["at"].items() if key in stands or self.now - when < _DAY}  # fmt: skip
             news = its.keys() - at.keys()
-            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, quiet=not news):  # fmt: skip
-                named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
-            if not its:
+            says = news or project in lies and (not its or why != was["text"])
+            if says and not who_hears.matter(self.state, f"{part}{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, quiet=not news):  # fmt: skip
+                continue
+            named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why if says else was["text"]}  # fmt: skip
+            if not named[project]["at"]:
                 del named[project]
 
     def notes(self) -> None:
