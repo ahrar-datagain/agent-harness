@@ -76,7 +76,10 @@ class Program(NamedTuple):
 
 def load(db: sqlite3.Connection) -> Program:
     """All that is needed of a map, in a few questions. What lies in a hidden folder is none of the program here either (`where.COPIED`): a
-    copy of it would have the same doors once more."""
+    copy of it would have the same doors once more. `can("publish")` calls nothing, though the file brings in a function of that
+    name, and a list of what a file gives to others does nothing itself. A name of very many places is sure as well if the code
+    says whose it is: `improve.look()`. So is one that is too short to be looked for anywhere else, or that stands in a text:
+    `creds.put()`, `getattr(queue, "send_again")`."""
     files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}  # fmt: skip
     places = {i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files}  # fmt: skip
     to: dict[int, list[int]] = defaultdict(list)
@@ -84,15 +87,11 @@ def load(db: sqlite3.Connection) -> Program:
     for a, b in db.execute(
         "SELECT a.id, b.id FROM places b JOIN names n ON n.id = b.last AND n.defined BETWEEN 1 AND 40 CROSS JOIN uses u ON u.name = n.id"
         f" CROSS JOIN places a ON a.id = u.place WHERE a.id <> b.id AND {where_map.SURE}"
-        # `can("publish")` calls nothing, though the file brings in a function of that name.
         " AND NOT EXISTS(SELECT 1 FROM weak w WHERE w.place = a.id AND w.name = n.id)"
     ):
-        # A list of what a file gives to others does nothing itself.
         if a in places and b in places and places[a][1] != "__all__":
             to[a].append(b)
             users[b] += 1
-    # A name of very many places is sure as well if the code says whose it is: `improve.look()`. So is one that is too short to be looked
-    # for anywhere else, or that stands in a text: `creds.put()`, `getattr(queue, "send_again")`.
     for a, b in db.execute(
         "SELECT x.place, b.id FROM through x JOIN names n ON n.id = x.name AND (n.defined > 40 OR NOT EXISTS(SELECT 1 FROM uses u WHERE u.name = n.id AND u.place = x.place)) JOIN files f ON f.module = x.of JOIN places b ON b.file = f.id AND b.last = n.id"
         " WHERE x.place <> b.id AND b.name NOT LIKE '%.%'"

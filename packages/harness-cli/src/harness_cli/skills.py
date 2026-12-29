@@ -1537,7 +1537,7 @@ def _release_rows(
         held = row.release_receipt
         if row.skill not in position:
             begun = held is not None and held.pending is not None and held.pending.phase == "retiring"  # fmt: skip
-            stopped = repair and row.kind == "missing" and held is not None and held.identity.mode == "copy"  # fmt: skip
+            stopped = row.kind == "missing" and held is not None and held.identity.mode == "copy"  # fmt: skip
             if (
                 row.kind != "missing"
                 and row.release_record in placements.EQUAL
@@ -1549,7 +1549,7 @@ def _release_rows(
                 goes, why = row.kind == "release_link" or begun, ""
                 try:
                     if stopped:
-                        goes = placing.forget_moved(link)
+                        goes = placing.forget_moved(link) if repair else placing.was_moved(link)  # fmt: skip
                     elif row.kind == "copy" and not repair:
                         goes = placing.is_ours(link)
                     elif row.kind == "copy":

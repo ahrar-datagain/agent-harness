@@ -964,13 +964,13 @@ def decoded(previous: Reports, current: Reports, machine: str, packed: bytes) ->
 
 
 def _others(found: World, db: sqlite3.Connection | None) -> None:
+    """One that is damaged takes nothing from the others. As long as a machine says nothing new, its last list holds."""
     global _parts
     current: dict[str, tuple[bytes, Row]] = {}
     ask = """SELECT machine, at, said, coalesce((SELECT name FROM machines WHERE id = machine), '')
                FROM parts WHERE name = 'threads'"""
     for machine, at, packed, name in db.execute(ask).fetchall() if db else ():
         found.told[machine] = name, at
-        # One that is damaged takes nothing from the others.
         try:
             _part(found, machine, at, decoded(_parts, current, machine, packed))
         except _broken() as exc:
@@ -982,7 +982,6 @@ def _others(found: World, db: sqlite3.Connection | None) -> None:
     for machine, at in heard:
         if machine == found.here or machine not in found.machines:
             continue
-        # As long as it says nothing new, its last list holds.
         found.listed[machine] = at
         if (silent := found.at - at) > neighbours.SILENT_S:
             found.machines[machine] = f"it was last heard {since(silent)} ago"
@@ -997,11 +996,12 @@ def _broken() -> tuple[type[Exception], ...]:
 
 
 def _origins(found: World, wait: float) -> None:
-    """Keep a report's own points of reference, even if the desks change hands or disappear from the next look."""
+    """Keep a report's own points of reference, even if the desks change hands or disappear from the next look. A desk handed
+    over elsewhere may still have its only project record here, before a move. Only addresses still needed are carried, never
+    the whole history of closed threads."""
     from harness_core import words
 
     here = found.here
-    # A desk handed over elsewhere may still have its only project record here, before a move.
     needed = {old for _, old, _ in found.heirs}
     needed.update(found.rested)
     for _, sender, to in found.past:
@@ -1044,7 +1044,6 @@ def _origins(found: World, wait: float) -> None:
                         place.title,
                         found.roots.get(place.root, ()),
                     )
-    # Carry only addresses still needed, never the whole history of closed threads.
     found.origins = {
         who: data
         for who, data in found.origins.items()
@@ -1180,7 +1179,8 @@ def me() -> Address:
 
 def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
     """What these threads of this machine are called, and who gave them their work. `NOBODY`, if a person did. None, if T3
-    can't say it: of a thread that came from another machine it keeps nothing that was before."""
+    can't say it: of a thread that came from another machine it keeps nothing that was before. The first message here of one
+    that has come, or that a ticket has started, is from whomever, or from the harness."""
     here = threads.machine()
     found: dict[str, tuple[str, Address | None]] = {}
     with _t3() as db:
@@ -1194,7 +1194,6 @@ def begun(names: Collection[str]) -> dict[str, tuple[str, Address | None]]:
         elif parent and relation == "subagent":
             lead = here, parent
         elif name.startswith((CAME, MADE)):
-            # Its first message is the first one here, from whomever, or from the harness.
             pass
         elif by == "agent" and (sender := linked or local):
             lead = str(there or here), str(sender)
@@ -1213,7 +1212,7 @@ stands in `desk_led` before it begins."""
 
 def remember(state: Path, names: Collection[str], now: float) -> bool:
     """Note who gave these threads of this machine their work, as long as T3 can say it, and who did so for those. True if
-    there was anything new."""
+    there was anything new. A thread may be open for months. What is older than any of them says nothing any more."""
     with migration_view.opened(store(state)) as db:
         ask = "SELECT thread FROM desk_led"
         there = db is not None and db.execute(_LED).fetchone()
@@ -1232,13 +1231,13 @@ def remember(state: Path, names: Collection[str], now: float) -> bool:
                    SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)""",
                 (json.dumps(rows),),
             )
-            # A thread may be open for months. What is older than any of them says nothing any more.
             db.execute("DELETE FROM desk_led WHERE at < ?", (now - 4 * PAST_S,))
     return bool(leads)
 
 
 def _expired(state: Path, found: World, names: Collection[str]) -> None:
-    """At publication we have the actual open names. A missing or silent machine never proves closure."""
+    """At publication we have the actual open names. A missing or silent machine never proves closure. A newly handed commit and
+    the expiry check share the same writer lock."""
     now, here = found.at, found.here
     if not found.old_notices and all(
         word.when > now - 3 * KEPT_S for word in found.local_words
@@ -1286,7 +1285,6 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
                 (NOTICED + LED + "*", now - KEPT_S),
             )
             if gone:
-                # A newly handed commit and the expiry check share the same writer lock.
                 local = {current((here, name)) for name in board.writers(db, now)}
                 expired = [
                     (key_, at)
@@ -1334,7 +1332,8 @@ def about(mine: Address) -> tuple[str, Address | None]:
 
 def state_of(world_: World, who: Address) -> str:
     """How a thread is, as every list has it: on this machine as it is now, elsewhere as of the last exchange. T3's own word
-    for its last turn says nothing of a person that the thread waits for."""
+    for its last turn says nothing of a person that the thread waits for. A thread that somebody has settled can still have a
+    turn, and no list has it."""
     if who[0] == world_.here and not world_.fresh:
         from harness_core import who_hears
 
@@ -1346,7 +1345,6 @@ def state_of(world_: World, who: Address) -> str:
     if who in world_.rested:
         return world_.rested[who]
     if who[0] == world_.here:
-        # A thread that somebody has settled can still have a turn, and no list has it.
         with suppress(HarnessError), _t3() as db:
             row = db.execute(_STATE, (who[1],)).fetchone()
             return str(row[0]) if row else ""
@@ -1392,15 +1390,15 @@ def unit_of(title: str) -> str:
 def clean(
     text: str, what: str, most: int = LETTERS, more: str = "", *, literal: bool = False
 ) -> str:
-    """One line that may go to all machines. `more` says where the rest belongs, which each command knows for itself."""
+    """One line that may go to all machines. `more` says where the rest belongs, which each command knows for itself. All that
+    is wrong with it is said at once, so nobody comes back for each. Only what clearly is a password or a key is refused: "A
+    wrong password is refused" is an ordinary sentence here."""
     from harness_core import credential_text
 
     said = text if literal else threads.one_line(text, len(text) + 1)
     if not said.strip():
         raise No("desk_empty", f"Say {what} in a few words.")
-    # All that is wrong with it at once, so nobody comes back for each.
     wrong: list[No] = []
-    # Only what clearly is one. "A wrong password is refused" is an ordinary sentence here.
     if any(found.sure for found in credential_text.find(said)):
         wrong.append(No("desk_secret", f"This looks like a password or a key, in {what}. It goes to other machines, so leave it out."))  # fmt: skip
     if literal and not text.isprintable():
@@ -1559,7 +1557,8 @@ def renew(state: Path, thread: str, unit: str, tip: str, lead: Address, now: flo
 
 
 def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> None:
-    """Whoever has said it takes it back: it is answered, or it no longer holds."""
+    """Whoever has said it takes it back: it is answered, or it no longer holds. If it was said before this thread moved, only a
+    mark takes it back: nobody writes into the store of another machine. Nobody has answered it then, so nobody is told that."""
     _, asks = world_.said_by(mine)
     found = next((ask for ask in asks if ask.id == id_ and world_.open(ask)), None)
     if not found:
@@ -1568,9 +1567,7 @@ def close(state: Path, world_: World, mine: Address, id_: str, now: float) -> No
             f"Nothing open of yours is called {id_}. `harness desk` shows what is.",
         )
     if found.sender != mine:
-        # It was said before this thread moved, and nobody writes into the store of another machine.
         _set(state, [(id_, found.at, found.at, "", now)])
-        # Nobody has answered it, so nobody is told that.
         tell(state, mine[1], [f"answered:{id_}"], now)
         return
     with writing(state) as db:
@@ -1620,7 +1617,8 @@ def open_ask(world_: World, lead: Address, id_: str) -> Ask:
 
 def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
     """A question that has come as a message and isn't on the desk yet. T3 brings a message to another machine at once, and the list of
-    what lies there follows when that machine lets itself be asked, which takes minutes while it is busy."""
+    what lies there follows when that machine lets itself be asked, which takes minutes while it is busy. The clock of the other
+    machine says when it was asked, and may be ahead of this one."""
     if lead[0] != world_.here or not lead[1] or not re.fullmatch(r"[0-9a-f]{6}", id_):
         return None
     begin = datetime.fromtimestamp(time.time() - _ASKED_S, UTC).isoformat()[:19]
@@ -1632,7 +1630,6 @@ def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
     sender = machine or world_.here, far or near or ""
     unit = unit_of(title or world_.titles.get(sender, ("",))[0]) or "Whoever asked"
     said = threads.one_line(text.partition(f"(harness desk answer {id_})")[0], 300)
-    # The clock of the other machine says when it was asked, and may be ahead of this one.
     return Ask(id_, sender, unit, lead, WORD, said, "", time.time() + _APART_S, 0, _seconds(row[0]))  # fmt: skip
 
 
@@ -1796,6 +1793,7 @@ class _Shown:
         self.told += [(thread, one) for one in what]
 
     def write(self, state: Path, now: float, wait: float = 5) -> None:
+        """What is noted has to come out as text, even if the time is up in this moment."""
         if not self.rows and not self.told:
             return
         with writing(state, wait) as db:
@@ -1805,7 +1803,6 @@ class _Shown:
                 db.executemany(add, [(lead, now) for lead in self.began])
             _tell(db, self.told, now)
         if self.rows:
-            # It is noted, so the text has to come out even if the time is up in this moment.
             with suppress(migration_view.Late):
                 spread(state, now)
 
@@ -1847,7 +1844,7 @@ def leads(state: Path, world_: World, mine: Address, parts: Collection[str], now
 def take_over(state: Path, world_: World, mine: Address, old: Address, now: float) -> bool:  # fmt: skip
     """From now on this thread leads in the place of another one. All that lies on its desk is here then, and what agents
     say to it comes here. False, if nobody here can say whether there is such a thread: on another machine it may be settled
-    already, and its writers still work."""
+    already, and its writers still work. Whoever leads again can be told anew that somebody else does."""
     if (old := world_.now(old)) == mine:
         raise No("desk_yours", "That is your own desk already.")
     known = old in world_.states or any(world_.of(old))
@@ -1860,7 +1857,6 @@ def take_over(state: Path, world_: World, mine: Address, old: Address, now: floa
             "INSERT OR REPLACE INTO desk_heirs VALUES(?, ?, ?)",
             ("\t".join(old), "\t".join(mine), now),
         )
-        # Whoever leads again can be told anew that somebody else does.
         db.execute("DELETE FROM desk_told WHERE thread = ? AND what LIKE 'heir:%'", (mine[1],))  # fmt: skip
     return known
 
@@ -2000,9 +1996,9 @@ def _ways(ask: Ask) -> tuple[str, ...]:
 
 
 def _all_the_same(text: str, *asks: Ask) -> str:
+    """Only where the machine of all of them knows that call."""
     from harness_core import goes_on
 
-    # Only where the machine of all of them knows that call.
     return goes_on.all_the_same(text, *dict.fromkeys(ask.id for ask in asks)) if all(ask.word for ask in asks) else ""  # fmt: skip
 
 
@@ -2045,15 +2041,16 @@ def goes(thread: str) -> str:
 
 
 def word(world_: World, ask: Ask, stood: float = 0) -> tuple[str, float]:
-    """With which provider the lead has said that this thread goes on, and when. Nothing, if that was before it stood still."""
-    # A harness from before named it by the ID of the line.
+    """With which provider the lead has said that this thread goes on, and when. Nothing, if that was before it stood still. A
+    harness from before named it by the ID of the line."""
     said_ = max((world_.mark(name) for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")), key=lambda mark: mark.over)  # fmt: skip
     return (said_.said, said_.over) if said_.over > (stood or ask.at) else ("", 0.0)
 
 
 def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], instance: str, now: float) -> tuple[list[Ask], list[str]]:  # fmt: skip
     """These stopped threads go on with this provider. Their own machine starts them, at its pace. Returns also which can't, and
-    why. The others go on all the same."""
+    why. The others go on all the same. It is also noted by the ID of the line, which is what a harness from before looks
+    for."""
     found = [open_ask(world_, lead, id_) for id_ in dict.fromkeys(ids)]
     if other := [ask.id for ask in found if ask.kind != LIMIT]:
         raise No("desk_not_stopped", f"{', '.join(other)}: no thread whose account is empty. `harness desk` shows which are.")  # fmt: skip
@@ -2063,7 +2060,6 @@ def go_on(state: Path, world_: World, lead: Address, ids: Collection[str], insta
     not_ = [f"{ask.unit}: {_A_PERSON if ask.word is False else older(ask.sender)}." for ask in found if not ask.word]  # fmt: skip
     if not can:
         raise No("desk_nobody_can", " ".join(not_))
-    # Also by the ID of the line, which is what a harness from before looks for.
     _set(state, [(name, now, now, instance, now) for ask in can for name in (goes(ask.sender[1]), f"{GOES}{ask.id}")])  # fmt: skip
     return can, not_
 
@@ -2126,14 +2122,14 @@ def _unanswered(world_: World, ask: Ask) -> str:
 
 
 def _stuck(world_: World, whose: str, asks: Sequence[Ask]) -> str:
-    """One text for many threads that one empty account has stopped, with one answer for all."""
+    """One text for many threads that one empty account has stopped, with one answer for all. Whoever leads one and gave it its
+    last work has it twice, and it counts once."""
     from harness_core.goes_on import NOT_CODEX, older, one_answer
 
     ways: dict[tuple[str, ...], list[Ask]] = {}
     whys: dict[str, list[Ask]] = {}
     old: list[Ask] = []
     until = ""
-    # Whoever leads one and gave it its last work has it twice.
     for ask in {ask.id: ask for ask in asks}.values():
         why, dot, end = ask.text.partition(" has no room left")[2].partition(". It goes on by itself")  # fmt: skip
         why = why.removeprefix(", and ")
@@ -2179,11 +2175,11 @@ def message(world_: World, to: Address, text: str) -> str:
 
 
 def lead_of(state: Path, world_: World, mine: Address) -> tuple[str, Address | None]:
-    """What this thread is called, and who leads it, including what was known before a move."""
+    """What this thread is called, and who leads it, including what was known before a move. A partial picture can lack the
+    history that a full one already has."""
     from harness_core import who_hears
 
     title, lead = about(mine)
-    # A partial picture can lack the history that a full one already has.
     last = None if world_.past else last_lead(state, mine[1])
     return title, who_hears.default_lead(world_, mine, last, lead)
 
@@ -2221,7 +2217,8 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
 
     It counts whoever asks: what lies on the desk of this thread or of a lead above it, and what was said by anybody who
     works in the repositories of this folder. So a person at a shell hears it too, and whoever puts versions together.
-    It never stops them, and it is never silent about something that it could not read."""
+    It never stops them, and it is never silent about something that it could not read. Rather one too many than one that is
+    missing without a word. Whoever said it may be settled by now, and the lead still works there."""
     if not (here := threads.machine()):
         return []
     now = time.time()
@@ -2237,10 +2234,8 @@ def donts(state: Path, thread: str, root: Path | None = None) -> list[str]:
         said = [
             ask
             for ask in said
-            # Rather one too many than one that is missing without a word.
             if desks is None
             or desks & {found.now(ask.lead), found.hears(ask).whom}
-            # Whoever said it may be settled by now, and the lead still works there.
             or any(
                 repos & {*found.repos.get(found.now(who), ())}
                 for who in (ask.sender, ask.lead)
@@ -2289,7 +2284,8 @@ def _grace(ask: Ask) -> float:
 
 
 def came(thread: str, wanted: Mapping[str, float]) -> set[str]:
-    """Which of these a message to this thread has named since it was said. Any other message says nothing about them."""
+    """Which of these a message to this thread has named since it was said. Any other message says nothing about them. If T3
+    can't say it, it is shown here, and at worst twice."""
     if not wanted:
         return set()
     begin = datetime.fromtimestamp(min(wanted.values()) - NEAR_S, UTC).isoformat()[:19]
@@ -2297,7 +2293,6 @@ def came(thread: str, wanted: Mapping[str, float]) -> set[str]:
         with _t3() as db:
             rows = db.execute(_CAME, (thread, begin)).fetchall()
     except HarnessError:
-        # Then it is shown here, and at worst twice.
         return set()
     return {
         name
@@ -2518,7 +2513,8 @@ def _led(state: Path, mine: Address, heir: Address, room: int, done: _Shown) -> 
 
 
 def between(state: Path, thread: str, now: float, begins: bool, room: int) -> str:
-    """What a thread reads between two steps, as a lead and as somebody who has one."""
+    """What a thread reads between two steps, as a lead and as somebody who has one. If somebody else is just writing, it is
+    said at the next step."""
     if not (here := threads.machine()):
         return ""
     found, mine, done = glimpse(state, here), (here, thread), _Shown()
@@ -2531,7 +2527,6 @@ def between(state: Path, thread: str, now: float, begins: bool, room: int) -> st
         if begins:
             left = room - sum(len(text) + 1 for text in out)
             out += _blind(state, found, mine, now, left, done)
-    # If somebody else is just writing, it is said at the next step.
     done.write(state, now, HOOK_S)
     return "\n".join(out)
 

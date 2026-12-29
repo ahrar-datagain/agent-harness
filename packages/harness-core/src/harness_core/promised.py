@@ -69,7 +69,8 @@ def seen_at(said: str, now: float, zone: tzinfo | None) -> float | None:
 
 
 def when(said: str, at: float, zone: tzinfo | None) -> float | None:
-    """The earliest promise in this sentence, by the owner's clock at the time of writing."""
+    """The earliest promise in this sentence, by the owner's clock at the time of writing. A lead's report of what has just
+    happened can be a few minutes ahead of this clock, and is none."""
     text = " ".join(said.lower().split())
     wrote = datetime.fromtimestamp(at, zone)
     times: list[float] = []
@@ -116,7 +117,6 @@ def when(said: str, at: float, zone: tzinfo | None) -> float | None:
         due = datetime(
             day.year, day.month, day.day, hour, minute, tzinfo=zone
         ).timestamp()
-        # A lead's report of what has just happened can be a few minutes ahead of this clock.
         if due - at >= _SKEW:
             times.append(due)
     return min(times, default=None)
@@ -263,7 +263,8 @@ def between(
     room: int,
     clock: Callable[[float], str],
 ) -> str:
-    """The next look may be the first one after everybody has gone to rest."""
+    """The next look may be the first one after everybody has gone to rest. The lines are marked as read by then, so a timeout
+    while they are announced must not take the question with it."""
     from harness_core import stopped
 
     if not mine:
@@ -278,7 +279,6 @@ def between(
             stopped.look_again(state, f"promise:{me}", soon, wait=desk.HOOK_S)
     lines = _lines(state, me, _batch(pending, now), now, clock, room)
     if lines:
-        # Already marked as read. A timeout during the announcement must not take the question with it.
         with suppress(migration_view.Late):
             desk.spread(state, now)
     return "\n".join(lines.values())

@@ -23,7 +23,7 @@ from harness_core import files, inbox, needs, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
 
-DEFAULT_LOCK_TTL_SECONDS: Final = 1200  # 20 minutes
+DEFAULT_LOCK_TTL_SECONDS: Final = 1200
 _LOCK_NAME_RE: Final = re.compile(r"^[a-zA-Z0-9._:/-]{1,80}$")
 _SLUG_RE: Final = re.compile(r"[^a-z0-9]+")
 _REPAIR: Final = "Repair that, or name a commit to follow with --base"
@@ -181,7 +181,9 @@ def acquire_lock(
     now: int | None = None,
     before: Path | None = None,
 ) -> dict[str, Any]:
-    """Atomically acquire or renew a named singleton resource lock (e.g. 'qa-deploy')."""
+    """Atomically acquire or renew a named singleton resource lock (e.g. 'qa-deploy'). Two can have it, one here and one for
+    another folder, and then each that asks here has to hear of the other. One that is held for another folder is renewed there.
+    A new one is for this workspace."""
     clean_name = name.strip()
     if not _LOCK_NAME_RE.match(clean_name):
         raise HarnessError(
@@ -241,13 +243,11 @@ def acquire_lock(
             }
 
     own, *elsewhere = _stores(config, workspace, before)
-    # Two can have it, one here and one for another folder. Then each that asks here has to hear of the other.
     if elsewhere:
         mine = radar.actor_ids(actor)
         for lock in list_locks(config, workspace, now=ts, strict=True, before=before):
             if lock["name"] == clean_name and lock["owner_thread"] not in mine:
                 return refused(lock)
-    # One that is held for another folder is renewed there. A new one is for this workspace.
     for path in elsewhere:
         if answer := take(path, new=False):
             return answer
@@ -264,7 +264,8 @@ def release_lock(
     now: int | None = None,
     before: Path | None = None,
 ) -> dict[str, Any]:
-    """Release a held resource lock if owned by actor (or with force=True)."""
+    """Release a held resource lock if owned by actor (or with force=True). Whoever has it here and for another folder gives
+    both back. By force only the first one goes."""
     clean_name = name.strip()
     ts = int(time.time()) if now is None else now
 
@@ -289,7 +290,6 @@ def release_lock(
             conn.execute("DELETE FROM resource_locks WHERE name = ?", (clean_name,))
             return {"ok": True, "released": True, "name": clean_name}
 
-    # Whoever has it in both gives both back. By force only the first one goes.
     stores = filter(Path.is_file, _stores(config, workspace, before))
     found = filter(None, map(give, stores))
     answers = [*islice(found, 1)] if force else [*found]
@@ -395,7 +395,8 @@ def _resolve_migration_repo(
     workspace: Path, repo_rel: str, versions_dir: str
 ) -> tuple[Path, str, str]:
     """The checkout that a folder of migrations lies in, what its repository is called here, and what the folder is
-    called in the repository: nothing if it is not in there. All that is kept about it is kept under that one name."""
+    called in the repository: nothing if it is not in there. All that is kept about it is kept under that one name. A path in
+    full can lie in another checkout of the same repository. Whoever stands in a checkout means the one that they stand in."""
     from harness_core.migration_map import one_name
 
     ws = workspace.resolve()
@@ -409,12 +410,10 @@ def _resolve_migration_repo(
         ]
         repos = named[:1] or [(ws / repo_rel).resolve()]
     for repo in repos:
-        # A path in full can lie in another checkout of the same repository.
         at = (repo / versions_dir).resolve()
         top = next((up for up in at.parents if (up / ".git").exists()), repo)
         folder = one_name(top, str(at))
         if folder and radar.canonical_workspace(top) == radar.canonical_workspace(repo):
-            # Whoever stands in a checkout means the one that they stand in.
             own = repo if repo == ws and (repo / folder).is_dir() else top
             return own, radar.repo_key(repo, ws), folder
     return ws, repo_rel or ws.name, ""
@@ -425,13 +424,13 @@ def remember_numbers(
 ) -> set[str]:
     """Add to the list of every number that was ever seen in a folder of migrations, and give back all of it.
 
-    It lies beside the reservations of the repository and only grows. No number on it is given out again."""
+    It lies beside the reservations of the repository and only grows. No number on it is given out again. A 0 goes along each
+    time, so a folder that is known and empty is told from one that nobody has read. Mostly there is nothing new. Then it is
+    only read, which also a session can that may not write."""
     from harness_core import migration_view
 
-    # So a folder that is known and empty is told from one that nobody has read.
     numbers = {"0", *numbers}
     with suppress(OSError, sqlite3.Error):
-        # Mostly there is nothing new, and a session that may not write reads it as well.
         known = {*migration_view.numbers(db_path(config, repo)).get(folder, ())}
         if known >= numbers:
             return known
@@ -457,7 +456,9 @@ def allocate_migration(
     """Reserve the next free number, the one that `migration status` names, and its parent. Where one of them is not
     certain, reserve nothing and say why.
 
-    What it follows is found here. The number comes from the list of the machine that gives them, mostly this one."""
+    What it follows is found here. The number comes from the list of the machine that gives them, mostly this one. It decides by
+    the settings, so where nobody knows which ones hold it is refused. One's own files are read also if they are published,
+    because in one that is changed the name doesn't say it all."""
     from harness_core import migration_giver, migration_map, migration_view
 
     repo, repo_key, folder = _resolve_migration_repo(workspace, repo_rel, versions_dir)
@@ -470,7 +471,6 @@ def allocate_migration(
         if not needs.fits("harness migration", workspace):
             return refuse(needs.lacks("harness migration", workspace).rstrip("."))
         return refuse(f"{versions_dir} is no folder in there, or nobody can enter it")
-    # It decides by the settings, so where nobody knows which ones hold it is refused.
     migration_map.settings_of(workspace)
     main = radar.canonical_workspace(repo)
     ws = radar.canonical_workspace(workspace)
@@ -490,7 +490,6 @@ def allocate_migration(
         return [{"number": number, "parents": up} for number, up in parsed if number]
 
     try:
-        # One's own files, also a published one that is changed: there the name does not say it all.
         files_ = {*(repo / folder).glob("*.py")} - {repo / folder / "__init__.py"}
         own = chain(f.read_text(errors="replace") for f in files_)
         sources = git_alembic_sources(repo, [folder], base_ref) if base_ref else {}
@@ -559,7 +558,9 @@ def reserve_number(
 ) -> dict[str, Any]:
     """Take the next free number in one transaction. Who asks at the same moment is told apart in it, by the list of all
     numbers. A wish with an ID that has its number already gets back what was reserved, with the parent of then, unless
-    the number has its file by now: then the wish was fulfilled, though its answer was lost, and this is the next one."""
+    the number has its file by now: then the wish was fulfilled, though its answer was lost, and this is the next one. Older
+    reservations don't say their folder, and the map has found out which ones are for this one. In a repository a number can be
+    reserved only once, whatever the folder."""
     from harness_core import migration_map
     from harness_core import migration_view as view
 
@@ -569,7 +570,6 @@ def reserve_number(
         slots = list_migrations(
             config, workspace, repo_rel=m["repo"], include_closed=True, strict=True
         )
-        # Those of before do not say their folder. The map has found out which are for this one.
         old = {("", slot["revision"]) for slot in m["reserved"]}
         active = [
             s
@@ -591,7 +591,6 @@ def reserve_number(
         ask = "SELECT number FROM numbers WHERE folder = ?"
         taken = {row["number"] for row in conn.execute(ask, (folder,))}
         number = view.free(m, taken)
-        # In a repository a number can be reserved only once, whatever the folder.
         held = {int(migration_map.digits(slot["revision"]) or 0) for slot in slots}
         while number.isdecimal() and int(number) in held:
             taken.add(number)
@@ -655,7 +654,8 @@ def give_migrations(
 
     All of them or none: `left` says who has the others, and `rest` gives the rest. What has a file is `done`. Where `next`
     gives none because nobody can read something, a person gives none either: it can have the very number. For another
-    machine that asks, `at` is the repository and its map, and `files_there` are files that only it has."""
+    machine that asks, `at` is the repository and its map, and `files_there` are files that only it has. One too far ahead is
+    refused, because it would stay for good."""
     from harness_core import migration_giver, migration_map
     from harness_core import migration_view as view
 
@@ -690,7 +690,7 @@ def give_migrations(
             if not said or (last := int(said[2] or said[1])) < (first := int(said[1])):
                 like = "`1242 = WHOM` or `1240-1242 = WHOM`"
                 raise ValueError(f"{plain(line)[:60]!r} is not like {like}")
-            if last > min(view.reach(high), first + 9_999):  # It would stay for good.
+            if last > min(view.reach(high), first + 9_999):
                 raise ValueError(f"{line[:60]!r} goes too far beyond {high}")
             for n in range(first, last + 1):
                 number, whom = str(n).zfill(m["rules"]["width"]), plain(said[3])
@@ -745,11 +745,11 @@ def _slot_stores(
     """Where the reservations of a workspace are: under each of its repositories, where a new one goes, and where they
     went before: under the workspace itself and under the folders above a repository.
 
-    With each comes what its repository is called in there, all of them if that is empty, and what it is called here."""
+    With each comes what its repository is called in there, all of them if that is empty, and what it is called here. Whoever
+    stands in a worktree calls the repository by that, and the map calls it by its main checkout. Both names count."""
     ws = radar.canonical_workspace(workspace)
     found: list[tuple[Path, list[str], str]] = [(ws, [*repos], "")]
     for main, checkouts in _repositories(ws):
-        # Whoever stands in a worktree calls it by that. The map calls it by its main checkout.
         names = [radar.repo_key(repo, ws) for repo in (*checkouts, main)]
         here = names[0]
         if not repos or not {*names}.isdisjoint(repos):
@@ -798,6 +798,7 @@ def close_migration_slot(
     force: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
+    """If the machine that gives the numbers had none to close, one can still lie here from before that machine had the list."""
     from harness_core import migration_giver
 
     there: dict[str, Any] = {"ok": True, "updated": 0}
@@ -806,7 +807,6 @@ def close_migration_slot(
         there = migration_giver.close(config, workspace, repo_rel, actor, **more)
         if not there["ok"] or there["updated"]:
             return {**there, "revision": revision}
-    # Here can still lie one from before that machine had the list.
     result = close_migration_slots(
         config,
         workspace,
@@ -831,7 +831,8 @@ def close_migration_slots(
     force: bool = False,
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Close reservations, or none of them if one belongs to somebody else."""
+    """Close reservations, or none of them if one belongs to somebody else. Whoever gave a number out can take it back as
+    well."""
     if status not in ("released", "landed", "unseen"):
         raise HarnessError("invalid_migration_status", detail={"status": status})
     if not revisions:
@@ -839,7 +840,6 @@ def close_migration_slots(
     slots = list_migrations(config, workspace, repo_rel=repo_rel, strict=True)
     slots = [slot for slot in slots if slot["revision"] in revisions]
     me = radar.actor_ids(actor)
-    # Whoever gave a number out can take it back as well.
     me |= {slot["owner_thread"] for slot in slots if slot["given_by"] in me}
     if not force and (foreign := {slot["owner_thread"] for slot in slots} - me):
         return {"ok": False, "updated": 0, "owner_thread": min(foreign)}

@@ -731,7 +731,8 @@ def full(found: Row, now: float) -> list[str]:
 
 
 def render(found: Row, now: float, most: int = 5) -> list[str]:
-    """The lines about all machines. Nothing where no list was ever made."""
+    """The lines about all machines. Nothing where no list was ever made. What is to be settled comes first: most threads of a
+    large project share something small with many others."""
     if not found:
         return []
     rows = [(m["name"], m["heard"], m["threads"]) for m in found["machines"]]
@@ -749,7 +750,6 @@ def render(found: Row, now: float, most: int = 5) -> list[str]:
     peers = _by_peer(found["overlaps"])
     if peers:
         out.append(f"Same place as you: {len(peers)} other thread(s)")
-    # What is to be settled comes first. Most threads of a large project share something small with many others.
     for things in sorted(peers.values(), key=lambda of: not any(map(_waits, of)))[
         :most
     ]:

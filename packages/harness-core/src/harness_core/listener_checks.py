@@ -32,10 +32,9 @@ type Key = tuple[str, str, str, int]
 type Findings = dict[Key, str]
 
 _SETTLE = 0.35
-# Under load, status took up to 96 ms. Allow a second scan for overlapping commands
-# and leave time for validation inside the client's 250 ms timeout.
+# `git status` took up to 96 ms. Room for a second one, and for the rest before the client's 250 ms.
 _GIT_WAIT = 0.16
-# A ready answer gets this long to look at its files, also if the other parts have used up the step's own time.
+# A ready answer gets this long for its files, also if the others have used up the step's own time.
 _HAND_OVER = 0.03
 # A writer who never pauses still gets a whole look after this many pauses.
 _LONGEST = 3
@@ -235,9 +234,9 @@ def _versions(repo: Path, names: Iterable[str]) -> Versions:
 
 
 def _index(repo: Path) -> tuple[int, ...] | None:
+    """Linked worktrees have their own index, even when they share the project settings."""
     from harness_core import radar
 
-    # Linked worktrees have their own index, even when they share the project settings.
     try:
         folder = radar.git_folder(repo) or repo / ".git"
         return _versions(folder, ["index"])["index"]
@@ -440,6 +439,9 @@ def _findings(
     original: dict[str, set[int]],
     others: Callable[[str], bool],
 ) -> tuple[Findings, Versions]:
+    """Inserting a line moves a finding, so it goes by its words, and two identical mistakes in different places still count
+    twice. If something is wrong in a file that somebody else has changed in here, it is theirs to hear, and nobody is told that
+    all is clean. Old problems can still fail the gate, and they never count as new ones of this writer."""
     parsed: list[tuple[str, int, Row]] = []
     hidden = False
     for row in report.findings:
@@ -590,9 +592,10 @@ class Work:
     queued: float = 0
     edited: float = 0
     started: float = 0
-    # The oldest edit that no whole look has answered, and when the look for it was to begin.
     oldest: float = 0
+    """The oldest edit that no whole look has answered."""
     due: float = 0
+    """When the look for it was to begin."""
     at_once: bool = False
     running: asyncio.Task[None] | None = None
     quick: Quick = field(default_factory=Quick)
@@ -611,9 +614,10 @@ class Work:
     warned: set[str] = field(default_factory=set[str])
     reminded: set[Key] = field(default_factory=set[Key])
     handoff: bool = False
-    # Somebody at work in a worktree that isn't their own folder, and the file names their commands had there.
     visits: bool = False
+    """Somebody at work in a worktree that isn't their own folder."""
     named: set[str] = field(default_factory=set[str])
+    """The file names that their commands had there."""
     removed: str = ""
     more: str = ""
     shown: Versions = field(default_factory=dict[str, tuple[int, ...]])
@@ -771,9 +775,9 @@ class Work:
 
 class Checks:
     def __init__(self, costs: Costs) -> None:
+        """`asker` is under which name the front knows whoever asks. It has that before a worker has read the question."""
         self.costs = costs
         self.by_agent: dict[tuple[str, ...], Work] = {}
-        # Under which name the front knows whoever asks. It has that before a worker has read the question.
         self.asker: dict[tuple[str, str], set[tuple[str, ...]]] = {}
         self.waiting: dict[Work, float] = {}
         self.active: set[Work] = set()
@@ -899,7 +903,11 @@ class Checks:
     async def scan(
         self, work: Work, seed: bool, since: int, verifying: bool = False
     ) -> None:
-        """One outstanding status per checkout and agent. A second shell command while it runs needs just one more."""
+        """One outstanding status per checkout and agent. A second shell command while it runs needs just one more. An edit may
+        arrive before the first status has even started, and then it is none of what was there before. While files clash all
+        edits are remembered, also a solution that was written before `git add`. A visitor hears of what they have written here
+        themselves. Another writer's earlier edits were already there when the command ran. If it fails, the inputs stay for the
+        next hook, because a missing checkout must not start Git every 200 ms."""
         try:
             while True:
                 named, work.named = work.named, set[str]()
@@ -913,7 +921,6 @@ class Checks:
                             work.repo,
                             {p: v for p, v in now.items() if p not in conflicts},
                         )
-                        # An edit may arrive before the first status has even started.
                         for p, stamp in list(now.items()):
                             if (
                                 p in work.files
@@ -934,7 +941,6 @@ class Checks:
                             for p in work.dirty.keys() | now.keys()
                             if work.dirty.get(p) != now.get(p)
                         )
-                # Remember all edits while conflicted, including a resolution written before git add.
                 transition = work.paused != bool(conflicts) or (
                     work.paused and work.index is None
                 )
@@ -958,14 +964,12 @@ class Checks:
                 elif changed:
                     versions = await asyncio.to_thread(_versions, work.repo, changed)
                     for other in self.by_agent.values():
-                        # A visitor hears of what they have written here themselves.
                         if other.visits and other.repo == work.repo:
                             seen = other.last_checked | other.files
                             versions = {
                                 p: v for p, v in versions.items() if seen.get(p) != v
                             }
                     if verifying and not transition and not work.again:
-                        # Another writer's earlier edits were already present when the command ran.
                         versions = {
                             p: v for p, v in versions.items() if not v or v[-1] >= since
                         }
@@ -979,7 +983,6 @@ class Checks:
                 seed = verifying = False
         except OSError, HarnessError, ValueError:
             self.count("scan_failed")
-            # Keep the inputs for the next hook. A missing checkout must not start Git every 200 ms.
             work.paused = True
             work.index = None
             self.waiting.pop(work, None)
@@ -1154,6 +1157,8 @@ class Checks:
         return await self.readable(work) and quick.ready and seen == now
 
     async def valid(self, work: Work) -> bool:
+        """A second writer in the same checkout can change a different file. Then what was said of all of it (`equals`,
+        `existing`) no longer holds."""
         report = work.ready
         if not report:
             return False
@@ -1191,8 +1196,11 @@ class Checks:
         return []
 
     async def dispatch(self) -> None:
+        """Only jobs that are due or running are watched, because a merge can start or finish between hooks. A light host keeps
+        to the project's number, and begins nothing while another project holds its starts. The services already run at idle CPU
+        weight, so the bound for the whole machine is one on memory. Whoever hands in goes first, then whoever has paused
+        longest. Elsewhere the places are the machine's, not the project's."""
         while self.waiting or self.active or self.quick_waiting or self.quick_active:
-            # Watch only jobs that are due or running. A merge can start or finish between hooks.
             now = time.monotonic()
             due_now = {
                 w
@@ -1219,7 +1227,6 @@ class Checks:
             for work, due in list(self.quick_waiting.items()):
                 if len(self.quick_active) >= _QUICK_AT_ONCE:
                     break
-                # A light host keeps to the project's number, and still while another project holds its starts.
                 same = sum(other.owner == work.owner for other in self.quick_active)
                 if work.guarded and (held or same >= work.entry.get("jobs", 1)):
                     continue
@@ -1235,8 +1242,6 @@ class Checks:
                     work.quick.running.add_done_callback(
                         lambda _, w=work: self.quick_finished(w)
                     )
-            # The services already run at idle CPU weight. Keep a machine-wide bound on memory.
-            # Whoever hands in goes first, then whoever has paused longest.
             for work, due in sorted(
                 self.waiting.items(), key=lambda one: (not one[0].at_once, one[1])
             ):
@@ -1250,7 +1255,6 @@ class Checks:
                     or time.monotonic() < due
                 ):
                     continue
-                # Elsewhere the places are the machine's, not the project's.
                 same = (
                     away
                     if work.away
@@ -1366,15 +1370,15 @@ class Checks:
     async def invoke(
         self, work: Work, tool: str, cmd: list[str], *, quick: bool = False
     ) -> Report:
+        """Elsewhere it may stand in line for a minute first, so it has longer. At idle weight a quick look would wait on a full
+        machine for the whole ones. A light machine has none, and people work there, so nothing of ours takes anything from
+        them."""
         from harness_core import listener_service
 
         if not cmd:
             return Report([], [], [tool])
         stop = threading.Event()
-        # Elsewhere it may stand in line for a minute first.
         seconds = work.entry.get("seconds", 240 if work.away else 90)
-        # At idle weight a quick look would wait on a full machine for the whole ones. A light machine has none, and people
-        # work there, so nothing of ours takes anything from them.
         more: Row = {"weight": "100"} if quick and not work.guarded else {}
         if work.away and not quick:
             more["clears"] = 10
@@ -1400,6 +1404,10 @@ class Checks:
             return Report([], [], [tool])
 
     async def run(self, work: Work) -> None:
+        """After a merge a look begins without an edit of its own. What another machine could not ask keeps its answer from
+        being clean, and that is all. The checkout is verified here in the background, because a hook's reply never starts Git.
+        A fast checker may have finished before the queue saw the new index. The tool that found something may be the one that
+        could not run now, and then nobody knows whether it is still there."""
         began = work.started = time.monotonic()
         stamp = time.time_ns()
         wait = round((began - work.due) * 1000)
@@ -1411,7 +1419,6 @@ class Checks:
             "whole",
             work.away,
             started=1,
-            # After a merge a look begins without an edit of its own.
             pause_ms=max(0, round((work.due - (work.edited or work.due)) * 1000)),
             wait_ms=wait,
         )
@@ -1431,15 +1438,12 @@ class Checks:
                     if part.unavailable and not part.tools:
                         self.later(work)
                         return
-                    # What another machine could not ask keeps its answer from being clean, and that is all.
                     work.warned.update(part.unavailable)
                 if part.equals:
-                    # Verify the checkout in the background, never start Git in the hook reply.
                     await asyncio.shield(
                         self.rescan(work, False, stamp, verifying=True)
                     )
                 elif not await self.readable(work) and work.scan:
-                    # A fast checker may have finished before the queue saw the new index.
                     await asyncio.shield(work.scan)
                 if "tools" not in work.entry:
                     report = part
@@ -1466,7 +1470,6 @@ class Checks:
             work.related = related
             work.visible = found
             self.count("findings", len(found.keys() - work.current.keys()))
-            # The tool that found it may be the one that could not run now. Then nobody knows whether it is still there.
             gone = {
                 k
                 for k in work.current.keys() - found.keys()
@@ -1510,13 +1513,13 @@ class Checks:
             self.count("over_minute")
 
     def later(self, work: Work) -> None:
-        """No room there, no connection, or the files changed meanwhile. The edits still wait for a whole look."""
+        """No room there, no connection, or the files changed meanwhile. The edits still wait for a whole look. After the last
+        try its writer hears nothing and may take that for good news, so at least the numbers say it."""
         self.look("whole", work.away, failed=1)
         work.tries += 1
         if work.tries < _TRIES:
             self.waiting[work] = time.monotonic() + max(60, work.entry.get("pause", 0))
         else:
-            # Its writer hears nothing and may take that for good news. So at least the numbers say it.
             self.look("whole", work.away, given_up=1)
 
     def drop(self, key: tuple[str, ...]) -> None:

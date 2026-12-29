@@ -122,11 +122,10 @@ def _shard(path: Path, after: int, size: int) -> tuple[list[Fact], int, bool]:
     return facts, max(0, boundary - 1), bool(boundary)
 
 
-# A failing test written first is good work, so what counts is how the run ended.
 _SETTLE = """UPDATE runs SET verify_clean=(
     SELECT f.ok FROM run_facts f WHERE f.run_id=runs.run_id AND f.signal='verify'
     ORDER BY f.stamp DESC,f.direct DESC,f.seq DESC LIMIT 1) WHERE run_id IN """
-"""In the same second a receipt goes before telemetry, and a later row before an earlier one."""
+"""Its last check counts. In one second a receipt goes before telemetry, and then the later row."""
 
 
 def columns(db: sqlite3.Connection) -> set[str]:

@@ -131,11 +131,11 @@ def _listener(
 
 
 def _zone() -> str:
-    """The time zone of this machine by its name. Once there is a text it can't change, so nobody guesses here."""
+    """The time zone of this machine by its name. Once there is a text it can't change, so nobody guesses here. Some machines
+    name it below another folder of the same table, such as `posix`."""
     name = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
     with suppress(OSError):
         name = name or Path("/etc/timezone").read_text().strip()
-    # Some machines name it below another folder of the same table, such as `posix`.
     for one in (name, name.partition("/")[2]):
         with suppress(OSError, ValueError, KeyError):
             return ZoneInfo(one).key
@@ -171,19 +171,19 @@ def _given(config: paths.HarnessPaths) -> None:
 
 
 def _runs(config: paths.HarnessPaths) -> Iterator[str]:
-    """What systemd starts. A Mac has another program for that, and there nothing of it is missing."""
+    """What systemd starts. A Mac has another program for that, and there nothing of it is missing. Without systemd nothing is
+    written, or files would lie there that nobody starts, and every session would hear of them. The copy of unfinished work
+    comes after the daily text, whose settings say when the night is."""
     if sys.platform != "linux":
         return
     try:
         user_timer.systemctl("daemon-reload")
     except HarnessError:
-        # Without it nothing is written, or files would lie there that nobody starts, and every session would hear of them.
         yield f"the timers for the disk, the daily text, the copy of unfinished work and the numbers, and the services for commits and tickets: {_SILENT}"
         return
     parts: dict[str, Callable[[], None]] = {
         "disk, every hour": disk_night.apply,
         "daily text": _text,
-        # After the daily text, whose settings say when the night is.
         "copy of unfinished work": copies_night.apply,
         "numbers of each project": night.apply,
         "commits to one place": partial(_commits, config),
@@ -193,11 +193,11 @@ def _runs(config: paths.HarnessPaths) -> Iterator[str]:
 
 
 def _each(parts: dict[str, Callable[[], None]]) -> Iterator[str]:
+    """Whatever is wrong with one of them, the others come all the same."""
     for name, put_there in parts.items():
         try:
             put_there()
         except Exception as exc:
-            # Whatever is wrong with one of them, the others come all the same.
             why = _WORDS.get(exc.code, "") if isinstance(exc, HarnessError) else ""
             yield f"{name}: {why or render(exc)}"
 
