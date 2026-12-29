@@ -1270,7 +1270,7 @@ def for_prompt(state: Path, mine: Address) -> World | None:
         possible = any(new == me for _, new, _ in heirs)
         for machine, number, at, raw, heard in heads:
             header: Row = json.loads(raw) if raw else {}
-            if header.get("number") != number:
+            if header.get("number") != number or header.get("at") != at:
                 return None
             possible |= me in header["to"]
             versions[machine] = number
@@ -1285,10 +1285,17 @@ def for_prompt(state: Path, mine: Address) -> World | None:
         if (
             not one
             or one["number"] != versions[machine]
+            or one["at"] != at
             or "threads" in kept.get("refused", {}).get(machine, {})
         ):
             return None
         heard = found.listed[machine]
+        candidates = set(one["candidates"])
+        if machine == found.here:
+            candidates.add(mine[1])
+        one["threads"] = {
+            name: one["threads"][name] for name in candidates if name in one["threads"]
+        }
         _part(found, machine, at, one)
         if machine == found.here:
             _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
