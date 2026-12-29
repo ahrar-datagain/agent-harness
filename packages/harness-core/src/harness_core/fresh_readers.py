@@ -658,7 +658,11 @@ class _Go:
 
     def tells_ends(self, hand: Hand) -> Hand:
         left: list[list[str]] = []
+        own = self.own(hand) if hand.ends else None
+        repair = own and own.state == FIX and own.round < readings.ROUNDS and not self.word(hand.lead, hand.unit)
         for machine, thread, mark in hand.ends:
+            if repair and own and own.reader == (machine, thread) and mark == readings.mark(own.id):
+                continue
             try:
                 self.there(machine, {"do": "reader-ends", "thread": thread, "mark": mark})
             except (*readings.broken(), move_t3.Changed, move_t3.Refused, move_t3.Lost):
