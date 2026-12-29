@@ -13,6 +13,7 @@ from invented import ENV, HOME, SHOP, git, harness, migration, note, shop, t3
 shop()
 t3(
     ("lead", "LEAD · the shop", ""),
+    ("orders", "CAPTAIN · Orders · dispatch", "lead"),
     *(
         (f"{one}-one", f"ORDERS {one} · the list loads at once", "lead")
         for one in ("claude", "codex", "gemini")
@@ -38,7 +39,7 @@ harness("before", "where", "--parts")
 
 os.environ.clear()
 os.environ.update(ENV)
-from harness_core import listener, paths  # noqa: E402
+from harness_core import listener, neighbours_look, paths  # noqa: E402
 
 ABOUT = "What an agent hears from the harness: at the start, at a turn, after an edit, after a break and after a summary, as Claude, Codex and Gemini ask for it."
 
@@ -140,6 +141,27 @@ try:
     shows("gemini", "first step", asks(provider, "PreInvocation", talk, invocationNum=0))  # fmt: skip
     shows("gemini", "writes a migration", asks(provider, "PostToolUse", talk, **write))
     shows("gemini", "the step after it", asks(provider, "PreInvocation", talk, invocationNum=1))  # fmt: skip
+    neighbours_look.look(paths.resolve(), asked=())
+    harness("before", "desk", "take-over", "project", me="mcp:lead")
+    harness("before", "desk", "say", "Checking dispatch times.", me="mcp:orders")
+    neighbours_look.look(paths.resolve(), asked=())
+    for provider in ("claude", "codex", "antigravity"):
+        shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))  # fmt: skip
+        for prompt in (
+            "Fix the SQL queries in src/prices.py.",
+            "Show when an order leaves the shop.",
+        ):
+            if provider == "antigravity":
+                reply = asks(
+                    provider,
+                    "PreInvocation",
+                    "lead",
+                    invocationNum=0,
+                    lastUserInput=prompt,
+                )
+            else:
+                reply = asks(provider, "UserPromptSubmit", "lead", prompt=prompt)
+            shows(provider, prompt, reply)
     page = HOME / "page"
     page.mkdir()
     (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)

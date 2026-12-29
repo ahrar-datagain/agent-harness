@@ -133,7 +133,7 @@ of this holds:
 
 1. **Our own reader has said yes to exactly this commit,** or [it needs none](readings.md#as-a-lead). Everything that it brings along has a yes as
    well. A `READY yes` that somebody has written into an answer lets nothing in, because nobody can tell who made the commit.
-2. **Nobody holds it:** no no, wherever it was said, no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
+2. **Nobody holds it:** no refusal from [its reader](readings.md), no `harness desk stop`, and no *don't* about it, from its writer or to them. A machine of its writer,
    their lead or its reader that isn't heard could have one, so it waits for that too. The same for any machine that says of itself that it can't read
    right now what was said there. One that is only away for the night holds up nobody else's work.
    It waits as well if it shares commits with another open piece that somebody holds, unless that one is built on it. And "nobody has to read it"
@@ -155,6 +155,7 @@ gets one, also if it has the main line in it already, so the first parent of wha
 | It clashes, it is red, or it brings along what nobody has said yes to | Its writer, once, with the files or with what failed, and again if it is something else by now. If they rest they are woken. If they are gone, whoever is above them hears it |
 | It isn't there an hour after its yes, whatever holds it up | Its lead, once, with the reason that `harness live` has. Half of the first 45 pieces took 4 minutes, and the slowest took 35 |
 | Somebody says no while it is checked | It stays where it is, and everything is looked at anew |
+| Its reader says no after it joined | On a local line the harness checks a reversal of that join, tells the writer when it comes off and brings the whole piece back on approval. The lead hears of a clash, a failed check or an already merged pull request. |
 | The line moves meanwhile, also by hand | It is joined with the new state and checked again |
 | Somebody has open changes to the same files in the main checkout | The lead. Nothing of theirs is touched |
 | The line itself is red | `harness live` says so, and no writer gets it back. After an hour the leads of what waits hear it |

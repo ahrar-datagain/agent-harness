@@ -58,6 +58,7 @@ NEW: Final = (
     "of each thread that rests its last words and whether something of its own wakes it, and when T3 told a lead of an end",
     "on which ticket a hand-in and its reading stand",
     "the writer targets each machine offers for new work",
+    "which models and efforts a caller can keep for new work",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -344,7 +345,19 @@ def _fresh_targets(said: Row) -> Row:
             raise ValueError("invalid placement target")
         return readings.target_from(row)
 
-    return {kind: _list(said.get(kind, []), target) for kind in ("review", "writer")}
+    def named(row: Row) -> Row:
+        return {
+            "providerInstanceId": _id(row["providerInstanceId"]),
+            "model": _id(row["model"]),
+            "effort": _id_or_none(row["effort"]),
+            "tiers": _ids(row["tiers"]),
+        }
+
+    return {
+        "review": _list(said.get("review", []), target),
+        "writer": _list(said.get("writer", []), target),
+        "named": _list(said.get("named", []), named),
+    }
 
 
 def _url(said: object) -> str:
@@ -939,6 +952,8 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     )
     if text(refused) != before:
         keep(db, now, refused={machine: of for machine, of in refused.items() if of})
+    if received := [machine for machine, name, *_ in better if name == THREADS]:
+        keep_roles(db, now, received)
     return bool(better) or text(refused) != before
 
 
@@ -1001,7 +1016,70 @@ def say(
            DO UPDATE SET number = ?3, at = ?4, said = ?5""",
         rows,
     )
+    if THREADS in said:
+        keep_roles(db, now)
     return {name for _, name, *_ in rows}
+
+
+def keep_roles(db: Any, now: float, received: Sequence[str] = ()) -> None:
+    from harness_core import desk
+
+    missing = """SELECT p.machine, p.number, p.at, p.said FROM parts p
+        LEFT JOIN kept k ON k.name = 'leaders:' || p.machine
+        WHERE p.name = 'threads' AND ((k.said ->> 'number') IS NOT p.number
+            OR (k.said ->> 'at') IS NOT p.at
+            OR p.machine IN (SELECT value FROM json_each(?)))"""
+    changes: Row = {}
+    for machine, number, at, raw in db.execute(
+        missing, (json.dumps(received),)
+    ).fetchall():
+        one, why = _known(THREADS, raw)
+        if why:
+            continue
+        roles = {
+            key: one[key]
+            for key in ("made", "threads", "moved", "moving", "trouble", "unread")
+        }
+        roles["number"], roles["at"] = number, at
+        roles["heard"] = {}
+        roles["waits"] = {"held": one["waits"].get("held", ())}
+        own = one["desk"]
+        targets = {
+            *one["moved"].values(),
+            *(
+                to
+                for old, to, _ in own.get("heirs", ())
+                if not old.startswith(desk.LED)
+            ),
+        }
+        changes["leaders:" + machine] = {
+            "number": number,
+            "at": at,
+            "to": sorted(targets),
+        }
+        candidates = {
+            name
+            for name, row in one["threads"].items()
+            if row["title"].casefold().startswith("captain")
+        }
+        roles["candidates"] = sorted(candidates)
+        candidates.update(one["moved"])
+        lines = [line for line in own.get("lines", ()) if line["thread"] in candidates]
+        keys = {desk.key(line["thread"], line["unit"]) for line in lines}
+        roles["desk"] = {
+            "led": {
+                name: by
+                for name, by in own.get("led", {}).items()
+                if name in candidates
+            },
+            "heirs": own.get("heirs", ()),
+            "left": own.get("left", {}),
+            "lines": lines,
+            "marks": {k: v for k, v in own.get("marks", {}).items() if k in keys},
+        }
+        changes["roles:" + machine] = roles
+    if changes:
+        keep_all(db, now, changes)
 
 
 @lru_cache(4096)

@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import signal
 import sys
 import textwrap
@@ -17,6 +18,7 @@ from harness_core import (
     ways,
     ways_first,
     ways_found,
+    ways_try,
     words,
 )
 from harness_core.errors import HarnessError
@@ -32,7 +34,7 @@ Then `harness ways run` compares what is live with HEAD. More: docs/ways.md of t
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="harness ways",
-        description="`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the\nnew version, and says for each in one line what is different and whether anybody had asked for that. `harness ways last` shows every\nline that was different in the last run.",
+        description="`harness ways`: the main ways of this project and how each came out last. `harness ways run` goes them on the old and on the\nnew version, and says for each in one line what is different and whether anybody had asked for that. `harness ways last` shows every\nline that was different in the last run. `harness ways try BASE..TIP` lays both out for somebody who uses them by hand.",
     )
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
@@ -43,6 +45,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--new", default="HEAD", metavar="COMMIT")
     run.add_argument("--wish", default="", help="What somebody asked for, in their words. Otherwise the tickets that the commits name.")  # fmt: skip
     run.add_argument("--keep", type=Path, metavar="FOLDER", help="A new folder for all that came out.")  # fmt: skip
+    use = those.add_parser("try", help="Both versions ready to be used by hand, and what the new one answers differently.")  # fmt: skip
+    use.add_argument("range", metavar="BASE..TIP")
     last = those.add_parser("last", help="Every line that was different in the last run, and what was said of it.")  # fmt: skip
     last.add_argument("commit", nargs="?", default="", help="The last run with this one as the new version.")  # fmt: skip
     last.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
@@ -61,7 +65,7 @@ def run(argv: Sequence[str]) -> int:
         return _last(root, as_json=args.json)
     if args.action == "last":
         return _lines(ways.last(root, args.commit), as_json=args.json)
-    if args.keep and args.keep.exists():
+    if args.action == "run" and args.keep and args.keep.exists():
         parser.error("--keep needs a new folder")
     stop = Stop()
 
@@ -70,6 +74,10 @@ def run(argv: Sequence[str]) -> int:
 
     for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, cancel)
+
+    if args.action == "try":
+        print(ways_try.lay(root, args.range, os.getenv("T3CODE_THREAD_ID", ""), stop))
+        return 0
 
     def tell(text: str) -> None:
         handed.room(text if " wait " in text else "")

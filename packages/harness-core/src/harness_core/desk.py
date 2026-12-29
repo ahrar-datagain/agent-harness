@@ -888,7 +888,7 @@ def _until(seconds: float) -> str:
 
 def _stops(world: World, machine: str, said: Row, shift: float) -> None:
     """The threads of this machine that stand still. A reader of ours is left out, because another one takes its place by itself. One that
-    may go on by itself is told only after that. Whoever gave a thread its last work hears of it too."""
+    may go on by itself is told only after that. `who_hears.also` decides whether the last sender needs a copy."""
     from harness_core import readings
 
     for row in said.get("stops", ()):
@@ -955,12 +955,20 @@ def _rests(world: World) -> None:
     for when, sender, to in chain((x[:3] for x in (*world.spoke, *world.reported)), own):  # fmt: skip
         both = now_(sender), now_(to)
         said[both] = max(said[both], when)
+
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
         if not lead or not world.rests(who):
             continue
         wrote, at = orders[lead, who]
+        if who_hears.subject_captain(world, who) and (
+            starter := who_hears.started_by(world, who)
+        ):
+            starter = now_(starter)
+            request = orders[starter, who]
+            if request[0] > said[who, starter]:
+                wrote, at = max((wrote, at), request)
         if wrote > said[who, lead]:
             unit = unit_of(world.titles.get(who, (who[1], 0))[0])
             id_ = key(f"{who[1]}\n{RESTS}", str(at))[:6]
@@ -1243,6 +1251,70 @@ def glimpse(state: Path, here: str) -> World:
         lacks=lambda found: here not in found.listed,
         lists=[neighbours.store(state)],
     )
+
+
+def for_prompt(state: Path, mine: Address) -> World | None:
+    """Read the small part of each current list that identifies subject desks. Check declarations made here even before the next list."""
+    me = "\t".join(mine)
+    with migration_view.opened(store(state), 0) as local:
+        heirs = (
+            local.execute("SELECT old, new, at FROM desk_heirs").fetchall()
+            if local
+            and local.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='desk_heirs'"
+            ).fetchone()
+            else []
+        )
+    found = World(mine[0], time.time())
+    versions: dict[str, int] = {}
+    with neighbours.opened(state, 0) as db:
+        if db is None:
+            return None
+        heads = db.execute("""SELECT p.machine, p.number, p.at, h.said, m.heard
+            FROM parts p LEFT JOIN kept h ON h.name = 'leaders:' || p.machine
+            LEFT JOIN machines m ON m.id = p.machine WHERE p.name = 'threads'""").fetchall()
+        possible = any(new == me for _, new, _ in heirs)
+        for machine, number, at, raw, heard in heads:
+            header: Row = json.loads(raw) if raw else {}
+            if header.get("number") != number or header.get("at") != at:
+                return None
+            possible |= me in header["to"]
+            versions[machine] = number
+            found.told[machine] = "", at
+            found.listed[machine] = heard or at
+        if not possible:
+            return None
+        names = ["roles:" + machine for machine in found.told]
+        kept = migration_view.kept(db, "refused", *names)
+    for machine, (_, at) in found.told.items():
+        one = kept.get("roles:" + machine)
+        if (
+            not one
+            or one["number"] != versions[machine]
+            or one["at"] != at
+            or "threads" in kept.get("refused", {}).get(machine, {})
+        ):
+            return None
+        heard = found.listed[machine]
+        candidates = set(one["candidates"])
+        if machine == found.here:
+            candidates.add(mine[1])
+        one["threads"] = {
+            name: one["threads"][name] for name in candidates if name in one["threads"]
+        }
+        _part(found, machine, at, one)
+        if machine == found.here:
+            _add(found, machine, {**one["desk"], "heirs": heirs}, at - one["made"])
+        else:
+            found.listed[machine] = heard
+    found.moves = found.moved.copy()
+    for line in found.lines:
+        who = found.now(line.sender)
+        if not line.note and (
+            who not in found.last_line or line.said > found.last_line[who].said
+        ):
+            found.last_line[who] = line
+    return found
 
 
 def _led_by(world: World) -> None:
@@ -2030,10 +2102,20 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
             "A recorded assignment is as new as this one or newer. Check the clock and look again.",
         )
     related = above_ | selected.keys()
+    confirmed = False
     for old_, new_, at in db.execute("SELECT old, new, at FROM desk_heirs"):
         if old_.startswith(LED):
             current = _assignment(old_, new_, at)
             writer = threads.follow(world_.moves, current.writer)
+            if (
+                len(selected) == 1
+                and current.writer in selected
+                and current.lead == lead
+                and who_hears.new_subject(world_, writer)
+                and who_hears.leads(world_, writer) == lead
+            ):
+                confirmed = True
+                continue
             changed = current not in seen and (
                 writer in related
                 or writer not in world_.states
@@ -2050,6 +2132,8 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
                 "desk_changed",
                 "A desk has changed since this look. Look at the list again.",
             )
+    if confirmed:
+        return {}
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []

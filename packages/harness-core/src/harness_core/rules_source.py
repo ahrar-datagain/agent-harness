@@ -7,6 +7,7 @@ What an agent reads is written from here and nowhere else (`written`), so no pro
 A rule never gets lost: whatever leaves the source, by whichever way, lies in the archive beside it. A source that can't be read
 as a whole is used for nothing. docs/shared-rules.md has the form."""
 
+import hashlib
 import os
 import re
 import time
@@ -452,6 +453,16 @@ def said(config: paths.HarnessPaths, name: str) -> dict[str, Any]:
     return {}
 
 
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def received(config: paths.HarnessPaths, here: Mapping[str, Any]) -> Path | None:
+    if not here.get("from") or here.get("own"):
+        return None
+    return config.state / "rules" / NAME
+
+
 def again(row: Mapping[str, Any], now: float) -> bool:
     """Whether a machine that didn't take it is asked once more."""
     pause = AGAIN_S if row.get("tries", 0) > 1 else SOON_S
@@ -465,11 +476,22 @@ class Watch:
 
 
 def follow(config: paths.HarnessPaths, was: Watch | None, full: bool) -> Watch:
-    """Each listener sees its own deadline, including on the first look after a restart."""
     now = Watch(stamp(config), starting(config))
-    if now.source and (now != was or full and _behind(config)):
+    if now == was and not full:
+        return now
+    here = said(config, "here")
+    if not now.source:
+        copy = received(config, here)
+        if (
+            not copy
+            or not copy.is_file(follow_symlinks=False)
+            or not copy.lstat().st_size
+        ):
+            return now
+    refresh = now != was or here.get("start_digest") != digest(now.start.encode())
+    if now.source and (refresh or full and _behind(config)):
         migration_view.away("from harness_cli.rules_bring import due; due()")
-    elif now != was and (config.state / "rules" / NAME).is_file():
+    elif refresh:
         migration_view.away("from harness_cli.rules_bring import due; due(local=True)")
     return now
 

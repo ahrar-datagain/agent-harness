@@ -787,7 +787,8 @@ def render(answer: Row, now: float) -> str:
             if held and held[0]["environment"] == at:
                 where += ", where the first one is"
         own = "As a thread of its own" if held else "To begin it"
-        out.append(f"{own}, {where}: `t3_thread_launch`")
+        model = "" if start.get("modelSelection") else " with a model of your choice"
+        out.append(f"{own}, {where}: `t3_thread_launch`{model}")
         out.append(json.dumps(start, indent=2, ensure_ascii=False))
         if "baseRef" not in start["workspaceStrategy"]:
             out.append(

@@ -75,7 +75,16 @@ for until in (now_at + timedelta(days=1), now_at):
     harness("9-owner", "roster", "advise", "--kind", "writer")
     for tool, order in (
         (places.LAUNCH, {"title": "Prices"}),
-        (places.DELEGATE, {"task": "List the prices"}),
+        (
+            places.DELEGATE,
+            {
+                "task": "List the prices",
+                "target": {
+                    "providerInstanceId": "claudeAgent",
+                    "model": "claude-opus-5-6",
+                },
+            },
+        ),
     ):
         answer = places.decide(
             config, {"tool_name": tool, "tool_input": order}, one, time.time()

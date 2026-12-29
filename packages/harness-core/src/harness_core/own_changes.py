@@ -104,15 +104,17 @@ def key_of(author: str, when: str, subject: str) -> str:
     return hashlib.sha256(text).hexdigest()[:16]
 
 
+def definition(said: str) -> str:
+    return name[1] if (name := _NAMED.search(said)) else ""
+
+
 def place_in(path: str, said: str) -> str:
     """The name of the place in the head of a hunk. Nothing where it is no place of its own. It is written as other machines get
     it, or the same place would have two names."""
     said = said.strip()
     if path.rpartition(".")[2].lower() not in _DRIVERS or _HEAD.match(said):
         return ""
-    if named := _NAMED.search(said):
-        return named[1]
-    return threads.one_line(" ".join(said.lstrip("#").split())[:60])
+    return definition(said) or threads.one_line(" ".join(said.lstrip("#").split())[:60])
 
 
 def path_in(line: str) -> str:
@@ -711,7 +713,8 @@ def began(repo: Path, branch: str, tip: str) -> tuple[str, set[str], int]:
         if len(commit.parents) < 2 and commit.key in keys:
             base = parent
         at = parent
-    if not base or base not in open_:
+    published_parents = {parent for one in open_.values() for parent in one.parents if parent not in open_}  # fmt: skip
+    if base not in open_ or len(published_parents) > 1:
         raw = parity.read(repo, "merge-base", tip, *lines_, missing=True).decode() if lines_ else ""  # fmt: skip
         base = raw.split()[0] if raw.split() else ""
     alone = f"refs/remotes/origin/{branch}" not in lines_of(repo)
