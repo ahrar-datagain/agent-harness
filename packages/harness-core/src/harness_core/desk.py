@@ -1954,7 +1954,7 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
-_NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
+NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
 
 
 def brief(line: Line, now: float, note: str = "") -> str:
@@ -1964,7 +1964,7 @@ def brief(line: Line, now: float, note: str = "") -> str:
     missing = [
         f" · {label}: {threads.one_line(text, 140)}"
         for label, text in (("Not done", line.unchecked), ("Different", line.different))
-        if text and not _NOTHING.match(text)
+        if text and not NOTHING.match(text)
     ]
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"

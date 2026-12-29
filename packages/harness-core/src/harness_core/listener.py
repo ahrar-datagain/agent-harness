@@ -253,16 +253,12 @@ class Front:
         self, config: paths.HarnessPaths, nurse: socket.socket, inherited: set[int]
     ) -> None:
         self.config, self.nurse = config, nurse
-        # The one that was busy last comes first again: what it has just read is still good, and the others sleep.
         self.idle = asyncio.LifoQueue[Worker]()
         self.waiting = self.there = self.busy = self.reading = 0
         self.jobs = set[asyncio.Task[None]]()
         self.late = defaultdict[tuple[str, str], list[tuple[float, str, str]]](list)
         self.told = said_once.Told(folder(config.state) / "told.json")
         self.said = improve.Said(folder(config.state) / "texts.json")
-        # Where each one works, and what was said there since a worker last wrote it down.
-        self.of = dict[tuple[str, str], Row]()
-        self.counts = list[Row]()
         self.last = dict[tuple[str, str], float]()
         self.costs = Costs(folder(config.state) / "costs.json")
         self.checks = listener_checks.Checks(self.costs)
@@ -340,7 +336,6 @@ class Front:
                         if self.idle.qsize() < WORKERS:
                             self.idle.put_nowait(worker)
                             return
-                        # It was one more for a busy moment. Without its line it ends.
                         self.there -= 1
                         worker.writes.close()
                         return
@@ -374,8 +369,6 @@ class Front:
                         asked.looked.set()
                     if "said" not in row:
                         continue
-                    if row["said"] and asked.who[0]:
-                        self.of[asked.who] = row["of"]
                     if late and asked.who[0] and row["said"] and row["part"] != "clock":
                         self.late[asked.who].append(
                             (time.time(), row["part"], row["said"])
@@ -420,12 +413,9 @@ class Front:
             n=len(body),
             since=since,
             goes_on=who in self.told.of,
-            # A part that asks for more time does so a moment before nobody waits for it any more.
             deadline=began + (0.8 * DECIDES_S if limit.holds else limit.soon),
             reads=self.reading < READ_AT_ONCE,
         )
-        if self.waiting < CROWD:
-            head["counts"], self.counts = self.counts, []
         window = self.said.open.get(who) if event in (STEP, "PostToolUse") else None
         if window:
             head["looks"] = self.said.trial
@@ -463,7 +453,6 @@ class Front:
         elapsed = (time.monotonic() - began) * 1000
         if not asked.held:
             hour["waited"] += elapsed
-        # What a model takes to read an end is no time of ours, and would hide what our own checks take.
         kind = f"{event} read" if asked.held else event
         waits = hour.setdefault("waits", {}).setdefault(kind, [0, 0.0])
         waits[0] += 1
@@ -477,14 +466,12 @@ class Front:
     def reply(self, asked: Asked, checked: str = "") -> bytes:
         """The one way out for everything that a hook says, on every provider."""
         texts, rest = asked.texts, asked.more
-        # At the end of a turn whatever is said makes Claude go on. So only what is meant to do that is.
         if not rest.pop("go_on", False) and not asked.limit.says:
             texts, rest = [], {}
         if asked.limit.says and asked.event not in _APART and asked.who[0]:
             late = self.late.pop(asked.who, [])
             texts = [(part, text) for _, part, text in late] + texts
         if asked.event == "PreToolUse" and asked.provider == "antigravity" and texts:
-            # Gemini takes no text there. Its next step does.
             self.late[asked.who] += [(time.time(), *one) for one in texts if asked.who[0]]  # fmt: skip
             texts = []
         if checked:
@@ -493,7 +480,6 @@ class Front:
             if asked.who[0] and asked.gone():
                 if not asked.limit.says:
                     return b""
-                # Nobody reads this answer. So nothing of it counts as told, and it comes with the next step.
                 now = time.time()
                 unread = [(now, *one) for one in texts if one[0] != said_once.CLOCK]
                 self.late[asked.who] = unread + self.late[asked.who]
@@ -506,11 +492,8 @@ class Front:
                 self.late[asked.who] = [(now, *one) for one in held]
             texts = self.said.lets(asked.who, asked.thread, told, now)
             self.told.left_out(asked.who, told, texts)
-            self.count(asked.who, texts)
         if asked.provider == "antigravity":
-            # What was checked stands in a step of its own.
             apart = [[text for part, text in texts if (part == "checks") is own] for own in (False, True)]  # fmt: skip
-            # Before a call there is nothing to say, but it may go out otherwise than it came.
             out: Row = {one: rest[one] for one in ("decision", "overwrite") if one in rest}  # fmt: skip
             for said in filter(None, map("\n\n".join, apart)):
                 out.setdefault("injectSteps", []).extend(inbox.context(asked.event, True, said)["injectSteps"])  # fmt: skip
@@ -527,12 +510,6 @@ class Front:
         elif inside := rest.pop("hookSpecificOutput", None):
             rest["hookSpecificOutput"] = {"hookEventName": asked.event, **inside}
         return json.dumps(rest).encode() if rest else b""
-
-    def count(self, who: tuple[str, str], texts: list[said_once.Text]) -> None:
-        """What has really been said. A worker writes it down with its next question, because here nothing may wait for a disk."""
-        if texts and (of := self.of.get(who)) and len(self.counts) < CROWD:
-            sizes = [(part, len(text)) for part, text in texts]
-            self.counts.append({"of": of, "sizes": sizes})
 
     async def line(
         self, reads: asyncio.StreamReader, writes: asyncio.StreamWriter
@@ -656,8 +633,6 @@ class Front:
         self.checks.tidy(old)
         for who in [who for who, at in self.last.items() if at < old]:
             del self.last[who]
-            self.of.pop(who, None)
-        # After an update nobody has asked yet, and all of them are still there.
         if time.time() - self.began > LATE_KEPT_S:
             self.said.tidy(self.last)
 

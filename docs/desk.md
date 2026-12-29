@@ -14,7 +14,9 @@ harness desk say "The list loads in 0.2 s"                        # a report, wh
 harness desk say "The list loads at once" --ready \
   --asked "Open the list within one second." \
   --seen "The list opened in 0.2 s in the review copy at 10:30." \
-  --not-done "Nothing." --different "Nothing."
+  --not-done "Nothing." --different "Nothing." \
+  --people "The list of orders is there at once."
+harness desk say --before old.txt --now new.txt                   # what people see of the change, added to the last hand-in
 harness desk say --word "May the old list go?" --until-then "I leave it in"
 harness desk say --stuck "The test server is gone"
 harness desk say --dont "Don't release before the walk is through"
@@ -24,13 +26,23 @@ harness desk                                                      # what your le
 
 - **A newer line takes the place of the last one of the same unit.** The unit is the name in front of your thread's title.
   `--unit NAME` names another one. The branch and its commit come from the folder you are in.
-- **A hand-in has four sentences.** With `--asked`, give the request in the words of whoever made it, or say nobody asked
+- **A hand-in has five sentences.** With `--asked`, give the request in the words of whoever made it, or say nobody asked
   and explain why. With `--seen`, say what you used, where, when, and what came out. You can include a picture path as text.
   With `--not-done`, say what the order asked for that is still missing. With `--different`, say what you did otherwise and
-  why. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
+  why. With `--people`, say what is new for somebody who uses it, in words that they use themselves, or `nothing` if they notice
+  nothing. Write `nothing` where it applies. If an answer is missing, the command prints the same call with the gaps to fill.
   If a file of the piece was changed after the time in `--seen`, the desk says so. The hand-in counts all the same.
   `--unchecked` is another name for `--not-done`. A hand-in from an older machine can still show only what was unchecked.
-- **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, and `Different from the order:`.
+- **Show the change, if it is no screen:** you use it once anyway, so keep what came out before and what comes out now, each in a
+  file, and hand in both with `--before FILE --now FILE`. For what is new say `--before nothing`. The first 12 rows go along, each up to 100
+  letters, and you hear what was left out. A row with a password, a private name or somebody's home folder is refused. You can add
+  them afterwards, alone, and they go to the last commit handed in. With a report, which hands in nothing, they are refused. Without them the change goes live all the same, and the
+  command says how to add them. Pictures of a screen go in with [`harness ui attach --before`](walks.md).
+- **The sentence for people and both outputs belong to the commit** and not to the line, so the next hand-in of the unit takes nothing away.
+  They are kept for 14 days, reach every machine with [the commits handed in](board.md#the-list-of-each-version), and stand below the
+  hand-in in `harness desk`. An older harness doesn't show them, and a hand-in from one has none.
+- **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, `Different from the order:` and
+  `For people:`.
   Whoever gets a first order that lacks this form hears of it [with the order](memory.md#a-lesson-at-its-moment). An order to
   review or to research keeps its own form.
 - **What can't wait stays open,** whatever line follows: the lead's *word*, that you are *stuck*, and a *don't*, because
@@ -43,7 +55,7 @@ harness desk                                                      # what your le
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
   desk. [Its reader begins by itself](readings.md#as-a-writer), and you go on with what is next.
-- `--people "..."`, once for each piece: what it is good for, in plain words, for [the board that people see](board.md).
+- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the board that people see](board.md).
 - 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
@@ -133,7 +145,7 @@ and not if it waits for a person. If you answer with an ordinary message, whoeve
 **The number of a question works as soon as its message is with you.** T3 brings a message to another machine at once, and the desk follows when the machines meet, which takes minutes while one of
 them is busy. A number that isn't on the desk yet is looked up in the messages that agents have sent you within a day. The first one that names it counts, and T3 says who has sent it.
 
-**`harness work done`, `harness run --on` and `harness handed run --on` name an open don't and go on.**
+**`harness run --on` and `harness handed run --on` name an open don't and go on.**
 Nothing is blocked. If it can't be read whether there is one, they say that. It doesn't have to be your own desk: they name
 what lies with you or with a lead above you, and what anybody has said who works in the same repository. So whoever puts
 versions together hears it too, and a person at a shell.

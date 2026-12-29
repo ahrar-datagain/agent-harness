@@ -72,6 +72,11 @@ LIVE: Final = 8
 PIECES: Final = 200
 SHORT: Final = 12
 SAID: Final = 160
+ROWS: Final = 12
+WIDTH: Final = 100
+"""So much of an output somebody takes in at a glance."""
+NOTHING: Final = "nothing"
+"""What stands for an output if there was none, or if what was done didn't exist yet."""
 NAME: Final = 60
 _BIG: Final = 1 << 18
 _ENDED: Final = "-stopped"
@@ -83,9 +88,14 @@ CREATE TABLE IF NOT EXISTS desk_people(
 CREATE TABLE IF NOT EXISTS desk_handed(
   thread TEXT NOT NULL, unit TEXT NOT NULL, tip TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS desk_shown(
+  thread TEXT NOT NULL, unit TEXT NOT NULL, tip TEXT NOT NULL, people TEXT NOT NULL, before TEXT NOT NULL, now TEXT NOT NULL,
+  at REAL NOT NULL, PRIMARY KEY(thread, unit, tip)
+) STRICT, WITHOUT ROWID;
 """
 """Tables of their own beside the lines. A session that still runs the older harness writes whole rows into theirs. A line only
-keeps the last word about a unit, and which commits it has handed in is needed for as long as a version can bring them."""
+keeps the last word about a unit, and which commits it has handed in is needed for as long as a version can bring them.
+`desk_shown` is what each of these commits has for people. It isn't in `desk_handed`, because an older harness fills all columns there."""
 
 
 # ---- What is set up on this machine -------------------------------------------------------------------------------------
@@ -287,11 +297,42 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
     return other is not None
 
 
-def handed(state: Path, mine: Address, unit: str, tip: str, now: float) -> None:
+class Shown(NamedTuple):
+    """What a hand-in has for people: what is new for them, and what came out before and comes out now."""
+
+    people: str = ""
+    before: str = ""
+    now: str = ""
+
+
+def _keep(db: sqlite3.Connection, mine: Address, unit: str, tip: str, its: Shown, now: float) -> None:  # fmt: skip
+    """What is said anew takes the place of the old. What isn't said again stays, and the two outputs only change together."""
+    db.execute(
+        """INSERT INTO desk_shown(thread, unit, tip, people, before, now, at) VALUES(?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(thread, unit, tip) DO UPDATE SET at = excluded.at,
+             people = iif(excluded.people = '', people, excluded.people),
+             before = iif(excluded.now = '', before, excluded.before), now = iif(excluded.now = '', now, excluded.now)""",
+        (mine[1], unit, tip, *its, now),
+    )
+    db.execute("DELETE FROM desk_shown WHERE at < ?", (now - KEPT_S,))
+
+
+def adds(state: Path, mine: Address, unit: str, its: Shown, now: float) -> bool:
+    """The same for what is handed in already: the last commit of this unit. False if there is none."""
+    with desk.writing(state, also=_DDL) as db:
+        ask = "SELECT tip FROM desk_handed WHERE thread = ? AND unit = ? ORDER BY at DESC LIMIT 1"  # fmt: skip
+        last = db.execute(ask, (mine[1], unit)).fetchone()
+        if last:
+            _keep(db, mine, unit, last[0], its, now)
+    return last is not None
+
+
+def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Shown = Shown()) -> None:  # fmt: skip
     """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
         db.execute("INSERT OR IGNORE INTO desk_handed VALUES(?, ?, ?, ?)", row)
+        _keep(db, mine, unit, tip[:SHORT], its, now)
         db.execute("DELETE FROM desk_handed WHERE at < ?", (now - WORK_S,))
 
 
@@ -318,7 +359,10 @@ def _said(state: Path) -> Row:
         ask = "SELECT * FROM desk_people ORDER BY at DESC LIMIT ?"
         found["said"] = [dict(row) for row in db.execute(ask, (desk.MOST,))]
         ask = "SELECT * FROM desk_handed ORDER BY at DESC LIMIT ?"
-        found["handed"] = [dict(row) for row in db.execute(ask, (2 * desk.MOST,))]
+        if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'desk_shown'").fetchone():  # fmt: skip
+            ask = "SELECT h.*, s.people, s.before, s.now FROM desk_handed h LEFT JOIN desk_shown s USING(thread, unit, tip) ORDER BY h.at DESC LIMIT ?"  # fmt: skip
+        rows = db.execute(ask, (2 * desk.MOST,))
+        found["handed"] = [{key: row[key] for key in row.keys() if row[key]} for row in rows]  # fmt: skip
     return found
 
 
@@ -467,6 +511,36 @@ class Forms(NamedTuple):
     those: Callable[[Any, Callable[[Any], Any]], list[Any]]
 
 
+def _received(said: Any) -> str:
+    """An output as `output` leaves it, or nothing."""
+    rows = said.split("\n") if isinstance(said, str) else []
+    fits = len(rows) <= ROWS + 1 and all(len(one) <= WIDTH and one.isprintable() for one in rows)  # fmt: skip
+    return "\n".join(rows) if fits else ""
+
+
+def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
+    """What each commit handed in has for people, by the thread, the unit and the beginning of the commit. Of all machines, and of
+    this one as it is right now."""
+    parts = {**world.boards, world.here: (0.0, _said(state))}
+    return {
+        ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
+            row.get("people", ""), row.get("before", ""), row.get("now", "")
+        )
+        for machine, (_, said) in parts.items()
+        for row in said.get("handed", ())
+    }
+
+
+def beside(its: Shown | None) -> list[str]:
+    """The same below a line of the desk."""
+    if not its:
+        return []
+    out = [f"  For people: {its.people}"] if its.people else []
+    for name, text in (("Before", its.before), ("Now", its.now)):
+        out += [f"  {name}:", *(f"    {one}" for one in text.split("\n"))] if text else []  # fmt: skip
+    return out
+
+
 def plain(said: Any, form: Forms) -> Row:
     """What a machine says about the board, each in its own form."""
     id_, time_, text = form.id, form.time, form.text
@@ -481,7 +555,10 @@ def plain(said: Any, form: Forms) -> Row:
         if not _COMMIT.fullmatch(row["tip"]):
             raise ValueError("no commit")
         whose = {"thread": id_(row["thread"]), "unit": text(row["unit"])}
-        return {**whose, "tip": row["tip"], "at": time_(row["at"])}
+        its = {"people": text(row.get("people"))}
+        its |= {name: _received(row.get(name)) for name in ("before", "now")}
+        shows = {name: said for name, said in its.items() if said}
+        return {**whose, "tip": row["tip"], "at": time_(row["at"]), **shows}
 
     def piece(row: Any) -> list[str]:
         name, own, inside = row
@@ -1026,10 +1103,41 @@ _ASK: Final = 'Say once in plain words what it is good for: `harness desk say --
 
 def fits(text: str) -> str:
     """A sentence for people, checked by what this machine knows of private names. The machine that publishes looks again."""
+    said = desk.clean(text, "the sentence for people", SAID)
+    _nothing_private(said, "This sentence has")
+    return said
+
+
+def _nothing_private(said: str, what: str) -> None:
     from harness_core import leak
 
-    said = desk.clean(text, "the sentence for people", SAID)
     scan: Callable[[str], Any] = partial(leak.scan_text, leak.Ruleset.local(leak.Denylist.load_optional(paths.resolve().leak_denylist)))  # fmt: skip
-    if scan(said).hits:
-        raise No("board_private", "This sentence has a private name or a key in it, and people see it on a page. Say it without that.")  # fmt: skip
-    return said
+    if hits := scan(said).hits:
+        where = f" in row {hits[0].line}" if "\n" in said else ""
+        raise No("board_private", f"{what} a private name, somebody's home folder or a key in it{where}, and people see it on a page. Say it without that.")  # fmt: skip
+
+
+def output(path: str, flag: str) -> tuple[str, str]:
+    """What came out, as it stands in a file: as much as somebody takes in at a glance. And what the writer has to hear of the rest."""
+    from harness_core import credential_text, screen
+
+    if desk.NOTHING.fullmatch(path.strip()):
+        return NOTHING, ""
+    at = Path(path).expanduser()
+    if not at.is_file() or not os.access(at, os.R_OK):
+        raise No("board_no_output", f"{flag} is no file that can be read. It takes a file with what came out, or the word {NOTHING}.")  # fmt: skip
+    with at.open("rb") as file:
+        raw = file.read(_BIG + 1)
+    whole = screen.rows(raw.decode(errors="replace"))
+    beyond, over = len(whole) - ROWS, "more than " if len(raw) > _BIG else ""
+    kept = whole[:ROWS]
+    if any(found.sure for found in credential_text.find("\n".join(kept))):
+        raise No("desk_secret", f"This looks like a password or a key, in what {flag} shows. It goes to other machines, so leave it out.")  # fmt: skip
+    _nothing_private("\n".join(kept), f"What {flag} shows has")
+    wide = sum(len(one) > WIDTH for one in kept)
+    left = f"{over}{beyond} more {'row' if beyond == 1 else 'rows'}"
+    said = [f"{left} left out"] if beyond > 0 else []
+    said += [f"{wide} cut after {WIDTH} letters"] if wide else []
+    kept = [one if len(one) <= WIDTH else one[: WIDTH - 1] + "…" for one in kept]
+    kept += [f"… {left}"] if beyond > 0 else []
+    return "\n".join(kept) or NOTHING, f"Of {flag}, {' and '.join(said)}. Hand in the rows that show the change." if said else ""  # fmt: skip

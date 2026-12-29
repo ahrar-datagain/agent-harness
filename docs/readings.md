@@ -34,7 +34,7 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 
 ## As a writer
 
-1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
+1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and its five sentences.
 2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
    steps, and wakes you if you rest.

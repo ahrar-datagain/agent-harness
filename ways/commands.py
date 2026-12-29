@@ -11,7 +11,7 @@ from unittest.mock import patch
 from invented import HOME, SHOP, git, harness, shop, t3
 
 STEPS = {
-    "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work start shelf --offline --files src/prices.py", "work status", "radar threads"),  # fmt: skip
+    "work": ("brief", "radar", "radar claim src/prices.py", "radar who src/prices.py", "work status", "radar threads"),  # fmt: skip
     "checks": ("verify src/prices.py", "sensors src/swallows.py", "verify-changed src/prices.py", "land-check src/prices.py", "leak status", "leak scan --tree"),  # fmt: skip
     "locks": ("lock acquire deploy", "lock status", "lock release deploy --force", "lock status", "migration status"),  # fmt: skip
     "map": ("where the prices", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),  # fmt: skip

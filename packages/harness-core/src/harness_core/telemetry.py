@@ -8,13 +8,11 @@ engineering decisions are driven by measured outcomes:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,8 +23,7 @@ RETENTION_DAYS: Final = 30
 MAX_ROWS: Final = 50_000
 _PRUNE_STRIDE: Final = 250
 TOOK: Final = "took"
-"""How long something took (`usual`). There are few of them, and what a hook counts at every step would push them out within
-days. So they have a limit of their own, and neither kind takes room from the other."""
+"""How long something took (`usual`). They have a limit of their own, so neither kind takes room from the other."""
 MAX_TOOK: Final = 5_000
 
 _DDL: Final = """
@@ -122,81 +119,6 @@ def prune(config: paths.HarnessPaths, *, now: int | None = None) -> int:
         return 0
 
 
-def _only_row(workspace: str, thread: str, ts: int, event: Mapping[str, Any]) -> int:
-    """A number below zero, which SQLite never gives by itself."""
-    day = str(ts // 86_400)
-    name = "\n".join(
-        (workspace, thread, day, str(event["kind"]), str(event.get("rule", "")))
-    )
-    return -1 - (int.from_bytes(hashlib.sha256(name.encode()).digest()[:8]) >> 2)
-
-
-def record_many(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    actor: radar.Actor,
-    events: Sequence[dict[str, Any]],
-    *,
-    now: int | None = None,
-    strict: bool = False,
-) -> None:
-    """Persist a batch of telemetry events in a single O(1) SQLite transaction.
-
-    An event with ``one`` has a single row for each thread, workspace and day, whose ``ok`` says how often it came and whose ``count`` is
-    the sum. Its number is made of these names, so no index is needed to find it, and a report leaves out the days it wasn't asked for."""
-    if not events:
-        return
-    ws = workspace.resolve()
-    ws_id = radar.workspace_id(ws)
-    ws_name = ws.name
-    ts = int(time.time()) if now is None else now
-    rows = [
-        (
-            _only_row(ws_id, actor.thread_id, int(ev.get("ts", ts)), ev)
-            if ev.get("one")
-            else None,
-            int(ev.get("ts", ts)),
-            ws_id,
-            ws_name,
-            actor.thread_id,
-            actor.provider,
-            str(ev["kind"]),
-            1 if ev.get("ok", True) else 0,
-            float(ev.get("duration_ms", 0.0)),
-            str(ev.get("rule", "")),
-            str(ev.get("path", "")),
-            int(ev.get("count", 0)),
-            json.dumps(ev.get("meta") or {}, separators=(",", ":")),
-        )
-        for ev in events
-    ]
-    try:
-        timeout = 0.05 if rows[0][6] in ("hook_text", "hook_busy") else 2.0
-        with open_db(config, write=True, timeout=timeout) as conn:
-            assert conn is not None
-            ones = {row[0] for row in rows if row[0]}
-            ask = "SELECT COUNT(*) FROM events WHERE id IN (SELECT value FROM json_each(?))"  # fmt: skip
-            had = conn.execute(ask, (json.dumps([*ones]),)).fetchone()[0] if ones else 0
-            conn.executemany(
-                """INSERT INTO events(
-                     id, ts, workspace_id, workspace_name, thread_id, provider,
-                     kind, ok, duration_ms, rule, path, count, meta
-                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, ok = ok + 1, count = count + excluded.count""",
-                rows,
-            )
-            max_row = conn.execute("SELECT MAX(id) FROM events").fetchone()
-            max_id = int(max_row[0]) if (max_row and max_row[0] is not None) else 0
-            # A row with a number of its own doesn't move the highest one on. It begins once a day for each thread, so each looks itself.
-            if len(ones) > had or (max_id > 0 and max_id % _PRUNE_STRIDE < sum(not row[0] for row in rows)):  # fmt: skip
-                _prune_conn(conn, now=ts)
-    except HarnessError, OSError, sqlite3.Error:
-        if strict:
-            raise
-        # Telemetry is strictly best-effort and must never interrupt agent work.
-        return
-
-
 def record(
     config: paths.HarnessPaths,
     workspace: Path,
@@ -209,24 +131,20 @@ def record(
     path: str = "",
     count: int = 0,
     meta: dict[str, Any] | None = None,
-    now: int | None = None,
-    strict: bool = False,
 ) -> None:
-    record_many(
-        config,
-        workspace,
-        actor,
-        [
-            {
-                "kind": kind,
-                "ok": ok,
-                "duration_ms": duration_ms,
-                "rule": rule,
-                "path": path,
-                "count": count,
-                "meta": meta or {},
-            }
-        ],
-        now=now,
-        strict=strict,
+    """Best effort: an event that can't be written is lost and never holds up the work it tells of."""
+    ws, ts = workspace.resolve(), int(time.time())
+    row = (
+        *(ts, radar.workspace_id(ws), ws.name, actor.thread_id, actor.provider),
+        *(kind, int(ok), float(duration_ms), rule, path, count),
+        json.dumps(meta or {}, separators=(",", ":")),
     )
+    with suppress(HarnessError, OSError, sqlite3.Error):
+        with open_db(config, write=True) as conn:
+            assert conn is not None
+            ask = """INSERT INTO events(
+                     ts, workspace_id, workspace_name, thread_id, provider,
+                     kind, ok, duration_ms, rule, path, count, meta
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+            if conn.execute(ask, row).lastrowid % _PRUNE_STRIDE == 0:
+                _prune_conn(conn, now=ts)

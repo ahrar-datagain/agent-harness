@@ -323,7 +323,7 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
             key.partition("-")[0] not in configured for key in asked
         ):
             raise Stop(
-                "Name a ticket of the configured project. Set it with harness work config --project KEY."
+                'Name a ticket of the project of this folder, or write `[work] project = "KEY"` into its .harness.toml.'
             )
     return _Requested(asked, ran, workspaces)
 

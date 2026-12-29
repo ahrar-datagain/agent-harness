@@ -859,22 +859,6 @@ def _discover_callers_and_tests(
     return callers[:15], mapped_tests[:15]
 
 
-def _work_in_hand(
-    item: Mapping[str, Any], ruleset: leak.Ruleset | None
-) -> dict[str, Any]:
-    """What a brief says of the work item it is about, its title screened."""
-    title = str(item.get("title") or "")
-    if ruleset is not None and title:
-        if leak.scan_text(ruleset, title, path="work-item").hits:
-            title = "(redacted: matched leak rule)"
-    return {
-        "id": str(item.get("colophon_key") or item.get("id") or ""),
-        "title": title,
-        "status": str(item.get("status") or ""),
-        "branch": str(item.get("branch") or ""),
-    }
-
-
 def gather_review_context(
     workspace: Path,
     targets: Sequence[str] = (),
@@ -929,7 +913,6 @@ def build_consult_packet(
     author_model: str = "",
     prefer_provider: str = "",
     visual_receipt_id: str = "",
-    work_id: str = "",
     include_visual: bool = True,
     force_visual: bool = False,
     screenshot_paths: Sequence[str] = (),
@@ -945,9 +928,6 @@ def build_consult_packet(
     which would otherwise count as `path.home`. The brief as it goes out is read a second time for all else."""
     ws = workspace.resolve()
     policy = load_policy(ws)
-    named = work_id.strip()
-    its_item = work.read_item(config, ws, actor, named) if named else None
-
     if raw_paths:
         scope: set[str] = set()
         for raw in raw_paths:
@@ -956,26 +936,11 @@ def build_consult_packet(
                 raise HarnessError("consult_invalid_target_path")
             scope |= given
         targets = sorted(scope)
-    elif its_item and its_item["files"]:
-        targets = sorted(its_item["files"])
     else:
         claims, _ = radar.active_claims(config, ws)
         targets = radar.owned_paths(claims, radar.actor_ids(actor))
-    if its_item is None:
-        mine = work.open_items_for_thread(config, ws, actor.thread_id)
-        if len(mine) > 1:
-            mine = [
-                item
-                for item in mine
-                if receipts.covers_files(item["files"], every=False)(targets)
-            ]
-        if len(mine) == 1:
-            its_item = work.read_item(config, ws, actor, str(mine[0]["id"]))
-
     high_risk = match_high_risk_paths(targets, policy)
-    active_work = _work_in_hand(its_item, ruleset) if its_item else None
     review_ctx = gather_review_context(ws, targets, ruleset=ruleset)
-    review_ctx["active_work"] = active_work
     expected_repo_trees: set[tuple[str, str]] = set()
     fp_now: receipts.TreeFingerprint | None = None
     fp_targets_vis = list(targets)
@@ -1014,8 +979,6 @@ def build_consult_packet(
                     )
 
     routing_paths = set(fp_targets_vis)
-    if its_item:
-        routing_paths.update(its_item.get("files", ()))
     if review_ctx.get("architecture_excerpt"):
         routing_paths.add(review_ctx["primary_architecture_doc"])
 
@@ -1101,10 +1064,6 @@ def build_consult_packet(
             for r in repos_info
         ]
         _add_line("- Repositories: " + ", ".join(repo_summaries))
-    if active_work:
-        _add_line(
-            f"- Active Work Item: `{active_work['id']}` [{active_work['status']}] — {active_work['title']}"
-        )
     if topic.strip():
         _add_line(f"- Question / Focus: {topic.strip()}")
     if high_risk:
@@ -1376,7 +1335,10 @@ def build_consult_packet(
                         f"  - `{tag}`: `{se['path']}`{pair.format(old)}",
                         scan_line=f"  - `{tag}`: `<VISUAL_PROOF_PNG>`{pair.format('<VISUAL_PROOF_PNG>')}",
                     )
-                if any("before" in se for se in shot_entries):
+                if any(
+                    se.get("before", ui_proof.NOTHING) != ui_proof.NOTHING
+                    for se in shot_entries
+                ):
                     _add_line(
                         "- **BEFORE and AFTER:** Open both pictures of a pair and compare them. The verdict is about the one AFTER the change only."
                     )

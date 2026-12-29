@@ -307,7 +307,6 @@ def run_radar(argv: Sequence[str]) -> int:
             agent=opts.agent,
             dry_run=getattr(opts, "dry_run", False),
         )
-        # What waits in T3's queue comes and goes with it, in entries of its own.
         first = review_hooks.manage("radar", hook_entry, hook_opts, config)
         second = review_hooks.manage("waiting", waiting_entry, hook_opts, config)
         return max(first, second)
@@ -356,7 +355,6 @@ def run_radar(argv: Sequence[str]) -> int:
             try:
                 pulls.leave(config.state, opts.urls, ends, now)
             except ValueError:
-                # Nobody writes over what somebody has decided, also if it is damaged.
                 cli.error(
                     f"{pulls.left_file(config.state)} is damaged. Repair it, or remove it if nothing in it matters."
                 )
@@ -490,7 +488,6 @@ def run_radar(argv: Sequence[str]) -> int:
         )
         return 1 if missing or open_ else 0
 
-    # who <path...> lookup mode
     who_paths = names_typed(ws, getattr(opts, "paths", None), ws_arg)
     if action == "who" and who_paths:
         claims, _ = radar.active_claims(config, ws)
@@ -504,7 +501,6 @@ def run_radar(argv: Sequence[str]) -> int:
         results: list[dict[str, Any]] = []
         for raw in who_paths:
             norm = radar.normalize_claim_path(ws, raw) or raw
-            # Whoever has claimed a folder has claimed what is in it.
             around = (norm, *map(str, PurePosixPath(norm).parents))
             holders = [one for at in around for one in by_path.get(at, [])]
             changing = neighbours_list.holding(everywhere, ws, norm)
@@ -555,10 +551,7 @@ def run_radar(argv: Sequence[str]) -> int:
                     )
         return 0
 
-    # status / who (no paths)
     snap = radar.snapshot(config, ws, self_thread=actor.thread_id, compare_topics=check)
-    if check:
-        parity.require_workspace(snap["leftovers"])
     if as_json:
         if not check:
             snap["leftovers"] = parity.display_snapshot(snap["leftovers"])
@@ -821,8 +814,6 @@ def run_land_check(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int
             print(
                 f"  [scratch] {top['path']} ({top['size_mb']} MB, {top['age_hours']}h old)"
             )
-        if report.get("same_provider_review_warning"):
-            print(f"  [review-warning] {report['same_provider_review_warning']}")
         if report.get("consult_suggestion"):
             print(f"  [consult] {report['consult_suggestion']}")
         vp = cast(dict[str, Any] | None, report.get("visual_proof"))
@@ -927,13 +918,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         "--workspace", type=Path, help="Workspace root (auto-detected by default)."
     )
     cli.add_argument(
-        "--work",
-        dest="work_id",
-        default="",
-        metavar="ID",
-        help="Verify every file of this work item, open or closed, and any path given. Nothing is recorded on the item.",
-    )
-    cli.add_argument(
         "--no-tests",
         action="store_true",
         help="Skip mapped unit tests (lint/typecheck/sensors only).",
@@ -974,7 +958,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     if opts.unmapped:
         if (
             opts.paths
-            or opts.work_id
             or opts.no_tests
             or opts.no_cache
             or opts.no_flaky_retry
@@ -996,15 +979,6 @@ def run_verify_changed(argv: Sequence[str]) -> int:
     targets = _quick_files(
         ws, opts.paths, opts.json, explicit=opts.workspace is not None
     )
-    if opts.work_id:
-        from harness_core import work
-
-        try:
-            targets = work.files_to_run(config, ws, actor, opts.work_id, targets)
-        except work.LocalRefusal as exc:
-            told = {"ok": False, "status": "usage_error", "hint": exc.said}
-            print(json.dumps(told) if opts.json else exc.said)
-            return 2
     report = verify.verify_changed(
         config,
         ws,

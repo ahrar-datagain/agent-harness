@@ -99,7 +99,10 @@ class Links:
             self.shut = report.found.closed
             self.retired = [
                 f"{self.homes[home].provider} / {self.scanner.display(name)}"
-                for home, name in report.retired
+                for home, name, *_ in (
+                    *report.retired,
+                    *(() if repair else report.removed),
+                )
             ]
         else:
             if self.root is None:
@@ -728,26 +731,15 @@ def ui_policy_check(workspace: Path) -> Check:
             str(exc),
             "Correct the UI policy and run doctor again.",
         )
-    version = (
-        "joined"
-        if policy.version_url_joined
-        else "absolute"
-        if policy.version_url
-        else "unset"
-    )
     proof = policy.require_visual_proof or policy.require_visual_review
-    unread = (
-        f". Nothing reads {', '.join(policy.unread)} any more: a walk goes out with `harness ui publish`"
-        if policy.unread
-        else ""
-    )
+    old = [*(f"ui.{key}" for key in policy.unread), *workspace_policy.unread(workspace)]
+    unread = f". Nothing reads {', '.join(old)} any more" if old else ""
     return Check(
         "workspace",
         "workspace.ui_policy",
         "ok",
         f"UI source={Path(policy.source).name} visual={str(proof).lower()} "
-        f"review={str(policy.require_visual_review).lower()} "
-        f"evaluator={str(policy.require_evaluator).lower()} version={version}{unread}",
+        f"review={str(policy.require_visual_review).lower()}{unread}",
     )
 
 
@@ -812,7 +804,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
 
     for repo in repos:
-        with contextlib.suppress(HarnessError):  # Said below, with all else.
+        with contextlib.suppress(HarnessError):
             # harness: allow-loop-io one question for each repository
             if gone := git_packs.lost(repo):
                 code = "workspace.lost_commits"
@@ -822,7 +814,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         for said in clash_left.memories(repos)
     )
 
-    # 1. Nested .git trap. A submodule is a part of the root and no trap.
     unread = ""
     own = child_repos
     if has_root_git and child_repos:
@@ -869,7 +860,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
 
-    # 2. t3.json / worktree bootstrap config
     project: dict[str, Any] = {}
     t3_file = ws / "t3.json"
     if t3_file.is_file():
@@ -927,7 +917,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
 
-    # 3. Rule-file bloat (AGENTS.md / CLAUDE.md >250 lines or >20 KB)
     bloated = gc.scan_rule_bloat(ws)
     if bloated:
         top = bloated[0]
@@ -951,10 +940,8 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
 
-    # 4. Stale/merged linked worktrees
     checks.append(_worktree_check(ws, config, project))
     inventory = parity.leftovers_snapshot(config, ws)
-    parity.require_workspace(inventory)
     for repo in inventory["repos"]:
         if repo.get("line_source") == "no_remote":
             checks.append(
@@ -1016,7 +1003,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
     checks.extend(_copies_checks(config))
     checks.extend(_notes_checks(ws, config))
 
-    # 5. How this project is tested
     how = needs.told(ws, asked=True)
     unknown = how == needs.UNKNOWN
     checks.append(
@@ -1032,7 +1018,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
         )
     )
 
-    # 6. Colophon work-item connectivity & project discovery (read-only)
     cstatus = colophon_tickets.whoami()
     if cstatus.authenticated and cstatus.tickets_enabled:
         list_refused = ""
@@ -1040,8 +1025,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             projs = colophon_tickets.list_projects()
         except colophon_tickets.TicketCallError as exc:
             projs = []
-            # The doctor is given no rules. The answer is shown only after the rules every command loads
-            # for this workspace have read all of it; the code always stands beside it.
             said = colophon_tickets.workspace_reason(exc, ws, config)
             list_refused = f"{exc.code}: {said}" if said else exc.code
         pkey, psrc = colophon_tickets.discover_project(ws, projects=projs)
@@ -1063,7 +1046,7 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                     f"Colophon signed in, but its project list could not be read ({list_refused})."
                     if list_refused
                     else "Colophon signed in, but no project key mapped for this workspace.",
-                    'Add `[work] project = "KEY"` to .harness.toml or run `harness work config --project KEY`.',
+                    'Add `[work] project = "KEY"` to .harness.toml.',
                     True,
                 )
             )
@@ -1074,7 +1057,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
                 "workspace.colophon",
                 "you",
                 f"Colophon tickets offline ({cstatus.reason or 'not signed in'}); local fallback active.",
-                # A build that is not the installed release has a program only when one is named.
                 colophon_tickets.NAME_THE_PROGRAM
                 if cstatus.reason == colophon_tickets.PROGRAM_NOT_NAMED
                 else "Run `colophon login` to enable Colophon ticket sync.",
@@ -1082,7 +1064,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
             )
         )
 
-    # 7. The browser that signs in for `harness vault sign-in`
     br = ui_proof.probe_browser_runtime()
     if br["ready"]:
         chrome_tag = (
