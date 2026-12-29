@@ -285,8 +285,11 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
     are new and have more to do with each other than with the rest are a new part, if they are not too few. If the parts have
     become a good deal worse than what one would find today, they are found anew, and `match` keeps what can be kept."""
     floor = SMALLEST * sum(size.values())
-    parts = {part: some & near.keys() for part, some in before.items()}
-    parts = {part: some for part, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+
+    def remaining(parts: Parts) -> Parts:
+        return {n: some for n, some in parts.items() if some and _lines(size, some) >= floor / 4}  # fmt: skip
+
+    parts = remaining({n: some & near.keys() for n, some in before.items()})
     old = {file for some in parts.values() for file in some}
     fresh = {file: {other: much for other, much in row.items() if other not in old} for file, row in near.items() if file not in old}  # fmt: skip
     for some in groups(fresh, 1.0) if fresh else []:
@@ -295,6 +298,10 @@ def go_on(near: Around, size: Mapping[str, int], before: Parts, next_: int) -> P
             next_ += 1
     settle(near, parts)
     _belong(near, parts)
+    left = remaining(parts)
+    if len(left) < len(parts):
+        parts = left
+        settle(near, parts)
     now = group(near, size)
     no_room = len(parts) >= MOST and swallows(size, parts.values()) and not swallows(size, now)  # fmt: skip
     if not parts or no_room or quality(near, parts.values()) < STILL_RIGHT * quality(near, now):  # fmt: skip
