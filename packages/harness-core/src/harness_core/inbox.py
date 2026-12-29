@@ -34,51 +34,8 @@ def native_session(session: object) -> str:
     return next((value for _, value in native_markers()), "")
 
 
-def emit(hook: str, payload: Any, reply: Object | str) -> None:
-    """Count only text actually emitted, including plain PreCompact instructions."""
+def emit(reply: Object | str) -> None:
     print(reply if isinstance(reply, str) else json.dumps(reply), flush=True)
-    record_hook(hook, payload, reply)
-
-
-def record_hook(
-    hook: str, payload: Any, reply: Object | str = "", *, skipped_busy: bool = False
-) -> None:
-    if not reply and not skipped_busy:
-        return
-    try:
-        if isinstance(reply, str):
-            size = len(reply)
-        else:
-            size = len(reply.get("hookSpecificOutput", {}).get("additionalContext", ""))
-            size += len(reply.get("systemMessage", ""))
-            for step in reply.get("injectSteps", []):
-                size += len(step.get("systemMessage", {}).get("systemMessage", ""))
-        if not size and not skipped_busy:
-            return
-        record_texts(payload, [(hook, size)], skipped_busy)
-    except Exception:
-        print("Harness hook text count unavailable.", file=sys.stderr)
-
-
-def record_texts(
-    payload: Any, sizes: list[tuple[str, int]], skipped_busy: bool = False
-) -> None:
-    """All texts of one answer share the same workspace and transaction."""
-    try:
-        from harness_core import paths, radar, telemetry
-
-        data = cast(Object, payload) if isinstance(payload, dict) else {}
-        sid = native_session(data.get("conversationId") or data.get("session_id"))
-        label = hashlib.sha256(sid.encode()).hexdigest() if sid else "unattributed"
-        config = paths.resolve()
-        workspace = radar.resolve_workspace(Path(data.get("cwd") or os.getcwd()))
-        actor = radar.Actor(label, "hook", False)
-        kind = "hook_busy" if skipped_busy else "hook_text"
-        # The clock speaks after every step. As events of their own its words were three quarters of all telemetry, so it has one a day.
-        rows = [dict(kind=kind, rule=hook, count=size, one=hook == "clock") for hook, size in sizes]  # fmt: skip
-        telemetry.record_many(config, workspace, actor, rows, strict=True)
-    except Exception:
-        print("Harness hook text count unavailable.", file=sys.stderr)
 
 
 def identity(path: Path) -> str:
@@ -379,15 +336,13 @@ def main() -> None:
                 base, policy, provider, event, cast(Object, payload), profile
             )
         if reply and event != "PreToolUse" and "library" in policy:
-            # Only the approved adapter can load telemetry after reader execution.
             sys.path.append(policy["library"])
     except OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError:
-        # The launcher already scoped this invocation to the reviewed workspace.
         reply = (
             deny(acp, STALE) if event == "PreToolUse" else context(event, acp, STALE)
         )
     if acp or reply:
-        emit("inbox", payload, reply)
+        emit(reply)
 
 
 if __name__ == "__main__":

@@ -104,7 +104,7 @@
       {
         "bytes": 3974,
         "path": "references/coordination.md",
-        "sha256": "24ee87c46bb62681ad2f4fda67981190bd84ffeedc6a3c915428a2b73a564537"
+        "sha256": "27ec2c5f4a28a98003e68b51df8cd57d556dd5b2ac24b26586a14c7bb818b3c2"
       },
       {
         "bytes": 3926,
@@ -240,14 +240,14 @@
         "sha256": "8f23e7a58281440d9bc82371dfce76637f118775d0e35c485f05810e6bbdd9a0"
       },
       {
-        "bytes": 4546,
+        "bytes": 4554,
         "path": "scripts/capacity_budget.py",
-        "sha256": "db01b1bbc410a169e3d665b386f02df132fb471154b275ea15dc57844414a892"
+        "sha256": "e73e687fc3312d7c4f2d5295f270047fb4052c91cb0e6a0900d59b1b91e0d4ab"
       },
       {
-        "bytes": 8105,
+        "bytes": 8140,
         "path": "scripts/complexity_checks.py",
-        "sha256": "1fd01be2047b015a6b8614678c66e600ff451537c63a65020c8c85d21cf4e55d"
+        "sha256": "e27cff6a93ce9113b77b1bcb5793e36fad532e2fc5aef14e6068859c751ca557"
       },
       {
         "bytes": 5938,
@@ -349,14 +349,14 @@
         "sha256": "700107cfb7a1a88eea7715dd71331c21f3aad1610d7cd089ec4fce3ccabc3f15"
       },
       {
-        "bytes": 13525,
+        "bytes": 13393,
         "path": "scripts/frame_scan.py",
-        "sha256": "3f91abbb1ff930d21c7e2292ab2685063e9ebca670c33d329fc741d01b0b48c6"
+        "sha256": "7a85c6acb9ad11e35bd6738d5be4facbedb31902a43bafdeca290d140cfd1b17"
       },
       {
-        "bytes": 15855,
+        "bytes": 15814,
         "path": "scripts/record.py",
-        "sha256": "71275a40f1ad3180a446cbfa61eb7cbfb5fa8e0d20609446bef4cb580c3d6464"
+        "sha256": "d7b0cd4375112058bb8f86a035f9b311e3dbd4379bb305f45904c24e6cc44c5f"
       }
     ]
   }

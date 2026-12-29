@@ -24,8 +24,10 @@ from harness_core import (
     desk,
     files,
     goes_on,
+    landing,
     neighbours,
     neighbours_list,
+    older,
     older_git,
     parity,
     paths,
@@ -251,6 +253,7 @@ class Look:
         self.reads = readings.known(state, world, self.now)
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
+        self.lands = min((landing.since(paths.resolve(state_dir=str(state)), root) for id_, root in older.repositories(state).items() if id_ in self.repos), default=float("inf"))  # fmt: skip
         self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}  # fmt: skip
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip
@@ -263,14 +266,10 @@ class Look:
         self._collect()
         self.builds = {who for who, _ in self.hands}
         self.files = _files(state)
-        # Who has changed something that isn't on the published line yet.
         self.holds = {threads.follow(world.moves, who) for (id_, _), by in (self.files.changes if self.files else {}).items() if id_ in self.repos for who in by}  # fmt: skip
         self.above: dict[str, list[str]] = {}
-        # The commits of its own that each hand-in has, and where they are.
         self.own: dict[str, tuple[str, Path, list[str]]] = {}
-        # Hand-ins that name what was the tip of the line before them: they bring no commit, and are done when somebody says so.
         self.bare: set[str] = set()
-        # Commits that this machine doesn't have, so it can't see what became of them.
         self.missing: set[str] = set()
         self.unconfirmed: dict[tuple[Address, str], str] = {}
         self.read_in: defaultdict[tuple[Address, str], set[str]] = defaultdict(set)
@@ -280,14 +279,10 @@ class Look:
         self.old: list[str] = []
         self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
         self.landed: set[str] = set()
-        # On the line, but not in what runs.
         self.goes: set[str] = set()
-        # On the line where nobody can say here what runs.
         self.unseen: set[str] = set()
         self.came: dict[str, Came] = {}
-        # What runs had it and has taken it out again.
         self.back: set[str] = set()
-        # What went into a later hand-in of the same thread.
         self.went_in: set[str] = set()
         self._git()
 
@@ -391,7 +386,7 @@ class Look:
                 full = dict(zip(names, who_has.commits_of(runs.repo, names), strict=True))  # fmt: skip
                 there = {one for one in full.values() if one}
                 self.missing -= {name for name, one in full.items() if one}
-                was = tips_since(runs.repo, runs.ref)
+                was = _tips(runs.repo, runs.ref)
                 self.bare |= {hand.tip for hand in hands.values() if was.get(full[hand.tip], hand.when) < hand.when}  # fmt: skip
                 above = parity.outside(runs.repo, there, [runs.line]) if there else {}
                 self.above |= above
@@ -746,7 +741,6 @@ class Look:
         if lead and (not read or read.state == readings.VOID):
             read = self._earlier(who.address, lead, unit, hand) or read
         one.round = read.round if read else 0
-        # A reading has the time at which it began. Its verdict came later.
         said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
             self.unconfirmed.pop((who.address, hand.tip), None)
@@ -760,7 +754,6 @@ class Look:
             reader = self.world.now(read.reader) if read.reader[1] else None
             works = reader and self.how(reader) == "running"
             one.state = READING
-            # T3 records the start on the reader's machine. The hand-in and verdict use the writer's clock.
             machine = read.reader[0]
             shift = (
                 self.world.readings[machine][0]
@@ -789,15 +782,14 @@ class Look:
                 self._hold(one, SILENCE, max(said, who.last), whom, "wakes it for the repair", "it has to repair something, and nobody is at it")  # fmt: skip
         elif read and read.state == readings.GO:
             one.state, one.since = READY, said
-            one.next, one.by = "lands on the main line", self.called(whom)
-            self._hold(one, LANDING, one.since, whom, "puts it on the main line", "read and right")  # fmt: skip
+            one.next, one.by = "lands on the main line", self._puts(hand, whom)
+            self._hold(one, LANDING, one.since, whom, self._lands(hand), "read and right")  # fmt: skip
         else:
             plan = self.reads.plan(self.world.now(lead), unit) if lead else None
             if plan and not plan.target and not plan.joined:
-                one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self.called(whom)  # fmt: skip
-                self._hold(one, LANDING, hand.began, whom, "puts it on the main line", "nobody has to read it")  # fmt: skip
+                one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
+                self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
             elif not plan and not read and hand.tip not in self.reads.waits and (who.address, hand.tip) not in self.unconfirmed:  # fmt: skip
-                # Nobody has named a reader there, so whoever gave the work looks at it.
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
@@ -819,7 +811,6 @@ class Look:
                     self._hold(one, READER, hand.began, whom, does)
         one = self._asked(one, self.asks.get(who.address, ()), only=unit)
         if possible := self.unconfirmed.get((who.address, hand.tip)):
-            # A viewer may see only the next step. Naming another reader could lift a real hold.
             role, contact = ("The writer", who.address) if open_ else ("The lead", whom)
             doubt = f"the hand-in repository is unconfirmed, so {possible}"
             step = f"{doubt}. {role} can confirm which repository it came from."
@@ -834,7 +825,6 @@ class Look:
                     "confirms the repository of this hand-in",
                 )
             else:
-                # A separate question or stop still comes first.
                 if one.held and one.held.cause == STOPPED:
                     one.next, one.by = "readers are stopped", self.called(whom)
                     one.held = one.held._replace(
@@ -845,6 +835,12 @@ class Look:
                 if one.held:
                     one.held = one.held._replace(says=f"{one.held.says} · {doubt}")
         return one
+
+    def _puts(self, hand: _Hand, whom: Address | None) -> str:
+        return "the harness" if hand.when >= self.lands else self.called(whom)
+
+    def _lands(self, hand: _Hand) -> str:
+        return "sees in `harness live` what it waits for" if hand.when >= self.lands else "puts it on the main line"  # fmt: skip
 
     def _works(self, who: Who, name: str, line: desk.Line | None) -> Unit:
         """What a thread has in hand now."""
@@ -958,7 +954,7 @@ class Look:
         return one
 
 
-def tips_since(repo: Path, ref: str) -> dict[str, float]:
+def _tips(repo: Path, ref: str) -> dict[str, float]:
     """Since when each commit was the tip of the line, as far back as Git's own log of it goes here."""
     log = parity.read(repo, "log", "-g", "-n", "200", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
     rows = [row.split("\0") for row in log.decode(errors="replace").splitlines() if "@{" in row]  # fmt: skip
@@ -1624,7 +1620,7 @@ def _held(held: Held, say: Callable[[str, str], str]) -> Row:
 
 def work(graph: Graph, *, inside: bool = False) -> Row:
     """The body `work` of the views of a project. No private name goes into it, unless it stays `inside`, with an agent here."""
-    texts = ([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits] + [text for unit in graph.units if unit.held for text in (unit.held.says, unit.held.acts, unit.held.does)])  # fmt: skip
+    texts = ([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title, unit.who.machine)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits] + [text for unit in graph.units if unit.held for text in (unit.held.says, unit.held.acts, unit.held.does)])  # fmt: skip
     fine = {text: text for text in texts if text} if inside else public(texts)
 
     def say(text: str, other: str = "") -> str:
@@ -1649,7 +1645,7 @@ def work(graph: Graph, *, inside: bool = False) -> Row:
                 "who": None if unit.closed else {
                     "title": say(unit.who.title, unit.ticket),
                     "link": unit.who.link,
-                    "machine": unit.who.machine,
+                    "machine": say(unit.who.machine),
                     "state": unit.who.state,
                     "last": round(unit.who.last),
                     **({"now": unit.who.now} if unit.who.now else {}),
@@ -1710,12 +1706,12 @@ def beside(body: Row, thread: Address, ticket: str = "", *, new: bool = False) -
 _BEFORE: Final = 40
 
 
-def live(state: Path, graph: Graph) -> Row:
+def live(state: Path, graph: Graph, first: Collection[str] = ()) -> Row:
     """The body `live`: what runs, on how many places, what comes next, and what came before. Which version runs only stands there where this
-    machine has seen it."""
+    machine has seen it. It is that of one of the repositories that are named `first`, if one of them has any."""
     found: Row = {"format": FORMAT, "made": round(graph.at)}
     every = running.All(state)
-    for repo in sorted(graph.repos):
+    for repo in sorted(graph.repos, key=lambda repo: (repo not in first, repo)):
         with suppress(HarnessError, OSError, ValueError):
             if not (runs := every.of(repo)) or not runs.tip:
                 continue

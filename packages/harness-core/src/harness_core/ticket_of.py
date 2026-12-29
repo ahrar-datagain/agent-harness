@@ -1,7 +1,7 @@
 """Which ticket a thread works on, and how far its record says it is.
 
 This is the one place for it: the list of threads, the packet for a new piece and the tickets themselves all ask here. Nobody has to
-say it. It is read from what is there anyway: the order, the title, the record of the piece, a work item that was begun, the branch,
+say it. It is read from what is there anyway: the order, the title, the record of the piece, the branch,
 and the thread that gave the work. Only what names a ticket as the thread's own counts. An order that merely mentions one says nothing
 about whose it is, and then the thread has none.
 
@@ -28,7 +28,6 @@ from harness_core import (
     receipts,
     t3_runs,
     threads,
-    work,
 )
 from harness_core.errors import HarnessError
 from harness_core.neighbours import Row
@@ -195,7 +194,7 @@ def written(thread: threads.Thread) -> str:
     return ""
 
 
-def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], started: tuple[str, float], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
+def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], commit: tuple[str, float], record: tuple[str, float], keys: Collection[str], now: float) -> Row:  # fmt: skip
     """What each place says now, and which of them spoke last."""
     from harness_core import packet
 
@@ -203,7 +202,6 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
     said: Row = {
         "title": heading(thread.title, keys),
         "record": heading(record[0], keys),
-        "work": next(iter(_ours([started[0]], keys)), ""),
         "commit": next(iter(_ours([commit[0]], keys)), ""),
         "branch": "",
         "order": last.get("order", ""),
@@ -222,24 +220,19 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
         since = orders[0][0] if orders else thread.last or now
         ticket = said["title"] or said["record"] or said["order"] or said["branch"]
         if new:
-            # The title may still be that of the first piece, and the record too, unless it was written since.
             since, ticket = new[-1]
             ticket = ticket or (said["record"] if record[1] > since else "")
-        if said["work"] and started[1] >= (new[-1][0] if new else 0):
-            ticket, since = said["work"], started[1]
         if said["commit"] and commit[1] >= since:
             ticket, since = said["commit"], since if ticket in ("", said["commit"]) else commit[1]  # fmt: skip
     else:
         ticket, since = last.get("ticket", ""), last.get("since", now)
         spoke = [(when, name) for when, name in new]
-        for place, when in (("branch", now), ("title", now), ("record", now), ("work", started[1] or now), ("commit", commit[1] or now)):  # fmt: skip
-            # That one no longer names a ticket ends nothing: a branch goes, and the work goes on.
+        for place, when in (("branch", now), ("title", now), ("record", now), ("commit", commit[1] or now)):  # fmt: skip
             if said[place] and said[place] != last.get(place, ""):
                 spoke.append((when, said[place]))
         if spoke:
             since_, ticket_ = max(spoke, key=lambda one: one[0])
             if ticket_ != ticket:
-                # What had no ticket until its commit named one has belonged to that from the beginning.
                 since = since if not ticket and ticket_ == said["commit"] else since_
                 ticket = ticket_
     if new:
@@ -265,17 +258,6 @@ def _orders(ids: Mapping[str, str]) -> tuple[dict[str, list[tuple[float, str]]],
         found[thread].append((threads._seconds(at), str(text or "")))  # pyright: ignore[reportPrivateUsage]
         until[thread] = at
     return found, until
-
-
-def _began(config: paths.HarnessPaths, open_: Collection[threads.Thread]) -> dict[str, tuple[str, float]]:  # fmt: skip
-    """The ticket of the work item that each thread has begun. Whoever has several open works on one of them, and nobody can say which."""
-    found: dict[str, tuple[str, float]] = {}
-    # harness: allow-loop-io one small store for each project with open threads
-    for root in sorted({one.root for one in open_ if one.root}):
-        with suppress(HarnessError, OSError, sqlite3.Error):
-            mine = [one.id for one in open_ if one.root == root]
-            found |= {id_: its[0] for id_, its in work.begun_tickets(config, Path(root), mine).items() if len(its) == 1}  # fmt: skip
-    return found
 
 
 def everywhere(config: paths.HarnessPaths, open_: Collection[threads.Thread], heard: Collection[str], now: float) -> Row:  # fmt: skip
@@ -313,12 +295,10 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     state = config.state
     kept = _all(state)
     before = json.dumps(kept, sort_keys=True)
-    began = _began(config, open_)
     commits = kept.get(_COMMITS, {})
     try:
         orders, until = _orders({one.id: str(kept.get(one.id, {}).get("until", "")) for one in open_})  # fmt: skip
     except HarnessError, sqlite3.Error, OSError:
-        # T3 is just being replaced. What was known stays, and the next look reads on from there.
         orders, until = {}, {}
     said: Row = {}
     for one in open_:
@@ -326,11 +306,10 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
         if not last and not orders.get(one.id):
             continue
         record = _record(one)
-        row = _speaks(one, last, orders.get(one.id, []), began.get(one.id, ("", 0.0)), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)  # fmt: skip
+        row = _speaks(one, last, orders.get(one.id, []), tuple(commits.get(one.id, ("", 0.0))), record, keys, now)  # fmt: skip
         row["until"] = until.get(one.id) or last.get("until", "")
         row["parent"], row["at"] = one.parent, now
         kept[one.id] = {**row, "at": last.get("at", now) if {**last, "at": 0} == {**row, "at": 0} else now}  # fmt: skip
-        # A record of the piece before says nothing about this one.
         fits = row["ticket"] and row["record"] in ("", row["ticket"]) and record[1] >= row["since"]  # fmt: skip
         said[one.id] = {"steps": steps(record[0]) if fits else []}
     for id_ in said:
@@ -339,7 +318,6 @@ def look(config: paths.HarnessPaths, open_: Collection[threads.Thread], keys: Co
     if json.dumps(kept, sort_keys=True) != before:
         old = [name for name, one in kept.items() if name not in said and now - one.get("at", now) > _KEPT_S]  # fmt: skip
         with migration_view.writing(state, store(state)) as db:
-            # What isn't about a thread is written by others, perhaps just now.
             neighbours_list.keep_all(db, now, {name: one for name, one in kept.items() if name[0] != "\t"})  # fmt: skip
             db.executemany("DELETE FROM kept WHERE name = ?", [(name,) for name in old])
     return {id_: one for id_, one in said.items() if one["ticket"]}

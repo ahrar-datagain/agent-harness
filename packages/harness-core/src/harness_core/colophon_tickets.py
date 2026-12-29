@@ -14,15 +14,13 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
-from harness_core import fs, installation, leak, paths, radar, workspace_policy
+from harness_core import installation, leak, paths, radar, workspace_policy
 from harness_core.errors import HarnessError
 from harness_core.leak.review import WorkspaceScan
 from harness_core.stopping import Stopping
@@ -36,15 +34,11 @@ _SITE_ROW_RE: Final = re.compile(
     r"(?P<visibility>public|unlisted|password|restricted|private)\s+"
     r"(?P<url>https?://\S+)\s*$"
 )
-# What a create can carry besides its summary and description. These are input checks, not capacity limits:
-# one argument to the ticket CLI stays far below Linux's 131,072-byte cap for a single argument, and a pending
-# create is stored whole in its work item's row.
 MAX_CREATE_FIELDS: Final = 50
 MAX_FIELD_VALUE_BYTES: Final = 8192
 MAX_LABELS: Final = 50
 MAX_NAME_CHARS: Final = 80
 MAX_ASSIGNEE_CHARS: Final = 254
-MAX_OPTIONS_SHOWN: Final = 12
 FIELD_ID_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
 _LABEL_RE: Final = re.compile(r"[^\s,]{1,64}")
 # What Colophon's client takes as a conversation: exactly these members beside `kind`, and for a session its machine.
@@ -57,17 +51,12 @@ _CONVERSATIONS: Final = {
     },
 }
 
-# A fact about the Colophon server, read on 2026-12-21: it keeps the answer stored under an idempotency key for
-# this many days (its TICKETS_IDEMPOTENCY_DAYS default). After that, the same create sent again is a new create.
-IDEMPOTENCY_KEY_DAYS: Final = 7
-
 # Names an issue type can require that `colophon issue create` (0.20.0) has no option to send.
 UNSENDABLE_ON_CREATE: Final = frozenset(
     {"components", "fix_versions", "affects_versions", "due", "estimate", "remaining"}
 )
 # Names every create already satisfies.
 _ALWAYS_PRESENT: Final = frozenset({"summary", "type", "status", "reporter"})
-_NEEDS_RE: Final = re.compile(r"^(?:issues\[\d+\]\.)?an? .{1,120}? needs (.{1,400})$")
 REASON_MAX_CHARS: Final = 500
 _REASON_SCAN_CHARS: Final = 4000
 _SERVICE: Final = "https://api.usercontent.colophon.fyi"
@@ -246,19 +235,6 @@ class CreateFields:
                 for key, value in cast(Mapping[Any, Any], fields).items()
             ],
         )
-
-
-def parse_field_pairs(pairs: Sequence[str]) -> list[tuple[str, str]]:
-    """Split repeated ``id=value`` arguments at the first ``=``; the checks are in `create_fields`."""
-    out: list[tuple[str, str]] = []
-    for pair in pairs:
-        name, sep, value = pair.partition("=")
-        if not sep:
-            raise HarnessError(
-                "work_field_invalid", detail={"reason": "expected_id_equals_value"}
-            )
-        out.append((name.strip(), value))
-    return out
 
 
 def create_fields(
@@ -481,48 +457,16 @@ def parse_project_requirements(raw: Any) -> ProjectRequirements:
     return ProjectRequirements(tuple(types), tuple(fields))
 
 
-def project_requirements(
-    project_key: str,
-    *,
-    binary: str | None = None,
-    timeout: int = 12,
-    ruleset: leak.Ruleset | None = None,
-) -> ProjectRequirements:
+def project_requirements(project_key: str, *, timeout: int = 12) -> ProjectRequirements:
     """One read-only call for a project's issue types and what each requires (`colophon project export KEY`)."""
-    proc = _run_colophon(
-        ["project", "export", project_key], binary=binary, timeout=timeout
-    )
+    proc = _run_colophon(["project", "export", project_key], timeout=timeout)
     if proc.returncode != 0:
-        raise _refused("colophon_project_export_failed", proc, ruleset)
+        raise _refused("colophon_project_export_failed", proc)
     try:
         raw: Any = json.loads(proc.stdout)
     except ValueError:
         raise HarnessError("colophon_project_config_invalid") from None
     return parse_project_requirements(raw)
-
-
-def required_names(reason: str) -> tuple[str, ...]:
-    """The names in Colophon's "a <Type> needs a, b" sentence, or none when it is not that sentence.
-
-    The ticket CLI prints the sentence and drops the structured list, so this reads the sentence as Colophon
-    0.20.0 writes it. A name that does not look like an id means the sentence is something else: nothing is guessed.
-    """
-    match = _NEEDS_RE.match(reason.strip())
-    if match is None:
-        return ()
-    names = tuple(part.strip() for part in match.group(1).split(","))
-    if not names or any(not FIELD_ID_RE.fullmatch(name) for name in names):
-        return ()
-    return names
-
-
-def key_was_reused(reason: str) -> bool:
-    """True for Colophon's refusal of an idempotency key that already answered a different request.
-
-    Colophon stores a key only when the write succeeded, so this refusal means an earlier attempt went through.
-    """
-    lowered = reason.lower()
-    return "idempotency-key" in lowered and "different request" in lowered
 
 
 @dataclass(frozen=True)
@@ -961,16 +905,13 @@ def list_issues(
 def view_issue(
     issue_key: str,
     *,
-    binary: str | None = None,
     timeout: int = 12,
 ) -> dict[str, Any] | None:
     """Read-only view of a single Colophon issue.
 
     A refused read raises `TicketCallError` with Colophon's reason; ``None`` only means the answer was not an issue.
     """
-    proc = _run_colophon(
-        ["issue", "view", issue_key, "--json"], binary=binary, timeout=timeout
-    )
+    proc = _run_colophon(["issue", "view", issue_key, "--json"], timeout=timeout)
     if proc.returncode != 0:
         raise _refused("colophon_issue_view_failed", proc)
     try:
@@ -995,79 +936,6 @@ def ticket_time(value: str) -> float:
     return at.timestamp()
 
 
-HISTORY_UNAVAILABLE: Final = "ticket history could not be read"
-
-
-def late_move_obstacle(
-    ticket: str,
-    binary: str,
-    live: int,
-    previous: int,
-    since: int,
-) -> str:
-    """A late close never undoes a move that somebody made after it.
-
-    Require every version back to the original request, or the close time if
-    unversioned. The CLI exposes only the newest page, with no next cursor.
-    """
-    unknown = "ticket history is incomplete or invalid"
-    if type(live) is not int or live < 1 or live < previous:
-        return unknown
-    # Version 1 is creation. Its initial status is not a transition.
-    if live == previous or live == 1:
-        return ""
-    try:
-        reply = _run_colophon(
-            ["issue", "history", ticket, "--json", "--limit", "200"], binary=binary
-        )
-        if reply.returncode:
-            return HISTORY_UNAVAILABLE
-        history: list[dict[str, Any]] = json.loads(reply.stdout)
-        for row in history:
-            if type(row["version"]) is not int or row["version"] != live:
-                return unknown
-            if not previous and ticket_time(row["at"]) < since:
-                return ""
-            kind = row["kind"]
-            change = row.get("changes")
-            if (
-                not isinstance(kind, str)
-                or not kind
-                or (change is not None and not isinstance(change, dict))
-            ):
-                return unknown
-            # Decisions can span several versions. Only the status delta is a move.
-            if change and "status" in change:
-                status = row["changes"]["status"]
-                before, after = status["from"], status["to"]
-                if not all(isinstance(s, str) and s for s in (before, after)):
-                    return unknown
-                return f"ticket moved from {before} to {after} after this close"
-            if kind == "transitioned" or "status" in (row.get("fields") or []):
-                return unknown
-            live -= 1
-            if live == max(previous, 1):
-                return ""
-    except HarnessError, OSError:
-        return HISTORY_UNAVAILABLE
-    except ValueError, KeyError, TypeError, OverflowError:
-        return unknown
-    return unknown
-
-
-def _parse_json_or_key(text: str) -> dict[str, Any]:
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            raw = json.loads(stripped)
-            if isinstance(raw, dict):
-                return cast(dict[str, Any], raw)
-        except ValueError:
-            pass
-    match = ISSUE_KEY_RE.search(stripped)
-    return {"key": match.group(1)} if match else {"raw": stripped[:300]}
-
-
 def takes_conversation(ref: Mapping[str, Any]) -> bool:
     """Whether Colophon's client takes this conversation. With any other it refuses the whole command.
 
@@ -1084,254 +952,6 @@ def takes_conversation(ref: Mapping[str, Any]) -> bool:
             for name, rule in members.items()
         )
     )
-
-
-def create_issue(
-    project_key: str,
-    summary: str,
-    *,
-    issue_type: str = "",
-    priority: str = "",
-    description: str = "",
-    labels: Sequence[str] = (),
-    parent: str = "",
-    assignee: str = "",
-    fields: Mapping[str, str] | None = None,
-    conversation: Mapping[str, Any] | None = None,
-    idempotency_key: str = "",
-    ruleset: leak.Ruleset | None = None,
-    binary: str | None = None,
-    timeout: int = 15,
-) -> dict[str, Any]:
-    """Create a Colophon issue after checking and leak-screening everything it carries."""
-    clean_summary = " ".join(summary.split()).strip()
-    if not clean_summary:
-        raise HarnessError("work_summary_required")
-    carried = create_fields(
-        issue_type=issue_type,
-        priority=priority,
-        parent=parent,
-        assignee=assignee,
-        labels=labels,
-        fields=list((fields or {}).items()),
-    )
-    ensure_no_leaks(
-        [
-            ("summary", clean_summary),
-            ("description", description),
-            ("type", carried.issue_type),
-            ("priority", carried.priority),
-            ("assignee", carried.assignee),
-            *[("labels", label) for label in carried.labels],
-            *[("field_id", name) for name, _ in carried.fields],
-            *[(f"field:{name}", value) for name, value in carried.fields],
-        ],
-        ruleset=ruleset,
-    )
-    args = ["issue", "create", "--project", project_key, "--summary", clean_summary]
-    if carried.issue_type:
-        args.extend(["--type", carried.issue_type])
-    if carried.priority:
-        args.extend(["--priority", carried.priority])
-    if carried.labels:
-        args.extend(["--labels", ",".join(carried.labels)])
-    if carried.parent:
-        args.extend(["--parent", carried.parent])
-    if carried.assignee:
-        args.extend(["--assignee", carried.assignee])
-    for name, value in carried.fields:
-        args.extend(["--field", f"{name}={value}"])
-    # Where a ticket was made is a remark and never keeps it from being made. An operation that waits since an older
-    # version can hold one that the client refuses. It is left out each time, so every replay is the same request.
-    if conversation and takes_conversation(conversation):
-        args.extend(
-            ["--created-in", json.dumps(dict(conversation), separators=(",", ":"))]
-        )
-    if idempotency_key.strip():
-        args.extend(["--idempotency-key", idempotency_key.strip()])
-
-    cleanup = ExitStack()
-    try:
-        if description.strip():
-            area = cleanup.enter_context(fs.temporary_area("harness-colophon-"))
-            name = "description.md"
-            area.write_new(name, description.encode())
-            saved = area.info(name)
-            if saved is None:
-                raise HarnessError("file_identity_changed")
-            cleanup.callback(area.remove_file, name, saved)
-            args.extend(["--description-file", str(area.path / name)])
-        # Without `--created-in` the client takes the place from this variable. Then a wrong one would keep the ticket
-        # from being made, and a replay from another shell would be another request under the same key.
-        env = {k: v for k, v in os.environ.items() if k != "COLOPHON_CONVERSATION"}
-        proc = _run_colophon(args, binary=binary, timeout=timeout, env=env)
-    finally:
-        # A cleanup refusal must never turn a completed create into a retry.
-        try:
-            cleanup.close()
-        except HarnessError, OSError:
-            print("warning colophon_description_cleanup_failed", file=sys.stderr)
-    if proc.returncode != 0:
-        # An assignee is personal data: it is sent, and never shown, even when Colophon's answer repeats it.
-        personal = (carried.assignee,) if carried.assignee.lower() != "me" else ()
-        raise _refused("colophon_create_failed", proc, ruleset, hide=personal)
-    parsed = _parse_json_or_key(proc.stdout)
-    if not parsed.get("key"):
-        raise TicketCallError(
-            "colophon_create_no_key", ticket_reason(proc.stdout, ruleset)
-        )
-    return parsed
-
-
-def _write_answer(
-    proc: subprocess.CompletedProcess[str],
-    verb: str,
-    key: str,
-    text: str,
-    idem: str,
-    ruleset: leak.Ruleset | None,
-) -> dict[str, Any]:
-    if proc.returncode:
-        error = _refused(f"colophon_{verb}_failed", proc, ruleset, hide=(idem, text))
-        # The CLI shares exit 1 across service refusals and lost answers.
-        why = error.reason.lower()
-        if idem and (
-            proc.returncode != 1
-            or not why
-            or key_was_reused(why)
-            or re.search(
-                r"^could not (reach|confirm)|^the server did not confirm|^(429|5\d\d)$|\bbusy\b|still running|in progress|timed? out|connection (reset|lost|refused)|^fetch failed|^no answer",
-                why,
-            )
-        ):
-            raise HarnessError("colophon_answer_unknown")
-        if idem:
-            try:
-                issue = view_issue(key, binary=proc.args[0])
-            except TicketCallError:
-                raise HarnessError("colophon_answer_unknown") from None
-            if not issue:
-                raise HarnessError("colophon_answer_unknown")
-            if re.search(r"\n\nRef [a-f0-9]{12}\Z", text) and any(
-                c.get("body") == text
-                for c in issue.get("comments", {}).get("items", [])
-            ):
-                return {"ok": True, "key": key}
-        raise error
-    try:
-        result: Any = json.loads(proc.stdout)
-    except ValueError:
-        raise HarnessError("colophon_answer_unknown") from None
-    reply = cast(dict[str, Any], result if isinstance(result, dict) else {})
-    confirmed = reply.get("key") == key and (
-        reply.get("ok") is True or type(reply.get("version")) is int
-    )
-    if not confirmed and not (verb == "comment" and reply.get("id")):
-        raise HarnessError("colophon_answer_unknown")
-    if reply.get("error") or reply.get("ok") is False or reply.get("key", key) != key:
-        raise HarnessError("colophon_answer_unknown")
-    return {"ok": True, "key": key, **reply}
-
-
-def comment_issue(
-    issue_key: str,
-    body: str,
-    *,
-    kind: str = "",
-    idempotency_key: str = "",
-    ruleset: leak.Ruleset | None = None,
-    binary: str | None = None,
-    timeout: int = 15,
-    closing: bool = False,
-) -> dict[str, Any]:
-    """Post a leak-screened comment on a Colophon issue."""
-    clean_body = body.strip()
-    if not clean_body:
-        raise HarnessError("work_comment_empty")
-    ensure_no_leaks([("comment", clean_body)], ruleset=ruleset)
-    args = ["issue", "comment", issue_key]
-    if closing:
-        args.append("--json")
-    if kind.strip():
-        args.extend(["--kind", kind.strip()])
-    if idempotency_key.strip():
-        args.extend(["--idempotency-key", idempotency_key.strip()])
-    proc = _run_colophon(
-        args, binary=binary, stdin_text=clean_body + "\n", timeout=timeout
-    )
-    if closing:
-        return _write_answer(
-            proc, "comment", issue_key, clean_body, idempotency_key, ruleset
-        )
-    if proc.returncode != 0:
-        raise _refused("colophon_comment_failed", proc, ruleset)
-    return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
-
-
-def edit_issue(
-    issue_key: str,
-    *,
-    sets: Mapping[str, str] | None = None,
-    working_in: Mapping[str, Any] | str | None = None,
-    if_version: int | None = None,
-    idempotency_key: str = "",
-    ruleset: leak.Ruleset | None = None,
-    binary: str | None = None,
-    timeout: int = 15,
-) -> dict[str, Any]:
-    """Edit fields or active working conversation on a Colophon issue (leak-screened)."""
-    if isinstance(working_in, Mapping) and not takes_conversation(working_in):
-        raise HarnessError("work_conversation_invalid")
-    pairs = list((sets or {}).items())
-    ensure_no_leaks([(f"field:{k}", str(v)) for k, v in pairs], ruleset=ruleset)
-    args = ["issue", "edit", issue_key]
-    for k, v in pairs:
-        args.extend(["--set", f"{k}={v}"])
-    if working_in == "clear":
-        args.extend(["--working-in", "clear"])
-    elif isinstance(working_in, Mapping):
-        args.extend(
-            ["--working-in", json.dumps(dict(working_in), separators=(",", ":"))]
-        )
-    if if_version is not None:
-        args.extend(["--if-version", str(if_version)])
-    if idempotency_key.strip():
-        args.extend(["--idempotency-key", idempotency_key.strip()])
-    proc = _run_colophon(args, binary=binary, timeout=timeout)
-    if proc.returncode != 0:
-        raise _refused("colophon_edit_failed", proc, ruleset)
-    return {"ok": True, "key": issue_key, **_parse_json_or_key(proc.stdout)}
-
-
-def move_issue(
-    issue_key: str,
-    transition: str,
-    *,
-    comment: str = "",
-    kind: str = "",
-    if_version: int | None = None,
-    idempotency_key: str = "",
-    ruleset: leak.Ruleset | None = None,
-    binary: str | None = None,
-    timeout: int = 15,
-) -> dict[str, Any]:
-    """Transition a Colophon issue cleanly (leak-screened comment)."""
-    if comment.strip():
-        ensure_no_leaks([("comment", comment)], ruleset=ruleset)
-    args = ["issue", "move", issue_key, transition, "--json"]
-    if comment.strip():
-        args.extend(["--comment", comment.strip()])
-        if kind.strip():
-            args.extend(["--kind", kind.strip()])
-    if if_version is not None:
-        args.extend(["--if-version", str(if_version)])
-    if idempotency_key.strip():
-        args.extend(["--idempotency-key", idempotency_key.strip()])
-    proc = _run_colophon(args, binary=binary, timeout=timeout)
-    return {
-        "transition": transition,
-        **_write_answer(proc, "move", issue_key, comment, idempotency_key, ruleset),
-    }
 
 
 def service_address() -> str:

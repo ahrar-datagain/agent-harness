@@ -542,62 +542,6 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
     return left
 
 
-def open_items(
-    config: paths.HarnessPaths, thread: str, folder: Path, repos: Sequence[Path]
-) -> tuple[list[str], list[str]]:
-    """The open work items of this thread, as sentences and as numbers. An item lives on one machine, so it stays, and is
-    closed there.
-
-    Only read here. Over there `harness work` knows nothing of them, and starting one there would open it twice.
-    An item belongs to where it was started: the project, one of its repositories, or the folder around it.
-    """
-    from harness_core import work
-
-    where, mine, said = here(config), radar.owner_ids(thread), list[str]()
-    keys: list[str] = []
-    stores = {
-        work.db_path(config, one): radar.canonical_workspace(one)
-        for one in (folder, *repos)
-    }
-    if around := radar.around(folder):
-        stores.setdefault(around.store(config, "work"), around.folder)
-    for store, place in stores.items():
-        try:
-            # harness: allow-loop-io one small store per repository of the thread
-            items = work.open_names(config, store, mine)
-        except (sqlite3.Error, HarnessError, OSError) as error:
-            said.append(
-                f"The work items of {place} can't be read ({type(error).__name__}), so one of this thread can still be "
-                f"open on {where}"
-            )
-            continue
-        if items:
-            said.append(_stay_open(items, place, where, work.OPEN_ITEMS_READ))
-            keys += [key for key, _, _ in items]
-    return said, keys
-
-
-def _stay_open(
-    items: Sequence[tuple[str, str, list[str]]], place: Path, where: str, most: int
-) -> str:
-    named = ", ".join(f"{key} “{title[:80]}”" for key, title, _ in items[:most])
-    one, item = len(items) == 1, items[0][0] if len(items) == 1 else "ITEM"
-    more = " and more" if len(items) > most else ""
-    close = ["harness", "work", f"--workspace={place}", "done", item]
-    close += ["--sha=COMMIT", "--allow-cross-thread"]
-    said = (
-        f"Work item{'' if one else 's'} {named}{more} stay{'s' if one else ''} open on {where}. To close "
-        f"{'it' if one else 'one'}, first bring its new commits there. Then run there: "
-        f"`{shlex.join(close)}`"
-    )
-    several = any(
-        len({file.split("/")[0] for file in files}) > 1 for *_, files in items
-    )
-    if several and not (place / ".git").exists():
-        said += ". That judges one repository by its commit, and the others as they lie there"
-    return said
-
-
 # --- the records --------------------------------------------------------------------------------------------------------
 
 
@@ -780,16 +724,13 @@ def _scan(
             "what was said before this thread was forked stays here, as T3 takes only what is its own"
         )
     record["lead"] = lead = lead_of(thread, config.state)
-    # Whoever waits for a person's click can get new work until then.
     record["settled"] = not card and now["settled"]
-    # Whoever waits for a person's click goes on answering after this look.
     record["last"] = "" if card else last_answer(thread)
     record["withdrawn"] = [] if card else taken_back(thread, record["last"])
     record["home"] = os.path.realpath(config.home)
     kind, repos = move_code.find(folder, source=source)
     if "kind" in record and kind != record["kind"]:
         raise No("The thread's folder changed during the scan. Try again.")
-    record["items"], keys = open_items(config, thread, root, repos)
     if kind == "one":
         if source is None:
             raise No("A repository appeared in the thread's folder. Try again.")
@@ -811,9 +752,8 @@ def _scan(
 
     def rest(row: dict[str, Any]) -> list[str]:
         row["named"] = move_code.named(Path(row["path"]), ids) if ids else []
-        # The last part of an address is its own number, or only which one it was of several that were started at once.
         last = thread.rsplit(":", 1)[-1]
-        own = (row["branch"], thread, last if len(last) > 3 else "", *keys)
+        own = (row["branch"], thread, last if len(last) > 3 else "")
         return [*move_code.stays(row, own), *_open_secrets(row)]
 
     record["left"] += [one for said in move_code.each(rest, rows) for one in said]
@@ -903,7 +843,6 @@ def _scan(
         for path, title in now["below"].items()
         if Path(path).is_dir()
     ]
-    # What is only said, and leads to no file any more.
     for key in ("left", "unseen", "stashes", "used"):
         record[key] = [printable(one) for one in record[key]]
     for row in rows:
@@ -1101,7 +1040,6 @@ def _note(record: Record, here: str) -> dict[str, Any]:
         "notes": record["noted"],
         "stashes": record["stashes"],
         "unseen": record.get("unseen", []),
-        "items": record["items"],
         "kept": record["kept"],
         "last": record["last"],
         "lead": record["lead"],

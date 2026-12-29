@@ -32,6 +32,7 @@ effort = "xhigh"
 build = "uv sync -q --frozen --no-dev"
 told = ".venv/bin/python ways/told.py"
 desk = ".venv/bin/python ways/desk.py"
+lands = ".venv/bin/python ways/lands.py"
 places = ".venv/bin/python ways/places.py"
 notes = ".venv/bin/python ways/notes.py"
 check = ".venv/bin/python ways/check.py"
@@ -42,9 +43,10 @@ strange = ".venv/bin/python ways/strange.py"
 
 [ways.room]
 cores = 3
+wait = "2m"
 
 [live]
-# docs/live.md. Whoever lands here has read it, so nothing waits for a second yes. `aside`: what no machine runs.
+# docs/live.md. What lands here has its reader's yes (docs/parity.md), so nothing waits for a second one. `aside`: what no machine runs.
 put = "harness release put $COMMIT $PLACE"
 seen = "harness release seen"
 back = "harness release back --to $LIVE $PLACE"

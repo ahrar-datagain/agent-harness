@@ -50,6 +50,7 @@ NEW: Final = (
     "individual ordinary helper outcomes with the original run, launch and first observation",
     "which open faults a live commit names",
     "a helper's turn that nobody of its piece began",
+    "when the commit of each reading was handed in",
     "since when a turn that hasn't begun waits for its start",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
@@ -513,7 +514,8 @@ def _desk(said: Any) -> Row:
 
 
 def _readings(said: Any) -> Row:
-    """Which commits readers have, whom the leads have named, and what is stopped. See `readings`."""
+    """Which commits readers have, whom the leads have named, and what is stopped. See `readings`. A machine with an older harness doesn't
+    say when a reader ended, whom it was given to and when the commit was handed in, and nothing of hand-ins without a reader."""
 
     def one(row: Row) -> Row:
         from harness_core.readings import FOUND, STATES, target_from
@@ -530,9 +532,9 @@ def _readings(said: Any) -> Row:
             **{key: _number(row[key]) for key in ("round", "attempt")},
             "found": _list(row["found"], _texts(220))[:FOUND],
             **{key: _time(row[key]) for key in ("at", "began", "until")},
-            # A machine with an older harness doesn't say these.
             **{
                 "ended": _time(row.get("ended", 0)),
+                "handed": _time(row.get("handed", 0)),
                 "target": target_from(row.get("target", {})),
             },
         }
@@ -564,7 +566,6 @@ def _readings(said: Any) -> Row:
             "readings": _those(said["readings"], one),
             "plans": _those(said["plans"], plan),
             "stops": _those(said["stops"], stop),
-            # A machine with an older harness says nothing of hand-ins without a reader.
             "waits": _those(said.get("waits", []), wait),
             "repositories": _those(said.get("repositories", []), repository),
         }

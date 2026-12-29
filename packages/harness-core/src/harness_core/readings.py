@@ -15,7 +15,7 @@ import json
 import re
 import shlex
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -171,7 +171,9 @@ _NAME: Final = re.compile(r"[\w.:%@=+/-]{1,300}", re.ASCII)
 
 
 class Reading(NamedTuple):
-    """One reading of one commit. `at` is by the clock of the writer's machine, and `when` by the clock here."""
+    """One reading of one commit. `when`, `ended` and `handed` are by the clock here, and `began` is by that of the reader's machine, where T3
+    notes it. A reading is made for its reader, so `handed` says when the commit was handed in: 0 if no queue had it, or an older harness
+    doesn't tell it."""
 
     id: str
     writer: Address
@@ -193,6 +195,7 @@ class Reading(NamedTuple):
     when: float
     ended: float
     target: Row
+    handed: float = 0.0
 
     def counted(self) -> str:
         """How many findings of each weight are open."""
@@ -329,6 +332,19 @@ class Known:
         ]
         return sorted(its, key=lambda one: one.when)
 
+    def answered(self) -> set[tuple[str, str]]:
+        """Each FIX with each GO whose reader was given its points. A reader gets those of the last verdict on the piece before they began, and in
+        them whatever was still open of the one before (`chosen`). After a GO nothing is."""
+        now, given = self.world.now, dict[str, set[str]]()
+        before = defaultdict[tuple[str, str, Address], list[Reading]](list)
+        its = [one for one in self.readings if one.state in (GO, FIX) and one.ended]
+        for one in sorted(its, key=lambda one: one.when):
+            there = before[one.repo, one.unit, now(one.lead)]
+            last = next((x for x in reversed(there) if x.ended <= one.when), None)
+            given[one.id] = {last.id, *given[last.id]} if last and last.state == FIX else set()  # fmt: skip
+            there.append(one)
+        return {(no, one.id) for one in its if one.state == GO for no in given[one.id]}
+
     def taken_over(self) -> dict[Address, str]:
         """Readers after whom another one has begun on the same piece, because their account was empty or they hadn't begun. Each with
         the mark of the order that it has not finished."""
@@ -359,7 +375,8 @@ def writing(state: Path, wait: float = 5) -> Any:
 
 
 def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: float = 1) -> Row:  # fmt: skip
-    """What this machine tells the others, and what is known here also of these commits."""
+    """What this machine tells the others, and what is known here also of these commits. A store that an older harness has made has no
+    hand-ins until the next write. One that is repeated keeps the time since when it waits, and `said` is the last time."""
     found: Row = {"readings": [], "plans": [], "stops": [], "waits": []}
     with migration_view.opened(store(state), wait) as db:
         if db is None:
@@ -381,11 +398,14 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
             found["plans"].append({**dict(row), "target": json.loads(row["target"])})
         for row in db.execute("SELECT * FROM reading_stops ORDER BY at DESC LIMIT ?", (MOST,)):  # fmt: skip
             found["stops"].append(dict(row))
-        # A store that an older harness has made gets its new tables with the next write.
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             ask = "SELECT tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
-            # Repeating the hand-in updates about.said, but keeps the original queue time.
+            ask = """SELECT r.id, h.at FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+                       JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
+            handed = dict(db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),)).fetchall())  # fmt: skip
+            for one in found["readings"]:
+                one["handed"] = handed.get(one["id"], 0.0)
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
                             json_extract(about, '$.piece.repo') AS repo
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
@@ -397,20 +417,20 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
 
 
 def _add(known: Known, machine: str, said: Row, shift: float) -> None:
+    """Take in what one machine has said. One with an older harness names neither the target nor the hand-in of a reading. A plan counts only
+    as the word of the thread that said it, on the machine where that thread is."""
     for row in said.get("readings", ()):
         whose: Row = {"writer": (machine, row["thread"]), "when": row["at"] + shift}
         whose |= {name: neighbours.address(row[name]) for name in ("lead", "reader")}
-        # A machine with an older harness says neither of these.
         by, _, model = row["model"].partition("/")
         whose["target"] = row.get("target") or {
             "providerInstanceId": by,
             "model": model,
         }
-        whose["ended"] = row["ended"] + shift if row.get("ended") else 0.0
+        whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}  # fmt: skip
         about = row | whose
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):
-        # A plan counts only as the word of the thread that said it, on the machine where that thread is.
         lead, when = (machine, row["lead"]), row["at"] + shift
         known.plans.append(Plan(lead, row["unit"], row["target"], row["joined"], when))
     for row in said.get("stops", ()):
@@ -1466,7 +1486,7 @@ def _next(its: Known, one: Reading) -> str:
         return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
         return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk.{'' if one.why else ' There is nothing to send.'}"
-    again = "`harness desk say --ready` with the four sentences once more"
+    again = "`harness desk say --ready` with its five sentences once more"
     if one.state == VOID and one.why.startswith(TAKEN):
         return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
     if one.state == VOID and one.why == NEEDLESS:
@@ -1476,7 +1496,6 @@ def _next(its: Known, one: Reading) -> str:
     if one.state == VOID:
         what = "It is asked for one once more" if one.why in (NOTHING, NAMELESS) and one.reader[1].startswith(OURS) else "Another reader begins"  # fmt: skip
         return f"{one.unit}, {commit}, counts as not read: {one.why}. {what} by itself, within two minutes if one has room, and there is nothing for you to do."
-    # The whole answer is read where it stands. This has to fit into one step.
     more = f"; and {len(one.found) - desk.SHOWN} more in its answer" if len(one.found) > desk.SHOWN else ""  # fmt: skip
     found = "; ".join(one.found[: desk.SHOWN]) + more or "its answer has the findings"
     return (

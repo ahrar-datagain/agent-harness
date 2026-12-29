@@ -8,6 +8,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -32,18 +33,19 @@ from harness_core.neighbours import since
 from harness_core.threads import Address
 
 _SAY = """harness desk say "What holds now, in one sentence"
-       harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..."
+       harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."
        harness desk say --word "Question?" --until-then "What I do\""""
 _ABOUT = """\
 As an agent:
   harness desk say "What holds now, in one sentence"            a report, which waits for a break
-  harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..."
+  harness desk say "What it does" --ready --asked "..." --seen "..." --not-done "..." --different "..." --people "..."
                                                                 handed in, with your branch and its commit
+  harness desk say --before FILE --now FILE                     what came out before your change and what comes out now, for people
   harness desk say --word "Question?" --until-then "What I do"  your lead's word is needed
   harness desk say --stuck "Why"                                you can't go on
   harness desk say --dont "Don't release before ..."            it must not happen yet, or is wrong
   harness desk close ID                                         it is answered, or no longer holds
-  harness desk say --people "What it is good for"               once, in plain words, for the board that people see
+  harness desk say --people "What it is good for"               before you hand in, in plain words, for the board that people see
 
 A newer line takes the place of the last one of the same unit. What is open stays open.
 
@@ -159,10 +161,17 @@ _CLAIMS = {
     "seen": "what you used, where, when, and what came out",
     "not_done": "what the order asked for that is still missing",
     "different": "what you did differently from the order and why",
+    "people": "what is new for somebody who uses it, in words that they use themselves, or 'nothing' if they notice nothing",
 }
 
 
-_MOST = {"asked": desk.LETTERS, "seen": desk.LETTERS, "not_done": 160, "different": 160}
+_MOST = {
+    "asked": desk.LETTERS,
+    "seen": desk.LETTERS,
+    "not_done": 160,
+    "different": 160,
+    "people": board.SAID,
+}
 
 
 class _Texts:
@@ -200,7 +209,9 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
     missing: list[str] = []
     for name, what in _CLAIMS.items():
         text: str = getattr(opts, name)
-        if text and (not opts.ready or threads.one_line(text)):
+        if name == "people" and threads.one_line(text):
+            answers[name] = texts.sees(partial(board.fits, text), "")
+        elif text and (not opts.ready or threads.one_line(text)):
             answers[name] = texts(text, what, _MOST[name], literal=name in ("asked", "seen"))  # fmt: skip
         else:
             answers[name] = ""
@@ -220,14 +231,27 @@ def _hand_in(opts: argparse.Namespace, texts: _Texts) -> dict[str, str]:
         texts.lacks(
             "desk_missing_claims",
             f"Missing {flags}. Fill in the empty answers. For --asked, quote the request or explain why nobody asked. "
-            f"For the other answers, use 'nothing' when it fits.",
+            f"For --people, say what is new for somebody who uses it, in words that they use themselves. "
+            f"For the other answers, and if people notice nothing, use 'nothing'.",
         )
     return answers
+
+
+def _outputs(opts: argparse.Namespace, texts: _Texts) -> tuple[str, str, list[str]]:
+    """What came out before and what comes out now, and what their writer has to hear of them."""
+    if bool(opts.before) != bool(opts.now):
+        texts.lacks("desk_one_output", f"Name both files, --before FILE and --now FILE, or neither. For what didn't exist: --before {board.NOTHING}.")  # fmt: skip
+    if not opts.before or not opts.now:
+        return "", "", []
+    before = texts.sees(partial(board.output, opts.before, "--before"), ("", ""))
+    after = texts.sees(partial(board.output, opts.now, "--now"), ("", ""))
+    return before[0], after[0], [*filter(None, (before[1], after[1]))]
 
 
 def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     texts = _Texts()
     claims = _hand_in(opts, texts)
+    people, (before, comes, cut) = claims.pop("people"), _outputs(opts, texts)
     asked, seen = claims["asked"], claims["seen"]
     unchecked, different = claims["not_done"], claims["different"]
     asks: dict[str, tuple[str, str]] = {}
@@ -245,9 +269,10 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         )
     if not opts.text and (opts.ready or any(claims.values()) or opts.file):
         texts.lacks("desk_empty", "Say in one sentence what is ready, or what the file is about.")  # fmt: skip
-    people = texts.sees(lambda: board.fits(opts.people), "") if opts.people else ""
-    if not opts.text and not asks and not opts.people:
+    if not opts.text and not asks and not opts.people and not opts.before:
         texts.lacks("desk_empty", 'Say what holds now: harness desk say "..."')
+    if comes and not opts.ready and (opts.text or asks):
+        texts.lacks("desk_outputs_alone", "What came out before and now belongs to a commit that is handed in. Say --before and --now with --ready, or alone: then they go to the last commit you handed in.")  # fmt: skip
     text = texts(opts.text, "the line", more=_FILE) if opts.text else ""
     file = texts(opts.file, "the file", _FILES) if opts.file else ""
     unit = texts(opts.unit, "the unit", _UNIT) if opts.unit else ""
@@ -262,11 +287,16 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     title, lead = _lead(state, world, mine, given)
     unit = unit or desk.clean(desk.unit_of(title) or mine[1], "the unit", _UNIT)
     branch, tip = _branch() if text else ("", "")
-    other = people and board.describe(state, mine, unit, people, now)
+    its = board.Shown(people, before, comes)
+    if comes and not opts.ready and not board.adds(state, mine, unit, its._replace(people=""), now):  # fmt: skip
+        raise desk.No("desk_not_handed_in", f"No commit of {unit} is handed in here yet, so there is nothing to add them to. Say them with --ready, or name another one with --unit.")  # fmt: skip
+    noticed = people and not (opts.ready and desk.NOTHING.match(people))
+    other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"]
+        out = [f"So people read it on the board of your lead: {people}"] if people else []  # fmt: skip
         out += [board.OTHER] if other else []
+        out += [_ADDED, *cut] if comes else []
         return {"ok": True, "unit": unit, "people": people}, out
     naming = world if given and text and who_hears.names(world, mine, given) else None
     uncertain = (
@@ -289,7 +319,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         directed=given is not None,
     )
     if opts.ready and tip:
-        board.handed(state, mine, unit, tip, now)
+        board.handed(state, mine, unit, tip, now, its)
         with suppress(HarnessError, OSError, sqlite3.Error, ValueError):
             title = parity.read(Path.cwd(), "log", "-1", "--format=%s", tip).decode()
             ticket_of.handed(state, mine[1], title, now)
@@ -355,9 +385,20 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         out.append(answer["warning"])
     elif given and text and not naming:
         out.append("Only this report goes there. Your lead stays the same.")
-    if text and (hint := board.wanted(world, lead, unit, mine, state)):
+    if text and not opts.ready and (hint := board.wanted(world, lead, unit, mine, state)):  # fmt: skip
         out.append(hint)
+    if opts.ready and not tip and comes:
+        out.append("There is no commit here, so what came out before and now was not kept.")  # fmt: skip
+    elif comes:
+        out += [_ADDED, *cut]
+    elif opts.ready and tip:
+        named = f" --unit {shlex.quote(unit)}" if opts.unit else ""
+        out.append(_NOT_SHOWN.format(named))
     return answer, out
+
+
+_ADDED = "People see what came out before and what comes out now with this change."
+_NOT_SHOWN = f"To show people this change, add what came out before and what comes out now: `harness desk say --before FILE --now FILE{{}}`, {board.ROWS} rows each, and `--before {board.NOTHING}` for what is new. A screen: `harness ui attach` with `--before`. It goes live without them too."
 
 
 _IN_TICKET = "Nobody leads this project right now, so it stands in the ticket. The answer of a person there comes into this conversation."
@@ -525,7 +566,10 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     my_lines, my_asks = world.said_by(mine)
     notes = core.on_desk(state, world, [*lines, *my_lines], now)
     out = [*dict.fromkeys(desk.together(world, asks, now).values())]
-    out += [desk.shown(line, now, notes.get(line.key, "")) for line in lines]
+    shows = board.for_people(state, world)
+    for line in lines:
+        out.append(desk.shown(line, now, notes.get(line.key, "")))
+        out += board.beside(shows.get(_handed_in(line)))
     if out:
         out = [f"On your desk: {len(asks)} open, {len(lines)} lines", *out]
         if hint := core.unplanned(state, world, mine, lines, now):
@@ -563,6 +607,10 @@ def _shown(_: argparse.Namespace, state: Path, mine: Address, now: float) -> Sai
     return found, out
 
 
+def _handed_in(line: desk.Line) -> tuple[Address, str, str]:
+    return line.sender, line.unit, line.tip[: board.SHORT] if line.ready else ""
+
+
 def _world(state: Path, mine: Address) -> desk.World:
     world = desk.world(state, mine[0])
     if not mine[1]:
@@ -576,7 +624,9 @@ def _for_a_person(state: Path, mine: Address, now: float) -> Said:
     world = _world(state, mine)
     lines, asks = world.of(mine)
     out = [*dict.fromkeys(desk.together(world, asks, now).values())]
-    out += [desk.shown(line, now) for line in lines]
+    shows = board.for_people(state, world)
+    for line in lines:
+        out += [desk.shown(line, now), *board.beside(shows.get(_handed_in(line)))]
     if out:
         out = [f"What no lead hears of: {len(asks)} open, {len(lines)} lines", *out]
     out += filter(None, [world.trouble, *world.blind])
@@ -647,10 +697,11 @@ def run(argv: Sequence[str]) -> int:
     say.add_argument("text", nargs="?", default="", help="what holds now, in one sentence")  # fmt: skip
     say.add_argument("--ready", action="store_true", help="it is handed in")
     say.add_argument("--unit", default="", help=f"if not the name of this thread (at most {_UNIT} letters)")  # fmt: skip
-    say.add_argument("--people", default="", metavar="SENTENCE", help=f"what it is good for, in plain words, for the board (at most {board.SAID})")  # fmt: skip
     for name, what in _CLAIMS.items():
         also = ("--unchecked",) if name == "not_done" else ()
         say.add_argument(f"--{name.replace('_', '-')}", *also, default="", metavar="SENTENCE", help=f"{what} (at most {_MOST[name]})")  # fmt: skip
+    say.add_argument("--before", default="", metavar="FILE", help=f"what came out before your change: a file with at most {board.ROWS} rows, or '{board.NOTHING}'. With --now, or alone for what you have handed in already")  # fmt: skip
+    say.add_argument("--now", default="", metavar="FILE", help="what comes out now")
     say.add_argument("--file", default="", metavar="PATH", help=f"where more stands (at most {_FILES})")  # fmt: skip
     say.add_argument("--word", default="", metavar="QUESTION", help="you need your lead's word. With --until-then")  # fmt: skip
     say.add_argument("--until-then", default="", metavar="WHAT_I_DO")

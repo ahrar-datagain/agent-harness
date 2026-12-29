@@ -41,7 +41,6 @@ HINTS: Final = {
     "commits as they are in the version, and before a `>` the one that the reader of the piece had.",
     "seams_commit_twice": "{commit} stands in two pieces. Each commit belongs to one.",
     "seams_nothing_new": "The version has no commit that the one read last doesn't have. Are the two the wrong way round?",
-    "seams_nothing_meets": "Nothing meets here, so there is no order.",
 }
 """What a person can do, for each refusal."""
 

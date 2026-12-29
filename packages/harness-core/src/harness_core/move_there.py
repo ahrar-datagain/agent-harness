@@ -924,7 +924,6 @@ def arrive(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
 def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, Any]:
     """The code and the notes get their place, the branches their commit, and the old paths lead here."""
     global _called
-    # Here, without a line, nobody has told us our name.
     _called = _called or note.get("to", "")
     move: str = note["move"]
     with _alone(move):
@@ -954,7 +953,6 @@ def complete(note: Mapping[str, Any], folder: Path, thread: str) -> dict[str, An
             "laid": _lay_notes(note, stage, folder),
             "stashes": note.get("stashes", []),
             "unseen": note.get("unseen", []),
-            "items": note.get("items", []),
             "kept": note.get("kept", {}),
             "last": note.get("last", ""),
             "lead": note.get("lead", {}),
@@ -1454,11 +1452,6 @@ def hello(told: Mapping[str, Any]) -> str:
     where = printable(where)
     lead: Mapping[str, Any] = told.get("lead") or {}
     more = [one["said"] for one in told["repos"] if one["said"]]
-    if items := told.get("items"):
-        more.append(
-            "What is open in `harness work` did NOT come along, and it doesn't show here. Don't start it again here, or "
-            f"it is open twice. {'. '.join(items)}. `ssh {told['from']}` leads there, if this machine knows that name."
-        )
     more += [f"{one}." for one in told.get("stashes", [])]
     for one in told.get("laid", []):
         more.append(f"Your notes {one['from']} lie at {one['to']}.")

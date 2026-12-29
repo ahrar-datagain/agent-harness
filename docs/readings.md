@@ -34,10 +34,10 @@ is said again: `stop` and `go-on` for all units leave it alone. Another machine 
 
 ## As a writer
 
-1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and the four sentences.
+1. Commit, and [hand it in](desk.md#as-an-agent) with `harness desk say --ready` and its five sentences.
 2. Go on with what is next, or end your turn. There is nothing to send and nothing to wait for: the reader begins within a minute,
    whether you work or rest, and [another one does if it can't](#if-the-reader-cant-read). The verdict comes to you between two
-   steps, and wakes you if you rest.
+   steps, and wakes you if you rest. With a GO the commit [goes onto the main line by itself](parity.md#onto-the-line).
 3. **GO:** the line of your unit says it. If there is something beside it, file it, and repair today what is due today.
 4. **FIX:** you read it in the conversation that you are in, whether you have gone on or rest, and lose nothing. Repair, commit, and say
    "ready" once more. The same reader then reads only what is new.
@@ -179,8 +179,10 @@ above. **A yes that is missed costs a question, and a false one puts something l
 - **It counts for the commits that it names,** for each one in a range, and for the same change under another ID. A range has to begin
   below its end, and what was merged into it has its own reader. What was changed while it was laid is for a person. A piece that is
   named by its last commit alone leaves the others open.
-- **A no ends only with a later yes of the same reader:** to the same commits, or to the same piece, word for word, if its repair lies on
-  top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
+- **Only a verdict of a reader whom the harness has asked lets a commit in,** onto the main line and out. There it is known that somebody of another
+  provider has read it. This command also shows the lines that anybody can write.
+- **A no ends only with a later yes of the same reader,** or of the one whom the harness has put in their place and given its points: to the same commits, or to the same
+  piece, word for word, if its repair lies on top and all that this yes names is in the version. So name the old commits again beside the new ones. Whoever passes a no on has said
   it too.
 - **If a yes and a no stand against each other, a person looks.** Both are shown with their places.
 - **"Read by nobody" is only said if every machine could be asked.** Otherwise it is "not known", with the machine and since when.
@@ -211,7 +213,7 @@ Below a "None." only a point with a weight counts: what else stands there was lo
 | When | What |
 | --- | --- |
 | Within a minute or two | It is a line in a ticket. Of all machines one writes them, one after the other, so two readers in the same minute are no clash. A report on a page counts too, also if only the last message names it with its folder. |
-| It is there already | Nobody gets a second line. Two reports are one fault if they are about the same function and three quarters of the words of the shorter one stand in the other. The line notes the second number too, and counts as grave as the graver of the two. |
+| It is there already | Nobody gets a second line. Two reports are one fault if they are about the same function, or about lines near each other where there is none, and three quarters of the words of the shorter one stand in the other. The line notes the second number too, and counts as grave as the graver of the two. |
 | Somebody opens the file | They read its known faults once, before they change it, with the ticket. |
 | It is new | One of those who work on the ticket hears of it: who changes most of the files that the report names, at least half of them. If there is none, all of them hear it, and whoever has written the file takes it. What somebody brings with `harness older add` they give out themselves, and the program tells nobody. |
 | Somebody works on the ticket | Its faults are theirs, and they read once what comes in later. |
@@ -237,7 +239,8 @@ Mends: 3fa1b2c4 77b0c1d2
 is asked at one place, and a commit that was taken back there names nothing.
 
 - **The repair is in, and its commit doesn't name the fault:** `git commit --allow-empty -m "..."` with that line does it as well.
-- **It comes back:** then it is a new line with a number of its own, because the old one is used up.
+- **It comes back:** then it is a new line with a number of its own, because the old one is used up. The same words about the same version, or
+  without one, are only the old report once more.
 - **Is there a repair that isn't live yet?** `harness older 3fa1b2c4` looks for a commit on this machine that names it. Nobody watches that.
 
 ```sh

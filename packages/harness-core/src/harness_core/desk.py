@@ -62,6 +62,8 @@ _THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 OF_TICKETS: Final = ("ticket:", "start:")
 """How the sender of a matter about one ticket begins (`ticket_back`, `ticket_starts`). The program behind it reads the answer itself."""
+LANDS: Final = "landing:"
+"""The same of a piece that has its yes and can't go onto the main line (`landing`). It lies with its writer."""
 NOTICED: Final = "harness:noticed:"
 """One writer per machine. A mark is keyed by sender and unit, without the machine. These reports expire with
 the last complaint, however old the first telling is."""
@@ -135,6 +137,8 @@ _STILL: Final = {STOPPED: ("failed",), LIMIT: ("failed",), RESTS: ENDED}
 NO_STOPS: Final = "could not read which threads have stopped"
 """What a look says of itself then."""
 NO_QUEUE: Final = "could not read which messages wait in T3's queue"
+NO_DESK: Final = "could not read what lies on the desks of the leads"
+NO_READINGS: Final = "could not read which commits readers have"
 
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS desk_lines(
@@ -324,7 +328,7 @@ def _assignment(old: str, new: str, when: float) -> Assignment:
 
 @dataclass
 class World:
-    """What all machines have said, as far as it is known here."""
+    """What all machines have said, as far as it is known here. `lost`: on which of them a don't, a stop or a verdict can be missing, and why."""
 
     here: str
     at: float = 0
@@ -355,6 +359,7 @@ class World:
     moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
     # Of which machines nobody can say right now who has stopped there.
     unseen: set[str] = field(default_factory=set[str])
+    lost: dict[str, str] = field(default_factory=dict[str, str])
     # What can't be seen or told right now, though the desk itself can be read.
     blind: list[str] = field(default_factory=list[str])
     # When something last happened in a thread that can still go on.
@@ -923,6 +928,8 @@ def _part(found: World, machine: str, at: float, said: Row) -> None:
         found.noted[machine, old] = when + shift
     for old, when in said.get("desk", {}).get("left", {}).items():
         found.left[machine, old] = when + shift
+    if lost := next((x for x in (NO_DESK, NO_READINGS) if x in said["unread"]), ""):
+        found.lost[machine] = f"it {lost}"
     if why := said["trouble"] or (NO_STOPS in said["unread"] and "it could not be read"):  # fmt: skip
         found.unseen.add(machine)
         where = "here" if machine == found.here else "on another machine"
@@ -1954,7 +1961,7 @@ def shown(line: Line, now: float, note: str = "") -> str:
     return f"{word} · {line.unit}{where}{read} · {since(now - line.when)} ago · {line.text}{said}{file}"
 
 
-_NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
+NOTHING: Final = re.compile(r"(?:nothing|none|no)\b[\s.]*$", re.I)
 
 
 def brief(line: Line, now: float, note: str = "") -> str:
@@ -1964,7 +1971,7 @@ def brief(line: Line, now: float, note: str = "") -> str:
     missing = [
         f" · {label}: {threads.one_line(text, 140)}"
         for label, text in (("Not done", line.unchecked), ("Different", line.different))
-        if text and not _NOTHING.match(text)
+        if text and not NOTHING.match(text)
     ]
     file = f" · more: {line.file}" if line.file else ""
     word = "ready" if line.ready else "report"

@@ -807,7 +807,6 @@ def hook() -> None:
             return
         data = json.load(sys.stdin.buffer)
         roots = roots_from(sys.argv[6])
-        # Whoever has switched this off still wants to know who else changes the same thing.
         reply = None if off else handle(event, _dict(data), state, soft, step, roots)
     except (
         OSError,
@@ -821,10 +820,8 @@ def hook() -> None:
     ):
         reply = KEEP if event == "PreCompact" else None
     if event == "PostToolUse" and _dict(data).get("tool_name") not in EDITS:
-        # What a shell command changes is seen by no other hook. After an edit `scale` brings the same.
         from harness_core import neighbours, said_once
 
-        # First what may take long. What the others have said counts as told, and nobody would read it.
         new = opened(_dict(data), datetime.now(UTC).timestamp())
         others = neighbours.at_event(_dict(data), Path(sys.argv[3]).parent)
         if said := "\n\n".join(filter(None, (new, others))):
@@ -834,4 +831,4 @@ def hook() -> None:
             text = "\n\n".join(filter(None, (known, said_once.plain(said))))
             reply = {**_dict(reply), **inbox.context(event, False, text)}
     if reply:
-        inbox.emit("compact", data, reply)
+        inbox.emit(reply)

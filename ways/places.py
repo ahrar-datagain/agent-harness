@@ -19,7 +19,7 @@ harness("0-machines", "machines", "--details")
 harness("0-machines", "machines", "--json")
 harness("0-machines", "machines", "--sample")
 one, two = "mcp:first", "mcp:second"
-harness("1-start", "work", "start", "Prices with tax", "--offline", "--files", "src/prices.py", me=one)  # fmt: skip
+harness("1-claim", "radar", "claim", "src/prices.py", "--goal", "Prices with tax", me=one)  # fmt: skip
 # Who came first is told by the second.
 time.sleep(1.1)
 harness("2-claim", "radar", "claim", "src/prices.py", "--goal", "The list", me=two)

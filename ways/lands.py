@@ -1,0 +1,88 @@
+"""Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it."""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from invented import ENV, HOME, SHOP, git, harness, note, shop, t3
+
+from harness_core import (
+    live,
+    neighbours,
+    neighbours_look,
+    paths,
+    readings,
+    threads,
+    who_read,
+)
+
+shop()
+t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip
+git("switch", "-q", "main")
+runs = HOME / "runs"
+(SHOP / ".harness.toml").write_text(f'[live]\nput = "echo $COMMIT > {runs}"\nseen = "cat {runs}"\ncheck = "git grep -q price $COMMIT"\nyes = "nobody"\nread = "landed"\nline = "main"\n')  # fmt: skip
+git("add", ".harness.toml")
+git("commit", "-qm", "Say how it goes live")
+git("config", "user.name", "a")
+git("config", "user.email", "a@example.org")
+
+
+def commit(name: str) -> str:
+    return subprocess.run(["git", "rev-parse", name], cwd=SHOP, env=ENV, check=True, capture_output=True, text=True).stdout.strip()  # fmt: skip
+
+
+runs.write_text(commit("main"))
+no_service_begins = HOME / "bin/systemd-run"
+no_service_begins.parent.mkdir()
+no_service_begins.write_text("#!/bin/sh\nexit 1\n")
+no_service_begins.chmod(0o755)
+ENV["PATH"] = f"{no_service_begins.parent}:{os.environ['PATH']}"
+config = paths.resolve()
+neighbours_look.ALL_S = 0
+
+
+def _nothing(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
+    pass
+
+
+live.begin = _nothing
+
+
+def look() -> None:
+    """What runs every minute on each machine. What it would begin is called below by its name."""
+    neighbours.wants(config.state, str(SHOP), time.time())
+    neighbours_look.look(config, asked=neighbours.asked(config.state), memory=neighbours_look.Memory())  # fmt: skip
+
+
+def catch_up() -> None:
+    """A new home reads what was said in steps, and nothing lands before it is through."""
+    while any(one.itself for one in who_read.heard(config.state, time.time())[1]):
+        who_read.look(config.state, threads.machine(), time.time(), at_once=True)
+
+
+look()
+look()
+catch_up()
+tips, rows = dict[str, str](), list[dict[str, object]]()
+for n, (name, said) in enumerate({"one": "go", "two": "fix", "three": "go"}.items()):
+    at = HOME / name
+    git("worktree", "add", "-qb", f"t3/{name}", str(at), "main")
+    (at / f"src/{name}.py").write_text(f"{name} = {n}\n")
+    git("add", ".", at=at)
+    git("commit", "-qm", f"Piece {name}", at=at)
+    tips[name] = commit(f"t3/{name}")
+    harness("1-ready", "desk", "say", f"Piece {name} is there.", "--ready", "--unit", name.upper(), "--asked", "This piece.", "--seen", "It works at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "nothing", me=f"mcp:{name}", at=at)  # fmt: skip
+    now = time.time()
+    rows.append({"id": f"{n:08x}", "thread": f"mcp:{name}", "unit": name.upper(), "lead": "environment-here\tmcp:lead", "repo": commit("main~1"), "base": commit("main"), "tip": tips[name], "round": 1, "target": "{}", "own": "claudeAgent/claude-opus-5-6", "at": now, "state": said, "began": now, "ended": now, "reader": "environment-here\tmcp:reader", "model": "codex/gpt-6.3-astra", "found": json.dumps(["HIGH src/two.py:1 wrong"] if said == "fix" else [])})  # fmt: skip
+with readings.writing(config.state) as db:
+    names = [*rows[0]]
+    db.executemany(f"INSERT INTO readings({', '.join(names)}) VALUES({', '.join(f':{x}' for x in names)})", rows)  # fmt: skip
+look()
+harness("2-lands", "live", "go", "--by-itself", "--lands")
+until = time.monotonic() + 30
+while runs.read_text().strip() != commit("main") and time.monotonic() < until:
+    time.sleep(0.5)
+there = [name for name, tip in tips.items() if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0]  # fmt: skip
+note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")  # fmt: skip

@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
@@ -540,28 +540,23 @@ def resolve_workspace(start: Path | None = None) -> Path:
     """Resolve the workspace root, unifying nested multi-repo parents (both git and plain containers).
 
     A plain folder belongs to the marked workspace around it. Otherwise whoever works in `docs/` beside the repositories
-    of a project would see none of its claims, locks and open work. What everybody has, such as the home folder, is the
+    of a project would see none of its claims and locks. What everybody has, such as the home folder, is the
     workspace of nothing that lies in it, whatever mark it has."""
     base = _folder_of(start)
-    # The walk upwards and the look at the parent can visit the same siblings. A later
-    # hook must see a checkout added, removed or moved since this call.
     owner = cache(repo_owner)
     children = cache(_few_repos)
     nearest: Path | None = None
     marks: list[Path] = []
     for folder in (base, *base.parents):
         if folder != base and _everybody_has(folder):
-            # Whoever keeps the settings of their home in Git has all their projects in that repository.
             break
         if (folder / ".git").exists():
             nearest = folder
             break
         if _says_so(folder) and not _is_container_excluded(folder):
             marks.append(folder)
-    # Inside of a repository a `t3.json` marks only a folder that has repositories of its own.
     marked = next((one for one in marks if nearest is None or children(one)), None)
     if marked is not None:
-        # On the way there can be repositories that belong together. They have a workspace of their own, and so has what lies beside them.
         way = (base, *base.parents)
         inner = way[: way.index(marked)]
         return next((one for one in inner if _is_a_group(one, owner, children)), marked)
@@ -662,7 +657,7 @@ def git_children(where: Path) -> list[tuple[os.DirEntry[str], OSError | None]]:
 
 
 class Around(NamedTuple):
-    """The folder around a workspace, for which claims, locks and open work in this workspace can be kept as well."""
+    """The folder around a workspace, for which claims and locks in this workspace can be kept as well."""
 
     folder: Path
     below: str  # How the paths of this workspace begin there.
@@ -1316,15 +1311,13 @@ def _unread_around(
     for what, kind, table in (
         ("claims", "radar", "claims"),
         ("locks", "locks", "resource_locks"),
-        ("open work", "work", "work_items"),
     ):
-        # Locks and open work are read there only by a workspace that they can be about.
         if not there.shared and kind != "radar":
             continue
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
-                    # harness: allow-loop-io three stores, whatever is in them
+                    # harness: allow-loop-io two stores, whatever is in them
                     db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
             except _UNREAD:
                 unread.append((what, path))
@@ -1658,8 +1651,6 @@ def snapshot(
         topics="requested" if compare_topics else "not_requested",
         shown=True,
     )
-    # What is said about this checkout is read from its own files, branch and history. The
-    # inventory has every checkout of the workspace.
     mine: list[tuple[str, dict[str, Any]]] = []
     elsewhere: list[dict[str, Any]] = []
     repos: list[RepoStatus] = []
@@ -1753,9 +1744,7 @@ def snapshot(
     from harness_core import locks as locks_mod
     from harness_core import sensors as sensors_mod
     from harness_core import watchdog as watchdog_mod
-    from harness_core import work as work_mod
 
-    work_summary = work_mod.read_summary(config, ws)
     active_locks = locks_mod.list_locks(config, ws, now=ts, strict=not for_hook)
     active_migrations = locks_mod.list_migrations(config, ws)
     stuck_threads = watchdog_mod.active_stuck_threads(config, ws, now=ts)
@@ -1811,7 +1800,6 @@ def snapshot(
             for r in repos
         ],
         "leftovers": inventory,
-        # Also of one that could not be read: a missing commit can be the reason.
         "lost_commits": git_packs.said([Path(r["path"]) for r in inventory["repos"]]),
         "clash_memories": clash_left.memories(
             [Path(r["path"]) for r in inventory["repos"]]
@@ -1847,7 +1835,6 @@ def snapshot(
             {"path": w.path, "size_mb": w.size_mb, "age_hours": w.age_hours}
             for w in scratch
         ],
-        "work": work_summary,
         "stuck_threads": stuck_threads,
         "stale_worktrees": stale_wts,
     }
@@ -1976,8 +1963,8 @@ def format_radar_text(data: dict[str, Any]) -> str:
 def _policy_warning(error: str) -> str:
     return (
         f"Warning — invalid workspace policy. {error}\n"
-        "Correct the policy before continuing. Until then, landing, consult, "
-        "UI, work submit and work done will refuse to run."
+        "Correct the policy before continuing. Until then, landing, consult and "
+        "UI will refuse to run."
     )
 
 
@@ -1987,7 +1974,7 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
     from harness_core import clash_left, workspace_policy
 
     found: dict[str, str] = {}
-    with workspace_policy.command_scope(shape_only=True, report_warnings=False):
+    with workspace_policy.command_scope(report_warnings=False):
         try:
             found["policy"] = workspace_policy.validate(workspace)
         except HarnessError as exc:
@@ -2057,7 +2044,6 @@ def build_brief(
     peers = [t for t in cast(list[dict[str, Any]], data["threads"]) if not t["is_self"]]
     collisions = cast(list[dict[str, Any]], data["collisions"])
     scratch = cast(list[dict[str, Any]], data["scratch_warnings"])
-    work_summary = cast(dict[str, Any] | None, data.get("work"))
     stuck_threads = cast(list[dict[str, Any]], data.get("stuck_threads", []))
     stale_wts = cast(list[dict[str, Any]], data.get("stale_worktrees", []))
     active_locks = cast(list[dict[str, Any]], data.get("locks", []))
@@ -2084,8 +2070,6 @@ def build_brief(
     )
 
     reminders: list[str] = [*data["lost_commits"]]
-    if work_summary and not advisory:
-        reminders.extend(work_summary.get("waiting_tickets", []))
     if data["around_missing"] and not advisory:
         unread = ", ".join(data["around_missing"])
         reminders.append(
@@ -2097,17 +2081,13 @@ def build_brief(
         if not advisory:
             reminders.extend(_policy_warning(policy_error["message"]).splitlines())
         issues = [i for i in issues if not parity.is_config_error(i["code"])]
-    # Files left in another checkout are for whoever works there. `harness radar` has them.
     issues = [i for i in issues if parity.about_here(data["leftovers"], i)]
-    # Every other command of Git fails here until then.
     reminders += parity.own_damage(data["leftovers"])
 
     from harness_core import disk, disk_said, history_night, host, rules_lead
 
     if not advisory and (wrong := host.trouble(config)):
         reminders.append(wrong)
-    # A full disk stops every agent on the machine. It comes first, and takes the place of nothing else in the brief. One that will be
-    # full in some hours stops nobody yet.
     data["disk"] = disk_said.told(config, now)
     if advisory and disk.ASKS not in data["disk"]:
         data["disk"] = ""
@@ -2117,7 +2097,6 @@ def build_brief(
         with suppress(OSError, HarnessError, ValueError, sqlite3.Error):
             leads = rules_lead.leads(config.state, self_thread, time.time())
     if leads and data.get("checkout", "root") == "root":
-        # Of other machines only whoever leads hears, in one line.
         at = time.time() if now is None else now
         others = neighbours.full(data["everywhere"], at)
         if others[1:]:
@@ -2128,10 +2107,8 @@ def build_brief(
 
     if not advisory:
         reminders += data["clash_memories"]
-    # A brief is cut after ten lines, so news come after whatever can hurt somebody now.
     news: list[str] = []
     if leads and data.get("checkout", "root") == "root":
-        # The lead works there. Whoever has a worktree is told of its own. What nobody reads lies on a desk (`waiting.unread`).
         if not advisory:
             news += waiting.brief(data["everywhere"].get("queues", []), time.time())
         news += pulls.brief(
@@ -2183,7 +2160,6 @@ def build_brief(
         and not stuck_threads
         and not stale_wts
         and unclaimed < 20
-        and not work_summary
     ):
         return "", data
 
@@ -2206,8 +2182,6 @@ def build_brief(
             "missing here. `harness brief` looks again."
         )
     lines.extend(reminders)
-    # At a start nobody did anything about these, the peers, the board, the work in hand or a machine that wasn't reached: it was the
-    # same with and without them (docs/listener.md). Whoever asks gets them.
     if told := [parity.short(i) for i in issues if i["code"] != parity.NONE_HERE]:
         if not advisory:
             more = f", and {len(told) - 5} more" if len(told) > 5 else ""
@@ -2251,22 +2225,6 @@ def build_brief(
         lines.append(
             f"Shared checkout has {unclaimed} unclaimed dirty files ({hot}) — commit by path only."
         )
-    if work_summary and work_summary.get("active_count") and not advisory:
-        unsync = (
-            f", {work_summary['unsynced']} pending sync"
-            if work_summary.get("unsynced")
-            else ""
-        )
-        kept = (
-            f" {work_summary['kept_count']} of them kept for {folder}: "
-            f"`harness work {shlex.quote(f'--workspace={folder}')} status`."
-            if (folder := work_summary.get("kept_for"))
-            else ""
-        )
-        lines.append(
-            f"Work: {work_summary['active_count']} active ({work_summary['top_id']}: "
-            f"{work_summary['top_title']} [{work_summary['top_status']}]{unsync}).{kept}"
-        )
     if stuck_threads:
         st_str = ", ".join(
             f"{s['thread_id']} ({s['consecutive_failures']} fails)"
@@ -2308,16 +2266,11 @@ def land_check(
     review_packet: bool = False,
     strict: bool = False,
     use_receipt: bool = True,
-    submitting: bool = False,
     require_visual: bool = False,
-    on_behalf_of: Collection[str] = (),
     shm_root: Path = Path("/dev/shm"),
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation.
-
-    The claims of the threads in `on_behalf_of` stop nothing: the check is made for them.
-    """
+    """Pre-landing check for path-scoped commits with Tree-SHA receipt reuse and actionable remediation."""
     from harness_core import consult as consult_mod
     from harness_core import receipts as receipts_mod
     from harness_core import routes
@@ -2337,7 +2290,7 @@ def land_check(
     visible, me = reported_claims(claims, viewer=actor.thread_id, viewer_host=contact)
     mine = {me} if any(c.thread_id == me for c in visible) else own_ids
     for c in visible:
-        if c.thread_id not in mine and c.thread_id not in on_behalf_of:
+        if c.thread_id not in mine:
             peer_map.setdefault(c.path, []).append(c)
 
     collisions: list[dict[str, Any]] = []
@@ -2393,9 +2346,7 @@ def land_check(
         if strict and not collisions:
             from harness_core.strict_verification import StrictCheck
 
-            coverage = StrictCheck(
-                config, ws, existing, grouped, deleted=deleted, submit=submitting
-            )
+            coverage = StrictCheck(config, ws, existing, grouped, deleted=deleted)
         fp = comparison.fingerprint(receipts_mod.compute_tree_fingerprint(ws, targets))
         cached = receipts_mod.lookup_fresh_receipt(
             config,
@@ -3082,7 +3033,7 @@ def context(
         from harness_core import watchdog as watchdog_mod
         from harness_core import workspace_policy
 
-        with workspace_policy.command_scope(shape_only=True, report_warnings=False):
+        with workspace_policy.command_scope(report_warnings=False):
             brief_text, found = build_brief(
                 cfg,
                 ws,
@@ -3146,8 +3097,6 @@ def context(
                 )
                 return ""
             return watchdog_text
-    # Explicit edits already resolved their own workspace before the watchdog.
-    # The shell fallback returns only paths relative to ws.
     _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
     if collisions:
         from harness_core import neighbours
@@ -3310,7 +3259,6 @@ def hook() -> None:
         RecursionError,
         OverflowError,
     ):
-        # Never break or block an agent turn if radar state is unreadable.
         message = ""
     if message or acp:
-        inbox.emit("radar", data, inbox.context(event, acp, message))
+        inbox.emit(inbox.context(event, acp, message))
