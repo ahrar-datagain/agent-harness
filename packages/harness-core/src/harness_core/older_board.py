@@ -641,8 +641,8 @@ class _Board:
             if word.name and word.repo:
                 self.label(word.repo, word.name, self.project(word))
         open_ = [(ticket, one) for ticket in self.there.values() if not ticket.shut for one in ticket.open()]  # fmt: skip
-        row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, "", one.ids] for ticket, one in open_}  # fmt: skip
         row["past"] = self.over()
+        row["open"] = {one.id: [one.weight, older.cut(one.what, 120), row["names"].get(one.repo, ("",))[0], one.path, one.line, one.place, ticket.key, "", one.ids] for ticket, one in open_}  # fmt: skip
         row["who"] = {key: [*who[-1]] for key in {ticket.key for ticket, _ in open_} if (who := self.who.get(key))}  # fmt: skip
         alone: Collection[str] = self.run.place.get("alone", ())
         for key, who in row["who"].items():
@@ -650,14 +650,16 @@ class _Board:
                 self.holds(key, (who[0], who[1]))
 
     def over(self) -> Row:
-        """What became of the faults that are over, the newest tickets first. Each project has the same room, so a large one doesn't push a
-        small one out."""
+        """What became of the faults that are over, those that have ended since the last look first, and what wasn't told yet last. An old ticket
+        can have the newest. Each project has the same room, so a large one doesn't push a small one out."""
+        told = {id_: n for n, id_ in enumerate([*self.row["open"], *self.row["past"]])}
         by = defaultdict[str, Row](dict)
         for ticket in sorted(self.there.values(), key=lambda one: one.newest, reverse=True):  # fmt: skip
             for one in ticket.now.values():
                 if one.done:
                     by[ticket.project].setdefault(one.id, [ticket.key, one.how, older.cut(one.of, 120), one.ids])  # fmt: skip
-        in_turn = (one for each in zip_longest(*(its.items() for its in by.values())) for one in each if one)  # fmt: skip
+        turns = [sorted(its.items(), key=lambda one: told.get(one[0], len(told))) for its in by.values()]  # fmt: skip
+        in_turn = (one for each in zip_longest(*turns) for one in each if one)
         return dict(islice(in_turn, older.MOST_PAST))
 
     def holds(self, key: str, who: Address) -> None:
