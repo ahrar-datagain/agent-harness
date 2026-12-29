@@ -2031,8 +2031,9 @@ def land_check(
     if high_risk and consult_target:
         consult_suggestion = (
             f"High-risk path(s) touched ({', '.join(high_risk[:3])}): "
-            f"run `harness consult` for a read-only {consult_target['reviewer_provider']} "
-            f"({consult_target['reviewer_model']}) architecture-aware review via `delegate_task`."
+            "hand in finished work with `harness desk say --ready`. "
+            "For a manual review, `harness consult` prepares a read-only brief for "
+            f"{consult_target['reviewer_provider']} ({consult_target['reviewer_model']}) in a visible T3 thread."
         ) + (f" {consult_suggestion}" if consult_suggestion else "")
 
     repos, unread = states or _all_repo_statuses(ws)
@@ -2263,7 +2264,7 @@ def build_review_packet(
     consult_target = cast(dict[str, Any] | None, report.get("consult_target"))
     if consult_target and consult_target.get("target"):
         lines.append("")
-        lines.append("## Recommended Reviewer (`delegate_task` target)")
+        lines.append("## Recommended Reviewer (visible T3 thread)")
         lines.append(f"- Reviewer: `{consult_target.get('reviewer_provider')}` (`{consult_target.get('reviewer_model')}`)")
         lines.append("```json")
         lines.append(json.dumps(consult_target["target"], indent=2))
