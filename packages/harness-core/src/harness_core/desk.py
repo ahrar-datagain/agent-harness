@@ -691,11 +691,23 @@ def _own(state: Path, now: float, wait: float = 1, *, history: bool = False) -> 
     return found
 
 
-def _over_first(mark: tuple[str, Sequence[Any]]) -> tuple[bool, float]:
-    """What is dealt with, and whose commit it is, goes to the other machines before what was only read. Whatever they don't hear of lies on
-    their desks again."""
-    name, (_, over, _, first) = mark
-    return not (over or name.startswith(_OWN)), -first
+_SUBJECT: Final = re.compile(rf"(?:own:|taken:)?([0-9a-f]{{{_KEY_SIZE}}}|[0-9a-f]{{6}})(?=\.|$)")  # fmt: skip
+
+
+def _needed(
+    marks: Mapping[str, Sequence[Any]], named: Collection[str], now: float
+) -> Row:
+    """The marks that go to the other machines. What is dealt with, and whose commit it is, goes along whole as long as a machine names it, and
+    for a day in any case: whatever they don't hear of lies on their desks again. What was only read gets the rest of the room."""
+
+    def gone(name: str) -> bool:
+        its = _SUBJECT.match(name)
+        return bool(named and its and its[1] not in named)
+
+    held = {name for name, mark in marks.items() if mark[1] or name.startswith(_OWN)}
+    whole = {name: marks[name] for name in held if marks[name][3] > now - 86_400 or not gone(name)}  # fmt: skip
+    read = sorted(marks.keys() - held, key=lambda name: (gone(name), -marks[name][3]))
+    return whole | {name: marks[name] for name in read[: max(MOST, 4 * MOST - len(whole))]}  # fmt: skip
 
 
 def everywhere(
@@ -704,9 +716,10 @@ def everywhere(
     names: Collection[str] = (),
     left: Mapping[str, float] = MappingProxyType({}),
     stops: Collection[Row] = (),
+    named: Collection[str] = (),
 ) -> Row:
     """For the other machines: what is open, and for some days what is over. Who gave these threads their work, when those have
-    `left` that are on another machine now, and which have stopped here."""
+    `left` that are on another machine now, and which have stopped here. `named` is every line and question that any machine still has."""
     said = _own(state, now, history=True)
     active = set(names) | left.keys()
     lines = sorted(
@@ -737,7 +750,7 @@ def everywhere(
         ),
         "left": dict(sorted(left.items(), key=lambda one: -one[1])[: 4 * MOST]),
         "stops": [*stops][:MOST],
-        "marks": dict(sorted(said["marks"].items(), key=_over_first)[: 4 * MOST]),
+        "marks": _needed(said["marks"], named, now),
         "heirs": said["heirs"],
     }
 
@@ -1279,9 +1292,11 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
                 )
 
 
-def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None) -> set[str]:  # fmt: skip
+def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:  # fmt: skip
     """These threads of this machine, and all others of it that are above somebody, also if they are settled by now."""
     found = world(state, here)
+    if named is not None:
+        named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
     if origins is not None:
         origins.update(
