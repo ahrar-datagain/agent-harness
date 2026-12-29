@@ -46,12 +46,12 @@ def environment() -> str:
     """The lines for a service that looks where this session looks: the search path, and every folder that is not in its
     usual place."""
     home = paths.resolve().home
-    paths.t3_home(home=home)
+    now = {**os.environ, "T3CODE_HOME": str(paths.t3_home(home=home))}
     env = {"PATH": f"{home / '.local/bin'}:/usr/local/bin:/usr/bin:/bin"}
     env |= {
         name: value
         for name, usual in _PASSED_ON.items()
-        if (value := os.environ.get(name)) and Path(value) != home / usual
+        if (value := now.get(name)) and Path(value) != home / usual
     }
     return "".join(f"Environment={quoted(f'{k}={v}')}\n" for k, v in env.items())
 
