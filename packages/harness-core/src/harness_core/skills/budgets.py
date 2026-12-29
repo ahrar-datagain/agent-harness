@@ -1,5 +1,3 @@
-"""Packaged guidance. Only a deployment's configured budget is enforced."""
-
 import tomllib
 from dataclasses import dataclass
 from importlib.resources import files
@@ -20,9 +18,7 @@ class Budgets:
     @classmethod
     def load(cls, config: Path | None = None) -> Self:
         try:
-            defaults = tomllib.loads(
-                files(__package__).joinpath("budgets.toml").read_text(encoding="utf-8")
-            )
+            defaults = tomllib.loads(files(__package__).joinpath("budgets.toml").read_text(encoding="utf-8"))
             if config is not None:
                 custom = tomllib.loads(config.read_text(encoding="utf-8"))
                 if not custom or any(v > defaults[k] for k, v in custom.items()):
@@ -53,6 +49,4 @@ class Budgets:
                     "hint": "shorten_entry_or_split_skill",
                 },
             )
-        return {
-            k: (n, limit) for k, (n, limit) in measures.items() if n * 5 >= limit * 4
-        }
+        return {k: (n, limit) for k, (n, limit) in measures.items() if n * 5 >= limit * 4}

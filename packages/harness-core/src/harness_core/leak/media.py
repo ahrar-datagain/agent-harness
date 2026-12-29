@@ -1,5 +1,3 @@
-"""Product binary decisions. A suffix alone never grants an exception."""
-
 from pathlib import PurePosixPath
 
 _MAGIC: tuple[tuple[bytes, str], ...] = (
@@ -23,13 +21,10 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"FORM", "aif aiff"),
     (b"MThd", "mid midi"),
 )
-_MEDIA = frozenset(" ".join(s for _, s in _MAGIC).split()) | frozenset(
-    "png apng avif heic heif webp wav avi mp4 mov m4v m4a webm mkv aac".split()
-)
+_MEDIA = frozenset(" ".join(s for _, s in _MAGIC).split()) | frozenset("png apng avif heic heif webp wav avi mp4 mov m4v m4a webm mkv aac".split())
 
 
 def signature(head: bytes) -> str:
-    """Return possible suffixes, or an empty string for other formats."""
     if len(head) < 12:
         return ""
     if head.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and len(head) >= 33:
@@ -50,13 +45,7 @@ def signature(head: bytes) -> str:
             return "mp4 m4v"
         return ""
     if head.startswith(b"\x1aE\xdf\xa3"):
-        return (
-            "webm"
-            if b"webm" in head[:256]
-            else "mkv"
-            if b"matroska" in head[:256]
-            else ""
-        )
+        return "webm" if b"webm" in head[:256] else "mkv" if b"matroska" in head[:256] else ""
     if head[0] == 255 and head[1] & 0xE0 == 0xE0:
         return "aac" if head[1] & 0xF6 == 0xF0 else "mp3" if head[1] & 6 == 2 else ""
     return next((suffix for magic, suffix in _MAGIC if head.startswith(magic)), "")

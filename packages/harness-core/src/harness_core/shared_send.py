@@ -1,11 +1,3 @@
-"""Each machine sends its new commits to the one place, by itself and beside the work.
-
-One process looks which repositories have a name that moved, and offers these to the place. It says all of its names each
-time, so what is missing there is known there, and nothing here has to remember what has arrived. It only remembers with
-which state of the names the last visit was made, and how it ended.
-
-A hook starts it, and a timer does for whoever works without one. Nobody waits for it."""
-
 import os
 import signal
 import sqlite3
@@ -35,27 +27,19 @@ from harness_core.stays import exchanged, rests
 
 LOOKS_S: Final = 3.0
 CALM_S: Final = 10.0
-"""How often it is looked whether a name has moved, the second while no agent works. That asks no Git, only when some folders
-were changed."""
 STAYS_S: Final = 90
 LIFE_S: Final = 600
-"""How long it stays after the last hook, and at most. A new harness comes to something only with a new process."""
 PROJECTS_S: Final = 60
 TROUBLE_S: Final = 60
 AGAIN_S: Final = (30, 60, 120, 240, 300)
-"""How long the place is left alone after it did not answer, one time after another, and a repository that can go in a
-moment."""
 REFUSED_S: Final = 3600
-"""How long a repository is left alone that the place does not want at all. `harness commits send` asks again at once."""
 ANSWER_S: Final = 180.0
 SEND_S: Final = 2000.0
 AT_ONCE: Final = 2
 LINE: Final = "line"
-"""Under this name it is kept how the place answered last. All others are folders."""
 
 
 def sign(store: Path, *, roots: Iterable[str] = shared.GOES) -> str:
-    """The same as long as no name that goes has moved. Git makes a file for each change, so its folder gets a new time."""
     found: list[object] = []
     for begins in roots:
         for folder, folders, _ in os.walk(store / begins):
@@ -74,26 +58,17 @@ def confirmed(config: paths.HarnessPaths, store: Path, sent: Row) -> bool:
         return False
     row = sent.get(str(store), {})
     said = row.get("said", {})
-    clear = (
-        all(said.get(k) == [] for k in ("damaged", "there")) and said.get("doubt") == ""
-    )
+    clear = all(said.get(k) == [] for k in ("damaged", "there")) and said.get("doubt") == ""
     return clear and row.get("sign") == sign(store)
 
 
-def visit(
-    config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]
-) -> Row:
-    """Offer one of the repositories to the place. Returns what it says of it, or raises `No` with the reason."""
+def visit(config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]) -> Row:
     with suppress(Again):
         return _visit(config, place, store, repos)
     return _visit(config, place, store, repos)
 
 
-def _visit(
-    config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]
-) -> Row:
-    """One name that Git can't read holds up no other one, and it is said, so that nobody takes it for deleted. Where there is
-    no commit yet Git can't name one, and that is no failure. Only what was listed can be taken, whatever the place asks for."""
+def _visit(config: paths.HarnessPaths, place: Place, store: Path, repos: Mapping[Path, Path]) -> Row:
     main = repos[store]
     if not machines.may_have(config, place.name, main):
         raise shared.Chosen(f"{place.name} may not have it by the settings here")
@@ -127,9 +102,7 @@ def _visit(
                 late.cancel()
                 late = threading.Timer(SEND_S, finish_group, (line,))
                 late.start()
-                with shared_git.offer(
-                    config, store, {*goes.values()}, source, sink
-                ) as offered:
+                with shared_git.offer(config, store, {*goes.values()}, source, sink) as offered:
                     line.stdin.close()
                     offered.wait()
             else:
@@ -152,7 +125,6 @@ def _visit(
 
 
 def _plain(said: Row) -> Row:
-    """What is kept and shown of an answer. Another machine has written it, so each part has to be what it should be."""
     lost: object = said.get("damaged")
     names = cast(list[object], lost) if isinstance(lost, list) else []
     counts = {key: said.get(key) for key in ("done", "names")}
@@ -163,20 +135,15 @@ def _plain(said: Row) -> Row:
 
 
 def _shown(names: Iterable[object]) -> list[str]:
-    """Names for a line that people read."""
     return sorted(screen.name(str(one).removeprefix("refs/heads/")) for one in names)
 
 
 def _may(config: paths.HarnessPaths) -> str:
-    """The same as long as nobody changes which machine may have what. `may_have` would ask Git for each repository."""
     rows = machines.load(config)
     return digest({name: row.get(machines.NOT_HERE) for name, row in rows.items()})
 
 
 def _due(row: Row, mark: str, may: str, now: float) -> bool:
-    """Whether a repository goes now. One that the place refused goes again after a while, whatever is new in it.
-
-    If other machines may have it now, the place has to know that, also without anything new."""
     if row.get("may") != may:
         return not _rests(row, now)
     if row.get("why") and not row.get("tries"):
@@ -195,25 +162,14 @@ def _first(main: Path) -> str:
     return ""
 
 
-def go(
-    config: paths.HarnessPaths, place: Place, repos: dict[Path, Path], *, all_: bool
-) -> Row:
-    """Send what is new, and write down how it went. Returns that by repository. With `all_` everything goes now, also what
-    is to wait. Of two folders with the same repository the first one counts for good. So they go one after another, and the one
-    with the shorter path is first."""
+def go(config: paths.HarnessPaths, place: Place, repos: dict[Path, Path], *, all_: bool) -> Row:
     now, kept = time.time(), shared.kept(config, "sent.json")
     marks, may = {store: sign(store) for store in repos}, _may(config)
-    due = [
-        store
-        for store, mark in marks.items()
-        if all_ or _due(kept.get(str(store), {}), mark, may, now)
-    ]
+    due = [store for store, mark in marks.items() if all_ or _due(kept.get(str(store), {}), mark, may, now)]
     if not due or not all_ and _rests(kept.get(LINE, {}), now):
         return {}
 
     def one(store: Path) -> Row:
-        """`since` is when it stopped arriving, for `late`. Where the place is away nothing is known of what is there now, so
-        what was known before is no answer."""
         main = repos[store]
         row: Row = {"at": time.time(), "sign": marks[store], "name": main.name}
         row |= {"folder": str(main), "may": may}
@@ -269,23 +225,17 @@ def alone(config: paths.HarnessPaths, name: str, wait: float) -> Generator[None]
 
 
 def now(config: paths.HarnessPaths, place: Place) -> Row:
-    """For a person or an agent that asks for it: send everything, and say how it went."""
     with alone(config, "send", ANSWER_S):
         return go(config, place, shared.repositories(config), all_=True)
 
 
 def trouble(state: Path) -> str:
-    """Why the process that sends by itself has ended last, if it could not do its work."""
     with suppress(OSError):
         return shared.plain(mark(state, "trouble").read_text())
     return ""
 
 
 def reader(stays: bool = False) -> None:
-    """Look every few seconds, and send what is new. It ends some time after the last hook, unless it `stays`, for commits
-    of which no hook says anything. Then whoever has started it starts it again. Whoever comes second leaves at once, because
-    the first one sees all that is new. Nobody sees this process. So `harness commits` shows what went wrong, and a hook tries
-    again in a minute, but not every hook. If somebody came in the moment in which it ended, the next one begins."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     os.nice(19)
     config = paths.resolve()
@@ -309,8 +259,6 @@ def reader(stays: bool = False) -> None:
 
 
 def _reads(config: paths.HarnessPaths, stays: bool) -> None:
-    """The alarm rings later than any visit lasts. Whoever hangs is ended, and the next hook begins anew. What everybody should
-    know comes back from the shared place on the same round."""
     state = config.state
     began = time.monotonic()
     repos: dict[Path, Path] = {}

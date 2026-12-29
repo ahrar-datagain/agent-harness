@@ -1,19 +1,3 @@
-"""The harness clock: one wall-clock reading per call, shown in UTC and in a given IANA zone, plus monotonic durations.
-
-- Every value derived from "now" comes from one `Clock.now_ns` reading, so UTC and local time never straddle a second.
-- Durations use `Clock.monotonic_ns` only. A wall clock that steps backwards never gives a negative duration.
-- The zone is always a parameter. ``None`` means the system zone; nothing is hard-coded.
-- Zones come from the system tz database through `zoneinfo`, the same files `date(1)` reads, so the abbreviations agree
-  with the hooks' POSIX ``sh`` clock.
-
-The clock line, which the ``sh`` clock must print byte for byte::
-
-    now HH:MM:SS <ABBR> YYYY-MM-DD (HH:MM:SSZ)               when the local date equals the UTC date
-    now HH:MM:SS <ABBR> YYYY-MM-DD (YYYY-MM-DD HH:MM:SSZ)    when they differ
-
-Run ``python -m harness_core.clock [--epoch N] [--zone NAME]`` to print the line for a given second and zone.
-"""
-
 import argparse
 import calendar
 import datetime as dt
@@ -44,22 +28,16 @@ __all__ = [
 ]
 
 _NS: Final = 1_000_000_000
-_STAMP_RE: Final = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z"
-)
+_STAMP_RE: Final = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z")
 
 
 class Clock(Protocol):
-    """A source of wall time (nanoseconds since the epoch) and monotonic time (nanoseconds, arbitrary origin)."""
-
     def now_ns(self) -> int: ...
 
     def monotonic_ns(self) -> int: ...
 
 
 class SystemClock:
-    """The real clock."""
-
     def now_ns(self) -> int:
         try:
             return time.time_ns()
@@ -89,7 +67,6 @@ def _zone_by_key(key: str, *, var: str | None = None) -> zoneinfo.ZoneInfo:
 
 
 def _open_zone(path: str, flags: int) -> int:
-    """Follow system zone symlinks, but never block opening a pipe or read a device."""
     fd = os.open(path, flags | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -120,15 +97,6 @@ def system_zone(
     localtime: str = "/etc/localtime",
     timezone_file: str = "/etc/timezone",
 ) -> zoneinfo.ZoneInfo:
-    """The system's zone, in the order libc uses it.
-
-    1. ``TZ``: ``""`` is UTC (as in libc); a leading ``:`` is dropped; an absolute path is read as a TZif file; any
-       other value must be an IANA key. A POSIX rule string such as ``XXX-5`` is refused, never guessed.
-    2. The target of the ``/etc/localtime`` symlink, from its last ``zoneinfo/`` on (Linux and macOS alike), or the
-       file itself read as TZif.
-    3. ``/etc/timezone`` (Debian), when ``/etc/localtime`` is missing.
-
-    Otherwise `HarnessError` ``clock_system_zone_unknown``."""
     environ = os.environ if env is None else env
     if "TZ" in environ:
         value = environ["TZ"]
@@ -167,26 +135,19 @@ def _zone_from_timezone_file(path: str) -> zoneinfo.ZoneInfo:
     return _zone_by_key(key)
 
 
-def zone(
-    name: str | None = None, *, env: Mapping[str, str] | None = None
-) -> zoneinfo.ZoneInfo:
-    """The zone for an IANA name (for example the user's configured time zone), or the system zone for ``None``.
-
-    Unknown names give ``clock_zone_unknown``; malformed ones (absolute paths, ``..``) give ``clock_zone_invalid``."""
+def zone(name: str | None = None, *, env: Mapping[str, str] | None = None) -> zoneinfo.ZoneInfo:
     if name is None:
         return system_zone(env)
     return _zone_by_key(name)
 
 
 def utc_stamp(epoch_ns: int) -> str:
-    """The one format for every ``<utc>`` field: ``YYYY-MM-DDTHH:MM:SS.mmmZ`` (UTC, milliseconds, truncated)."""
     seconds, rest = divmod(epoch_ns, _NS)
     moment = dt.datetime.fromtimestamp(seconds, dt.UTC)
     return f"{moment:%Y-%m-%dT%H:%M:%S}.{rest // 1_000_000:03d}Z"
 
 
 def read_ns(*, clock: Clock = SYSTEM) -> int:
-    """One validated reading for publishers. A backend failure never supplies a fallback."""
     try:
         value = clock.now_ns()
         if type(value) is int:
@@ -197,7 +158,6 @@ def read_ns(*, clock: Clock = SYSTEM) -> int:
 
 
 def filename_stamp(*, clock: Clock = SYSTEM) -> str:
-    """A portable UTC millisecond stamp. Still use exclusive creation at the destination."""
     try:
         stamp = utc_stamp(read_ns(clock=clock))
     except OSError, OverflowError, ValueError:
@@ -206,25 +166,18 @@ def filename_stamp(*, clock: Clock = SYSTEM) -> str:
 
 
 def parse_utc_stamp(text: str) -> int:
-    """The epoch nanoseconds of a `utc_stamp`. Anything else gives ``clock_stamp_invalid``."""
     match = _STAMP_RE.fullmatch(text) if type(text) is str else None
     if match is None:
         raise HarnessError("clock_stamp_invalid")
-    year, month, day, hour, minute, second, millis = (
-        int(part) for part in match.groups()
-    )
+    year, month, day, hour, minute, second, millis = (int(part) for part in match.groups())
     try:
         dt.datetime(year, month, day, hour, minute, second)
     except ValueError:
         raise HarnessError("clock_stamp_invalid") from None
-    return (
-        calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) * _NS
-        + millis * 1_000_000
-    )
+    return calendar.timegm((year, month, day, hour, minute, second, 0, 0, 0)) * _NS + millis * 1_000_000
 
 
 def format_line(epoch_s: int, tz: dt.tzinfo) -> str:
-    """The clock line for one whole second in one zone."""
     utc = dt.datetime.fromtimestamp(epoch_s, dt.UTC)
     local = utc.astimezone(tz)
     abbreviation = local.strftime("%Z")
@@ -234,7 +187,6 @@ def format_line(epoch_s: int, tz: dt.tzinfo) -> str:
 
 
 def line(*, tz: dt.tzinfo | None = None, clock: Clock = SYSTEM) -> str:
-    """The clock line for now: one reading, floored to the second as ``date +%s`` does."""
     epoch_s = clock.now_ns() // _NS
     return format_line(epoch_s, tz if tz is not None else system_zone())
 
@@ -242,27 +194,18 @@ def line(*, tz: dt.tzinfo | None = None, clock: Clock = SYSTEM) -> str:
 class _ClockParser(argparse.ArgumentParser):
     @override
     def error(self, message: str) -> Never:
-        """Argparse's own words can hold any input, so they are never passed on. Its exit code stays."""
         self.exit(2, "error code=clock_cli_invalid\n")
 
 
 def _main() -> int:
-    parser = _ClockParser(
-        prog="python -m harness_core.clock", description="Print the clock line."
-    )
-    parser.add_argument(
-        "--epoch", type=int, default=None, help="seconds since the epoch (default: now)"
-    )
-    parser.add_argument(
-        "--zone", default=None, help="IANA zone name (default: the system zone)"
-    )
+    parser = _ClockParser(prog="python -m harness_core.clock", description="Print the clock line.")
+    parser.add_argument("--epoch", type=int, default=None, help="seconds since the epoch (default: now)")
+    parser.add_argument("--zone", default=None, help="IANA zone name (default: the system zone)")
     options = parser.parse_args()
     epoch: int | None = options.epoch
     name: str | None = options.zone
     tz = zone(name)
-    sys.stdout.write(
-        (format_line(epoch, tz) if epoch is not None else line(tz=tz)) + "\n"
-    )
+    sys.stdout.write((format_line(epoch, tz) if epoch is not None else line(tz=tz)) + "\n")
     return 0
 
 

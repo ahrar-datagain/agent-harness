@@ -121,7 +121,7 @@ Until then:
 - **Private names are checked** as with `private_names = "block"`, and one
   line says why. Project notes are given to nobody.
 - **What only shows something goes on** and says it: `doctor`, `brief`,
-  `radar`, `gc`, `migration status`, `work status`, `work context`,
+  `radar`, `gc`, `migration status`, `work status`,
   `ui routes` and `verify --unmapped`. For `doctor` it is something
   to do, so it ends with exit status 3. No hook ever stops.
 
@@ -147,8 +147,7 @@ nothing runs in `workspace_policy.only_shows()`.
   flag takes precedence. Saved project settings and unambiguous name
   matching are fallbacks. Older `[colophon]`, `[tickets]`, `project_key`
   and `colophon_project` spellings remain available.
-- `[review]` (also `[consult]`) accepts `cross_provider_review` (default
-  true), `high_risk_paths` and `[[review.allowed_models]]`. Use a T3 instance
+- `[review]` (also `[consult]`) accepts `high_risk_paths` and `[[review.allowed_models]]`. Use a T3 instance
   and a `line` from `harness roster`, optionally with `effort`. Use
   `line = "default"` to follow the provider's current default. Each consult
   resolves the model and its effort option from the local catalog. It warns
@@ -159,12 +158,8 @@ nothing runs in `workspace_policy.only_shows()`.
   model entry, `exclude_paths = ["restricted/", "src/private.py"]` excludes
   those workspace-relative files or subtrees from that model. Use literal
   prefixes only. One matching path excludes the model for the entire packet,
-  including alternate choices. When the author cannot be detected, pass
-  `--author-provider` to `harness consult`. On a host that serves two
-  vendors' models, the author's family comes from its model: pass
-  `--author-model`, or run from a thread whose model the host records.
-  Without either, the review is advisory. `land-check` goes on
-  without a suggested reviewer unless another gate explicitly requires review.
+  including alternate choices. An older `cross_provider_review` boolean still loads and has no effect.
+  [How readers are chosen](readings.md) also applies to `harness consult`.
 - `[leak]` defaults to blocking private names. See
   [private workspace checks](protect-a-repository.md#private-workspace-checks).
 - `[memory]` says who gets a project's notes and when a status note counts as old. In a folder of repositories without a policy file, each repository's own table holds for its
@@ -195,10 +190,7 @@ line = "default"
 effort = "high"
 ```
 
-Provide eligible alternatives for the authors who use this workspace. An
-explicitly requested instance that cannot resolve reports an error. For ordinary
-selection, a failed lookup is reported and the remaining eligible entries can
-still be used. A missing reviewer suggestion stops no `land-check`.
+If one entry cannot be resolved, the others remain available. A missing reviewer suggestion stops no `land-check`.
 
 ## Pictures of a page
 

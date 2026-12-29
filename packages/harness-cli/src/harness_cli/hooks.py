@@ -1,5 +1,3 @@
-"""Inspect or register the shell check for discarded work, and find the settings of each agent profile."""
-
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
@@ -36,17 +34,16 @@ def run(argv: Sequence[str]) -> int:
 
     from . import review_hooks
 
-    parser = argparse.ArgumentParser(prog="harness hooks", description=__doc__)
-    modes = parser.add_subparsers(dest="family", required=True)
-    loss = modes.add_parser(
-        "loss", help="Inspect or register the separate shell check for discarded work."
+    parser = argparse.ArgumentParser(
+        prog="harness hooks",
+        description="Inspect or register the shell check for discarded work, and find the settings of each agent profile.",
     )
+    modes = parser.add_subparsers(dest="family", required=True)
+    loss = modes.add_parser("loss", help="Inspect or register the separate shell check for discarded work.")
     loss.add_argument("action", choices=("show", "status", "add", "remove"))
     loss.add_argument("--agent", choices=("claude", "codex", "antigravity"))
     loss.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.dry_run and args.action not in ("add", "remove"):
         parser.error("--dry-run applies to add and remove")
-    return review_hooks.manage(
-        "loss", partial(review_hooks.entry, "loss"), args, paths.resolve()
-    )
+    return review_hooks.manage("loss", partial(review_hooks.entry, "loss"), args, paths.resolve())

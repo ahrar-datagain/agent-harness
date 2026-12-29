@@ -11,7 +11,7 @@ setting that somebody tried once is enough, and all worktrees of a repository sh
 
 ```
 $ harness radar
-shop: Git fills in earlier answers to clashes by itself, and nobody has set that. `git -C /work/shop config rerere.enabled
+acme: Git fills in earlier answers to clashes by itself, and nobody has set that. `git -C /work/acme config rerere.enabled
 false` ends it for all its worktrees, and `true` instead of `false` keeps it.
 ```
 
