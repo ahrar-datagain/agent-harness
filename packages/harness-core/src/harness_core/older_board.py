@@ -606,10 +606,11 @@ class _Board:
 
     def nobody(self) -> None:
         """Whoever leads a project hears which tickets have a grave fault that nobody repairs. That they get fewer is said once an hour at
-        most."""
+        most. Of several leads it is the one of whose repositories most of these tickets are."""
         late = defaultdict[str, dict[str, str]](dict)
         open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
-        for key, grave in older.alone(open_, self.row["who"].keys()).items():
+        graves = older.alone(open_, self.row["who"].keys())
+        for key, grave in graves.items():
             late[self.there[key].project][key] = older.many(grave)
         told: Row = self.row["alone"]
         for project in {*late, *told}:
@@ -619,8 +620,12 @@ class _Board:
                 continue
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
             why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
-            folder = next((self.run.repos[repo] for repo, name in self.row["names"].values() if name == project and repo in self.run.repos), None)  # fmt: skip
-            told[project] = [first, who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder)]  # fmt: skip
+            repos = sorted({repo for repo, name in self.row["names"].values() if name == project})  # fmt: skip
+            folder = next((self.run.repos[repo] for repo in repos if repo in self.run.repos), None)  # fmt: skip
+            led = {repo: lead for repo in repos if (lead := who_hears.whose(self.run.world, (desk.PART, repo)))[0] != desk.PART}  # fmt: skip
+            most = Counter(lead for key in its for lead in {led.get(one.repo) for one in graves[key]})  # fmt: skip
+            to = (desk.PART, max(led, key=lambda repo: most[led[repo]])) if led else None  # fmt: skip
+            told[project] = [first, who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, to=to)]  # fmt: skip
             if not its:
                 del told[project]
 
