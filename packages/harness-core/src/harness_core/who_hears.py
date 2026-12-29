@@ -835,7 +835,7 @@ def news(world: World, one: Line | Ask) -> Hears:
 def nobody_yet(world: World, one: Line | Ask) -> bool:
     found = news(world, one)
     if not found.whom:
-        return True
+        return not (one.lead == NOBODY and one.original and has_read(world, one, NOBODY))
     late = isinstance(one, Ask) and one.kind in RINGS and world.at - one.when >= HOUR_S
     return late and found.how in (WAKE, UNKNOWN) and not has_read(world, one, found.whom)
 
@@ -898,12 +898,18 @@ def rings(world: World, found: Hears, kind: str, x: Address, age: float, waited:
     return due and by[0] == world.here
 
 
-def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+def _receipt(world: World, news: Line | Ask, whom: Address) -> bool:
     known, who = _known(world), _now(world, whom)
-    if any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ()))):
+    return any(world.mark(desk.read_by(news, one)).seen >= news.at for one in (who, *known.olds.get(who, ())))
+
+
+def has_read(world: World, news: Line | Ask, whom: Address) -> bool:
+    if whom == news.lead == NOBODY and news.original:
+        return isinstance(news, Line) and not news.ready and _receipt(world, news, news.original)
+    if _receipt(world, news, whom):
         return True
     name = news.key if isinstance(news, Line) else news.id
-    anybody = known.read.get(name, 0) < news.at <= world.mark(name).seen
+    anybody = _known(world).read.get(name, 0) < news.at <= world.mark(name).seen
     return anybody and same(world, news.original or news.lead, whom)
 
 
