@@ -338,8 +338,11 @@ class Look:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
         world = self.world
         for line in sorted(world.lines, key=lambda one: one.said):
+            if line.note or line.sender[1].startswith(desk.NOTICED):
+                continue
             who = threads.follow(world.moves, line.sender)
-            if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
+            read = self.reads.of(line.tip) if line.tip else None
+            if not self._works_here(who, line.lead, read.repo if read else ""):
                 continue
             key = who, line.unit
             self.lines[key] = line
