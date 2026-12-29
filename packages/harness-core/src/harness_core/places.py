@@ -1070,13 +1070,9 @@ def remote_project(
     model: Row,
     now: float,
     provider: str = "",
-    *,
-    pinned: bool = False,
 ) -> tuple[str, Row]:
     wish = start_provider.read(config, now)
-    if pinned:
-        provider = ""
-    elif wish.all_projects:
+    if wish.all_projects:
         provider = wish.provider
     with neighbours.opened(config.state) as db:
         if not db:
@@ -1123,7 +1119,6 @@ def remote_project(
             "allow_busy": True,
             "allow_full": best.allow_full,
             "target": best.target,
-            "pinned": pinned,
             "v": places_trip.ROOT,
             "branch": "",
             "start": {},
