@@ -101,6 +101,8 @@ def index_stamp(
 
     A copy starts at Git's registered name, a move can start at the physical folder. In both cases
     the slot has to name precisely that checkout. A submodule or ordinary repository gets no exception.
+    Git makes a relative way back into the real name in `worktree list`. The times of the folders above don't count, because
+    another worktree changes them too.
     """
     keys: list[tuple[int, ...]] = []
     root, alias = _location(at) if main or moving else (parity.checked_path(at), ())
@@ -121,7 +123,6 @@ def index_stamp(
         back = _pointer(folder / "gitdir", keys)
         target, link = _location(folder / back.parent)
         registered = Path(os.path.abspath(folder / back.parent))
-        # Git expands a relative backlink to the physical name in 'worktree list'.
         listed = registered if back.is_absolute() else root
         if back.name != ".git" or at not in (
             (registered, root) if moving else (listed,)
@@ -137,7 +138,6 @@ def index_stamp(
             keys.append(link)
             for part in ("HEAD", "index", "config.worktree", "logs"):
                 parity.checked_path(folder / part, allow_missing=True)
-        # Creating another slot changes the directory timestamps without changing this registration.
         for path in (store, folder.parent, folder):
             info = path.lstat()
             keys.append((info.st_dev, info.st_ino))
@@ -162,7 +162,9 @@ def index_stamp(
 
 
 def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]]:
-    """Checked-out gitlinks and those we could not inspect. An empty folder can mean an uninitialised submodule."""
+    """Checked-out gitlinks and those we could not inspect. An empty folder can mean an uninitialised submodule. What is a file
+    or a link by now shows in the status, and is never entered. If the checkout went away, a repository around it would answer,
+    so the answer has to name this one."""
     heads: dict[str, str] = {}
     unknown: set[str] = set()
     for path in paths:
@@ -172,14 +174,12 @@ def submodules(at: Path, paths: Iterable[str]) -> tuple[dict[str, str], set[str]
             unknown.add(path)
             continue
         if not stat.S_ISDIR(mode):
-            # Removed or replaced by a file or a link. Status will see the change. Never enter the target.
             continue
         try:
             with tree.directory(sub) as folder, os.scandir(folder) as entries:
                 if next(entries, None) is None:
                     continue
             index_stamp(sub)
-            # Do not accept an answer from a parent repository if the checkout went away.
             raw = parity.read(
                 sub, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"
             )
@@ -222,7 +222,10 @@ def ask(
     warned: list[str] | None = None,
     skip: set[str] | None = None,
 ) -> tuple[str, set[str]]:
-    """Compare marked and ordinary files together. A broken filter must not hide the rest of the checkout."""
+    """Compare marked and ordinary files together. A broken filter must not hide the rest of the checkout. The status can tell
+    an edit by the size alone, without trying the filter. So those files are compared once more. Another kind of file or other
+    permissions can end the comparison early too, so such a file stays unknown. If that fails, the first answer still has all
+    the others, also what is staged."""
     with shown(at, these, keep=these.unreadable, hide=skip) as env:
         try:
             raw = own_changes.ask(at, *args, env=env, warned=warned)
@@ -235,8 +238,6 @@ def ask(
             if not unknown:
                 raise
         else:
-            # Status may report an edit by size alone, without trying the required filter. Force a comparison
-            # for just those ordinary files, like the one we already did for marked files.
             if "status" not in args:
                 return raw, these.unreadable
             changed: set[str] = set()
@@ -253,7 +254,6 @@ def ask(
             )
             if not changed or not (check := _filtered(at, changed, env)):
                 return raw, these.unreadable
-            # Even without cached stats a type or permission change can short-circuit the comparison.
             unknown = these.unreadable | (check & different_mode)
             if not (compare := check - different_mode):
                 return raw, unknown
@@ -264,7 +264,6 @@ def ask(
                 except LeakError as exc:
                     if exc.detail.get("reason") == "timeout":
                         raise
-            # The first answer already includes the rest, including staged versions.
             return raw, check | these.unreadable
 
     with shown(
@@ -301,7 +300,13 @@ def shown(
     keep: set[str] | None = None,
     hide: set[str] | None = None,
 ) -> Generator[Mapping[str, str]]:
-    """Ask Git with a private index, even when the retry must keep every mark."""
+    """Ask Git with a private index, even when the retry must keep every mark. A later `git status` can move the time of the
+    index on without looking at marked files. So their entries are put back without what was known of the disk, and from the
+    copy, in case somebody has staged more. For an empty file only the marks go: it can't change at the same size, and it can
+    come from `git add -N`. An ordinary file gets a mark if its filter fails, only in this copy. The copy keeps the time of the
+    index, because Git goes by it for files that were changed at the same moment. `git diff` then leaves out what differs only
+    in time. It would write that down even with `--no-optional-locks`, so the lock is taken: a write would start the hooks of
+    the project."""
     if not any(these) and not hide:
         yield {}
         return
@@ -320,8 +325,6 @@ def shown(
         env = {"GIT_INDEX_FILE": str(copy)}
         own = _apart(Path(folder) / "git", kind, index.parent)
         own |= env | {"GIT_OBJECT_DIRECTORY": objects}
-        # A later 'git status' can advance the index time without checking marked files. Put just those entries
-        # back without cached file stats, from the copy itself in case somebody staged more since our first look.
         marks = ("skip-worktree", these.skipped), ("assume-unchanged", these.assumed)
         wanted = {os.fsencode(one) for _, paths in marks for one in paths}
         if keep:
@@ -338,18 +341,16 @@ def shown(
                 wanted.remove(path)
                 if not wanted:
                     break
-        # An index in two parts would need the second one in the repository.
+        # Whole, because a second part would lie in the repository: https://git-scm.com/docs/git-update-index#_split_index
         update = "-c", "core.splitIndex=false", "update-index", "-z"
         if reset:
             git(Path(folder), *update, "--index-info", data=b"".join(reset), env=own)
-        # An empty blob can't change at the same size and can be 'git add -N'. Keep its intent by clearing only the marks.
         for mark, paths in marks:
             if wanted and (left := wanted.intersection(map(os.fsencode, paths))):
                 how = *update, f"--no-{mark}", "--stdin"
                 data = b"".join(one + b"\0" for one in left)
                 git(Path(folder), *how, data=data, env=own)
         if hide:
-            # A required filter can fail on an ordinary file too. Only this temporary index gets the mark.
             data = b"".join(os.fsencode(one) + b"\0" for one in hide)
             git(
                 Path(folder),
@@ -359,10 +360,7 @@ def shown(
                 data=data,
                 env=own,
             )
-        # Unmarked files still need Git's normal same-time check.
         os.utime(copy, ns=(when.st_atime_ns, when.st_mtime_ns))
-        # Have 'git diff' drop stat-only differences. It then tries to write even with --no-optional-locks.
-        # Reserve the private lock so that it can't run the project's post-index-change hooks.
         params = os.environ.get("GIT_CONFIG_PARAMETERS", "")
         env["GIT_CONFIG_PARAMETERS"] = f"{params} 'diff.autoRefreshIndex=true'".strip()
         copy.with_suffix(".lock").touch()
@@ -379,7 +377,7 @@ def _apart(at: Path, kind: str, real: Path) -> dict[str, str]:
         f"[core]\nrepositoryformatversion = 1\n[extensions]\nobjectFormat = {kind}\n"
     )
     (at / "config").write_text(settings)
-    # The other part of an index that is in two.
+    # The second part of the index, if it has one: https://git-scm.com/docs/git-update-index#_split_index
     for one in real.glob("sharedindex.*"):
         part = at / one.name
         shutil.copy2(one, part, follow_symlinks=False)
