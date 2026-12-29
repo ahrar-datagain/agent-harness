@@ -977,10 +977,11 @@ def leads_part(state: Path, about: str, *, world: World | None = None) -> Addres
     return _whole(world, belongs(world, (), about), None, 0).whom
 
 
-def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK, folder: Path | None = None, to: Address | None = None) -> bool:  # fmt: skip
+def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind: str = desk.STUCK, folder: Path | None = None, to: Address | None = None, quiet: bool = False) -> bool:  # fmt: skip
     """One matter of a ``part`` of the harness, on the desk of the project in this ``folder``, of what it is ``about`` or of the harness,
     as something that can't wait. The same text stays one, and an empty one says that it is over. If nobody leads the harness either, it
-    lies there for the owner until somebody does. With ``to`` it lies with that thread. Without T3 nobody hears it here, and it is False."""
+    lies there for the owner until somebody does. With ``to`` it lies with that thread. With ``quiet`` what lies there only gets the new
+    words, and nobody hears of it. Without T3 nobody hears it here, and it is False."""
     if not (here := threads.machine()):
         return False
     now, mine = time.time(), (here, part)
@@ -992,9 +993,13 @@ def matter(state: Path, part: str, unit: str, why: str, *, about: str = "", kind
     to = to or belongs(world, repos, about)
     if len(old) == 1 and (old[0].text, old[0].lead) == (why, to):
         return True
+    same = quiet and [one.lead for one in old] == [to]
     with desk.writing(state) as db:
-        db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
-    if why:
+        if same:
+            db.execute("UPDATE desk_asks SET text = ? WHERE id = ?", (why, old[0].id))
+        else:
+            db.executemany("UPDATE desk_asks SET over = ? WHERE id = ?", [(now, one.id) for one in old])  # fmt: skip
+    if why and not same:
         desk.say(state, mine, to, unit, now, asks={kind: (why, "")})
     desk.spread(state, now)
     return True
