@@ -110,7 +110,7 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
     """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
     of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
-    that began."""
+    that began. Lines to take out are in the commit that was read, so they count only from a reader of the harness: of others nobody knows it."""
     if not texts:
         return [], []
     repos = older.repositories(state)
@@ -132,9 +132,10 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
             row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
             shown = f": “{row}”" if older_read.safe(row) else ""
             wrong.append((said, f"Line {', '.join(map(str, lines[:5]))} looks like a READY line and has another form, so nobody counts it{shown}. It is `<piece> READY yes|no <every commit with 40 characters, or BASE..TIP>`."))  # fmt: skip
-        if not report.faults:
-            continue
         reading = readers.get(reader)
+        faults = [one for one in report.faults if reading or not one.out]
+        if not faults:
+            continue
         options = [repo for repo in world.repos.get(reader, ()) if repo in repos]
         if said.root and not options:
             if said.root not in roots:
@@ -146,7 +147,7 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         project = world.projects.get(reader, "")
         head = report.head or older_read.Heading("")
         ends = [word.ids[-1].rpartition("..")[2] for word in read_words.said(said.text, own) if word.ids]  # fmt: skip
-        for one in report.faults:
+        for one in faults:
             work = reading if reading and reading.base.startswith(one.base) else None
             seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""  # fmt: skip
             word = Word(

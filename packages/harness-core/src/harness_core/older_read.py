@@ -49,6 +49,8 @@ class Finding(NamedTuple):
     known: str = ""
     piece: str | None = None
     """The number or the name of the piece with which it is due the same day, empty if the reader names none."""
+    out: bool = False
+    """It is about lines that nobody needs."""
 
 
 class Heading(NamedTuple):
@@ -232,7 +234,7 @@ def parse(text: str, file: bool = False, own: bool = True) -> Report:
             if not one.what or one.what.startswith("<"):
                 continue
             if out or readings.real(text, f"{one.what} {one.day}"):
-                found.append(one._replace(what=f"Nobody needs this, so it goes out again: {one.what}") if out else one)  # fmt: skip
+                found.append(one._replace(what=f"Nobody needs this, so it goes out again: {one.what}", out=True) if out else one)  # fmt: skip
             else:
                 wrong.append(f"“{one.what[:120]}” doesn't say how it is real: `MADE: nothing · SEEN`, `HERE 3 of 120`, `FOR GOOD` or `GROWS`. If none of them fits, leave it out.")  # fmt: skip
     return Report(head, found, wrong)

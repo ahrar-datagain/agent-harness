@@ -150,7 +150,7 @@ day. Every finding was judged by its steps: does it happen with what is really t
 | Five that had a yes and broke something afterwards | seen in none | seen in all five, in four of them by both |
 | Five that had come back 43 times | 6 h 17 min of reading | 7 of 10 readers say yes at once. The other three name a real fault that all 43 had let through |
 | Three whose no was right | no | no for two of them, by both. The third goes live, and both name its fault as due the same day |
-| Made up, of 100 findings | 89 | Codex 7, Gemini 24 |
+| Made up, over all 52 readings of the trial | not counted | Codex 8 of 85 findings, Gemini 23 of 116 |
 | One reading | 9 min | Codex 9 min, Gemini 20 min |
 
 The text changed while it was tried, because of made-up findings that had come through:
@@ -189,7 +189,8 @@ show a client what isn't theirs.** That is HIGH. Nothing else is FIX, except a p
 
 The weight, then who loses what, where, and how it is real. Each point becomes [a line in the ticket of the
 piece](#known-faults) within a minute or two, and whoever works there reads it once. If that ticket is closed or has no number, the point goes the way of
-an older fault. [What closes it](#when-a-line-is-over) is the commit that names it.
+an older fault. [What closes it](#when-a-line-is-over) is the commit that names it. Of `## TOO MUCH` only what a reader of the harness says becomes a
+line. The places there are lines of the commit that was read, and of anybody else's answer nobody knows which one that was.
 
 What nobody can take out of a report comes back to its reader once, and so does a `READY` line in another form. If the reader has ended,
 it lies for a week with whoever leads the project in which they have read: whose answer or page it is, of when, and the line itself. The

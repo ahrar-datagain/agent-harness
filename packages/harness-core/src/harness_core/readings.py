@@ -1102,7 +1102,7 @@ def real(answer: str, finding: str) -> bool:
 
 def _beside(answer: str) -> str:
     """How many findings an answer has that hold up nothing, and which older ones are critical."""
-    today, older = _under(answer, SAME_DAY), _under(answer, OLDER)
+    today, older = ([one for one in _under(answer, name) if real(answer, one)] for name in (SAME_DAY, OLDER))  # fmt: skip
     today += _under(answer, TOO_MUCH)
     live = [threads.one_line(one.partition(" ")[2], 160) for one in older if one.startswith(WEIGHTS[0]) and not _WITH.search(one)]  # fmt: skip
     said = [

@@ -16,6 +16,7 @@ FIRST: is it what was asked for? Begin your answer with one line, `IS IT THAT: y
 `HIGH PIECE.md:1 · not what the owner asked for: it is ...`.
 Asked: """
 """`readings.anew` knows a piece by this line that was the wrong thing."""
+_CHECK: Final = "\nCheck that quotation against the original order, or say that it is unproven."  # fmt: skip
 _NOT_WRITTEN: Final = 'nobody has written it down. Look in its ticket, or with `harness history find --owner "a few words"`.'  # fmt: skip
 
 _REPAIR: Final = """\
@@ -92,7 +93,7 @@ def task(id_: str, unit: str, piece: Piece, step: Step, called: str) -> str:
     elif mine:
         what = f"Use what is new in it, and what that reaches. {unread}".rstrip()
     else:
-        what = ASKED + (piece.asked or _NOT_WRITTEN)
+        what = ASKED + (piece.asked + _CHECK if piece.asked else _NOT_WRITTEN)
     claims = desk.claims("", piece.seen, piece.unchecked, piece.different)
     rows = [
         f"The commit: {piece.tip}. What is new: git diff {new.replace('..', ' ')}{f'. The whole piece: {whole}' if new != whole else ''}",
