@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import time
 from collections import Counter, defaultdict
@@ -17,6 +18,7 @@ from harness_core import (
     where,
     where_map,
     where_parts,
+    where_says,
     where_shared,
 )
 from harness_core.errors import HarnessError
@@ -31,7 +33,7 @@ SUBJECT: Final = 1000
 WAIT_S: Final = 120.0
 AT_WORK: Final = ("running", "waiting", "starting")
 STILL_S: Final = 7200
-_SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files with the first line of each.
+_SYSTEM: Final = """You name the parts of a program for the person who owns it. They don't read code. A program has already grouped the files. You get for each part its most central files and a short description of each when available.
 Give each part a name of two to four plain words that says what it does for the people who use the program (no file names, no technical words, no abbreviations, no two names alike, none that is taken), and one sentence of at most eighteen words that says what happens there. Say nothing that the lines don't show. If a part had a name before, keep that name as long as it still fits: people know it.
 Some parts are wide. Then you also get the subjects inside them. Give each subject a name of one to three plain words, and no sentence. It must not repeat the name of its part.
 Answer with JSON only: {"parts": [{"id": 0, "name": "...", "does": "..."}], "subjects": [{"id": 1000, "name": "..."}]}"""
@@ -50,15 +52,27 @@ def _moved(repo: Path, before: str, now: str, prefix: str) -> dict[str, str]:
     return {}
 
 
+def descriptions(one: where.Map, *, note: bool = False) -> dict[str, str]:
+    wanted = {(p, ""): names for p, names in one.db.execute("SELECT path, exports FROM files ORDER BY path") if not where.COPIED.search(p)}
+    if not note:
+        return {p: line for (p, _), line in where_says.for_naming(one.sentences, wanted).items()}
+    known = where_says.lookup(one.sentences, wanted, note=True)
+    return {
+        p: known.get((p, "")) or (screen.line("Defines " + ", ".join(json.loads(names)) + ".", 100) if names != "{}" else "")
+        for (p, _), names in wanted.items()
+    }
+
+
 def _graph(maps: Sequence[tuple[str, where.Map]]) -> tuple[dict[str, int], dict[str, str], where_parts.Links]:
     size: dict[str, int] = {}
     says: dict[str, str] = {}
     links: where_parts.Links = {}
     named: list[tuple[str, dict[str, list[str]], dict[str, list[str]]]] = []
     for prefix, one in maps:
-        for path, lines, said in one.db.execute("SELECT path, lines, says FROM files"):
+        for path, lines in one.db.execute("SELECT path, lines FROM files"):
             if not where.COPIED.search(path):
-                size[prefix + path], says[prefix + path] = lines, said
+                size[prefix + path] = lines
+        says.update({prefix + p: line for p, line in descriptions(one).items()})
         links |= {(prefix + a, prefix + b): much for (a, b), much in where_map.between_files(one.db).items()}
         if len(maps) > 1:
             named.append((prefix, *where_map.known(one.db)))
@@ -98,16 +112,29 @@ def _folder_name(some: Sequence[str], taken: Collection[str]) -> str:
 
 
 def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
-    needs = [part for part in parts if not part["named"]]
-    inside = [(part, one) for part in parts for one in part.get("within", ()) if not one["named"]]
+    left = 0
+
+    def ready(group: Part | Subject) -> bool:
+        nonlocal left
+        if group["named"]:
+            return False
+        descriptions = [says[p] for p in group["main_files"][:NAMED_BY] if p in says]
+        if "" in descriptions:
+            left += 1
+            return False
+        return bool(descriptions)
+
+    needs = [part for part in parts if ready(part)]
+    inside = [(part, one) for part in parts for one in part.get("within", ()) if ready(one)]
+    pending = {"why_not": where_says.WAITING, "waiting": left} if left else {}
     if not needs and not inside:
-        return {}
+        return pending
     taken = [part["name"] for part in parts if part["named"]]
     said = [f"The program is called {screen.line(project, 80)}."]
     said += [f"Taken: {', '.join(taken)}."] if taken else []
 
     def lines(some: Sequence[str]) -> list[str]:
-        return [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some]
+        return [f"- {screen.name(file)}: {screen.line(says[file], 170)}" for file in some if file in says]
 
     for part in needs:
         before = f", called {part['name']!r} until now" if part["does"] else ""
@@ -117,7 +144,7 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
         called = f" ({part['name']})" if part["named"] else ""
         head = f"Subject {n} inside part {part['id']}{called}, {len(one['files'])} files:"
         said.append("\n".join([head, *lines(one["main_files"][:NAMED_BY])]))
-    reply = ask.ask(_SYSTEM, "\n\n".join(said), limit_s=60)
+    reply = where_says.question(_SYSTEM, "\n\n".join(said), limit_s=60)
     why, rows = reply.why, dict[int, tuple[str, str]]()
     try:
         for row in (reply.answer or {}).get("parts", []):
@@ -135,7 +162,7 @@ def _ask(project: str, parts: Sequence[Part], says: Mapping[str, str]) -> Row:
     for n, (_, one) in enumerate(inside, SUBJECT):
         if name := rows.get(n, ("", ""))[0]:
             one.update({"name": name, "named": one["files"]})
-    return {"why_not": why, "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}
+    return {**pending, "why_not": why or pending.get("why_not", ""), "tokens_in": reply.tokens_in, "tokens_out": reply.tokens_out, "seconds": reply.seconds}
 
 
 def _within(near: where_parts.Around, size: Mapping[str, int], some: Collection[str], was: Sequence[Subject]) -> list[Subject]:
@@ -243,12 +270,7 @@ def picture(root: Path, here: where_shared.Program, wait_s: float, idle: bool = 
             if where_shared.unfinished(before) and here.matches(before) and before["form"] == FORM and before["rule"] == RULE:
                 if busy:
                     return before
-                says = {
-                    prefix + path: said
-                    for prefix, one in zip(prefixes.values(), maps, strict=True)
-                    # harness: allow-loop-io a single batch for each code repository
-                    for path, said in one.db.execute("SELECT path, says FROM files")
-                }
+                says = {prefix + path: said for prefix, one in zip(prefixes.values(), maps, strict=True) for path, said in descriptions(one).items()}
                 return {
                     **before,
                     "named": _ask(before["project"], before["parts"], says),

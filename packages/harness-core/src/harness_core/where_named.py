@@ -7,15 +7,25 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from harness_core import reach, screen, where, where_map, where_rank, where_start
+from harness_core import (
+    reach,
+    screen,
+    where,
+    where_map,
+    where_rank,
+    where_says,
+    where_start,
+)
 
 MOST: Final = 5
 TOKENS: Final = 200
 HEAD: Final = "Named in this message, looked up by a program:"
 _NAME: Final = re.compile(r"_|/|\w\.\w|[a-z][A-Z]")
 _FILE: Final = re.compile(r"\w\.\w{2,4}$")
-_HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.doc FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
-    WHERE n.name IN (SELECT value FROM json_each(?)) ORDER BY f.path, p.a, p.name"""
+_HAS: Final = """SELECT n.name, p.name, f.path, p.a, p.source FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file
+    WHERE n.name IN (SELECT value FROM json_each(?))
+    UNION ALL SELECT '', '', path, 0, exports FROM files WHERE ?
+    ORDER BY f.path, p.a, p.name"""
 
 
 class _Found(NamedTuple):
@@ -23,7 +33,7 @@ class _Found(NamedTuple):
     file: str
     name: str = ""
     line: int = 0
-    says: str = ""
+    source: str = ""
 
 
 def _is(name: str, place: str, path: str) -> bool:
@@ -35,7 +45,7 @@ def _names(name: str, path: str) -> bool:
     return path.endswith(f"/{name}") or f"/{name}".endswith(path)
 
 
-def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, str, int, str]]:
+def _changed(one: where.Map, names: Sequence[str], ends: set[str]) -> Iterator[tuple[str, str, str, int, str]]:
     parts = {name.rpartition(".") for name in names if "/" not in name}
     lasts = {last for _, _, last in parts}
 
@@ -44,17 +54,21 @@ def _changed(one: where.Map, names: Sequence[str]) -> Iterator[tuple[str, str, s
             return False
         if not of or _is(f"{of}.{last}", "", path):
             return True
-        return of in text and (f"{of}.{last}" in text or bool(re.search(rf"\bclass +{re.escape(of)}\b", text)))
+        return of in text and bool(re.search(rf"\bclass +{re.escape(of)}\b", text))
 
     for path, text in one.changed.items():
-        if not any(possible(path, text, of, last) for of, _, last in parts):
-            continue
-        whole, lines = reach.read(path, text), text.split("\n")
-        for place, ranges in whole.places:
-            if (last := place.name.rpartition(".")[2]) in lasts:
-                a, b = ranges[0]
-                doc = where_map.description(path, lines, whole.lines, a, b)
-                yield last, place.name, path, a, doc[:600]
+        file = path.rpartition("/")[2] in ends
+        if not file:
+            if not any(possible(path, text, of, last) for of, _, last in parts):
+                continue
+            if not any(place.name.rpartition(".")[2] in lasts for place, _ in reach.read(path, text).places):
+                continue
+        sources = where_map.sources(path, text)
+        if file:
+            yield "", "", path, 0, where_says.exports({n: where_says.key(body) for n, (_, body) in sources.items()})
+        for name, (line, body) in sources.items():
+            if (last := name.rpartition(".")[2]) in lasts:
+                yield last, name, path, line, where_says.key(body)
 
 
 def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
@@ -63,17 +77,14 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)
     for n, one in enumerate(maps):
         skipped = set(one.pending)
-        if ends:
-            saved = ((p, s) for p, s in one.db.execute("SELECT path, says FROM files ORDER BY path") if p not in skipped)
-            current = ((p, where_map.says(text)) for p, text in one.changed.items() if p.rpartition("/")[2] in ends)
-            for path, says in merge(saved, sorted(current)):
-                if (end := path.rpartition("/")[2]) in ends:
-                    files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, says=says)))
-        previous = (row for row in one.db.execute(_HAS, (lasts,)) if row[2] not in skipped)
+        previous = (row for row in one.db.execute(_HAS, (lasts, bool(ends))) if row[2] not in skipped)
         by_location = itemgetter(2, 3, 1)
-        changed = sorted(_changed(one, names), key=by_location)
-        for last, place, path, line, doc in merge(previous, changed, key=by_location):
-            places[last].append((place, path, _Found(n, path, place, line, doc)))
+        changed = sorted(_changed(one, names, ends), key=by_location)
+        for last, place, path, line, source in merge(previous, changed, key=by_location):
+            if last:
+                places[last].append((place, path, _Found(n, path, place, line, source)))
+            elif (end := path.rpartition("/")[2]) in ends:
+                files[end].append((f"/{one.repo.name}/{path}", _Found(n, path, source=source)))
     named = {name: [one for path, one in files[name.rpartition("/")[2]] if _names(name, path)] for name in names}
     near = {(one.map, one.file) for some in named.values() for one in some if len(some) <= where_rank.OWNERS}
     found = dict[_Found, None]()
@@ -89,13 +100,24 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
 
 def _places(maps: Sequence[where.Map], rows: Sequence[_Found]) -> list[where.Place]:
     callers: dict[int, dict[tuple[str, str], list[tuple[str, str, int]]]] = {}
+    docs: dict[int, where_says.Names] = {}
     for n, one in enumerate(maps):
-        missing = {(x.file, x.name) for x in rows if x.map == n and x.name and not x.says}
+        wanted = {(x.file, x.name): x.source for x in rows if x.map == n}
+        docs[n] = where_says.lookup(one.sentences, wanted, note=True)
+        missing = {k for k in wanted if k[1] and k not in docs[n]}
         if missing:
             callers[n] = where.callers(one, missing)
     return [
         where.Place(
-            maps[x.map].repo.name if len(maps) > 1 else "", x.file, x.name, x.line, x.line, x.says, [], callers.get(x.map, {}).get((x.file, x.name), []), ""
+            maps[x.map].repo.name if len(maps) > 1 else "",
+            x.file,
+            x.name,
+            x.line,
+            x.line,
+            docs[x.map].get((x.file, x.name), ""),
+            [],
+            callers.get(x.map, {}).get((x.file, x.name), []),
+            "",
         )
         for x in rows
     ]
