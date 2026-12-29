@@ -159,7 +159,8 @@ class SensorFinding:
     line: int
     message: str
     fix: str
-    severity: str = "error"  # "error" | "warn"
+    severity: str = "error"
+    """error or warn."""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -359,6 +360,7 @@ def _scan_python(
             self.reported_model_lines: set[int] = set()
 
         def visit_Expr(self, node: ast.Expr) -> None:
+            """A constant that stands alone is a description or does nothing. No code takes it in."""
             if not isinstance(node.value, ast.Constant):
                 self.generic_visit(node)
 
@@ -381,6 +383,7 @@ def _scan_python(
                 )
 
         def _visit_loop(self, node: ast.For | ast.AsyncFor | ast.While) -> None:
+            """What it goes over is worked out once, before the loop, and its `else` runs once, after it."""
             if not isinstance(node, ast.While):
                 self.visit(node.iter)
                 self.visit(node.target)
@@ -424,6 +427,7 @@ def _scan_python(
             self._visit_comp(node.generators, (node.elt,))
 
         def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            """A function that is defined in a loop doesn't run there, unless it is called."""
             prev, self.loops, self.scope = (self.loops, self.scope), [], node
             self.generic_visit(node)
             self.loops, self.scope = prev
@@ -722,8 +726,8 @@ def _git_names(
     """Return (untracked_basenames, origin_basenames, origin_ref, blobs) for an Alembic folder.
 
     `blobs` has the files in it that are on disk as they are in the index.
+    Hooks load this module alone, so it takes nothing else along at the top.
     """
-    # Hooks load this module alone, so it takes nothing else along at the top.
     from harness_core.leak.repository import offline
 
     try:
@@ -754,8 +758,7 @@ def _git_names(
                 "-C",
                 str(repo_root),
                 "ls-files",
-                # Each file with a letter: H is on disk as in the index. With -v one that Git was told not to look at has
-                # a small letter, so it is none of those.
+                # H: on disk as in the index. A small letter: Git was told not to look at it. https://git-scm.com/docs/git-ls-files
                 *("-v", "-z", "--stage", "--cached", "--modified"),
                 "--others",
                 "--exclude-standard",
@@ -888,14 +891,16 @@ def scan_alembic_dirs(
     config: SensorConfig | None = None,
     known: KnownHeaders | None = None,
 ) -> list[SensorFinding]:
-    """Scan Alembic directories for multi-head forks and untracked parent chaining."""
+    """Scan Alembic directories for multi-head forks and untracked parent chaining. A session can touch several repositories
+    with files of the same name. A check that names its files keeps its usual targets. A session hears about a split only if one
+    of its edits is at an end, and a verification still checks the whole graph. A parent that lands together with its child, or
+    that the server's line has already, is no coupling."""
     ws = workspace.resolve()
     cfg = load_config(ws) if config is None else config
     check_multi = "arch.alembic_multi_head" not in cfg.disabled_rules
     check_untracked = "arch.alembic_untracked_parent" not in cfg.disabled_rules
     if not check_multi and not check_untracked:
         return []
-    # A session can cover several repositories with the same filenames. An explicit check keeps its usual targets.
     targets: dict[Path | None, set[str]] = {}
     for name in touched_files:
         path = ws / name
@@ -910,7 +915,6 @@ def scan_alembic_dirs(
             rel_dir = folder.resolve().relative_to(ws).as_posix()
         except ValueError:
             rel_dir = str(folder)
-        # A session hears about a split only if one of its edits is at an end. Verification still checks the whole graph.
         if (
             check_multi
             and len(graph.heads) > 1
@@ -943,8 +947,6 @@ def scan_alembic_dirs(
                     parent_obj = graph.revisions.get(parent_rev)
                     if parent_obj is None or not parent_obj.untracked:
                         continue
-                    # If the parent is in the same target set being landed together, or already exists
-                    # on origin/qa / origin/main (local branch just behind origin), do not flag as cross-track coupling.
                     if (
                         parent_obj.path.name in touched_set
                         or parent_obj.path.name in graph.origin_names

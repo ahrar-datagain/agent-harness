@@ -115,12 +115,12 @@ def look(config: paths.HarnessPaths, to: Path | None = None) -> tuple[Path, Row]
 
 def _root(config: paths.HarnessPaths, to: Path | None) -> Path:
     """The folder of the copy, readable only for its owner. A repository would take what is in it along to others. Of a link on
-    the way to it counts where it leads."""
+    the way to it counts where it leads. Whoever begins takes the lock first. So a folder with a lock and no state is one whose
+    first run was cut off just then."""
     root = Path(os.path.abspath(to)) if to else folder(config)
     if in_repository(root.resolve()):
         raise HarnessError("copies_folder_in_repository", paths=[root])
     inside = {at.name: at for at in root.iterdir()} if root.is_dir() else {}
-    # Whoever begins takes the lock first. A folder with a lock and no state is one whose first run was cut off just then.
     begun = _LOCK in inside or f"{_LOCK}.turn" in inside
     if inside and _STATE not in inside:
         if not begun or not all(map(_OURS.fullmatch, inside)):
@@ -179,12 +179,12 @@ class _Store:
     """Each file version once. What was found in one is remembered by its number, as long as the rule is the same."""
 
     def __init__(self, root: Path, seen: dict[str, list[Any]]) -> None:
+        """What lies here half done was left by one that was cut off, because only one at a time writes here."""
         self.root, self.seen = root, seen
         self.took: dict[tuple[str, str], tuple[str, str]] = {}
         self.have: set[str] = set()
         self.pending: set[str] | None = None
         self.wrote = 0
-        # Whoever left something half done was cut off, and only one at a time writes here.
         copies_compare.clear(root)
         for at, _, names in os.walk(root):
             for name in filter(_HALF.fullmatch, names):
@@ -202,8 +202,8 @@ class _Store:
         return data
 
     def _write(self, name: str, data: bytes) -> None:
-        # Older copies can have a cut text but no recorded digest of what was left.
-        # Never replace bytes referenced by any table, even while considering a new one.
+        """Never replaces bytes that a table names, also not for a new one: an older copy can have a cut text without the digest
+        of what was left."""
         if name in self.have:
             if self._read(name) != data:
                 raise HarnessError("copies_version_changed")
@@ -245,13 +245,12 @@ class _Store:
         size, before anything is read, and then what is in it.
 
         With `keep` it lies in the copy afterwards, and without it the answer has the text. `meant` and `known` are
-        those of `why_not`."""
+        those of `why_not`. What an earlier version of the harness has cut has no number of its rest yet."""
         if why := copies_allowed.why_not(path, mode, meant, known):
             return _Look(OUT, why, 0)
         how = copies_allowed.way(path)
         mark = f"{oid}.{how}"
         said, size, *more = self.seen.get(mark, [None, 0])
-        # What an earlier version of the harness cut has no number yet.
         rest = more[0] if more else ""
         if why := copies_allowed.too_large(size, limit):
             return _Look(OUT, why, size)
@@ -389,11 +388,11 @@ def _renewed(root: Path, before: Row) -> Row:
 
     It is made in a folder of its own, out of what the state names, and everything goes through the gate. What no state names
     stays behind: a run that was cut off has left it. The new copy counts as soon as its state is on the disk, which is the
-    last of it. So wherever this ends there is one whole copy, and nobody has to know all places where an old word can be."""
+    last of it. So wherever this ends there is one whole copy, and nobody has to know all places where an old word can be. If
+    it fails, as on a full disk, what was begun goes away: the one before is whole, and it would only take room."""
     try:
         state = _made_anew(root, before)
     except Exception:
-        # Such as a full disk. The one before is whole, and what was begun would only take room.
         with suppress(OSError):
             _away(root / _NEW)
         raise
@@ -425,11 +424,11 @@ def _made_anew(root: Path, before: Row) -> Row:
 
 def _put_in_place(root: Path) -> None:
     """Let a copy that was made anew take the place of the one before. If it is not whole, it goes away. To delete the one before
-    takes longest, so that comes last: until then nobody finds a part of the copy missing."""
+    takes longest, so that comes last: until then nobody finds a part of the copy missing. The state is moved last: until then
+    the next run goes on here."""
     new, old = root / _NEW, root / _OLD
     if (new / _STATE).is_file():
         files.ensure_private_dir(old, base=root)
-        # The state is the last. Until then the next run goes on here.
         for name in (*_FOLDERS, copies_text.LIST, copies_text.MISSING, _STATE):
             if (new / name).exists():
                 if (root / name).is_dir():
@@ -447,7 +446,9 @@ def _away(folder_: Path) -> None:
 
 def _taken_over(store: _Store, root: Path, name: str, was: Row) -> Row:
     """What the last run wrote down of a repository, with the rule of today, and its tables and texts. Our own files are called
-    after branches and folders, so they may get another name too."""
+    after branches and folders, so they may get another name too. A folder's name has a number behind it if something was taken
+    out of it. That a table is missing or cut off is said only in the text, which stays as it is written now: the lists look at
+    the table itself each time."""
     clean: Row = _clean(was)
     place = _place(name)
     for part in ("pieces", "gone", "lines", "below", "old"):
@@ -456,7 +457,6 @@ def _taken_over(store: _Store, root: Path, name: str, was: Row) -> Row:
             one: Row = _clean(its)
             if "project" in one:
                 one["project"] = name
-            # What a folder is called has a number behind it if something was taken out.
             for its_name in ("folder", *["name"] * (its.get("kind") == FOLDER)):
                 if path := its.get(its_name):
                     path = _again(copies_text.unquoted(path))
@@ -477,7 +477,6 @@ def _taken_over(store: _Store, root: Path, name: str, was: Row) -> Row:
                 said = "" if copies_text.whole(these) else copies_text.CUT_OFF
             one["lacks"] = lacks
             if raw := files.read_bytes(root / f"{its['text']}.txt"):
-                # The lists look at the table itself each time. The text stays as it is written now.
                 lacks = {said: 1} | lacks if said else lacks
                 store.put(f"{text}.txt", _text_again(raw, part, lacks))
         clean[part] = rows
@@ -637,7 +636,9 @@ class _Repo:
 
     def publish(self) -> Row | None:
         """Only immutable file versions can go straight into the copy. Until the final check,
-        a changed shared table could invalidate even an untouched piece from the previous run."""
+        a changed shared table could invalidate even an untouched piece from the previous run. A shared commit can be relative
+        to another server or common line by now. Nothing that belongs to it is replaced as long as an earlier piece still needs
+        that."""
         pending = self.store.pending = set[str]()
         try:
             found = self.run()
@@ -684,8 +685,8 @@ class _Repo:
             _away(self.store.root / _NEW)
 
     def _file(self, where: str, row: copies_pieces.Row) -> tuple[File, int]:
+        """A change in a commit can name a repository that is left out even without a checkout of it."""
         if PART in (row.mode, row.was) and copies_pieces.private_part(row.path):
-            # A committed change can name the same excluded repository even without a checkout.
             return File(where, _how(row), "", "", OUT, copies_pieces.PRIVATE, ""), 0
         if not row.oid:
             return _gone(where, row.path), 0
@@ -709,7 +710,8 @@ class _Repo:
         return found, look.size
 
     def _line(self, line: str, found: list[File], lost: bool) -> None:
-        """A commit of the common line. All that stand on it need its files, so there is no limit for all of them together."""
+        """A commit of the common line. All that stand on it need its files, so there is no limit for all of them together. What
+        a file was further below doesn't count any more."""
         one = self.work.shared[line]
         left = copies_text.missing(found) + [LOST] * lost
         text = f"lines/{self.place}/{line[:12]}"
@@ -726,7 +728,6 @@ class _Repo:
         self.store.put(f"{text}.txt", _bytes(said))
         self.store.put(f"{text}.files", copies_text.table(about, found))
         self.lines[line] = {"text": text, "lacks": self._lacks(found, *[LOST] * lost)}
-        # What a file was further below doesn't count any more.
         below = dict(self.below.get(one.stands, {}))
         for file in found:
             below.pop(file.path, None)
@@ -760,6 +761,9 @@ class _Repo:
         return f"{size / 1_000_000:.1f} MB, more than the {most} {copies_allowed.FULL}"
 
     def _piece(self, piece: Piece, rows: list[copies_pieces.Row] | None) -> None:
+        """What is in no commit goes first, because nobody else has it. `lacks` in the table is for whoever brings it back: what
+        is missing that is no file. An older reader knows that header, but not what "not compared" means at a row whose contents
+        can be read, so the warning stands there as well."""
         main = COMMITTED if piece.kind in (BRANCH, FOLDER) else KEPT
         kept = [*((main, row) for row in rows or ()), *piece.aside]
         if piece.kind == OLD:
@@ -769,7 +773,6 @@ class _Repo:
                 found.append(File(KEPT, CHANGED, "", "", OUT, LOST, "."))
             self.weeks[f"{year}-{week:02}"].append((piece, found))
             return
-        # What is in no commit goes first: nobody else has it.
         loose, changes, has, last = self._open(piece.checkout)
         rest = self._within(kept, has)[0]
         changes += [
@@ -794,7 +797,6 @@ class _Repo:
             "tree": tip.tree if tip else "",
             "base": piece.base,
             "line": row["line"],
-            # For whoever brings it back: what it lacks that is no file.
             "lacks": "; ".join(plain),
             "busy": row["busy"],
         }
@@ -807,8 +809,6 @@ class _Repo:
         )
         said += copies_text.commits(self.work.commits, piece.own)
         said += copies_text.names(found)
-        # Older readers also need a warning. They know the table header, but not what "not compared"
-        # means on a row whose readable contents are present.
         if any(copies_text.unchecked(one) for one in loose):
             about["lacks"] = "; ".join([*plain, copies_text.UNCERTAIN])
         table = copies_text.table(about, found)
@@ -852,7 +852,11 @@ class _Repo:
         }
 
     def _week(self, week: str) -> Row:
-        """The old states of a week. One that is not there any more stays with the others, as everything that is gone does."""
+        """The old states of a week. One that is not there any more stays with the others, as everything that is gone does. The
+        last part of a table that has lost its end can be without a commit, and then it says nothing at all. The list knows the
+        commits too, so nobody takes a table that has lost some for a whole one. If it doesn't know what was there, or a state
+        without a name is neither one that is here now nor one that it misses, something else is lost, and from then on it
+        remembers that. If somebody took the table away, the list says so."""
         text = f"old/{self.place}/{week}"
         states = [
             copies_text.Table(self._about_old(piece), found)
@@ -862,22 +866,17 @@ class _Repo:
         was: Row = self.before.get("old", {}).get(week, {})
         raw = files.read_bytes(self.store.root / f"{text}.files")
         found = copies_text.tables(raw or b"")
-        # Of a table that has lost its end the last one can be without a commit. Then it says nothing at all.
         named = {one.about["commit"]: one for one in found if one.about.get("commit")}
         before = [one for commit, one in named.items() if commit not in now]
         states += before
         states.sort(key=lambda one: (-int(one.about.get("when", 0)), one.about["name"]))
-        # The list knows them too, so nobody takes a table that has lost some for a whole one.
         has = [one.about["commit"][:12] for one in states]
         lost = [one for one in was.get("commits", []) if one not in {*has}]
         cut = bool(was.get("cut"))
         if raw is not None and not copies_text.whole(found):
-            # If the list does not know what was there, or a state without a name is neither one that is here now nor one that
-            # the list misses, something else is lost. From then on the list remembers that.
             nameless = len(named) < len(found) and now <= {*named} and not lost
             cut |= "commits" not in was or nameless
         if not states:
-            # Somebody took its table away. The list says so.
             return self.before["old"][week]
         earlier = {one.about["commit"] for one in before}
         said = copies_text.states(self.name, week, states, earlier)
@@ -910,12 +909,11 @@ class _Repo:
             "subject": copies_text.line(tip.said.partition("\n")[0]),
         }
 
-    # --- files that are in no commit ---
-
     def _open(
         self, at: Checkout | None
     ) -> tuple[list[File], list[_Change], int, float]:
-        """The open files of a folder, what changed in them, how much they are, and when the last one was changed."""
+        """The open files of a folder, what changed in them, how much they are, and when the last one was changed. Equal bytes
+        need no patch, and prove nothing about a missing clean filter."""
         found: list[File] = []
         twice: list[File] = []
         changes: list[_Change] = []
@@ -986,8 +984,6 @@ class _Repo:
         found = out._replace(oid=oid, state=look.state, why=look.why, rest=look.rest)
         return found, len(raw.data), raw.when
 
-    # --- the lines that changed ---
-
     def _write(self) -> None:
         """Write the texts. What changed is compared for many of them at once, and only a part of it waits in memory."""
         waits: list[tuple[_Job, list[int | str]]] = []
@@ -1056,14 +1052,14 @@ def _gone_since(path: Path) -> float:
 
 
 def shown(at: Path) -> str:
-    """A folder for somebody who reads it: the home folder is `~`."""
+    """A folder for somebody who reads it: the home folder is `~`. Two that differ only in what was taken out are still two, so
+    a number stands behind them."""
     at = _from_home(at)
     parts = (
         "[private name removed]" if copies_pieces.private_part(part) else part
         for part in at.parts
     )
     clean = copies_allowed.safe(str(Path(*parts)))
-    # Two that differ only in what was taken out are still two.
     return clean if clean == str(at) else f"{clean} {_short(at)}"
 
 
@@ -1079,17 +1075,17 @@ def _short(at: Path) -> str:
 
 
 def _again(name: str) -> str:
-    """What the list calls a folder with the rule of today, going by what it was called before."""
+    """What the list calls a folder with the rule of today, going by what it was called before. If it isn't there any more, its
+    number is still the one of its real name."""
     at = _where(name)
     if at.is_dir() or not credential_text.NOTE.search(name):
         return shown(at)
-    # It is not there any more. Its number still is the one of its real name.
     return f"{copies_allowed.safe(name[:-9])}{name[-9:]}"
 
 
 def _where(name: str) -> Path:
     """The folder that the list calls so. What was taken out of its name is written down nowhere, so it is looked for: only one
-    folder has the same number, whichever rule has taken it out."""
+    folder has the same number, whichever rule has taken it out. That number stands at the end of the name."""
     at = Path(name).expanduser()
 
     def seek(on: Path, rest: Sequence[str]) -> Path | None:
@@ -1107,7 +1103,6 @@ def _where(name: str) -> Path:
 
     if not credential_text.NOTE.search(name):
         return at
-    # Behind it stands the short number that keeps two such folders apart.
     return seek(Path(at.anchor), Path(str(at)[:-9]).parts[1:]) or at
 
 
@@ -1195,7 +1190,8 @@ def _projects(
 
 
 def _places(more: Collection[Path]) -> _Places:
-    """All repositories of the projects and threads in T3, and of the folders that somebody names."""
+    """All repositories of the projects and threads in T3, and of the folders that somebody names. The thread that a person
+    talks to stands for a folder, and not a helper of it."""
     look = threads.look(0)
     known = look.threads if look else []
     at = {root for _, root in threads.for_work()[0]} | {*map(str, more)}
@@ -1213,7 +1209,6 @@ def _places(more: Collection[Path]) -> _Places:
             for one in sorted(folder_.iterdir()):
                 if not one.is_symlink() and os.path.lexists(one / ".git"):
                     beside.update(map(shown, _projects(one, skipped, checked)))
-    # The thread that a person talks to stands for the folder, and not a helper of it.
     last = sorted(known, key=lambda one: (not one.parent, one.last))
     titles = {one.folder: one.title for one in last if one.folder}
     for child in skipped:
@@ -1283,13 +1278,14 @@ def _one(
     settings_: tuple[Settings, list[str], list[str]],
     answer: _Answer,
 ) -> tuple[Row, list[Path]]:
-    """What the list needs to know of a repository, and the submodules in it."""
+    """What the list needs to know of a repository, and the submodules in it. What was said last counts: by a server for each of
+    its lines, and by a person for the repository. `below` keeps common lines that nobody needs any more, because what is gone
+    can stand on one."""
     settings, lasting, trouble = settings_
     was: Row = before.get("pieces", {})
     gone: Row = before.get("gone", {})
     lines: Row = before.get("below", {}) | before.get("lines", {})
     tips = {one["tip"] for one in (*was.values(), *gone.values()) if one["tip"]}
-    # What was said last counts, by a server for each of its lines and by a person for the repository.
     known = copies_pieces.Known(
         before.get("asked", {})
         | {line: (oid, answer.at) for line, oid in answer.lines.items()},
@@ -1309,7 +1305,6 @@ def _one(
         "at": now,
         **found,
         "gone": gone,
-        # What is gone can stand on a common line that nobody needs any more.
         "below": {key: one for key, one in lines.items() if key not in found["lines"]},
         "server": {line: [*stand] for line, stand in work.server.items()},
         "asked": known.lines,
@@ -1382,14 +1377,18 @@ def write(
     told: Sequence[str] = (),
     ask: Sequence[str] = (),
 ) -> tuple[Path, Row]:
-    """Bring the copy up to date, of all repositories or of some. The list goes over all of them either way. `ask` names the
-    repositories whose server may be asked, or `ALL`. Nobody else is asked anything."""
+    """Bring the copy up to date, of all repositories or of some. The list goes over all of them either way, and says that
+    something is in the copy only when it is on the disk. `ask` names the repositories whose server may be asked, or `ALL`.
+    Nobody else is asked anything. Whatever goes wrong with a repository, the list says it, and the others go on.
+
+    What was copied once goes on, also if no project knows it any more. What a first run has left that was cut off goes
+    away, because nobody knows which rule it had. Submodules are found on the way, and nobody knows them but the repository
+    around them. One whose turn was before gets another one if more is known of it by then."""
     root, began = _root(config, to), time.time()
     with files.exclusive_lock(root / _LOCK, timeout_s=0):
         _put_in_place(root)
         before = state_of(root)
         if not before:
-            # Nobody knows which rule a first run had that was cut off, so what it has left goes away.
             for part in _FOLDERS:
                 _away(root / part)
         elif before["rule"] != RULE:
@@ -1397,7 +1396,6 @@ def write(
         repos: dict[str, Row] = before.get("repos", {})
         now = {"form": FORM, "rule": RULE, "machine": platform.node()}
         store = _Store(root, before.get("seen", {}))
-        # What was copied once goes on, also if no project knows it any more.
         more = [_where(one) for one in repos]
         more += [Path(one).absolute() for one in only if Path(one).is_dir()]
         places = _places(more)
@@ -1419,7 +1417,6 @@ def write(
             mine,
         )
         nobody = _Answer(0, {}, [])
-        # The list grows by the submodules that are found on the way. Nobody knows them but the repository around them.
         done: set[str] = set()
         for name in chosen:
             done.add(name)
@@ -1452,12 +1449,10 @@ def write(
                     lasting = {one: settings[one][1] for one in ask_now}
                     answers |= _asked(ask_now, lasting, mine)
                     asks += ask_now
-                # One whose turn was before has another one, because more is known of it now.
                 chosen += [
                     one for one in its if one in new or one in ask_now.keys() & done
                 ]
             except Exception as exc:
-                # Whatever it is: the others have work too, and the list says it.
                 repos[name] = _EMPTY | was | {"trouble": [_said(exc, bool(was))]}
         _left(store, repos, places, full=not only)
         missing = {
@@ -1471,7 +1466,6 @@ def write(
         }
         state = now | _clean(words) | {"began": began, "at": time.time()}
         state["seen"] = store.seen
-        # The list says that something is in the copy only when it is on the disk.
         _on_disk(root)
         _keep(root, state)
         store.put(copies_text.MISSING, _bytes(copies_text.every(state, missing)))
@@ -1487,12 +1481,12 @@ def _keep(root: Path, state: Row) -> None:
 
 
 def _on_disk(root: Path) -> None:
-    """Wait until what was written is on the disk of the copy. Others on this machine have disks too, and their work."""
+    """Wait until what was written is on the disk of the copy. Others on this machine have disks too, and their work. A Mac can
+    only write out all of them."""
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
         alone = getattr(ctypes.CDLL(None, use_errno=True), "syncfs", None)
         if alone is None:
-            # A Mac can only write out all of them.
             os.sync()
         elif alone(fd):
             raise OSError(ctypes.get_errno(), "syncfs")

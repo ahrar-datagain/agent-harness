@@ -37,7 +37,9 @@ harness desk                                                      # what your le
   file, and hand in both with `--before FILE --now FILE`. For what is new say `--before nothing`. The first 12 rows go along, each up to 100
   letters, and you hear what was left out. A row with a password, a private name or somebody's home folder is refused. You can add
   them afterwards, alone, and they go to the last commit handed in. With a report, which hands in nothing, they are refused. Without them the change goes live all the same, and the
-  command says how to add them. Pictures of a screen go in with [`harness ui attach --before`](walks.md).
+  command says how to add them unless you changed `ways/` or people notice nothing. Pictures of a screen go in with
+  [`harness ui attach --before`](walks.md). If you can't show the change, give the reason for its page with
+  `--before "nothing: WHY"` without `--now`, with the hand-in or afterwards.
 - **The sentence for people and both outputs belong to the commit** and not to the line, so the next hand-in of the unit takes nothing away.
   They are kept for 14 days, reach every machine with [the commits handed in](board.md#the-list-of-each-version), and stand below the
   hand-in in `harness desk`. An older harness doesn't show them, and a hand-in from one has none.

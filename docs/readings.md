@@ -71,7 +71,8 @@ the thread, but not in the new conversation.
 
 One program looks at every hand-in that has no reader at work, every ten seconds if something is due. It asks which provider has room,
 on whichever machine, and begins one there: the first one, the same one after a repair, and another one if it can't. Its writer needn't
-be awake. In T3 the reader stands beside its writer and not below it, and is closed once the verdict has arrived.
+be awake. In T3 the reader stands beside its writer and not below it, and is closed once the verdict has arrived. If the piece is in the
+repository of another project than its writer's thread, the reader begins in that other project.
 
 | What happened | When another one begins |
 | --- | --- |
