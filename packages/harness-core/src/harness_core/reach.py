@@ -224,6 +224,59 @@ def bare(path: str, text: str) -> str:
     return (_PLAIN_PYTHON if _is_python(path) else _PLAIN_SCRIPT).sub(without, text)
 
 
+def uncommented(path: str, text: str) -> str:
+    from ast_grep_py import Rule, SgRoot
+
+    python = _is_python(path)
+    language = "python" if python else "javascript"
+    if path.lower().endswith((".ts", ".cts", ".mts")):
+        language = "typescript"
+    elif path.lower().endswith(".tsx"):
+        language = "tsx"
+    literals = ("string", "concatenated_string" if python else "template_string")
+    starts: list[Rule] = [
+        {"kind": kind} for kind in (*literals, "parenthesized_expression")
+    ]
+    rules: list[Rule] = [
+        {"kind": "comment"},
+        {"kind": "expression_statement", "has": {"any": starts}},
+    ]
+    if not python:
+        rules.append({"kind": "hash_bang_line"})
+    kept: list[str] = []
+    at = 0
+    for node in SgRoot(text, language).root().find_all(any=rules):
+        if node.kind() == "expression_statement":
+            value = node
+            while value.kind() in ("expression_statement", "parenthesized_expression"):
+                parts = [c for c in value.named_children() if c.kind() != "comment"]
+                if len(parts) != 1:
+                    break
+                value = parts[0]
+            if value.kind() not in literals:
+                continue
+            if not python and value.text()[1:].startswith("use "):
+                continue
+            if "{" in value.text() and value.find(
+                kind="interpolation" if python else "template_substitution"
+            ):
+                continue
+        span = node.range()
+        a, b = span.start.index, span.end.index
+        if a < at:
+            continue
+        kept.append(text[at:a])
+        if span.end.line > span.start.line:
+            kept.append("\n" * (span.end.line - span.start.line))
+        elif (
+            a and b < len(text) and not text[a - 1].isspace() and not text[b].isspace()
+        ):
+            kept.append(" ")
+        at = b
+    kept.append(text[at:])
+    return "".join(kept)
+
+
 def _brackets(line: str) -> int:
     """How many more are opened than closed."""
     return sum(line.count(one) for one in "([{") - sum(map(line.count, ")]}"))
