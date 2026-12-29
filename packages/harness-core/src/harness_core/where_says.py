@@ -117,7 +117,9 @@ def _valid(lines: object) -> bool:
 
 
 def exchange(folder: Path, who: str, allowed: list[str], query: Row) -> Row:
-    need, made, claim = query["need"], query["made"], query["claim"]
+    need, made = query["need"], query["made"]
+    claim = json.dumps([who, query["claim"]]) if query["claim"] else ""
+    done = json.dumps([who, query["done"]]) if query["done"] else ""
     if not _valid(made) or not all(re.fullmatch("[0-9a-f]{64}", k) for k in need):
         raise shared.No("invalid map sentences")
     with files.connection(folder / "sentences.sqlite3", 1, write=True) as db, db:
@@ -158,7 +160,10 @@ def exchange(folder: Path, who: str, allowed: list[str], query: Row) -> Row:
             "INSERT OR IGNORE INTO budget(day,spent,lease,until) VALUES(?,0,'',0)",
             (day,),
         )
-        db.execute("UPDATE budget SET until=0 WHERE lease=? AND lease<>''", (query["done"],))
+        db.execute(
+            "UPDATE budget SET spent=spent-?,lease='',until=0 WHERE lease=? AND until>?",
+            (int(query.get("blocked") is True and not made), done, now),
+        )
         if claim and len(got) < len(need):
             db.execute(
                 "UPDATE budget SET spent=spent+1,lease=?,until=? WHERE day=? AND spent<? AND NOT EXISTS(SELECT 1 FROM budget WHERE until>?)",
@@ -273,7 +278,8 @@ def _fill(
     config = paths.resolve()
     place = shared.place(config)
     offline = _offline(config, here)
-    waiting = resting()
+    unavailable = ask.unavailable(config)
+    waiting = resting() or bool(unavailable)
     local = False
     orders: Counter[str] = Counter()
     owners: dict[str, set[Path]] = defaultdict(set)
@@ -320,13 +326,14 @@ def _fill(
     def work(todo: dict[str, str]) -> None:
         nonlocal waiting
         done, lines = "", {}
+        blocked = False
         while todo and not waiting and time.monotonic() < end:
             batch = _batch(todo)
             claim = uuid.uuid4().hex
             answer = visit(list(batch), lines, claim, done)
             save(lines, local)
             done, lines = "", {}
-            save(answer["known"], False)
+            save(answer["known"], local)
             for k in batch:
                 todo.pop(k)
             for k in answer["known"]:
@@ -340,10 +347,11 @@ def _fill(
             lines, reply = _ask(batch)
             save(lines, True)
             if reply.why or not lines:
+                blocked = reply.blocked
                 logging.getLogger(__name__).warning("Map descriptions unavailable: %s", reply.why or ask.BROKEN)
                 waiting = True
         if done:
-            visit([], lines, done=done)
+            visit([], lines, done=done, blocked=blocked)
             save(lines, local)
 
     def recent(seen: dict[str, int]) -> dict[str, int]:
@@ -372,6 +380,8 @@ def _fill(
                 remaining[k] = source[k]
                 owners[k].add(at)
     sync(remaining)
+    if unavailable and (todo or remaining):
+        logging.getLogger(__name__).warning("Map descriptions unavailable: %s", unavailable)
     work(remaining)
 
 
