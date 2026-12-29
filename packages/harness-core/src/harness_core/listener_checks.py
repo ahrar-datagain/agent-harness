@@ -17,7 +17,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import calm_git, code_rules, comments, host, inbox, needs, paths, room
+from harness_core import (
+    calm_git,
+    code_rules,
+    comments,
+    host,
+    inbox,
+    needs,
+    paths,
+    room,
+    unsaid,
+)
 from harness_core.errors import HarnessError
 from harness_core.guard import shell, ticket_tools
 from harness_core.leak import repository
@@ -1327,7 +1337,7 @@ class Checks:
                 work.last_checked.update(files)
                 work.files.clear()
         except Exception as exc:
-            print(f"Quick look failed ({type(exc).__name__}).", file=sys.stderr)
+            unsaid.note("quick look", exc)
             self.look(work.kind, failed=1)
         finally:
             self.look(work.kind, run_ms=round((time.monotonic() - began) * 1000))
@@ -1493,7 +1503,7 @@ class Checks:
                 else:
                     work.callers.pop(key, None)
         except Exception as exc:
-            print(f"Local checks failed ({type(exc).__name__}).", file=sys.stderr)
+            unsaid.note("local checks", exc)
             report = Report([], [], ["project checks"])
             work.visible = {}
             work.related = {}

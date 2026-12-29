@@ -1117,6 +1117,8 @@ def in_time(ask: Callable[[], str], what: str, limit_s: float = LIMIT_S) -> str:
     import signal
     import sys
 
+    from harness_core import unsaid
+
     over, found = False, ""
 
     def late(*_: object) -> None:
@@ -1125,15 +1127,16 @@ def in_time(ask: Callable[[], str], what: str, limit_s: float = LIMIT_S) -> str:
 
     before = signal.signal(signal.SIGALRM, late)
     try:
-        try:
-            signal.setitimer(signal.ITIMER_REAL, limit_s)
-            found = ask()
-        finally:
-            over = True
-            signal.setitimer(signal.ITIMER_REAL, 0)
-    except (Exception, Late) as exc:
+        with unsaid.noted(what):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, limit_s)
+                found = ask()
+            finally:
+                over = True
+                signal.setitimer(signal.ITIMER_REAL, 0)
+    except Late:
         if not found:
-            print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
+            print(f"{what} not shown (Late).", file=sys.stderr)
     finally:
         signal.signal(signal.SIGALRM, before)
     return found

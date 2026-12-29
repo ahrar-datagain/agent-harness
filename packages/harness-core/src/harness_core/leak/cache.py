@@ -9,7 +9,7 @@ Per scan, two statements whatever the number of blobs:
 - lookup: ``SELECT DISTINCT value FROM json_each(?1) WHERE NOT EXISTS (SELECT 1 FROM seen WHERE ruleset_hash = ?2
   AND blob_sha = value)``: one primary-key search per blob, O(N log M), rather than ``NOT IN``, which materialises
   every seen row of the ruleset, O(M);
-- record: ``INSERT OR IGNORE INTO seen SELECT value, ?1 FROM json_each(?2)``.
+- record: ``INSERT OR IGNORE INTO seen(blob_sha, ruleset_hash) SELECT value, ?1 FROM json_each(?2)``.
 
 The file is created 0600 (SQLite gives its WAL and shared-memory files the same mode). WAL plus a 5 s busy timeout
 lets two hooks use it at once; ``INSERT OR IGNORE`` makes a repeated record harmless; a crash between scan and record
@@ -42,7 +42,7 @@ LOOKUP: Final = (
     "SELECT DISTINCT value FROM json_each(?1)"
     " WHERE NOT EXISTS (SELECT 1 FROM seen WHERE ruleset_hash = ?2 AND blob_sha = value)"
 )
-RECORD: Final = "INSERT OR IGNORE INTO seen SELECT value, ?1 FROM json_each(?2)"
+RECORD: Final = "INSERT OR IGNORE INTO seen(blob_sha, ruleset_hash) SELECT value, ?1 FROM json_each(?2)"
 
 
 def _private_parent(path: Path) -> os.stat_result:

@@ -257,8 +257,14 @@ def _cut(
         name = f"{'codex' if one.task.codex else 'claude'}:{one.task.session}"
         return threads.get(session) or threads.get(one.task.session, name)
 
-    steps = {row[0]: row[1:] for row in db.execute("SELECT * FROM steps")}
-    shown = {row[0]: row[1:] for row in db.execute("SELECT * FROM shown")}
+    steps = {
+        row[0]: row[1:]
+        for row in db.execute("SELECT id, thread, at, line, folder FROM steps")
+    }
+    shown = {
+        row[0]: row[1:]
+        for row in db.execute("SELECT id, thread, at, text, ended FROM shown")
+    }
     old_steps, old_shown = {**steps}, {**shown}
     for one in got:
         for x in one.steps:
@@ -280,10 +286,12 @@ def _cut(
         "INSERT OR IGNORE INTO moments(id, project, thread, at, ended, data) VALUES (?, ?, ?, ?, ?, ?)",
         rows,
     )
-    db.executemany("INSERT OR REPLACE INTO threads VALUES (?, ?)", [*bases.items()])
-    for table, whole, old in (("steps", steps, old_steps), ("shown", shown, old_shown)):
+    db.executemany(
+        "INSERT OR REPLACE INTO threads(thread, base) VALUES (?, ?)", [*bases.items()]
+    )
+    for table, last, whole, old in (("steps", "line, folder", steps, old_steps), ("shown", "text, ended", shown, old_shown)):  # fmt: skip
         db.executemany(
-            f"INSERT OR REPLACE INTO {table} VALUES (?, ?, ?, ?, ?)",
+            f"INSERT OR REPLACE INTO {table}(id, thread, at, {last}) VALUES (?, ?, ?, ?, ?)",
             [
                 (id_, *row)
                 for id_, row in whole.items()
@@ -312,9 +320,15 @@ def collect(state: Path) -> Collected:
         words, projects = typed(paths.resolve(), began)
         threads = _threads()
         with store.writing(state) as db:
-            known = {row[0]: row[1:] for row in db.execute("SELECT * FROM files")}
+            known = {
+                row[0]: row[1:]
+                for row in db.execute("SELECT path, inode, size, upto FROM files")
+            }
             bases = dict(db.execute("SELECT thread, base FROM threads"))
-            before = {row[0]: row[1:] for row in db.execute("SELECT * FROM sought")}
+            before = {
+                row[0]: row[1:]
+                for row in db.execute("SELECT path, thread, upto FROM sought")
+            }
         with ProcessPoolExecutor(AT_ONCE, initializer=start, initargs=(_starts(words),)) as pool:  # fmt: skip
             sought = _found(before, words, threads, pool, began)
             tasks, stand = _tasks(words, threads, known, bases)
@@ -329,14 +343,14 @@ def collect(state: Path) -> Collected:
                 upto[one.task.path] = max(upto[one.task.path], one.to)
         with store.writing(state) as db:
             db.executemany(
-                "INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO files(path, inode, size, upto) VALUES (?, ?, ?, ?)",
                 [
                     (path, inode, size, upto[path])
                     for path, (inode, size, _) in stand.items()
                 ],  # fmt: skip
             )
             db.executemany(
-                "INSERT OR REPLACE INTO sought VALUES (?, ?, ?)",
+                "INSERT OR REPLACE INTO sought(path, thread, upto) VALUES (?, ?, ?)",
                 [(path, *row) for path, row in sought.items()],
             )
             new = _cut(db, got, threads, words, projects, began)

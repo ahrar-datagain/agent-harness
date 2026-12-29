@@ -239,7 +239,7 @@ def _note_ends(db: sqlite3.Connection) -> None:
     if _has(db, "ended"):
         return
     db.execute("CREATE TABLE ended(run_id TEXT PRIMARY KEY) STRICT,WITHOUT ROWID")
-    db.execute("""INSERT INTO ended SELECT run_id FROM runs
+    db.execute("""INSERT INTO ended(run_id) SELECT run_id FROM runs
         WHERE started_at IS NOT NULL AND completed_at IS NULL
           AND coalesce(kind,recommended,handback_at,verdict,closed_by) IS NOT NULL""")
 
@@ -314,7 +314,7 @@ def _merge(
         (now_seconds() - STEPS_KEPT_DAYS * DAY,),
     )
     db.execute(
-        """INSERT OR IGNORE INTO ended SELECT run_id FROM incoming i JOIN runs r USING(run_id)
+        """INSERT OR IGNORE INTO ended(run_id) SELECT run_id FROM incoming i JOIN runs r USING(run_id)
         WHERE i.completed_at IS NULL AND r.started_at IS NOT NULL AND r.completed_at IS NOT NULL"""
     )
     db.execute(
@@ -355,7 +355,7 @@ def _record_refused(db: sqlite3.Connection, now: float) -> None:
     db.execute("""DELETE FROM refused WHERE run_id IN (SELECT run_id FROM incoming)
         OR run_id NOT IN (SELECT run_id FROM runs)""")
     db.execute(
-        """INSERT OR REPLACE INTO refused
+        """INSERT OR REPLACE INTO refused(run_id, found_thread, found_ordinal, differs, seen)
         SELECT run_id,found_thread,found_ordinal,differs,? FROM moved WHERE swapped""",
         (now,),
     )
@@ -570,7 +570,10 @@ def _record_failure(code: str, now: float) -> None:
         with store(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sync_failure(
               id INTEGER PRIMARY KEY CHECK(id=1),at REAL,code TEXT) STRICT""")
-            db.execute("INSERT OR REPLACE INTO sync_failure VALUES(1,?,?)", (now, code))
+            db.execute(
+                "INSERT OR REPLACE INTO sync_failure(id, at, code) VALUES(1,?,?)",
+                (now, code),
+            )
     except HarnessError:
         return
 

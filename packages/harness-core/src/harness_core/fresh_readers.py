@@ -333,7 +333,7 @@ def begins(state: Path, said: Row) -> Row:
     if why := places.still(config, said["target"], now, reservation=said["reservation"]):  # fmt: skip
         return {"ok": True, "how": "refused", "why": threads.one_line(why, 200)}
     with desk.writing(state) as db:
-        db.execute("INSERT OR IGNORE INTO desk_led VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))  # fmt: skip
+        db.execute("INSERT OR IGNORE INTO desk_led(thread, lead, at) VALUES(?, ?, ?)", (new.thread, "\t".join(lead), now))  # fmt: skip
     try:
         if goes_on_:
             move_t3.says(new.thread, new.order, new.text, new.model, packet.along(new.thread))  # fmt: skip

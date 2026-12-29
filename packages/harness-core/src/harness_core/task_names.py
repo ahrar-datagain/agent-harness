@@ -16,6 +16,8 @@ _MODEL: Final = re.compile(
     r"(?=$|[- ](?:\d|astra|sol|opus|sonnet|haiku|fable|neon|gpt|low|medium|high|xhigh|max|because))|because\b)",
     re.I,
 )
+_PART: Final = re.compile(r"\(((?:\d{1,2}/)?\w{1,2})\)\s*$")
+"""`(a)` or `(1/4)`, by which people tell parts of the same work apart."""
 _ADDRESS: Final = re.compile(
     r"\b(?:t3-thread://|https://app\.t3\.codes/threads/|(?:mcp|thread|node):)\S+"
     r"|\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b",
@@ -42,14 +44,16 @@ def does(title: str) -> str:
 
 
 def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]:
-    """Use the task after a shared heading or a ticket, even when it begins in lower case. Viewers see the name too, so equal
-    ones are numbered in a fixed order that gives away no machine or address. A real name such as "Build 2" isn't given a second
-    time."""
+    """Use the task after a shared heading or a ticket, even when it begins in lower case. Equal ones get what differs in front of
+    their titles: the part that they are, or the heading that they share with others. Viewers see the name too, so what is equal
+    even then is numbered in a fixed order that gives away no machine or address. A real name such as "Build 2" isn't given a
+    second time."""
     titles = {who: world.titles.get(who, ("", 0.0))[0] for who in addresses}
     found = {
         who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0]))
         for who, title in titles.items()
     }
+    heads = found.copy()
     first = Counter(name.casefold() for name in found.values())
     for who, name in found.items():
         if _MODEL.match(name):
@@ -59,6 +63,15 @@ def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]
                 name = threads.one_line(more[0].upper() + more[1:], _NAME)
         found[who] = name or "Task"
 
+    counts = Counter(name.casefold() for name in found.values())
+    apart: dict[Address, str] = {}
+    for who, name in found.items():
+        part = _PART.search(desk.unit_of(titles[who]))
+        beside = part[1] if part else threads.one_line(heads[who], 20)
+        if counts[name.casefold()] > 1 and beside.casefold() not in ("", name.casefold()):  # fmt: skip
+            apart[who] = f"{threads.one_line(name, _NAME - len(beside) - 3)} ({beside})"
+    once = Counter(name.casefold() for name in apart.values())
+    found |= {who: name for who, name in apart.items() if once[name.casefold()] == 1}
     counts = Counter(name.casefold() for name in found.values())
     used = set(counts)
     numbers: Counter[str] = Counter()

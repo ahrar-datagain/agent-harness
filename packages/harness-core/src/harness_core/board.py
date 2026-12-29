@@ -286,7 +286,10 @@ def describe(state: Path, mine: Address, unit: str, text: str, now: float) -> bo
         ask = "SELECT 1 FROM desk_people p JOIN desk_handed h USING(thread, unit) WHERE thread = ? AND unit = ? AND text <> ?"  # fmt: skip
         other = db.execute(ask, (mine[1], unit, text)).fetchone()
         row = mine[1], unit, text, now
-        db.execute("INSERT OR REPLACE INTO desk_people VALUES(?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR REPLACE INTO desk_people(thread, unit, text, at) VALUES(?, ?, ?, ?)",
+            row,
+        )
         db.execute("DELETE FROM desk_people WHERE at < ?", (now - WORK_S,))
     return other is not None
 
@@ -325,7 +328,10 @@ def handed(state: Path, mine: Address, unit: str, tip: str, now: float, its: Sho
     """This commit is of this unit, whatever a list of a version calls it later. The first time counts."""
     with desk.writing(state, also=_DDL) as db:
         row = mine[1], unit, tip[:SHORT], now
-        db.execute("INSERT OR IGNORE INTO desk_handed VALUES(?, ?, ?, ?)", row)
+        db.execute(
+            "INSERT OR IGNORE INTO desk_handed(thread, unit, tip, at) VALUES(?, ?, ?, ?)",
+            row,
+        )
         _keep(db, mine, unit, tip[:SHORT], its, now)
         db.execute("DELETE FROM desk_handed WHERE at < ?", (now - WORK_S,))
 
@@ -910,15 +916,13 @@ class _All:
 
     def _reading(self, tip: str) -> tuple[Any, bool]:
         """The reading of this commit, or of the unit with which the lead lets it be read. And whether nobody has to."""
-        if one := self.reads.of(tip):
-            return one, False
+        one = self.reads.of(tip)
         unit = next((line.unit for line in self.lines if line.tip == tip), "")
-        if not unit or not (plan := self.reads.plan(self.lead, unit)):
-            return None, False
-        now = self.world.now
-        its = [one for one in self.reads.readings if one.unit == plan.joined and now(one.lead) == self.lead]  # fmt: skip
-        both = max(its, key=lambda one: one.when, default=None) if plan.joined else None
-        return both, not plan.target and not plan.joined
+        joined, both = self.reads.read_with(self.lead, unit, one) if unit else ("", None)  # fmt: skip
+        if one or joined:
+            return both if joined else one, False
+        plan = self.reads.plan(self.lead, unit) if unit else None
+        return None, bool(plan and not plan.target)
 
     def rests(self, who: Address) -> bool:
         """Whether its thread is certainly no longer open. A machine that says nothing proves nothing."""

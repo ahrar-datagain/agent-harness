@@ -342,7 +342,7 @@ def _note(config: paths.HarnessPaths, me: str, moment: str, rows: Mapping[Key, b
             said = new or ({} if got else {("", ""): False})
             db.execute("DELETE FROM lessons_got WHERE at < ?", (now - KEPT_S,))
             db.executemany(
-                "INSERT OR IGNORE INTO lessons_got VALUES(?, ?, ?, ?, ?)",
+                "INSERT OR IGNORE INTO lessons_got(thread, store, name, at, lacked) VALUES(?, ?, ?, ?, ?)",
                 [(me, *key, now, int(lacks)) for key, lacks in said.items()],
             )
         return new.keys()

@@ -1,4 +1,5 @@
-"""Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it."""
+"""Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it.
+Where that line lies at GitHub, the pull request is merged."""
 
 import json
 import os
@@ -27,6 +28,7 @@ git("add", ".harness.toml")
 git("commit", "-qm", "Say how it goes live")
 git("config", "user.name", "a")
 git("config", "user.email", "a@example.org")
+git("push", "-q", "origin", "main")
 
 
 def commit(name: str) -> str:
@@ -86,3 +88,18 @@ while runs.read_text().strip() != commit("main") and time.monotonic() < until:
     time.sleep(0.5)
 there = [name for name, tip in tips.items() if subprocess.run(["git", "merge-base", "--is-ancestor", tip, runs.read_text().strip()], cwd=SHOP, env=ENV).returncode == 0]  # fmt: skip
 note("3-live", f"Live now: {', '.join(there) or 'nothing new'}. Files there: {', '.join(sorted(x.name for x in Path(SHOP / 'src').glob('*.py')))}")  # fmt: skip
+gh = HOME / ".local/bin/gh"
+gh.parent.mkdir(parents=True, exist_ok=True)
+gh.write_text(f"""#!/bin/sh
+state=OPEN; [ -f "$HOME/merged" ] && state=MERGED
+case "$1 $2" in
+"pr list") echo '[{{"number": 7, "state": "'$state'", "headRefOid": "{tips["one"]}", "mergeable": "MERGEABLE", "statusCheckRollup": [{{"name": "test", "conclusion": "SUCCESS"}}]}}]' ;;
+"pr merge") git push -q origin "$(git commit-tree "$6^{{tree}}" -p origin/main -m 'Piece one (#7)'):refs/heads/main"; touch "$HOME/merged" ;;
+"api "*) echo true ;;
+esac
+""")
+gh.chmod(0o755)
+(SHOP / ".harness.toml").write_text('[live]\nline = "origin/main"\n')
+harness("4-pull-request", "live", "go", "--by-itself", "--lands")
+at_github = subprocess.run(["git", "--git-dir", str(HOME / "hub.git"), "log", "--format=%s", "main"], env=ENV, capture_output=True, text=True).stdout  # fmt: skip
+note("4-pull-request", f"On the main line at GitHub:\n{at_github}")
