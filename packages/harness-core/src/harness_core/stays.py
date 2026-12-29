@@ -27,11 +27,11 @@ def load(*packages: str) -> None:
 
 
 def _which() -> tuple[int, int, int, float] | None:
-    """This very file, as it lies on the disk. An update writes every file anew, also one that has not changed."""
+    """This very file, as it lies on the disk. An update writes every file anew, also one that has not changed. None: it is just
+    being exchanged."""
     try:
         at = Path(__file__).stat()
     except OSError:
-        # It is just being exchanged.
         return None
     return at.st_ino, at.st_size, at.st_mtime_ns, at.st_ctime
 

@@ -97,14 +97,14 @@ def _timestamp(value: JSON) -> datetime:
 
 
 def _snapshot(leaf: str) -> tuple[str, str]:
+    """MM-DD without a year is a snapshot only after a variant and an earlier version. A bare pair such as 10-12 is an ordinary
+    version."""
     suffix = _SNAPSHOT.search(leaf)
     if not suffix or not suffix.start():
         return leaf, ""
     base = leaf[: suffix.start()]
     digits = suffix[1].replace("-", "")
     if len(digits) == 4:
-        # A yearless MM-DD after a variant and an earlier version is a snapshot.
-        # Bare major-minor pairs such as 10-12 are still ordinary versions.
         parts = base.split("-")
         if _VERSION.fullmatch(parts[-1]) or not any(
             _VERSION.fullmatch(p) for p in parts
@@ -118,7 +118,8 @@ def _snapshot(leaf: str) -> tuple[str, str]:
 
 
 def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
-    """Only compare one contiguous numeric run. Preserve namespaces and variants."""
+    """Only compare one contiguous numeric run. Preserve namespaces and variants. Numbers in two places can mean different
+    things, so such a name stays as it is."""
     prefix, _, leaf = slug.lower().rpartition("/")
     leaf, stamp = _snapshot(leaf)
     parts = leaf.split("-")
@@ -132,7 +133,6 @@ def _line(slug: str) -> tuple[str, tuple[int, ...], str]:
             previous_word = True
             continue
         if numbers and (previous_word or match[1]):
-            # Independent numbers can encode different axes. Keep the opaque slug.
             return slug.lower(), (), ""
         if match[1] == "k":
             words.append("k")
@@ -204,6 +204,8 @@ def credited(
     asked is the configured model, last the one that gave the final reply, and
     answered every model that replied. The line is None unless one model did
     the whole run, because evidence about two models is evidence about neither.
+    What stands behind the last dash can be an effort or part of another model's name, and nothing here can tell.
+    Without a list an earlier model stays unseen. A name with no version in it, such as "default", never promised a certain one.
     """
     if last is None:
         return None, None
@@ -216,11 +218,8 @@ def credited(
     if models[0] == wanted:
         certain = True
     elif line.rpartition("-")[2] in _TIERS:
-        # An effort, or part of another model's name. Nothing here can tell.
         certain = False
     else:
-        # Without a list, an earlier model stays unseen. A name with no version
-        # in it, such as "default", never promised a particular model.
         certain = bool(answered) or not any(c.isdigit() for c in asked)
     return last, line if certain and len(set(models)) == 1 else None
 
@@ -295,6 +294,7 @@ def _model(value: JSON) -> _Model:
 
 
 def _usage(value: JSON, now: datetime) -> Report | None:
+    """Free labels, links, messages and what belongs to a sign-in are never passed on."""
     if value is None:
         return None
     usage = _object(value)
@@ -312,7 +312,6 @@ def _usage(value: JSON, now: datetime) -> Report | None:
         ):
             raise ValueError
         window: Report = {"usedPercent": percent}
-        # Never pass free-form labels, links, messages or credential metadata through.
         kind = row.get("kind")
         window["kind"] = kind if kind in ("weekly", "monthly", "session") else "other"
         if row.get("id") is not None:
@@ -359,9 +358,9 @@ def _error(code: str, hint: str, candidates: tuple[str, ...] = ()) -> Report:
 
 
 def _apply_effort(model: _Model, requested: str) -> str | None:
+    """A mode of the provider's own may steer helpers or add a prompt, so it is never ranked."""
     tier = requested.lower()
     if tier not in _TIERS:
-        # Native modes may control orchestration or inject a prompt. Never rank them.
         return requested if requested in model.efforts else None
     shared = {e.lower(): e for e in model.efforts if e.lower() in _TIERS}
     if tier in shared:
@@ -384,7 +383,8 @@ def nearest(effort: str, offered: Collection[str]) -> str:
 
 
 def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
-    """The highest version of one line. More than one if T3's list cannot tell."""
+    """The highest version of one line. More than one if T3's list cannot tell. Full dates are compared only within one version.
+    MM-DD alone can't order years."""
     if len(models) > 1 and (
         all(m.version for m in models) or not any(m.version for m in models)
     ):
@@ -393,7 +393,6 @@ def _newest(models: list[_Model]) -> tuple[list[_Model], str]:
         rolling = [m for m in peers if not m.stamp]
         if rolling:
             return rolling, "version"
-        # Compare full dates only within a release. MM-DD alone cannot order years.
         if all(len(m.stamp) == 8 for m in peers):
             latest = max(m.stamp for m in peers)
             peers = [m for m in peers if m.stamp == latest]
@@ -646,10 +645,11 @@ class _Provider:
         }
 
     def inventory(self) -> Report:
+        """`default` follows only a provider's explicit flag. What a limit covers and how long it runs is for advice, not to be
+        shown."""
         rows: list[Report] = []
         if not self.problem:
             for line, members in sorted(self.lines.items()):
-                # The reserved selector only follows a provider's explicit flag.
                 if all(m.legacy for m in members) and not self.state(line):
                     rows.append(
                         {"line": line, "status": "retired", "ok": True, "target": None}
@@ -664,7 +664,6 @@ class _Provider:
                     rows.append({"line": line, **self.choose(line, None)})
         usage = self.usage
         if usage and "windows" in usage:
-            # Scope and duration are inputs to advice, not display metadata.
             usage = usage | {
                 "windows": [
                     {
@@ -700,9 +699,9 @@ class _LegacySettings(ValueError):
 
 
 def _settings(home: Path) -> dict[str, str | None]:
+    """T3 moves its old settings over with a provider's private history. To take the defaults here could bring back a driver
+    that somebody has switched off."""
     raw = _read(home / "userdata/settings.json")
-    # T3 migrates legacy per-driver settings using private provider history.
-    # Applying implicit defaults here could resurrect an explicitly disabled driver.
     if _object(raw.get("providers", {})):
         raise _LegacySettings
     instances: dict[str, str | None] = {key: key for key in _IMPLICIT}
@@ -789,6 +788,7 @@ class Catalog:
         return tuple(sorted(key for key, driver in self.instances.items() if driver))
 
     def _get(self, instance: str) -> _Provider:
+        """The time is that of this call, because T3 may have looked again since this began, as during a sync."""
         if instance not in self.providers:
             driver = self.instances.get(instance)
             if driver:
@@ -797,7 +797,6 @@ class Catalog:
                     instance,
                     driver,
                     self.limit,
-                    # T3 may have looked again since this began, for example during a sync.
                     self._given or clock(),
                     lambda: self.record,
                 )
@@ -882,7 +881,8 @@ class Catalog:
         return self._get(instance).line_of(name) or model_line(name)
 
     def current(self, instance: str, model: str) -> str:
-        """The version in effect of a model that was copied from somewhere, not chosen."""
+        """The version in effect of a model that was copied from somewhere, not chosen. If that can't be told it is an error,
+        and never the copied name: it may be the very version that a person left."""
         key = (instance, self.line_of(instance, model))
         state = self.record.lines.get(key)
         if state is None:
@@ -892,7 +892,6 @@ class Catalog:
         result = self.resolve(*key)
         if result["ok"]:
             return result["target"]["model"]
-        # Never the copied name: it may be the very version that a person left.
         raise HarnessError(result["code"])
 
     @cached_property
@@ -921,13 +920,13 @@ class Catalog:
         *,
         trial: bool = False,
     ) -> Report:
+        """The choices are sorted once, for all lookups of this snapshot that fail."""
         if not valid_selector(instance, line, effort):
             return _error(
                 "selector_invalid", "Use INSTANCE/LINE and an optional effort tier."
             )
         provider = self._get(instance)
         result = provider.choose(line.lower(), effort, trial)
-        # Share the immutable, sorted choices across failed lookups in this snapshot.
         if not result["ok"] and not provider.problem:
             result["candidates"] = provider.selectors
         return (

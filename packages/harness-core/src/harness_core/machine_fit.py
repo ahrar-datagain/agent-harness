@@ -19,14 +19,13 @@ from harness_core.machine_history import (
 
 _PROC: Final = Path("/proc")
 _LOCK: Final = threading.Lock()
-# Round robin over recently active Claude processes. listener_cpu already
-# established the link to each PID and kernel start time. No session scan.
 _PICK: Final = """
 SELECT pid, started FROM sampled WHERE pid = coalesce(
  (SELECT min(pid) FROM sampled WHERE pid >  ?3 AND at > ?1 AND at <= ?2),
  (SELECT min(pid) FROM sampled WHERE pid <= ?3 AND at > ?1 AND at <= ?2)
 )
 """
+"""In turn, of Claude's processes of late. `listener_cpu` has tied each PID to its start already."""
 
 
 class _Baseline(NamedTuple):
@@ -38,14 +37,13 @@ class _Baseline(NamedTuple):
     rss: int
 
 
-# There is one listener per state directory. Do not persist process IDs:
-# a fresh receiver or listener must see both ends of a CPU interval.
 _last: _Baseline | None = None
+"""Never kept on disk: one listener has to see both ends of a stretch of CPU time."""
 _next: tuple[Path, float] | None = None
 
 
 def _point(pid: int, started: int) -> tuple[int, int] | None:
-    """CPU ticks include waited-for children once. RSS is the agent process alone."""
+    """CPU ticks include waited-for children once. RSS is the agent process alone. None: it is gone since the hook."""
     try:
         fields = (_PROC / str(pid) / "stat").read_bytes().rpartition(b")")[2].split()
         if fields[0] not in (b"X", b"Z") and int(fields[19]) == started:
@@ -54,11 +52,13 @@ def _point(pid: int, started: int) -> tuple[int, int] | None:
             if ticks >= 0 and rss > 0:
                 return ticks, rss
     except OSError, ValueError, IndexError:
-        return None  # Gone between the hook and this look.
+        return None
     return None
 
 
 def _observe(config: paths.HarnessPaths, now: float) -> None:
+    """The time of a row is that of a hook, and not the start of our stretch. A process that is gone is kept all the same, so
+    the next turn goes past it. Without RSS it is no baseline."""
     global _last
     commands = listener_cost.folder(config.state) / "commands.sqlite3"
     if not commands.is_file():
@@ -68,15 +68,12 @@ def _observe(config: paths.HarnessPaths, now: float) -> None:
     before = _last if _last and _last.state == config.state else None
     elapsed = clock - before.clock if before else 0.0
     with files.connection(commands, 0) as db:
-        # The row's timestamp is a hook, not the start of our interval.
         since = now - min(2 * MINUTE, clock)
         picked = db.execute(_PICK, (since, now, before.pid if before else 0)).fetchone()
     if picked and not all(type(n) is int and n > 0 for n in picked):
         return
     point = _point(*picked) if picked else None
     if picked:
-        # Keep the cursor even after a rapid exit, so a dead PID cannot
-        # hide another agent. No RSS means no valid baseline.
         ticks, rss = point or (0, 0)
         _last = _Baseline(config.state, clock, picked[0], picked[1], ticks, rss)
     else:
@@ -92,7 +89,8 @@ def _observe(config: paths.HarnessPaths, now: float) -> None:
 
 
 def observe(config: paths.HarnessPaths, now: float) -> None:
-    """Called from the existing minute pass. Only Linux Claude sessions have attributable counters."""
+    """Called from the existing minute pass. Only Linux Claude sessions have attributable counters. If that fails there is no
+    reading for this minute. The load of the whole machine never stands in for it."""
     global _last, _next
     if config.platform == "linux" and _LOCK.acquire(blocking=False):
         try:
@@ -102,7 +100,7 @@ def observe(config: paths.HarnessPaths, now: float) -> None:
             _next = config.state, clock + MINUTE
             _observe(config, now)
         except (*UNAVAILABLE, sqlite3.Error, LookupError, TypeError):
-            _last = None  # No reading for this minute. Never substitute host load.
+            _last = None
         finally:
             _LOCK.release()
 

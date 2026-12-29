@@ -110,7 +110,8 @@ def remember(config: HarnessPaths, views: Mapping[str, Row]) -> None:
 
 
 def sample_only(row: Mapping[str, Any]) -> Row:
-    """Ask an inventory-only host for numbers. No checkout, receiver bundle, job or manager call."""
+    """Ask an inventory-only host for numbers. No checkout, receiver bundle, job or manager call. The time from an old helper is
+    limited here once, before the sample can be kept and passed on."""
     from harness_core import machines
 
     there = machines.reach(row)
@@ -127,7 +128,6 @@ def sample_only(row: Mapping[str, Any]) -> Row:
         if sample := machine_table.sample(raw):
             now = time.time()
             if "sent_at" not in raw:
-                # Clamp old helpers once, before the sample can be saved and relayed.
                 sample["at"] = machine_table.reading_time(sample["at"], now)
             view = {
                 "host": sample,
@@ -163,7 +163,8 @@ def _helpers(config: HarnessPaths) -> Row:
 
 
 def _fit(config: HarnessPaths, sample: Row, activity: Row) -> None:
-    """A lead can read the list without a manager call. Active reservations need a direct view."""
+    """A lead can read the list without a manager call. Active reservations need a direct view. The reading of the whole machine
+    can't stand in for a run that has only some of its cores."""
     from harness_core import machine_fit, room, run_service
 
     if config.platform != "linux":
@@ -177,7 +178,6 @@ def _fit(config: HarnessPaths, sample: Row, activity: Row) -> None:
     if activity.get("runs") != []:
         return
     cores = None
-    # The whole-host reading cannot stand in for a restricted CPU set.
     if (
         not limits.only_on
         and sample.get("load") is not None
@@ -222,6 +222,11 @@ def snapshots(
     """Read the shared list locally. None means unavailable, {} means a successful empty read.
 
     Keep known machines without recent samples so the table can show them as away.
+    An old offer counted starts as agents. Its graph still has the state of each thread, but can't say which provider it is
+    with.
+    An old ID of an environment can go on after a new installation under the same name, so the latest reading counts.
+    Of a report that can't be read only that is said, never the words of the decoder or the report itself. A quiet machine keeps
+    its own name, even if a helper saw the same boot.
     """
     from harness_core import migration_view, neighbours_list
 
@@ -236,8 +241,6 @@ def snapshots(
         return None
     here = machine_table.fields(kept.get("here")).get("id")
     refused = machine_table.fields(kept.get("refused"))
-    # An old offer counted starts as agents. Its graph still has each
-    # thread's state, but cannot attribute the split to providers.
     legacy = {
         machine: Counter[str]()
         for machine, offer in world.offers.items()
@@ -256,7 +259,6 @@ def snapshots(
         sample = offer.get("host", {})
         view: Row = {"host": sample, "t3": offer}
         at = machine_table.current_at(sample, now)
-        # An old environment id can survive a reinstall under the same name.
         rank = (
             at,
             machine_table.reading_time(heard, now),
@@ -285,11 +287,8 @@ def snapshots(
         elif machine in world.unread or neighbours_list.THREADS in machine_table.fields(
             refused.get(machine)
         ):
-            # A stored part can be damaged, or a new one rejected on arrival.
-            # Never publish the decoder's error or the discarded report.
             view["report_unreadable"] = True
         result[label] = view
-    # A quiet host keeps its own name even when a helper saw the same boot.
     direct = {v["host"].get("id") for v in result.values()} - {None}
     for offer in world.offers.values():
         for label, row in offer.get("helpers", {}).items():
@@ -311,7 +310,11 @@ def details(
     *,
     warnings: list[str] | None = None,
 ) -> list[Row]:
-    """Match private activity to direct answers by boot identity, never by login or address."""
+    """Match private activity to direct answers by boot identity, never by login or address. The shared list says where T3 is
+    signed in, and a direct answer can confirm that even for a machine that gets no runs from this checkout. It replaces only
+    what the same manager has said. Another lead may know a helper that can't be reached from here. Its measurements say nothing
+    about where this checkout may send something. One manager can answer under several names, and the ID of a run never leaves
+    here."""
     from harness_core import machine_activity, machines
 
     remember(config, views)
@@ -328,8 +331,6 @@ def details(
     for label, view in shared.items():
         if view.get("report_unreadable") and warnings is not None:
             warnings.append(f"Could not read the shared report from {label}.")
-        # The shared list identifies T3 logins. A direct measurement can
-        # confirm one even when this checkout cannot send it runs.
         if "t3" not in view and "activity" not in view:
             continue
         direct_view = views.get(machines.HERE if view.get("here") else label, {})
@@ -345,7 +346,6 @@ def details(
                 )
         if not identity:
             continue
-        # A direct answer supersedes only the manager it came from.
         same = direct_id == identity
         if not same:
             siblings.setdefault(identity, []).append(view)
@@ -354,8 +354,6 @@ def details(
             if same and "runs" in direct_view:
                 activity.pop("runs", None)
             known.setdefault(identity, {})[label] = activity
-    # Another lead may know a helper which has no route from here. Its
-    # measurements say nothing about where this checkout may be sent.
     all_views = dict(views)
     direct = {v.get("host", {}).get("id") for v in views.values()} - {None}
     for name, shared_view in shared.items():
@@ -375,7 +373,6 @@ def details(
         identity = sources[0]["host"].get("id")
         detail = machine_table.activity(known.get(identity, {}))
         if any("runs" in source for source in sources):
-            # The same manager may answer under several names. The job identifier never leaves here.
             active = {
                 item["run"]: item
                 for source in sources
