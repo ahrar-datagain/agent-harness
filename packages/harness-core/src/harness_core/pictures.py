@@ -62,7 +62,7 @@ class Pictures:
         self.held: dict[Path, Row] = {}
         self.turns = defaultdict[str, set[Path]](set)
         self.missing: dict[Path, float] = {}
-        self.parents: dict[tuple[str, Path], int] = {}
+        self.parents: dict[tuple[str, Path], list[int]] = {}
         self.due: dict[str, float] = {}
         self.lock = asyncio.Lock()
         self.made: dict[str, list[int]] = {}
@@ -108,8 +108,8 @@ class Pictures:
                 row = self.held[path] = dict(path=str(path), when=now, who=who, parent=_folder(path.parent), put=put)
                 files.atomic_write(note, json.dumps(row).encode(), durable=False)
                 self.turns[who].add(path)
-                if not row["parent"][2] and (who, path.parent) not in self.parents:
-                    self.parents[who, path.parent] = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                if (who, path.parent) not in self.parents:
+                    self.parents[who, path.parent] = [os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)]
         if check or (end and who in self.turns):
             self._check(now, who, end, hour=False)
         if end:
@@ -130,7 +130,7 @@ class Pictures:
                     expired = now - row["when"] >= LIFE
                     if end or (expired and hour):
                         owner = row["who"] if who is None else who
-                        if (fd := self.parents.pop((owner, path.parent), None)) is not None:
+                        for fd in self.parents.pop((owner, path.parent), ()):
                             os.close(fd)
                     if end and row["who"] == who:
                         row["who"] = ""
@@ -171,12 +171,16 @@ class Pictures:
         if who := row["who"]:
             if path not in self.missing:
                 gone = path.parent.stat().st_mtime if path.parent.exists() else now
+                if pins := self.parents.get((who, path.parent)):
+                    original = os.fstat(pins[-1 if row["put"] else 0])
+                    if not original.st_nlink:
+                        gone = original.st_ctime
                 self.missing[path] = max(row["when"], min(gone, now))
             due = self.missing[path] + 120
             if due > now:
                 self.due[who] = min(due, self.due.get(who, due))
                 return
-            if path.parent.exists() and _folder(path.parent) != row["parent"]:
+            if path.parent.exists() and _folder(path.parent) not in (row["parent"], self.made.get(str(path.parent))):
                 return
         note = self.root / inbox.identity(path)
         saved = note.with_suffix(path.suffix)
@@ -186,6 +190,11 @@ class Pictures:
             if not folder.exists():
                 folder.mkdir(0o700)
                 self.made[str(folder)] = _folder(folder)
+                if who and folder == path.parent:
+                    pins = self.parents.setdefault((who, folder), [])
+                    if len(pins) == 2:
+                        os.close(pins.pop())
+                    pins.append(os.open(folder, os.O_RDONLY | os.O_DIRECTORY))
         with open(saved, "rb", opener=regular_reader) as source, tempfile.NamedTemporaryFile(dir=path.parent) as copy:
             shutil.copyfileobj(source, copy)
             copy.flush()
