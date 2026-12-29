@@ -186,7 +186,6 @@ and never keep an agent from working.
 | **A session starts** or goes on after a break | Ten lines: branch, open work, who else is here, what a cut-off conversation has to know again |
 | **A person or another agent writes** | What is new and concerns this agent: messages, decisions, migrations before and after its own |
 | **A file was edited** | Who else changes the same place, and whether the lines would clash. A warning if the edit holds a known mistake |
-| **The same step fails again and again** | A hint that it goes round in circles, and what to try instead |
 | **The conversation gets too long** and is shortened | What was in progress is saved before and handed back after |
 | **A thread arrives from another machine** | Its last answer, what nobody has answered yet, where its code and notes are |
 | **Something is committed or pushed** | A check for keys and private names, where that protection is on |

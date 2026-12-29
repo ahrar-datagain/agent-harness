@@ -729,7 +729,13 @@ class Front:
         with suppress(OSError, ValueError, HarnessError):
             for session, agent, at, *part, text in json.loads(file.read_bytes()):
                 named = str(part[0]) if part else ""
-                if named not in ("lessons", "scale"):
+                if named == "same file" and isinstance(text, str):
+                    text = "\n\n".join(
+                        line
+                        for line in text.split("\n\n")
+                        if not line.startswith("Watchdog ")
+                    )
+                if text and named not in ("lessons", "scale"):
                     self.late[session, agent].append((at, named, text))
         file.unlink(missing_ok=True)
         self.server = await asyncio.start_server(self.line, sock=self.port, backlog=512)

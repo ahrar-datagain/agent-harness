@@ -2813,43 +2813,21 @@ def _format_collision_hint(collisions: list[ClaimRecord]) -> str:
     )
 
 
-def _merge_pending_notice(
-    slot: Path,
-    state: Path,
-    *,
-    collision_text: str = "",
-    watchdog_text: str = "",
-) -> None:
-    """Merge deferred advisory notices for Antigravity PreInvocation."""
-    if not collision_text and not watchdog_text:
-        return
+def _merge_pending_notice(slot: Path, state: Path, collision_text: str) -> None:
     files.ensure_private_dir(slot.parent, base=state)
 
     def _update(raw: files.JSON) -> files.JSON:
         """Only the last notices are kept, so that what waits stays bounded."""
         cur = raw if isinstance(raw, dict) else {}
         raw_cols = cur.get("collisions")
-        cols: list[str] = (
+        cols: list[files.JSON] = (
             [c for c in raw_cols if isinstance(c, str)]
             if isinstance(raw_cols, list)
             else []
         )
-        if collision_text and collision_text not in cols:
+        if collision_text not in cols:
             cols.append(collision_text)
-        raw_wd = cur.get("watchdog")
-        wd_list: list[str] = (
-            [w for w in raw_wd if isinstance(w, str)]
-            if isinstance(raw_wd, list)
-            else []
-        )
-        if watchdog_text and watchdog_text not in wd_list:
-            wd_list.append(watchdog_text)
-        trimmed_cols = cast(list[files.JSON], cols[-3:])
-        trimmed_wd = cast(list[files.JSON], wd_list[-2:])
-        return {
-            "collisions": trimmed_cols,
-            "watchdog": trimmed_wd,
-        }
+        return {"collisions": cols[-3:]}
 
     files.update_state(slot, _update, timeout_s=1.0)
 
@@ -2874,9 +2852,6 @@ def _drain_pending_notice(slot: Path) -> list[str]:
     cols = record.get("collisions")
     if isinstance(cols, list):
         parts.extend(c.strip() for c in cols if isinstance(c, str) and c.strip())
-    wd = record.get("watchdog")
-    if isinstance(wd, list):
-        parts.extend(w.strip() for w in wd if isinstance(w, str) and w.strip())
     return parts
 
 
@@ -2901,24 +2876,6 @@ def tool_failed(data: dict[str, Any]) -> bool:
         ):
             return True
     return False
-
-
-def _watchdog_target(
-    workspace: Path, data: dict[str, Any], paths_list: Sequence[str]
-) -> str:
-    if paths_list:
-        return normalize_claim_path(workspace, paths_list[0]) or paths_list[0]
-    cmd = _shell_command_text(data)
-    if cmd:
-        return " ".join(cmd.split())[:100]
-    args = data.get("tool_input")
-    if isinstance(args, dict):
-        typed = cast(dict[str, Any], args)
-        for key in ("file_path", "Path", "path", "url", "query", "pattern"):
-            val = typed.get(key)
-            if isinstance(val, str) and val.strip():
-                return val.strip()[:100]
-    return ""
 
 
 def _shell_command_text(data: dict[str, Any]) -> str | None:
@@ -3030,10 +2987,7 @@ def context(
     ws = resolve_workspace(start)
 
     if event == "SessionEnd":
-        from harness_core import watchdog as watchdog_mod
-
         release_thread_everywhere(cfg, actor, extra_workspace=ws, state=state)
-        watchdog_mod.clear_actor(cfg, actor)
         _session_end_hygiene(cfg, ws)
         return ""
 
@@ -3056,7 +3010,6 @@ def context(
                 return ""
 
     if event == "SessionStart":
-        from harness_core import watchdog as watchdog_mod
         from harness_core import workspace_policy
 
         with workspace_policy.command_scope(report_warnings=False):
@@ -3074,54 +3027,16 @@ def context(
                 shown(cfg, found)
             return "\n".join(filter(None, (came, brief_text)))
 
-    if event != "PostToolUse":
+    if event != "PostToolUse" or tool_failed(data):
         return ""
-
-    from harness_core import watchdog as watchdog_mod
-
-    tool_name = str(data.get("tool_name") or "")
-    failed = tool_failed(data)
-
-    watchdog_text = watchdog_mod.record_tool_event(
-        cfg,
-        target_ws,
-        actor,
-        tool_name=tool_name,
-        target=_watchdog_target(target_ws, data, paths_list),
-        failed=failed,
-    )
-
-    if failed:
-        if defer and watchdog_text:
-            _merge_pending_notice(
-                _pending_slot(state, actor.thread_id),
-                state,
-                watchdog_text=watchdog_text,
-            )
-            return ""
-        return watchdog_text
 
     if not paths_list:
         cmd_text = _shell_command_text(data)
         if cmd_text is None or _READONLY_CMD_RE.match(cmd_text):
-            if defer and watchdog_text:
-                _merge_pending_notice(
-                    _pending_slot(state, actor.thread_id),
-                    state,
-                    watchdog_text=watchdog_text,
-                )
-                return ""
-            return watchdog_text
+            return ""
         paths_list = _recent_shell_dirty_paths(cfg, ws, actor)
         if not paths_list:
-            if defer and watchdog_text:
-                _merge_pending_notice(
-                    _pending_slot(state, actor.thread_id),
-                    state,
-                    watchdog_text=watchdog_text,
-                )
-                return ""
-            return watchdog_text
+            return ""
     _, collisions = claim_paths(cfg, target_ws, actor, paths_list, source="auto")
     if collisions:
         from harness_core import neighbours
@@ -3130,19 +3045,15 @@ def context(
         held = [(c.thread_id, c.path, c.checkout == folder) for c in collisions]
         news = neighbours.once(cfg.state, actor.thread_id, held, time.time())
         collisions = [c for c in collisions if (c.thread_id, c.path) in news]
-    collision_text = _format_collision_hint(collisions) if collisions else ""
-
+    if not collisions:
+        return ""
+    collision_text = _format_collision_hint(collisions)
     if defer:
         _merge_pending_notice(
-            _pending_slot(state, actor.thread_id),
-            state,
-            collision_text=collision_text,
-            watchdog_text=watchdog_text,
+            _pending_slot(state, actor.thread_id), state, collision_text
         )
         return ""
-
-    parts = [p for p in (collision_text, watchdog_text) if p]
-    return "\n\n".join(parts)
+    return collision_text
 
 
 def acp_context(
@@ -3153,7 +3064,6 @@ def acp_context(
     config: paths.HarnessPaths | None = None,
     goes_on: bool = False,
 ) -> str:
-    """ACP adapter for Antigravity: PostToolUse records claims + watchdog, PreInvocation/SessionStart injects."""
     if payload.get("hookEventName") != event:
         return ""
     sid = payload.get("conversationId")
@@ -3167,8 +3077,11 @@ def acp_context(
         args = typed_call.get("args")
         if not isinstance(args, dict):
             args = {}
-        err = payload.get("error")
-        if not err and name not in ("write_file", "edit_file", "run_command"):
+        if payload.get("error") or name not in (
+            "write_file",
+            "edit_file",
+            "run_command",
+        ):
             return ""
         context(
             event,
@@ -3180,7 +3093,6 @@ def acp_context(
                 "cwd": cwd,
                 "tool_name": str(name or ""),
                 "tool_input": args,
-                "error": err,
                 "tool_response": payload.get("toolResponse"),
             },
             state,

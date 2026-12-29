@@ -77,8 +77,6 @@ CREATE INDEX IF NOT EXISTS receipts_latest_attempt
   ON receipts(repo, tree_sha, targets_hash, files_digest, policy_hash, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_source_attempt
   ON receipts(repo, tree_sha, targets_hash) WHERE ok=0 OR run_tests=1;
-CREATE INDEX IF NOT EXISTS receipts_by_thread
-  ON receipts(thread_id, ok, created_at DESC);
 CREATE INDEX IF NOT EXISTS receipts_by_time
   ON receipts(created_at);
 
@@ -1114,35 +1112,6 @@ def _failed_later(
         if last > n:
             cancelled[receipt_id] = failed_id
     return cancelled
-
-
-def latest_passing_ts(
-    config: paths.HarnessPaths,
-    workspace: Path,
-    thread_id: str | radar.Actor,
-) -> int:
-    """Latest passing timestamp across co-present IDs. Accept legacy string callers."""
-    owners = (
-        radar.actor_ids(thread_id)
-        if isinstance(thread_id, radar.Actor)
-        else radar.owner_ids(thread_id)
-    )
-    with open_db(config, workspace, write=False) as conn:
-        if conn is None:
-            return 0
-        try:
-            row = conn.execute(
-                """SELECT MAX((SELECT created_at FROM receipts
-                               WHERE thread_id=j.value AND ok=1
-                               ORDER BY created_at DESC LIMIT 1)) AS ts
-                   FROM json_each(?) j""",
-                (json.dumps(sorted(owners)),),
-            ).fetchone()
-        except sqlite3.Error:
-            return 0
-        if row is None or row["ts"] is None:
-            return 0
-        return int(row["ts"])
 
 
 def record_step_attempt(

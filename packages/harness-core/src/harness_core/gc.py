@@ -30,7 +30,6 @@ from harness_core import (
     receipts,
     t3_runs,
     telemetry,
-    watchdog,
 )
 from harness_core.errors import HarnessError
 from harness_core.parity import PROTECTED_BRANCHES as PROTECTED_BRANCHES
@@ -636,7 +635,6 @@ def run_gc(
     ):
         apply = False
 
-    expired_slots = watchdog.prune_slots(config, now=int(ts), apply=apply)
     expired_claims = _prune_all_radar_dbs(config, now=int(ts), apply=apply)
     read = [repo for repo in parity.members(ws) if repo not in broken]
     stale_locks = _scan_stale_git_locks(read, now=ts)
@@ -741,8 +739,6 @@ def run_gc(
                 f"deleted merged branch {db['repo']}:{db['branch']} (merged into {db['base_ref']})"
             )
 
-    if apply and expired_slots:
-        cleaned.append(f"pruned {expired_slots} idle watchdog slot(s)")
     if apply and expired_claims:
         cleaned.append(f"pruned {expired_claims} expired radar claim(s)")
     if apply:
@@ -783,7 +779,7 @@ def run_gc(
         )
     )
     outstanding = bool(
-        (not apply and (expired_claims or expired_slots))
+        (not apply and expired_claims)
         or any(
             not item["pid_alive"] and not item.get("removed") for item in stale_locks
         )
@@ -804,7 +800,6 @@ def run_gc(
         "workspace": str(ws),
         "applied": apply,
         "expired_radar_claims": expired_claims,
-        "expired_watchdog_slots": expired_slots,
         "unclaimed_dirty_count": int(snap["unclaimed_dirty_count"]),
         "unclaimed_top_areas": snap["unclaimed_top_areas"],
         "stale_git_locks": stale_locks,
@@ -852,8 +847,6 @@ def format_gc_text(report: dict[str, Any]) -> str:
     )
     for issue in report.get("leftovers", {}).get("issues", []):
         lines.append(f"  {parity.describe(issue)}. Run {issue['next_command']}")
-    if report.get("expired_watchdog_slots") and not report["applied"]:
-        lines.append(f"  Idle watchdog slots: {report['expired_watchdog_slots']}")
     if report["expired_radar_claims"]:
         verb = "pruned" if report["applied"] else "expired"
         lines.append(f"  Radar claims: {report['expired_radar_claims']} {verb}")
@@ -915,7 +908,6 @@ def format_gc_text(report: dict[str, Any]) -> str:
         [
             report["leftovers"]["issues"],
             report["expired_radar_claims"],
-            report.get("expired_watchdog_slots"),
             locks,
             report["scratch_items"],
             report["rule_bloat"],

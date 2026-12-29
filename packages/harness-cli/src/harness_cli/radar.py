@@ -7,6 +7,8 @@ import json
 import os
 import re
 import shlex
+import sqlite3
+import sys
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
@@ -25,7 +27,7 @@ from harness_core import (
     verify,
     workspace_policy,
 )
-from harness_core.errors import HarnessError
+from harness_core.errors import HarnessError, render
 from harness_core.guard import settings
 
 from . import private_list, review_hooks
@@ -1014,9 +1016,10 @@ def run_verify_changed(argv: Sequence[str]) -> int:
         use_cache=not opts.no_cache,
         retry_flaky=not opts.no_flaky_retry,
     )
-    from harness_core import watchdog
-
-    watchdog.remember_target(config, ws, actor)
+    try:
+        radar.remember_message_target(config, ws, actor)
+    except (OSError, sqlite3.Error, HarnessError) as exc:
+        print("warning radar " + render(exc), file=sys.stderr)
     if opts.json:
         print(_json(report))
     else:
