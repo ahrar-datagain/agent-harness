@@ -1638,7 +1638,7 @@ def _itself(line: Line) -> str:
 
 def made(state: Path, line: Line, repo: str, sure: bool, now: float) -> None:
     """Note in which repository this commit was not published yet when it was handed in, or nothing if it was. Only if it is `sure` that
-    whoever hands it in has made it, nobody has to read it before it leaves the desk."""
+    whoever hands it in has made it, or its reader has said yes, nobody has to read it before it leaves the desk."""
     _set(state, [(_itself(line), now, 0.0 if sure else now, repo, now)])
 
 
@@ -1657,7 +1657,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         its, mark = found.mark(_itself(x)), found.mark(x.key)
         sure = its.said and its.seen > its.over
         waiting = mark.over < x.at or mark.said in (RUNS if sure else (LANDED,))
-        if x.ready and x.tip and waiting and (sure or found.read(x)):
+        if x.ready and x.tip and waiting and (sure or found.verdicts.get(x.tip) == "go" or found.read(x)):  # fmt: skip
             for id_ in [its.said] if its.said else found.repos.get(found.now(x.sender)) or all_:  # fmt: skip
                 waits[id_][x.short] = x
     now_: Row = {}
@@ -2341,11 +2341,13 @@ def _for_lead(
 ) -> list[str]:
     """New questions at the next step. New lines at the beginning of a turn, and then every ten minutes at most. A turn begins with ten of
     them at most, the gravest first, and the number of the others."""
-    from harness_core import who_hears
+    from harness_core import landing, who_hears
 
     if not who_hears.may_lead(found, lead):
         return []
     lines, asks = found.of(lead)
+    was = {line.key: line for line in lines}
+    lines = [x for x in landing.later(state, found, lines) if x == was[x.key] or x.when <= now]  # fmt: skip
     unread = [ask for ask in asks if not found.read(ask, lead)]
     fresh = [line for line in lines if not found.read(line, lead)]
     sent = {x.id: x.when for x in unread if x.kind in KINDS}
@@ -2371,8 +2373,8 @@ def _for_lead(
     texts = [(id_, text) for text, id_ in whose.items()][:most]
     of = {id_: whose[text] for id_, text in all_.items()}
     some = fresh[: most - len(texts) if begins else most]
-    notes = _notes(state, found, some, now)
-    texts += [(x.key, brief(x, now, notes.get(x.key, ""))) for x in some]
+    notes = _notes(state, found, [was[x.key] for x in some], now)
+    texts += [(x.key, brief(was[x.key], now, notes.get(x.key, ""))) for x in some]
     space = room - len(HEAD) - 80
     out, names = _fits([(id_, _cut(text, space)) for id_, text in texts], space)
     if not out:

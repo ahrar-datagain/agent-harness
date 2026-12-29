@@ -31,6 +31,7 @@ from harness_core import (
     desk,
     files,
     goes_on,
+    landing,
     migration_view,
     neighbours,
     readings,
@@ -288,16 +289,11 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
     return found
 
 
-def _ready(world: World) -> list[tuple[desk.Line, Address]]:
+def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
     """Only the lead's own machine can wake them. Check the newest state even if an older one was ready."""
     found: list[tuple[desk.Line, Address]] = []
-    for line in world.latest():
-        if (
-            not line.ready
-            or world.dealt(line)
-            or world.at - line.when >= who_hears.OLD_S
-        ):
-            continue
+    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.when < who_hears.OLD_S]  # fmt: skip
+    for line in landing.later(state, world, ready):
         hears = world.hears(line)
         if (
             hears.how == who_hears.WAKE
@@ -332,7 +328,9 @@ def tells(state: Path, now: float) -> None:
         world = desk.world(state, here)
         goes = _goes_on(state, world, now)
         due = any(_acts(world, *one) and _due(one[0]) <= world.at for one in _unheard(world))  # fmt: skip
-        due = due or any(now - line.when >= desk.GRACE_S for line, _ in _ready(world))
+        due = due or any(
+            now - line.when >= desk.GRACE_S for line, _ in _ready(state, world)
+        )
         if not due or who_hears.fresh(world):
             cannot = _tells(state, world, now)
         else:
@@ -424,10 +422,13 @@ def _tells(state: Path, world: World, now: float) -> str:
         if its := desk.gathered(asks, world.at, _due):
             of[lead] = its
     ready = [
-        (line, to) for line, to in _ready(world) if now - line.when >= desk.GRACE_S
+        (line, to)
+        for line, to in _ready(state, world)
+        if now - line.when >= desk.GRACE_S
     ]
+    was = {line.key: line for line in world.latest()}
     notes = readings.on_desk(
-        state, world, [line for line, _ in ready], now, waking=True
+        state, world, [was[line.key] for line, _ in ready], now, waking=True
     )
     handins: dict[Address, list[desk.Line]] = defaultdict(list)
     for line, to in ready:
@@ -450,7 +451,7 @@ def _tells(state: Path, world: World, now: float) -> str:
         new = [line for line in units if line.short not in named]
         for index, line in enumerate(new):
             text = (
-                desk.brief(line, now, notes.get(line.key, ""))
+                desk.brief(was[line.key], now, notes.get(line.key, ""))
                 if index < desk.SHOWN
                 else f"{line.unit} ready. See `harness desk`."
             )
@@ -611,7 +612,7 @@ def _next(state: Path, world: World, now: float) -> float:
             at.append(when + max(_together(when), _together(now)))
         elif what in ("tried:woke", "tried:owner"):
             at.append(when + who_hears.AGAIN_S)
-    for line, _ in _ready(world):
+    for line, _ in _ready(state, world):
         at.append(until(line.when + desk.GRACE_S))
     for line in world.latest():
         sender = world.now(line.sender)

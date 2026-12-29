@@ -9,7 +9,7 @@ more, from the very commit that was expected. What was said on a machine that is
 import json
 import subprocess
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -22,6 +22,7 @@ from harness_core import (
     live,
     migration_view,
     neighbours,
+    older,
     parity,
     paths,
     readings,
@@ -37,6 +38,8 @@ type Row = dict[str, Any]
 _KEPT, _LOOKED, _LOCK = "landing.json", "landing-looked.json", "landing.lock"
 _TRIES: Final = 5
 """So often it judges anew if somebody says something in the very moment in which the line is to move."""
+ON_WAY_S: Final = 3600
+"""So long a piece has from its yes to the line before its lead hears of it. Half of the first 45 took 4 minutes, and the slowest 35."""
 _RED, _CLASH, _ALONG = "red", "clash", "along"
 _ANEW: Final = "commit, and hand it in once more"
 _DOES: Final = {_RED: f"Repair it, {_ANEW}", _CLASH: f"Merge the main line into your branch, {_ANEW}", _ALONG: f"It goes by itself once these are there. Or take them out, {_ANEW}"}  # fmt: skip
@@ -329,9 +332,12 @@ class Lands:
         return next((x["worktree"] for x in parity.worktrees(self.root) if x.get("branch") == self.ref), "")  # fmt: skip
 
     def _returns(self, one: Piece) -> None:
-        """Its writer hears once what stands in its way, if they can do something about it. If they are gone, whoever is above them does."""
+        """Its writer hears once what stands in its way, if they can do something about it, and again if it is something else by now. If they
+        are gone, whoever is above them does."""
         back = cast(Row, self.kept["back"])
-        if one.kind and (one.tip not in back or one.kind == _RED):
+        if one.kind and (
+            one.kind == _RED or back.get(one.tip, ["", ""])[1] != one.kind
+        ):
             what, last = _DOES[one.kind], one.lines[-1]
             text = f"{one.tip[:9]} has its yes and isn't on the main line: {threads.one_line(one.why, desk.LETTERS - 70 - len(what))}. {what}."  # fmt: skip
             who_hears.matter(self.state, f"{desk.LANDS}{one.tip}", last.unit, text, to=last.sender)  # fmt: skip
@@ -356,12 +362,68 @@ def begins(config: paths.HarnessPaths, root: Path, now: float) -> None:
                 raise
 
 
-def since(config: paths.HarnessPaths, root: Path) -> float:
-    """From when on a hand-in of this project goes onto its line without anybody, for whoever shows what comes next. Endless if none does."""
-    with suppress(HarnessError, OSError):
-        if (it := Lands(config, root)).how.put and it.how.seen and it.line():
-            return it.kept.get("since", float("inf"))
-    return float("inf")
+class Line(NamedTuple):
+    """A main line that hand-ins go onto without anybody, since when, and what waits there."""
+
+    root: Path
+    ref: str
+    since: float
+    waits: Sequence[str]
+
+
+def by_itself(state: Path, repos: Collection[str]) -> dict[str, Line]:
+    """Those of these repositories that have one. A hook asks this at each step, so it asks no Git."""
+    found = dict[str, Line]()
+    for id_, root in older.repositories(state).items():
+        with suppress(HarnessError, OSError):
+            if id_ in repos and (kept := cast(Row, files.read_state(state / "live" / id_[:16] / _KEPT, default={}))).get("since"):  # fmt: skip
+                how = live.plan(root)
+                if how.put and how.seen and how.line:
+                    found[id_] = Line(root, f"refs/heads/{how.line}", kept["since"], kept.get("waits", ()))  # fmt: skip
+    return found
+
+
+_THERE: Final = "is on the main line, and not live yet"
+
+
+def on_way(
+    state: Path, world: desk.World, lines: Iterable[desk.Line]
+) -> dict[str, str]:
+    """Which of these have their yes and go onto the line by themselves, by their keys, and where each is, in words. Their lead has nothing to
+    do with them. Where nobody knows for sure that all of it goes by itself, it isn't among them. A writer can be settled by now, and then it goes
+    by where the lead works. The desk hears only of what is published, so the line itself is asked about what has been away for long."""
+    where = dict[str, Collection[str]]()
+    yes = [x for x in lines if x.ready and world.verdicts.get(x.tip) == readings.GO]
+    for one in yes:
+        where[one.key] = world.repos.get(world.now(one.sender)) or world.repos.get(world.now(one.lead), ())  # fmt: skip
+    mains = by_itself(state, {x for its in where.values() for x in its}) if yes else {}
+    yes = [x for x in yes if (its := where[x.key]) and all(y in mains and x.when >= mains[y].since for y in its)]  # fmt: skip
+    long = [x for x in yes if world.at - x.when >= ON_WAY_S]
+    there = set[str]()
+    for id_, main in mains.items():
+        if tips := {x.tip for x in long if id_ in where[x.key]}:
+            with suppress(HarnessError, OSError):
+                tips = {*who_has.commits_of(main.root, [*tips])} - {""}
+                there |= tips - parity.outside(main.root, tips, [main.ref]).keys()
+    back = {x.sender[1] for x in world.asks if x.sender[1].startswith(desk.LANDS) and world.open(x)}  # fmt: skip
+    found = dict[str, str]()
+    for one in yes:
+        waits = (why for x in where[one.key] for y in mains[x].waits if (why := y.partition(f" {one.tip[:9]}")[2]).startswith((": ", " is being")))  # fmt: skip
+        why, has = next(waits, "").strip(" :."), f"{desk.LANDS}{one.tip}" in back
+        if one.tip in there:
+            found[one.key] = f", and {_THERE}"
+        elif why.startswith("is ") or not why and not has and one not in long:
+            found[one.key] = f", and {why or 'goes onto the main line by itself'}"
+        else:
+            found[one.key] = f", and isn't on the main line: {why or '`harness live` says more'}{', and its writer has it back' if has else ''}"  # fmt: skip
+    return found
+
+
+def later(state: Path, world: desk.World, lines: Collection[desk.Line]) -> list[desk.Line]:  # fmt: skip
+    """These lines as their lead hears of them. What goes onto the line by itself is news only if it isn't there after `ON_WAY_S`, also for
+    somebody who has seen it on its way."""
+    way = on_way(state, world, lines)
+    return [x._replace(at=x.at + ON_WAY_S, when=x.when + ON_WAY_S) if x.key in way else x for x in lines if not way.get(x.key, "").endswith(_THERE)]  # fmt: skip
 
 
 def _named(its: Said, one: Piece) -> list[tuple[object, ...]]:
