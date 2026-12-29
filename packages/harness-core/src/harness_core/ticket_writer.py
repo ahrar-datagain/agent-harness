@@ -11,6 +11,7 @@ for word. What doesn't get through is tried again, and after an hour whoever lea
 import json
 import os
 import re
+import sys
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -63,6 +64,8 @@ FIRST_S: Final = 60
 LONGEST_S: Final = 3600
 """So long at most until the next try, and after so long somebody hears that nothing arrives."""
 _PROJECTS_S: Final = 3600
+_READS_S: Final = 3600
+"""So long Colophon is asked again for the words of a person that it doesn't show."""
 TRIES: Final = 4
 _ALIKE: Final = 0.6
 """A step whose words are so much the same is the same one, said a bit differently."""
@@ -77,7 +80,7 @@ _REVIEW: Final = ("review", "reader", "reading")
 _LANDED: Final = ("landed", "merged", "ready to")
 BROKEN: Final = (HarnessError, *neighbours_list.ODD)
 """What can come of one ticket, and must stop none of the others."""
-_PLACE, _OF, _FEED, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\twords", "\tstarts"  # fmt: skip
+_PLACE, _OF, _FEED, _HEARD, _WORDS, _STARTS = "\tplace", "\tof", "\tfeed", "\theard", "\twords", "\tstarts"  # fmt: skip
 PART: Final = "tickets"
 FAULTS: Final = "\tfaults"
 """What `older_board` keeps here, and what every machine is told of it."""
@@ -211,29 +214,56 @@ class Run:
         return {*self.place.get("projects", ())} - {*self.place.get("alone", ())}
 
     def hears(self, pages: Sequence[Row]) -> None:
-        """Keep each word of a person before Colophon is told that it was heard. So none is lost if the program ends just now."""
-        words: Row = self.kept.setdefault(_WORDS, {})
+        """Keep each change of a person before Colophon is told that it was heard. So none is lost if the program ends just now. What they have
+        written in it is asked for afterwards (`reads`), so nothing that Colophon doesn't show holds up what comes behind it."""
+        heard: Row = self.kept.setdefault(_HEARD, {})
         for page in pages:
             for change in page.get("changes") or ():
-                name = f"{change['id']}"
-                issue: Row = change.get("issue") or {}
-                mine: Row = self.kept.get(str(issue.get("key")), {})
-                if not _by_us(change):
-                    self.touched.add(str(issue.get("key")))
-                if change["kind"] == "deleted" and mine:
-                    # Nothing can be written there any more, and nobody has to hear of that.
-                    mine["gone"] = True
-                    self.save(str(issue["key"]))
-                if mine.get("open") and not _by_us(change):
-                    # It is live and only waited for what somebody had to show, perhaps for just this.
-                    mine["again"] = True
-                # Before the change is known as heard, because what comes of it is noted here.
-                self.starts.hears(change)
-                if change.get("via") == ticket_back.SCREEN and name not in words:
-                    if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
-                        words[name] = said
+                try:
+                    self.hear(change, heard)
+                except neighbours_list.ODD as exc:
+                    print(f"A change was left out. {reason(exc)}", file=sys.stderr, flush=True)  # fmt: skip
             self.kept[_FEED] = {"next": page["next"]}
-            self.save(_WORDS, _FEED)
+            self.save(_HEARD, _FEED)
+
+    def hear(self, change: Row, heard: Row) -> None:
+        issue: Row = change.get("issue") or {}
+        name, key = f"{change['id']}", str(issue.get("key"))
+        mine: Row = self.kept.get(key, {})
+        if not _by_us(change):
+            self.touched.add(key)
+        if change["kind"] == "deleted":
+            for one in [one for one in heard if heard[one]["issue"].get("key") == key]:
+                del heard[one]
+            if mine:
+                mine["gone"] = True
+                self.save(key)
+        if mine.get("open") and not _by_us(change):
+            mine["again"] = True
+        self.starts.hears(change)
+        if change.get("via") == ticket_back.SCREEN and issue and name not in self.kept.get(_WORDS, {}):  # fmt: skip
+            heard[name] = {**change, "late": colophon_tickets.ticket_time(change["at"]) + _READS_S}  # fmt: skip
+
+    def reads(self) -> None:
+        """Ask Colophon what people have written in the changes that were heard. What it doesn't show is asked for again, one of these with
+        each look, the one with the fewest tries first. After an hour whoever works there hears that there is something."""
+        heard: Row = self.kept.get(_HEARD, {})
+        if not heard:
+            return
+        words: Row = self.kept.setdefault(_WORDS, {})
+        for name, change in sorted(heard.items(), key=lambda one: one[1].get("tries", 0)):  # fmt: skip
+            late = self.now > change["late"]
+            try:
+                said = ticket_back.heard(change, self.projects(), self.place.get("user", ""), late=late)  # fmt: skip
+            except BROKEN as exc:
+                change["tries"] = change.get("tries", 0) + 1
+                if unreachable(exc) or change["tries"] > 1:
+                    break
+                continue
+            if said:
+                words[name] = said
+            del heard[name]
+        self.save(_HEARD, _WORDS)
 
     def working(self, facts: Mapping[str, Facts]) -> dict[str, list[Address]]:
         """Who works on each ticket now."""
@@ -241,6 +271,7 @@ class Run:
 
     def back(self, who: Mapping[str, list[Address]]) -> None:
         """One step further with what people have said, and with what they want to start."""
+        self.reads()
         words: Row = self.kept.setdefault(_WORDS, {})
         if not words:
             return
