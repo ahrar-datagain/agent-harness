@@ -29,6 +29,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", type=Path, default=Path())
     parser.add_argument("--json", action="store_true")
     those = parser.add_subparsers(dest="action")
+    promote = those.add_parser("promote", help="Send this checked staging visit to production.")
+    promote.add_argument("visit", metavar="VISIT")
     those.add_parser("prepare", help="Check and build the complete staging release without sending it.")
     those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
@@ -85,28 +87,28 @@ def run(argv: Sequence[str]) -> int:
         print(f"This repository goes out through {how.via}.")
         return 1 if args.action else 0
     if how.staging:
-        from harness_core import files, live_rollout
+        from harness_core import files, staging
 
-        if args.action not in (None, "prepare", "go") or not live.mine(config, how):
+        if args.action not in (None, "prepare", "go", "promote") or not live.mine(config, how):
             print("Use `harness live prepare` on the release machine.", file=sys.stderr)
             return 1
         try:
             go = live.Go(root, _me())
-            if args.action == "go":
-                if args.unseen or args.ahead or args.lands or args.by_itself:
+            if args.action in ("go", "promote"):
+                if args.action == "go" and (args.unseen or args.ahead or args.lands or args.by_itself):
                     parser.error("staging requires a full release and a hand start")
                 with files.exclusive_lock(go.folder / "one.lock", timeout_s=0):
-                    view = live_rollout.Rollout(go).work()
+                    view = staging.Stages(go).work(getattr(args, "visit", ""))
             else:
-                run = live_rollout.Rollout(go)
+                run = staging.Stages(go)
                 view = run.preview(bool(args.action)) | {"staging": run.data}
         except live.Unseen as exc:
             print(exc.said, file=sys.stderr)
             return 1
         print(json.dumps(view, indent=1))
         return 0
-    if args.action == "prepare":
-        parser.error("prepare requires staging settings")
+    if args.action in ("prepare", "promote"):
+        parser.error("this action requires staging settings")
     if args.action == "go":
         return _go(
             config,

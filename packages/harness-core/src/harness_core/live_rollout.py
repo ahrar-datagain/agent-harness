@@ -66,6 +66,9 @@ class Rollout(Project):
                 root = self.go.root
                 require(live.plan(root) == self.how and live_setup.permitted(self.config, root, self.how, facts.world), live_setup.WAIT)
                 require(self.settings == self.policy() and live.mine(self.config, self.how), "Deployment settings changed.")
+            if self.data.get("visit") and not intent["back"]:
+                visit = self.visit()
+                require(self.manifest() == (visit.release.name, visit.release.commits, self.data["safe"]), "Release changed at start.")
             self.save(pending=intent)
             yield
 
@@ -89,7 +92,10 @@ class Rollout(Project):
         intent = self.data["pending"]
         target, operation = intent["target"], intent["operation"]
         wanted = release(intent["wanted"], self.count)
-        observed, actual, status, epoch = self.seen(target)
+        observed, actual, status, epoch = self.seen(target, operation)
+        if status == "absent" and actual == intent["expect"]:
+            self.save(pending=None, visit=None, prediction="")
+            raise live.Unseen("live_cancelled", "The unused operation was cancelled. A new start requires fresh checks.")
         result = promotion.recover(
             wanted,
             observed,
@@ -99,6 +105,9 @@ class Rollout(Project):
             failed=intent["result"] == "failed" or status == "failed" and actual == operation,
         )
         if result == "stop":
+            if target == PRODUCTION and not intent["back"] and actual == operation and wanted == observed and status == "ok":
+                self.arrived(intent, failed=True)
+                return
             self.alert(f"{target} command {operation} failed. Check the running release before continuing.")
         require(result == "watch", f"Awaiting a definitive observation of {target} operation {operation}.")
         if target == STAGE:
@@ -108,15 +117,33 @@ class Rollout(Project):
         else:
             self.arrived(intent)
 
-    def arrived(self, intent: Row) -> None:
-        self.alert(f"Check production operation {intent['operation']}.")
+    def arrived(self, intent: Row, *, failed: bool = False) -> None:
+        history: list[Row] = self.data["history"]
+        wanted = release(intent["wanted"], self.count)
+        if intent["back"]:
+            at = next(n for n, item in enumerate(history) if release(item["release"], self.count) == wanted)
+            history = history[at:]
+            history[0] = {**history[0], "proven": False, "operation": intent["operation"], "at": time.time(), "prediction": False}
+        else:
+            visit = self.visit()
+            require(visit.release == wanted, "The sent release is missing.")
+            item = dict(
+                release=asdict(wanted),
+                operation=intent["operation"],
+                at=time.time(),
+                safe=self.data["safe"],
+                proven=False,
+                prediction=self.data.get("prediction") == visit.id,
+            )
+            history = [item, *history]
+        self.save(history=history, visit=None, pending=None, prediction="", returning="Production put failed." if failed else "")
 
     def baseline(self) -> None:
         current, operation, status, _ = self.seen(PRODUCTION)
         require(status == "ok", "Production is not confirmed.")
         self.healthy(PRODUCTION, current, operation, tasks=True)
-        item = dict(release=asdict(current), operation=operation, at=time.time(), safe=False)
-        self.save(history=[item], policy=self.settings, correct=[])
+        item = dict(release=asdict(current), operation=operation, at=time.time(), safe=False, proven=True, prediction=False)
+        self.save(history=[item], policy=self.settings, correct=[], rejected=[], repositories=self.ids)
 
     def stage(self) -> None:
         old = self.running()
@@ -142,21 +169,8 @@ class Rollout(Project):
             require(epoch == self.data["epoch"], "This staging visit was interrupted.")
             decision = self.votes(self.current(), self.running().commits, visit.release.commits)
             require(decision.approved and not decision.held, "A refusal, hold or missing verdict invalidated the visit.")
-        except BaseException:
+        except Exception:
             self.save(visit=None, prediction="")
             raise
         observed = Visit(visit.id, visit.release, True, True, True, visit.ways_at or time.time(), True)
-        self.save(visit=asdict(observed))
-
-    def work(self) -> Row:
-        if self.data.get("alert"):
-            self.alert(self.data["alert"])
-        if not self.data:
-            self.baseline()
-        require(self.settings == self.data["policy"], "Settings changed. The prior operation needs review.")
-        if self.data.get("pending"):
-            self.reconcile()
-        if not self.data.get("visit") or not self.visit().put or self.manifest()[:2] != (self.visit().release.name, self.visit().release.commits):
-            self.stage()
-        self.watch()
-        return self.data
+        self.save(visit=asdict(observed), started=self.data["started"] if visit.ways_at else self.go.clock())

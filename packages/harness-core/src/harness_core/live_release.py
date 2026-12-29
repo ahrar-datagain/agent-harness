@@ -126,12 +126,14 @@ class Project:
         files.atomic_write(self.file, json.dumps(asdict(full) | {"policy": self.policy()}).encode())
         return full, safe
 
-    def seen(self, target: str) -> tuple[Release, str, str, str]:
-        said = live.call(self.how.seen, self.go.root, {"TARGET": target}, live.SEEN_S, self.log)
+    def seen(self, target: str, operation: str = "") -> tuple[Release, str, str, str]:
+        said = live.call(self.how.seen, self.go.root, {"TARGET": target, "OPERATION": operation}, live.SEEN_S, self.log)
         require(said.code == 0, f"Cannot see {target}.")
         row = document(said.text)
         require(row.get("target") == target and isinstance(row.get("release"), dict), f"Expected a full {target} observation.")
         require(all(type(row.get(k)) is str and row[k].strip() for k in ("operation", "status", "epoch")), "Missing operation, status or health period.")
+        if row["status"] == "absent":
+            require(operation and row.get("fenced") == operation, "The unstarted operation must be cancelled first.")
         return release(row["release"], self.count), row["operation"], row["status"], row["epoch"]
 
     def preview(self, build: bool) -> Row:
