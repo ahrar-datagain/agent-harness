@@ -5,7 +5,6 @@ in the projected catalog, diagnostics, receipts or telemetry.
 """
 
 import json
-import os
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -14,7 +13,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from harness_core import files
+from harness_core import files, paths
 from harness_core.errors import HarnessError
 from harness_core.files import JSON
 
@@ -763,7 +762,7 @@ class Catalog:
         self.now = now or clock()
         self._given = now
         self.limit = max_age_hours
-        self.home = home or Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+        self.home = home or paths.t3_home()
         self.providers: dict[str, _Provider] = {}
         self.instances: dict[str, str | None] = {}
         self.problem: Report | None = None

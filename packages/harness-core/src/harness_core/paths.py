@@ -88,11 +88,14 @@ def _home(env: Mapping[str, str]) -> Path:
 
 def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -> Path:
     """Resolve the same T3 directory for explicit hook environments and CLI defaults."""
+    from harness_core import move_there
+
     source = os.environ if env is None else env
-    configured = source.get("T3CODE_HOME")
-    if configured:
-        return Path(configured)
-    return (home if home is not None else _home(source)) / ".t3"
+    mine = home if home is not None else _home(source)
+    try:
+        return move_there.t3_home(source.get("T3CODE_HOME", ""), mine)
+    except move_there.No:
+        raise HarnessError("trial_reaches_real_t3", detail={"unset": "T3CODE_HOME"}) from None  # fmt: skip
 
 
 def search_path(home: Path) -> str:

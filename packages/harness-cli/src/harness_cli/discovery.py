@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from harness_core import skills
+from harness_core import paths, skills
 from harness_core.errors import HarnessError
 
 
@@ -22,6 +22,8 @@ def agent_home(home: Path, variable: str) -> Path:
         "T3CODE_HOME": ".t3",
     }[variable]
     path = Path(os.environ.get(variable) or home / default)
+    if variable == "T3CODE_HOME":
+        path = paths.t3_home(home=home)
     if path.parts and path.parts[0] == "~":
         return home.joinpath(*path.parts[1:])
     if not path.is_absolute():

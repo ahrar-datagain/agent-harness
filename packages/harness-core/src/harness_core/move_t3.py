@@ -28,7 +28,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 from urllib.parse import quote, urlsplit
 
 from harness_core import paths
-from harness_core.move_there import t3_program
+from harness_core.move_there import No, t3_program
 
 START_S: Final = 900.0
 _ANSWER_S: Final = 60.0
@@ -114,6 +114,8 @@ def t3(*args: str, text: str | None = None, seconds: float = 60) -> str:
             text=True,
             timeout=seconds,
         )
+    except No as no:
+        raise Changed(str(no)) from None
     except OSError, subprocess.SubprocessError:
         raise Changed(f"`t3 {args[0]}` does not answer") from None
     if done.returncode:
