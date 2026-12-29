@@ -15,7 +15,6 @@ from typing import Any, cast
 from harness_core import (
     colophon_tickets,
     consult,
-    context_pack,
     desk,
     leak,
     locks,
@@ -427,22 +426,6 @@ def _print_ticket_warnings(res: dict[str, Any]) -> None:
         )
 
 
-def _refusal_object(code: str, hint: str) -> str:
-    return json.dumps({"ok": False, "code": code, "hint": hint}, indent=2)
-
-
-@private_list.with_report
-def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
-    parsed: dict[str, Any] = {}
-    try:
-        return _run_work(scan, argv, parsed)
-    except HarnessError as exc:
-        told = exc.code == "work_item_not_found" and _kept_around(parsed.get("workspace"))  # fmt: skip
-        if told:
-            print(_refusal_object(exc.code, told) if parsed.get("json") else told)
-        raise
-
-
 def _kept_around(ws: Path | None) -> str:
     """That open items about this workspace are kept for the folder around it, and how to see them."""
     config = paths.resolve()
@@ -455,30 +438,8 @@ def _kept_around(ws: Path | None) -> str:
     return f"Kept for {folder}: {names}{more}. `{run}` shows them."
 
 
-def _ticket_to_show(
-    config: paths.HarnessPaths, ws: Path, actor: radar.Actor, opts: argparse.Namespace
-) -> str:
-    """The number of the ticket that `work show` or a `work context` with nothing but its number asks for."""
-    key = colophon_tickets.ISSUE_KEY_RE
-    if opts.action == "context":
-        alone = cast(list[str], opts.targets)
-        asks_more = opts.route or opts.work_id or opts.remote_specs or opts.full
-        if len(alone) != 1 or asks_more or (ws / alone[0]).exists():
-            return ""
-        return alone[0].upper() if key.fullmatch(alone[0].upper()) else ""
-    if opts.action != "show":
-        return ""
-    if key.fullmatch(opts.target.strip().upper()):
-        return opts.target.strip().upper()
-    item = work.read_item(config, ws, actor, opts.target.strip())
-    if not item["colophon_key"]:
-        raise HarnessError("work_item_has_no_ticket", detail={"work_id": item["id"]})
-    return str(item["colophon_key"])
-
-
-def _run_work(
-    scan: private_list.WorkspaceScan, argv: Sequence[str], parsed: dict[str, Any]
-) -> int:
+@private_list.with_report
+def run_work(scan: private_list.WorkspaceScan, argv: Sequence[str]) -> int:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
         "--workspace", dest="sub_workspace", type=Path, default=None
@@ -531,30 +492,7 @@ def _run_work(
     show_p.add_argument(
         "target",
         metavar="TICKET",
-        help="Its number, such as EX-12, or that of an old work item.",
-    )
-
-    ctx_p = sub.add_parser(
-        "context",
-        parents=[sub_common],
-        help="What belongs to a change: its routes, schemas, callers, tests and what is not proven yet. With only a ticket number: that ticket.",
-    )
-    ctx_p.add_argument(
-        "targets", nargs="*", help="Files of the change, or a ticket number alone."
-    )
-    ctx_p.add_argument(
-        "--route", default="", help="Filter routes/schemas by substring."
-    )
-    ctx_p.add_argument("--work", dest="work_id", default="", help="Explicit work ID.")
-    ctx_p.add_argument(
-        "--remote-specs",
-        action="store_true",
-        help="Also query remote Colophon specs (disabled by default for speed/offline safety).",
-    )
-    ctx_p.add_argument(
-        "--full",
-        action="store_true",
-        help="Emit extended text budget instead of compact ~2k-token summary.",
+        help="Its number, such as EX-12.",
     )
 
     opts = cli.parse_args(list(argv))
@@ -569,25 +507,28 @@ def _run_work(
         return pieces_cli.run(opts, ws, project_key, scan.ruleset(ws), as_json)
     actor = radar.current_actor()
     action = opts.action or "status"
-    parsed.update(action=action, json=as_json, workspace=ws)
-    try:
-        ticket = _ticket_to_show(config, ws, actor, opts)
-    except HarnessError as exc:
-        name = str(getattr(opts, "target", "") or "")
-        if exc.code != "work_item_not_found" or action != "show" or not name.strip():
-            raise
-        from harness_core import in_hand
+    if action == "show":
+        ticket = opts.target.strip().upper()
+        if not colophon_tickets.ISSUE_KEY_RE.fullmatch(ticket):
+            from harness_core import in_hand
 
-        found, rows = in_hand.instead(config.state, [name], Path.cwd(), time.time())
-        if not found and _kept_around(ws):
-            raise
-        if as_json:
-            its = {"ok": True, "is": rows}
-            print(json.dumps(its) if found else _refusal_object(exc.code, "\n".join(rows)))  # fmt: skip
-        else:
-            print("\n".join(rows))
-        return 0 if found else 2
-    if ticket:
+            found, rows = in_hand.instead(
+                config.state, [opts.target], Path.cwd(), time.time()
+            )
+            if as_json:
+                its = (
+                    {"ok": True, "is": rows}
+                    if found
+                    else {
+                        "ok": False,
+                        "code": "work_item_not_found",
+                        "hint": "\n".join(rows),
+                    }
+                )
+                print(json.dumps(its, indent=None if found else 2))
+            else:
+                print("\n".join(rows))
+            return 0 if found else 2
         text = _ticket_call(
             action,
             as_json,
@@ -596,29 +537,7 @@ def _run_work(
         )
         print(text.rstrip("\n"))
         return 0
-    ruleset = None if action == "context" else scan.ruleset(ws)
-
-    if action == "context":
-        ctx = context_pack.build_work_context(
-            config,
-            ws,
-            actor,
-            raw_targets=opts.targets,
-            route_filter=opts.route,
-            work_id=opts.work_id,
-            include_remote_specs=opts.remote_specs,
-            full=opts.full,
-        )
-        ctx = radar_cli.typed_here(ctx, ws, config)
-        if as_json:
-            print(json.dumps(ctx, indent=2))
-        else:
-            print(
-                context_pack.format_work_context_text(
-                    ctx, max_chars=24_000 if opts.full else 9000
-                )
-            )
-        return 0
+    ruleset = scan.ruleset(ws)
 
     with workspace_policy.only_shows():
         res = work.status_work(

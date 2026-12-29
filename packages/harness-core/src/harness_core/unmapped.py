@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
+import sqlite3
+import time
 import tokenize
 from collections import Counter, defaultdict
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from harness_core import (
+    files,
     parity,
     paths,
     radar,
@@ -33,6 +38,52 @@ LIMITATIONS = (
 _SAMPLE = 10
 SOURCE_SUFFIXES = (".py", *verify.JS_SUFFIXES)
 _SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".tox", ".nox"}
+
+
+_MAX_CACHE_ROWS: Final = 20_000
+_PARSER_VERSION: Final = "python-imports-v2"
+_CACHE_DDL: Final = """
+CREATE TABLE IF NOT EXISTS file_symbols(
+  repo_key TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  blob_sha TEXT NOT NULL,
+  parser_version TEXT NOT NULL,
+  symbols_json TEXT NOT NULL DEFAULT '[]',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(repo_key, rel_path, blob_sha, parser_version)
+) STRICT;
+CREATE INDEX IF NOT EXISTS file_symbols_time ON file_symbols(updated_at);
+"""
+
+
+def _cache_db_path(config: paths.HarnessPaths, workspace: Path) -> Path:
+    return config.state / "context-cache" / (radar.workspace_id(workspace) + ".sqlite3")
+
+
+@contextmanager
+def _open_cache_db(
+    config: paths.HarnessPaths, workspace: Path, *, write: bool = False
+) -> Any:
+    path = _cache_db_path(config, workspace)
+    if not write and not path.is_file():
+        yield None
+        return
+    if write:
+        files.ensure_private_dir(path.parent, base=config.state)
+    conn = files.open_sqlite(path, write=write, timeout=3.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout=3000")
+        if write:
+            files.share_sqlite(conn)
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.executescript(_CACHE_DDL)
+            os.chmod(path, 0o600)
+            conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _files(repo: Path, suffixes: tuple[str, ...]) -> Iterator[Path]:
@@ -140,6 +191,92 @@ def parse_imports(path: str, text: str) -> list[dict[str, Any]]:
     return [{"modules": sorted(names)}]
 
 
+def _cached_imports(
+    config: paths.HarnessPaths,
+    workspace: Path,
+    file_entries: list[tuple[str, str, str]],
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    ts = int(time.time())
+    digests: dict[tuple[str, str], tuple[str, str]] = {}
+    for repo_key, rel_path, text in file_entries:
+        sha = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:32]
+        digests[(repo_key, rel_path)] = (sha, text)
+
+    results: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    lookup_keys = [
+        {"repo_key": rk, "rel_path": rp, "blob_sha": sha}
+        for (rk, rp), (sha, _) in digests.items()
+    ]
+
+    try:
+        with _open_cache_db(config, workspace, write=False) as ro:
+            if ro is not None:
+                rows = ro.execute(
+                    """SELECT fs.repo_key, fs.rel_path, fs.blob_sha, fs.symbols_json
+                       FROM json_each(?) j
+                       CROSS JOIN file_symbols fs
+                         ON fs.repo_key = json_extract(j.value, '$.repo_key')
+                        AND fs.rel_path = json_extract(j.value, '$.rel_path')
+                        AND fs.blob_sha = json_extract(j.value, '$.blob_sha')
+                       WHERE fs.parser_version = ?""",
+                    (json.dumps(lookup_keys, separators=(",", ":")), _PARSER_VERSION),
+                ).fetchall()
+                for r in rows:
+                    results[(str(r["repo_key"]), str(r["rel_path"]))] = cast(
+                        list[dict[str, Any]], json.loads(str(r["symbols_json"]))
+                    )
+    except sqlite3.Error:
+        results.clear()
+
+    misses: list[dict[str, Any]] = []
+    for (rk, rp), (sha, text) in digests.items():
+        if (rk, rp) in results:
+            continue
+        imports = parse_imports(rp, text)
+        results[(rk, rp)] = imports
+        misses.append(
+            {
+                "repo_key": rk,
+                "rel_path": rp,
+                "blob_sha": sha,
+                "symbols_json": json.dumps(imports, separators=(",", ":")),
+            }
+        )
+
+    if misses:
+        try:
+            with _open_cache_db(config, workspace, write=True) as rw:
+                assert rw is not None
+                rw.execute(
+                    """INSERT OR REPLACE INTO file_symbols(
+                         repo_key, rel_path, blob_sha, parser_version, symbols_json, updated_at
+                       )
+                       SELECT json_extract(j.value, '$.repo_key'),
+                              json_extract(j.value, '$.rel_path'),
+                              json_extract(j.value, '$.blob_sha'),
+                              ?,
+                              json_extract(j.value, '$.symbols_json'),
+                              ?
+                       FROM json_each(?) AS j""",
+                    (
+                        _PARSER_VERSION,
+                        ts,
+                        json.dumps(misses, separators=(",", ":")),
+                    ),
+                )
+                cnt_row = rw.execute("SELECT COUNT(*) FROM file_symbols").fetchone()
+                if cnt_row is not None and int(cnt_row[0]) > _MAX_CACHE_ROWS:
+                    rw.execute(
+                        """DELETE FROM file_symbols WHERE rowid IN (
+                             SELECT rowid FROM file_symbols ORDER BY updated_at ASC LIMIT ?
+                           )""",
+                        (int(cnt_row[0]) - _MAX_CACHE_ROWS,),
+                    )
+        except sqlite3.Error, OSError:
+            return results
+    return results
+
+
 def _cached_names(rows: object) -> list[str] | None:
     """An incomplete or malformed AST record must not look like zero imports."""
     if not isinstance(rows, list) or not rows:
@@ -170,10 +307,10 @@ def import_gaps(
     sources: dict[tuple[str, str], list[str]] = defaultdict(list)
     entries: list[tuple[str, str, str]] = []
     incomplete: list[str] = []
-    for repo, files in grouped.items():
+    for repo, changed in grouped.items():
         key = repo.relative_to(ws).as_posix()
         has_sources = False
-        for source in files:
+        for source in changed:
             full = (repo / source).relative_to(ws).as_posix()
             if source.endswith(".py") and is_source(Path(full), declared):
                 for module in _modules(source):
@@ -204,16 +341,8 @@ def import_gaps(
     samples: dict[str, list[str]] = defaultdict(list)
     distinct: set[str] = set()
     if entries:
-        from harness_core import context_pack
-
         try:
-            facts = context_pack.cached_file_facts(
-                config,
-                ws,
-                entries,
-                parser_version="python-imports-v2",
-                extract=parse_imports,
-            )
+            facts = _cached_imports(config, ws, entries)
         except HarnessError, OSError, ValueError, TypeError:
             facts = {
                 (key, test): parse_imports(test, text) for key, test, text in entries
@@ -238,7 +367,7 @@ def import_gaps(
                     samples[source].append(name)
 
     details: dict[str, Any] = {}
-    for source in sorted({src for files in sources.values() for src in files}):
+    for source in sorted({src for names in sources.values() for src in names}):
         sample = samples[source]
         key = policy.prefix + source
         targets = list(
