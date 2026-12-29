@@ -38,8 +38,8 @@ from harness_core.run_service import (
 MOST: Final = 200
 # No test is free, also if its time says so.
 _LEAST_S: Final = 0.001
-# A test that takes no longer is a quick one. Those are five out of six here, and take a fifth of the time.
 _QUICK_S: Final = 0.5
+"""No longer than that is a quick test. Five of six here are, and they take a fifth of the time."""
 # So much longer the longest part may get for having the quick tests in front.
 _UNEVEN: Final = 1.2
 FIND: Final = "find"
@@ -144,11 +144,11 @@ def cut(
 
     A file stays together unless it takes longer than a part's share. Then it is cut into pieces of that length, so its
     loading and its set-up are paid once for each piece. Within a part the tests keep their order.
+    Each test is asked for once, so that no time, whatever it is, can leave one out.
     """
     known = [seconds[name] for name in names if name in seconds]
     usual = median(known) if known else 1.0
     cost = {name: max(seconds.get(name, usual), _LEAST_S) for name in names}
-    # Asked once for each test, so that no time, whatever it is, can leave one out.
     quick, others = list[str](), list[str]()
     for name in names:
         (others if seconds.get(name, 0.0) > _QUICK_S else quick).append(name)
@@ -223,6 +223,8 @@ def run(
 
     What comes back is only how the search ended, and the time of all. How the set ended is for the caller to say. So
     he hears of every part, also of one that was never tried. Of one that he does not hear of, nobody knows anything.
+    If the search gives no plan, its own end says why. Once a part has ended in a way that the others would share, no more are
+    started. An error in one of them is an error of all.
     """
     start, shown = time.monotonic(), threading.Lock()
 
@@ -236,6 +238,8 @@ def run(
         """One pytest with a home, a temporary folder and a log of its own. Then what it said, and what it changed.
 
         Which tests it is for is in a file. Without `only` somebody writes that later.
+        No error leaves the room once the command can have begun. So after one this run never has, but others may. A folder that
+        can't be cleared goes with the trip.
         """
         part, short = own / "parts" / name, temp / name
         env = {
@@ -243,7 +247,6 @@ def run(
             "TMPDIR": str(short),
             "HARNESS_RESULTS": str(part / "results"),
         }
-        # A list of names goes there in a file, and what it prints into one.
         command = ["sh", "-c", 'exec "$@" >"$0" 2>&1', str(part / "log"), *argv]
         names = own / f"names-{name}"
         env |= {"HARNESS_FIND": "1"} if name == FIND else {"HARNESS_ONLY": str(names)}
@@ -254,7 +257,6 @@ def run(
                 names.write_text(json.dumps(only))
             done = place(name, command, env=env, label=label, begun=begun, **more)
         except (HarnessError, OSError) as error:
-            # Nothing leaves the room as an error once the command can have begun. So this one never has, but others may.
             done = never_made(error)
         text, changed = "", list[Any]()
         try:
@@ -268,7 +270,6 @@ def run(
             with shown:
                 _show(part / "log", label)
         for folder in (part / "home", short) if done.ended else ():
-            # What stays goes with the trip.
             with suppress(HarnessError, OSError):
                 with fs.SafeDir.open(folder.parent, root=folder.parent) as area:
                     area.remove_tree(folder.name, folder.stat(), stage=True, shut=True)
@@ -276,7 +277,7 @@ def run(
 
     found, text, _ = one(FIND, "finding the tests", (), lambda: None)
     if found.outcome in STOPS:
-        return found  # There is no plan, and this says why.
+        return found
     names = all_found(found, text)
     both = ((name, seconds.get(results.timed(name))) for name in names)
     chosen = cut(names, count, {name: s for name, s in both if s is not None})
@@ -289,7 +290,9 @@ def run(
         return done
 
     def shared(turn: Turn, begun: Callable[[], None], slot: int) -> Outcome:
-        """The same for a place whose part is not known before it has room. What it returns is only for the loop below."""
+        """The same for a place whose part is not known before it has room. What it returns is only for the loop below. If it
+        got no room or was stopped, that is its end. If there was no part for it, or the answer came too late, that says nothing
+        about the next one."""
         names, given = own / f"names-{slot}", Future[int]()
         mine, held, lock = Stop(), threading.Event(), threading.Lock()
 
@@ -299,9 +302,9 @@ def run(
                     mine.set()
 
         def has_room() -> None:
+            """The next part is asked for beside this, because whoever has begun a run has to look after it."""
             with lock:
                 held.set()
-            # Beside this, because whoever has begun a run has to look after it.
             threading.Thread(target=ask, daemon=True).start()
 
         def ask() -> None:
@@ -320,11 +323,10 @@ def run(
         more = {"names": names, "mine": mine}
         done, text, changed = one(str(slot), label, None, has_room, **more)
         if not held.is_set() and not turn.over.is_set():
-            return done  # It got no room, or was stopped.
+            return done
         number = given.result() if held.is_set() else 0
         if number:
             tell(number, done, text, changed)
-        # There was no part for it, or the answer came too late. Neither says anything about the next one.
         return done if number and done.reason != LATE else Outcome("incomplete")
 
     def tell(number: int, done: Outcome, text: str, changed: list[Any]) -> None:
@@ -344,12 +346,10 @@ def run(
             job.add_done_callback(lambda _, free=free: free.set())
             jobs.append(job)
             free.wait()
-            # The parts that have not started would fare no better.
             if any(job.done() and job.result().outcome in STOPS for job in jobs):
                 break
-    ends = [job.result() for job in jobs]  # An error in one of them is an error of all.
+    ends = [job.result() for job in jobs]
     if turn:
-        # Why this machine did not go on, if it did not. What it has run was told.
         return next((end for end in ends if end.outcome in STOPS), found)
     for number in range(len(jobs) + 1, len(chosen) + 1):
         tell(number, nothing("not_started", NOT_TRIED), "", [])
@@ -380,17 +380,18 @@ class Gathered:
     wrong: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])
     ends: dict[int, Outcome] = field(default_factory=dict[int, Outcome])
     changed: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
-    # The parts that something in `wrong` is said of.
     doubted: set[int] = field(default_factory=set[int])
+    """The parts that something in `wrong` is said of."""
 
     def take(self, said: Any) -> None:
-        """What does not fit leaves nothing here. So what fitted before can still be told."""
+        """What does not fit leaves nothing here. So what fitted before can still be told. A search that ended too early sends
+        no plan, and what never began has no results. A part is judged by the same rule as one run, with what it was given. A
+        test without a result is named later."""
         if self.found is None and exactly(said, _PLAN):
             found, text = Outcome.read(said["outcome"]), said["found"]
             plan: list[list[str]] = said["parts"]
             given = sorted(name for part in plan for name in part)
             fits = given == sorted(all_found(found, text)) and all(plan)
-            # A search that ends like this sends no plan. And what never began has not found anything.
             if not fits or found.outcome in STOPS:
                 raise ValueError
             self.found, self.parts = found, plan
@@ -400,7 +401,6 @@ class Gathered:
             raise ValueError
         number, end = said["part"], Outcome.read(said["outcome"])
         rows, changed = results.read(said["rows"]), {(a, b) for a, b in said["changed"]}
-        # What never began has no results.
         if not 1 <= number <= len(self.parts) or (end.never_began and rows):
             raise ValueError
         self.ends[number] = end
@@ -411,7 +411,6 @@ class Gathered:
         if len(self.ends) == len(self.parts):
             self.rows.append(["over", ""])
         if not end.never_began:
-            # The same rule as for one run, asked with what this part was given. A test without a result is named below.
             here, found = (
                 f"part {number}",
                 {name for what, name in rows if what == "found"},
@@ -431,24 +430,24 @@ class Gathered:
             self.rows.append(["over", ""])
 
     def end(self) -> Outcome:
-        """How the search and its parts have ended together, from what was shown and from nothing else."""
+        """How the search and its parts have ended together, from what was shown and from nothing else. While parts are missing
+        the others may be running, so only an end that is worse than that counts. That one part never began must not say that
+        nothing of the whole has run. Beside an end that is no finish an exit code would be read as one, so it is left out."""
         assert self.found is not None
         found, ends = self.found, [self.ends[number] for number in sorted(self.ends)]
         if not self.parts:
             none = replace(found, outcome="incomplete", reason="not_all_found")
             return none if found.outcome == "finished" else found
         if len(ends) < len(self.parts):
-            # The others may be running. So of what was heard only an end that is worse than that still counts.
             ends = [end for end in ends if end.outcome in _FIRST[:4]]
             ends.append(Outcome("incomplete", reason="part_missing"))
         worst = min(ends, key=_rank)
         if worst.never_began and not all(end.never_began for end in ends):
-            # It would say that nothing of the whole has run.
             how = "cancelled" if worst.outcome == "cancelled" else "incomplete"
             worst = replace(worst, outcome=how, reason=f"part_{worst.outcome}")
         codes = [end.exit_code for end in ends if end.exit_code]
         if ENDINGS[worst.outcome][0] is False:
-            codes = []  # Beside such an end a code would be read as one.
+            codes = []
         return replace(
             worst,
             exit_code=codes[0] if codes else worst.exit_code,
@@ -499,9 +498,10 @@ class Queue:
     """The parts of one set for several machines, the longest first. Each belongs to one that has room for it."""
 
     def __init__(self) -> None:
+        """`plans` is what each machine has found. `broke` is which part was at work on one that went away, and how that
+        ended."""
         self.lock, self.shown = threading.Lock(), Gathered()
         self.left, self.given = list[int](), dict[int, str]()
-        # What each machine has found, and which part was at work on one that went away, with how that ended.
         self.plans, self.broke = dict[str, Gathered](), list[tuple[int, str, Outcome]]()
         self.all_in = Stop()
         self.more: list[Callable[[], None]] = []
@@ -577,13 +577,12 @@ class Share:
             return replace(shown, rows=[*shown.rows], ends={**shown.ends})
 
     def take(self, said: Any) -> None:
-        """Its plan, or how one of its parts has ended."""
+        """Its plan, or how one of its parts has ended. Only whoever was given a part can say how it went, and only once."""
         queue = self.queue
         with queue.lock:
             if exactly(said, _PLAN):
                 self._plan(said)
                 return
-            # Only whoever was given a part can say how it went, and only once.
             if not exactly(said, _PART) or said["part"] not in queue.open(self.name):
                 raise ValueError
             never = Outcome.read(said["outcome"]).never_began
@@ -600,12 +599,12 @@ class Share:
             queue.all_in.set()
 
     def _plan(self, said: Any) -> None:
+        """The first plan is shared out. One without tests only counts if nobody finds any, and then it says why."""
         if self.planned:
             raise ValueError
         queue, mine = self.queue, Gathered()
         mine.take(said)
         queue.plans[self.name] = mine
-        # The first plan is shared out. One without tests only counts if nobody finds any, and then it says why.
         if queue.shown.found is None or (mine.parts and not queue.shown.parts):
             queue.shown = mine
             queue.left = [*range(1, len(mine.parts) + 1)]

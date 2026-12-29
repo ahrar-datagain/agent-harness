@@ -78,24 +78,24 @@ class Lost(NamedTuple):
 
 
 def lost(repo: Path) -> Lost | None:
-    """The names whose commit is missing. Where all is well it is one question, which Git asks itself at each fetch."""
-    with contextlib.suppress(HarnessError):  # What is wrong is asked below.
+    """The names whose commit is missing. Where all is well it is one question, which Git asks itself at each fetch. A fetch
+    asks for the `HEAD` of every worktree too, also where the folder is gone. Git doesn't list the one of a bare repository
+    there, so that is asked for by itself. Zeros are no commit that could be missing. There the name itself is damaged
+    (`damaged_names`)."""
+    with contextlib.suppress(HarnessError):
         git(repo, "rev-list", "--quiet", "--not", "--all")
         return None
     each = "%(if)%(symref)%(then)%(else)%(objectname) %(refname)%(end)"
     refs = git(repo, "for-each-ref", "--omit-empty", f"--format={each}")
     named = [(x[0], x[1]) for x in map(str.split, os.fsdecode(refs).splitlines())]
-    # A fetch asks for the `HEAD` of every worktree too, also where the folder is gone.
     folders = os.fsdecode(git(repo, "worktree", "list", "--porcelain", "-z"))
     for folder, oid in re.findall(
         r"worktree ([^\0]+)\0HEAD (\w+)\0detached\0", folders
     ):
         named.append((oid, f"HEAD of {folder}"))
-    # Git doesn't list the one of a bare repository there.
     own = git(repo, "rev-parse", "--quiet", "--verify", "HEAD", missing=True)
     if own and (oid := own.decode().strip()) not in dict(named):
         named.append((oid, f"HEAD of {repo}"))
-    # Zeros are no commit that could be missing. There the name itself is damaged (`damaged_names`).
     named = [(oid, name) for oid, name in named if oid.strip("0")]
     asked = "".join(f"{oid}\n" for oid, _ in named).encode()
     answers = git(repo, "cat-file", "--batch-check=%(objectname)", data=asked)

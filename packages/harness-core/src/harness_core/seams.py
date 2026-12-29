@@ -130,9 +130,6 @@ class Seams(NamedTuple):
     pairs: list[Pair]
 
 
-# What the lists say
-
-
 class _Row(NamedTuple):
     name: str
     own: str
@@ -186,9 +183,6 @@ def _whole(known: Mapping[str, str], one: str) -> str:
     if one not in known:
         raise HarnessError("seams_commit_unknown", detail={"commit": one[:40]})
     return known[one]
-
-
-# What Git knows of a commit
 
 
 class _Commit(NamedTuple):
@@ -256,12 +250,13 @@ class _Begun(NamedTuple):
 
 
 def _begun(history: _History, one: Part, all_parts: Sequence[Part]) -> _Begun | None:
-    """None if nobody knows it."""
+    """None if nobody knows it. Its own commits are those that only its branch has: not those on the line under another number,
+    and not those of another branch on which it stands. The first ones stand on no other one of the piece, and whatever all of
+    them hold, every commit holds. One that was moved or changed stands on what its writer may never have seen, and the dates
+    fit all the same, so then nobody knows it."""
     of = history.commits
     here = set(one.commits)
     stands = history.below(one.own) if one.own else set[str]()
-    # Its own commits are those that only its branch has. Not those that are on the line under another number, and not
-    # those of another branch on which it stands.
     others = {of[c].same for c in history.line - here if len(of[c].parents) < 2}
     for other in all_parts:
         if (
@@ -275,13 +270,11 @@ def _begun(history: _History, one: Part, all_parts: Sequence[Part]) -> _Begun | 
         for c in history.work(stands)
         if c in here or c not in history.line and of[c].same not in others
     }
-    # The first ones are those that stand on no other one of the piece. Whatever all of them hold, every commit holds.
     later: set[str] = set()
     for c in history.ordered(stands):
         if any(parent in own or parent in later for parent in of[c].parents):
             later.add(c)
     first = history.ordered(own - later)
-    # One that was moved or changed stands on what its writer may never have seen, and the dates fit all the same.
     if not first or any(of[c].put != of[c].made for c in first):
         return None
     if not stands & history.line:
@@ -298,17 +291,14 @@ def _held(history: _History, begun: _Begun, one: str) -> bool:
 
 
 def _on_top(history: _History, begun: _Begun, other: Part) -> bool:
-    """Whether the piece was begun when the other one was there already."""
-    # What is on the line twice was taken back in between. Then only the commit counts that is there now.
+    """Whether the piece was begun when the other one was there already. What is on the line twice was taken back in between.
+    Then only the commit counts that is there now."""
     if (
         other.own in begun.commits
         and history.often[history.commits[other.own].same] < 2
     ):
         return True
     return all(_held(history, begun, one) for one in other.commits)
-
-
-# What the pieces have changed
 
 
 def counts(path: str) -> bool:
@@ -402,7 +392,8 @@ def _module(path: str) -> tuple[str, ...]:
 
 
 def _takes(path: str, text: str, plain: str) -> list[tuple[tuple[str, ...], str, str]]:
-    """What a file imports."""
+    """What a file imports. A name after `import` can be a file of its own or something in the one that is named, so both are
+    tried."""
     folder = path.split("/")[:-1]
     found: list[tuple[tuple[str, ...], str, str]] = []
     if path.lower().endswith((".py", ".pyi")):
@@ -410,7 +401,6 @@ def _takes(path: str, text: str, plain: str) -> list[tuple[tuple[str, ...], str,
             above = folder[: len(folder) + 1 - len(dots)] if dots else []
             at = (*above, *filter(None, module.split(".")))
             for name, called in _AS.findall(names):
-                # It can be a file of its own or something in the one that is named.
                 found.append(((*at, name), "", called or name))
                 found.append((at, name, called or name))
         for names in _IMPORT.findall(plain):
@@ -457,10 +447,10 @@ def _named(path: str, text: _Text, of: str) -> tuple[set[str], dict[str, str]]:
 
 
 def _says(one: _Says, name: str, whole: set[str], names: Mapping[str, str]) -> bool:
-    """Whether this place names what the other piece has changed."""
+    """Whether this place names what the other piece has changed. A method counts behind any object, because whoever has the
+    class in hand can call it through one."""
     first, _, method = name.partition(".")
     if method and not method.startswith("__"):
-        # Whoever has the class in hand can call it through any object.
         return bool(whole or first in names) and method in one.after
     through = any(of in whole and after == first for of, after in one.dotted)
     return through or names.get(first, "") in one.words
@@ -469,7 +459,9 @@ def _says(one: _Says, name: str, whole: set[str], names: Mapping[str, str]) -> b
 def _uses(
     by: Part, own: _Work, other: _Work, texts: Mapping[str, _Text]
 ) -> Iterator[Use]:
-    """What stands in the files that one has changed, and names what the other has changed."""
+    """What stands in the files that one has changed, and names what the other has changed. In the same file nobody imports it,
+    and what tests get from a `conftest.py` neither. Every test gets something of that, and every import of a package reads its
+    first file. What a changed place names is not said again for the others."""
     for path in sorted(own.places.keys() & texts.keys()):
         text, changed = texts[path], own.places[path]
         for of in sorted(other.places):
@@ -479,10 +471,8 @@ def _uses(
             below = of == "conftest.py" or path.startswith(folder)
             tests = below and not reach.is_code(path)
             if of == path or tests:
-                # In the same file nobody imports it, and what tests get from a conftest.py neither.
                 heads = {one.partition(".")[0] for one in some}
                 names = {one: one for one in heads}
-            # Every test gets something of a conftest.py, and every import of a package reads its first file.
             if (
                 of != path
                 and not tests
@@ -497,7 +487,6 @@ def _uses(
             ]
             shown: set[str] = set()
             for beside in (False, True):
-                # What a changed place names is not said again for the others.
                 hits = {
                     place: what - shown
                     for place, what in here
@@ -570,6 +559,7 @@ def _listed(
     end: str,
     met: Sequence[tuple[Part, Part]],
 ) -> list[Pair]:
+    """Two that somebody has named come before all that nobody has."""
     parts = dict.fromkeys(one for pair in met for one in pair)
     files = _files(repo, [*dict.fromkeys(c for one in parts for c in one.commits)])
     asked: dict[tuple[str, str], list[reach.Key]] = {}
@@ -589,7 +579,6 @@ def _listed(
         if path in changed:
             texts[path] = _read(path, text, file)
     pairs = [_pair_of(a, b, work, texts, count) for a, b in met]
-    # Two that somebody has named come before all that nobody has.
     pairs.sort(
         key=lambda one: (
             one.b.name == OLDER,
@@ -599,12 +588,11 @@ def _listed(
     return pairs
 
 
-# The answer
-
-
 def _parts(
     history: _History, rows: Sequence[_Row], known: Mapping[str, str], fresh: set[str]
 ) -> list[Part]:
+    """Without a `>` it was made where it is, if Git doesn't know better. One that isn't here is no reason to stop. The list of
+    a later version can have the pieces of the ones below it as well."""
     of: dict[str, str] = {}
     pieces: dict[tuple[str, str], list[str]] = defaultdict(list)
     for row in rows:
@@ -617,12 +605,10 @@ def _parts(
             if of.get(one, row.name) != row.name:
                 raise HarnessError("seams_commit_twice", detail={"commit": one[:10]})
         here = history.ordered(here)
-        # Without a `>` it was made where it is, if Git doesn't know better. One that isn't here is no reason to stop.
         made_here = all(
             history.commits[one].put == history.commits[one].made for one in here
         ) and history.below(here[-1]).issuperset(here)
         own = known.get(row.own, "") if row.own else here[-1] if made_here else ""
-        # The list of a later version can have the pieces of the ones below it as well.
         pieces[row.name, own] += [one for one in here if one not in of]
         of |= dict.fromkeys(here, row.name)
     parts = [
@@ -643,7 +629,8 @@ def _parts(
 def _meeting(
     history: _History, parts: Sequence[Part], loose: Sequence[str], fresh: set[str]
 ) -> tuple[list[tuple[Part, Part]], list[str]]:
-    """Those that meet, and of which new ones nobody knows with what they were begun."""
+    """Those that meet, and of which new ones nobody knows with what they were begun. Where nobody knows it, only what surely
+    came later counts. Else it would be all that anybody has ever done."""
     begun = {one: _begun(history, one, parts) for one in parts}
     new = [one for one in parts if one.new]
     unknown = [one.name for one in new if not begun[one]]
@@ -666,7 +653,6 @@ def _meeting(
     rest = history.work(history.line - fresh - named)
     for one in new:
         known, of = begun[one], history.commits
-        # Where nobody knows it, only what surely came later. Else it would be all that anybody has ever done.
         made = min(of[c].made for c in one.commits)
         unseen = [
             c
@@ -764,9 +750,6 @@ def look(
         _why(new, met, loose, unknown, solved, placed),
         *([*new, *older], loose, solved, unknown, pairs),
     )
-
-
-# The order
 
 
 def _some(names: Sequence[str], most: int = _CELL) -> str:

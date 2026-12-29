@@ -41,6 +41,7 @@ def run(opts: argparse.Namespace, ws: Path, project: str, rules: leak.Ruleset | 
 
 
 def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
+    """Where the harness itself broke, only the place is said. What the error says can have a name in it."""
     code = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
     if isinstance(exc, pieces.No):
         why = exc.said
@@ -49,7 +50,6 @@ def failed(exc: BaseException, rules: leak.Ruleset | None) -> pieces.Row:
     elif isinstance(exc, (HarnessError, OSError, UnicodeError)):
         why = f"It didn't work: {render(exc)}"
     else:
-        # Only the place, for what the mistake says itself can have a name in it.
         at = [one for one in traceback.extract_tb(exc.__traceback__) if "harness_" in one.filename]  # fmt: skip
         where = f" in {Path(at[-1].filename).name}:{at[-1].lineno}" if at else ""
         why = f"The harness itself broke{where} ({code}). That is no answer of Colophon. Tell whoever leads the harness."  # fmt: skip
@@ -113,6 +113,7 @@ def fit(rows: Sequence[pieces.Row], targets: Sequence[str]) -> None:
 
 
 def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | None) -> Said:  # fmt: skip
+    """After a break some tickets are closed already. The others keep their number."""
     tickets = [*dict.fromkeys(map(ticket_key, opts.tickets))]
     screen = rules or leak.Ruleset.local()
 
@@ -133,7 +134,6 @@ def _add(opts: argparse.Namespace, ws: Path, given: str, rules: leak.Ruleset | N
     colophon_tickets.ensure_no_leaks([(f"finding-{n}", text) for n, text in enumerate(texts, 1)], rules)  # fmt: skip
     to = _targets(opts.to, len(texts))
     project = project_for(ws, given, [*tickets, *to.values()])
-    # After a break some are closed already. The others keep their number.
     gone = {n for n, row in enumerate(rows) if row["status_category"] == "done"}
     if not to:
         if rows:
