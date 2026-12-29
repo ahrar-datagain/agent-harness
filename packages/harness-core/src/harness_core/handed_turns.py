@@ -16,14 +16,23 @@ import re
 import sqlite3
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, NamedTuple
 
-from harness_core import desk, handed, neighbours, readings, t3_runs, threads, who_hears
+from harness_core import (
+    desk,
+    handed,
+    neighbours,
+    readings,
+    t3_runs,
+    threads,
+    who_hears,
+    words,
+)
 from harness_core.errors import HarnessError
 from harness_core.handed import Turn, World
 from harness_core.neighbours import Row, since
@@ -64,17 +73,18 @@ _ERRORS: Final = {
 _MESSAGES: Final = "orchestration_v2_projection_messages"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
     _MESSAGES: dict.fromkeys(
-        ("thread_id", "role", "updated_at", "payload_json"), "TEXT"
+        ("thread_id", "message_id", "role", "updated_at", "payload_json"), "TEXT"
     )  # fmt: skip
 }
 _INDEXES: Final = {
     _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id")
 }
-# What T3 itself has brought to this thread: how the first turn of one ended that it had launched.
-_BROUGHT: Final = f"""
-    SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+_CAME: Final = f"""
+    SELECT m.updated_at, coalesce(json_extract(m.payload_json, '$.linkedSender.threadId'), json_extract(m.payload_json, '$.senderThreadId')) sender,
+           CASE json_extract(m.payload_json, '$.creationSource') WHEN 'server' THEN json_extract(m.payload_json, '$.text') END told
+      FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND m.updated_at >= ? AND json_valid(m.payload_json)
-       AND json_extract(m.payload_json, '$.creationSource') = 'server'
+       AND coalesce(sender, told) IS NOT NULL
 """
 
 
@@ -206,7 +216,8 @@ def _since(state: Path, now: float) -> float:
 
 # Restrict the ordinal walk to the retention window. A very long run can have begun before it.
 _HISTORY: Final = f"""
-    SELECT r.thread_id, r.run_id, r.requested_at, {threads.started("r")}, r.completed_at, r.status
+    SELECT r.thread_id, r.run_id, r.requested_at, {threads.started("r")}, r.completed_at, r.status,
+           CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
       FROM json_each(?1) k CROSS JOIN {_RUNS} r INDEXED BY {_RUN_INDEX}
      WHERE r.thread_id = k.value AND r.ordinal > coalesce((
            SELECT x.ordinal FROM {_RUNS} x INDEXED BY {_RUN_INDEX}
@@ -216,7 +227,8 @@ _HISTORY: Final = f"""
 """
 _SENT: Final = f"""
     SELECT m.thread_id, m.updated_at, json_extract(m.payload_json, '$.senderThreadId'),
-           json_extract(m.payload_json, '$.linkedSender.environmentId'), json_extract(m.payload_json, '$.linkedSender.threadId')
+           json_extract(m.payload_json, '$.linkedSender.environmentId'), json_extract(m.payload_json, '$.linkedSender.threadId'),
+           m.message_id, {words.TYPED}
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.role = 'user' AND m.updated_at >= ?2 AND json_valid(m.payload_json)
      ORDER BY m.thread_id, m.updated_at
@@ -279,6 +291,11 @@ def _evidence(
     return how or end.how, end.ended, end.said if not how or how == end.how else "", ""
 
 
+def _of_its_piece(board: desk.World, me: Address, sender: Address) -> bool:
+    """Whether a message comes from whoever leads this thread or is above that one, or from a helper of its own."""
+    return who_hears.above(board, sender, me) or who_hears.above(board, me, sender)
+
+
 def _outcomes(
     state: Path,
     board: desk.World,
@@ -306,16 +323,20 @@ def _outcomes(
     with t3_runs.table_reader(
         {**_RUN_COLUMNS, **_COLUMNS},
         {**_RUN_INDEXES, **_INDEXES},
-        functions=("json_extract", "json_valid", "coalesce"),
+        functions=("json_extract", "json_valid", "coalesce", "glob"),
     ) as db:
         runs = db.execute(_HISTORY, args).fetchall()
         messages = db.execute(_SENT, args).fetchall()
 
     wrote: dict[str, list[float]] = defaultdict(list)
-    for name, at, local, machine, linked in messages:
+    by: dict[str, Address] = {}
+    for name, at, local, machine, linked, message, typed in messages:
         sender = (machine, linked) if linked else (here, local)
+        if typed:
+            by[message] = desk.NOBODY
         if not all(isinstance(part, str) and part for part in sender):
             continue
+        by[message] = sender
         lead = who_hears.leads(board, (here, name))
         if sender == launch[name] or who_hears.whose(board, sender) == lead:
             wrote[name].append(_time(at))
@@ -337,8 +358,6 @@ def _outcomes(
             for name, run, *values in rows:
                 hooks[name, run].append(_Hook(*values))
 
-    # An older writer can have left a provider hold with no history row. It can disprove a
-    # clean end, but cannot supply words for a specific run.
     known = {(name, hook.ended) for (name, _), items in hooks.items() for hook in items}
     for name in launch:
         if name in latest:
@@ -350,16 +369,14 @@ def _outcomes(
     results: list[Row] = []
     seen: set[str] = set()
     missing = {key for key in hooks if key[1]}
-    active = Counter(row[0] for row in runs if row[-1] == "running")
-    for name, run, request, start, end, status in runs:
+    active = Counter(row[0] for row in runs if row[5] == "running")
+    for name, run, request, start, end, status, message in runs:
         one = recent[name]
         key = name, desk.key(run, request)
         missing.discard(key)
         requested, began, ended = map(_time, (request, start, end))
         running = status == "running"
         if running:
-            # Both hooks independently identified this run. T3 may never
-            # record the end, or may record it after our next exchange.
             if (
                 active[name] != 1
                 or one.state != "running"
@@ -373,7 +390,6 @@ def _outcomes(
         elif status not in ("completed", "failed") or ended and ended < cutoff:
             continue
         if one.began and began > one.began:
-            # The look of this thread was earlier than the query of its runs.
             continue
         if began == one.began:
             seen.add(name)
@@ -409,9 +425,12 @@ def _outcomes(
                 began=began,
                 since=since,
                 held=held,
+                other=at < requested
+                and message in by
+                and by[message] != launch[name]
+                and not _of_its_piece(board, (here, name), by[message]),
             )
         )
-    # A pruned projection can leave only the hook. Say what cannot be proved, without attributing its text.
     gaps = {name for name, _ in missing}
     gaps.update(
         name for name in launch.keys() & rested.keys() if rested[name].state == "new"
@@ -530,21 +549,50 @@ def everywhere(
 # ---- Whoever began it hears it ------------------------------------------------------------------------------------------
 
 
-_TITLE: Final = re.compile(r"Delegated task '(.+?)' \[")
+_TOLD: Final = re.compile(r"""^Delegated task "(.+?)" \[\w+\](?: in child thread (\S+))?|^The thread you launched, .+ threadId ([^\s.]+)""", re.M)  # fmt: skip
+"""How T3 words that a helper has ended, and what it said. One message can bring several of them."""
 
 
-def _brought(thread: str, since_: float) -> list[str]:
-    """The titles of the threads of which T3 has told this one how they ended, as far as it writes them out."""
+class _Came(NamedTuple):
+    """What a thread has got since then: from which thread, or T3's own word on one, by its ID or else only by its title."""
+
+    at: float
+    thread: str
+    title: str = ""
+    by_t3: bool = False
+
+
+def _came(thread: str, since_: float) -> list[_Came]:
     begin = datetime.fromtimestamp(since_, UTC).isoformat()[:19]
     with (
         suppress(OSError, sqlite3.Error, HarnessError),
         t3_runs.table_reader(
-            _COLUMNS, _INDEXES, functions=("json_extract", "json_valid")
+            _COLUMNS, _INDEXES, functions=("json_extract", "json_valid", "coalesce")
         ) as db,  # fmt: skip
     ):
-        texts = [threads.one_line(row[0], 600) for row in db.execute(_BROUGHT, (thread, begin))]  # fmt: skip
-        return [found[1] for text in texts if (found := _TITLE.match(text))]
+        found: list[_Came] = []
+        for at, sender, told_ in db.execute(_CAME, (thread, begin)):
+            if not told_:
+                found.append(_Came(_time(at), str(sender)))
+            for title, child, launched in _TOLD.findall(told_ or ""):
+                name = threads.one_line(title, LOOKED_AT)
+                found.append(_Came(_time(at), child or launched, name, True))
+        return found
     return []
+
+
+def _has_come(came: Iterable[_Came], turn: Turn, who: Address) -> bool:
+    """Whether the helper has written during this turn or later, or T3 has brought what the turn said."""
+    began = max(turn.began, turn.wrote) or turn.ended - threads.HEARD_S
+    return any(
+        one.at >= (turn.ended - 60 if one.by_t3 else began)
+        and (
+            one.thread in (turn.who[1], who[1])
+            or not one.thread
+            and _same(turn.title, one.title)
+        )  # fmt: skip
+        for one in came
+    )
 
 
 def _same(title: str, brought: str) -> bool:
@@ -558,6 +606,12 @@ def _same(title: str, brought: str) -> bool:
 def problem(turn: Turn) -> bool:
     """A provider can have reported the hold before there is a run record."""
     return bool(turn.held or turn.how in (ERROR, LIMIT, SIGNED_OUT))
+
+
+def nobodys(turn: Turn) -> bool:
+    """Whether its lead waits for nothing from this turn: another agent or a person began it with a message of their own. That it failed
+    they hear all the same."""
+    return turn.other and not problem(turn)
 
 
 def _current(found: World, turn: Turn) -> bool:
@@ -617,6 +671,8 @@ def _replies(found: World) -> dict[Address, list[tuple[float, Address]]]:
         for (to, sender), when in board.heard.items():
             replies[found.now(sender)].append((when, (board.here, to)))
         asks = (ask for ask in board.asks if ask.kind in desk.KINDS)
+        for when, sender, to in board.spoke:
+            replies[found.now(sender)].append((when, who_hears.whose(board, to)))
         for one in (*board.lines, *asks):
             to = one.original or one.lead
             recipient = (
@@ -792,6 +848,8 @@ def candidates(
     """Oldest first within each queue. Skip acknowledged work before paging."""
     since_ = now - handed.OLD_S
     for key, turn in group:
+        if nobodys(turn):
+            continue
         if not (at_step and problem(turn)) and turn.ended <= since_:
             continue
         if not at_step and (turn.ended <= found.since or backfill(found, turn, now)):
@@ -874,7 +932,6 @@ def silent(
 ) -> tuple[list[Turn], float]:
     """Those of them that have not said a word to it since then, the oldest first. And in how many seconds the next one
     counts, whose message may still be on its way. 0 if there is none."""
-    # Whoever looks from outside has put it on the desk as stuck.
     stuck = {
         found.now(ask.sender): ask.when
         for ask in found.board.asks
@@ -884,10 +941,10 @@ def silent(
         return [], 0.0
     known = history(found)
     soon = 0.0
-    brought: list[str] | None = None
+    came: list[_Came] | None = None
 
     def ready(group: list[tuple[str, Turn]]) -> Iterator[Turn]:
-        nonlocal soon, brought
+        nonlocal soon, came
         for turn in candidates(found, mine, now, group, at_step=at_step):
             at = stuck.get(found.now(turn.who))
             if at is not None and (
@@ -912,16 +969,13 @@ def silent(
                 or earlier_receipt(found, turn)
             ):
                 continue
-            if not turn.run and not problem(turn):
-                # A title alone cannot prove that a later failure was reported.
-                if brought is None:
-                    brought = _brought(mine[1], turn.ended - 60)
-                if any(_same(turn.title, name) for name in brought):
+            if not problem(turn):
+                if came is None:
+                    came = _came(mine[1], now - 2 * handed.OLD_S)
+                if _has_come(came, turn, found.now(turn.who)):
                     continue
             yield turn
 
-    # Reserve a few slots for older ordinary results even if failures keep
-    # arriving. Page only after filtering, so no blocked prefix hides a run.
     problems = ready(known.problems)
     new = list(itertools.islice(problems, handed.MOST - handed.SHOWN))
     new.extend(itertools.islice(ready(known.ordinary), handed.MOST - len(new)))
@@ -980,6 +1034,8 @@ def stands(turn: Turn, found: World, now: float) -> str:
             if earlier_receipt(found, turn)
             else " (earlier receipt may predate the failure)"
             if uncertain_failure(found, turn)
+            else " (nobody of its piece began that one)"
+            if nobodys(turn)
             else ""
         )
         return f"{name}: {_how(turn, found)}, {since(now - turn.ended)} ago [{turn.id}]{note}"

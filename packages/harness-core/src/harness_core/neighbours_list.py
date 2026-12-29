@@ -49,6 +49,7 @@ NEW: Final = (
     "verified work, observed releases and token coverage for each project's nightly numbers",
     "individual ordinary helper outcomes with the original run, launch and first observation",
     "which open faults a live commit names",
+    "a helper's turn that nobody of its piece began",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -465,7 +466,6 @@ def _desk(said: Any) -> Row:
             "kind": str(row["kind"]),
             **{"unit": _texts(160)(row["unit"]), "text": _texts(400)(row["text"])},
             **{"at": _time(row["at"]), "resets": _time(row["resets"])},
-            # A machine with an older harness doesn't say these.
             **{"until": _time(row.get("until", 0)), "goes": bool(row.get("goes"))},
             "word": None if row.get("word") is None else bool(row["word"]),
             "ways": _those(row.get("ways", []), _way),
@@ -490,7 +490,6 @@ def _desk(said: Any) -> Row:
 
     def led(both: Any) -> tuple[str, list[Any]]:
         what, (lead, at) = both
-        # Nobody, if a person has begun it.
         return _id(what), [_addresses(lead) if lead != "" else "", _time(at)]
 
     def left(both: Any) -> tuple[str, float]:
@@ -504,6 +503,7 @@ def _desk(said: Any) -> Row:
             "stops": _those(said.get("stops", []), stop),
             "heirs": _those(said.get("heirs", []), heir),
             "past": _those(said.get("past", []), past),
+            "spoke": _those(said.get("spoke", []), past),
             "origins": _those(said.get("origins", []), origin),
             "led": dict(_those([*said.get("led", {}).items()], led)),
             "left": dict(_those([*said.get("left", {}).items()], left)),
@@ -655,6 +655,7 @@ def plain_turns(said: Any, *, outcomes: bool = False) -> list[Row]:
                 began=began,
                 since=since,
                 held=row["held"],
+                other=bool(row.get("other")),
             )
         return {
             **fields,
