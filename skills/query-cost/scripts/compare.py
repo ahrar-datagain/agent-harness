@@ -44,7 +44,8 @@ def number(value: Any, *, integer: bool = False) -> int | float:
 
 
 def plan_cost(plan: Any) -> dict[str, Any]:
-    """Use inclusive root buffers once and compare rows at the same per-loop scale."""
+    """Use inclusive root buffers once and compare rows at the same per-loop scale.
+    What a filter threw away counts too: the output can be tiny all the same."""
     if len(array(plan)) != 1:
         raise ValueError("expected a single PostgreSQL JSON plan")
     root = fields(fields(plan[0]).get("Plan"))
@@ -76,7 +77,6 @@ def plan_cost(plan: Any) -> dict[str, Any]:
         if work > stats.get("peak_rows", -1):
             stats["peak_rows"] = work
             stats["peak_node"] = path
-        # A filter can throw almost everything away even when output is tiny.
         for key in (
             "Rows Removed by Filter",
             "Rows Removed by Join Filter",

@@ -18,11 +18,8 @@ from harness_core._directories import key as key
 from harness_core._directories import steps as steps
 from harness_core.errors import HarnessError
 
-# The ignored leftovers a bounded walk accepts in one skill's tree before it
-# stops: a cache folder, an editor's swap file, a finder file per folder.
-# Measured on 22 Dec in this repository's working copy: none in any skill, and
-# the largest skill holds 23 entries in all.
 LEFTOVERS = 64
+"""Ignored files that a bounded walk takes before it stops. The largest skill has 23 entries in all."""
 
 
 def valid_path(rel: str) -> bool:
@@ -126,8 +123,6 @@ def inventory(
                 raise HarnessError("skill_tree_path")
             names.add(name.casefold())
             if checkout and name.casefold() == ".git":
-                # Never open Git objects. Review still checks the other files,
-                # while a manifest build must stop before writing anything.
                 if nested_git is None:
                     raise HarnessError("skill_nested_git")
                 nested_git.append(prefix + name)

@@ -1,11 +1,9 @@
 // The same function runs in a preview tab and in a browser controlled by a walk.
 (() => {
   function arm({event = "click", buttons, target, area, feedback, ready, timeoutMs}, onExpiry) {
-    // Only these fixed setup messages may leave the document, never a selector error.
     if ("walkTiming" in window) return "Finish the previous action first";
     if (!Element.prototype.checkVisibility) return "Visibility check unavailable";
 
-    // Wall time covered by one or more intervals, clipped to the action.
     function covered(spans, start, end) {
       let cursor = start, total = 0;
       for (const [from, to] of spans.sort((a, b) => a[0] - b[0])) {
@@ -20,8 +18,6 @@
         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
       })) return null;
       const r = el.getBoundingClientRect();
-      // A missing height cannot bring an offscreen slide into view sideways.
-      // Allow fractional rounding only along a dimension that can still grow.
       const pending = el instanceof HTMLImageElement && !el.complete;
       const marginX = pending && !r.width ? 1 : 0;
       const marginY = pending && !r.height ? 1 : 0;
@@ -67,16 +63,13 @@
       const el = document.querySelector(rule);
       return visible(el, usable) && (!usable || region.contains(el)) ? el : null;
     }
-    // A fixed-size box passes hit testing before its image arrives. Even a
-    // broken image can be complete, but it has no intrinsic width.
+    // A broken picture is complete too: https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-complete
     const loaded = image => image.complete && image.naturalWidth > 0;
     function picturesReady(el) {
       if (el instanceof HTMLImageElement) return loaded(el);
       for (const image of el.getElementsByTagName("img")) {
         if (loaded(image)) continue;
         const box = onScreenBox(image);
-        // A pending inline image may have no size yet. A hidden or offscreen
-        // thumbnail does not affect the visible result.
         if (box && (!image.complete || (box.width && box.height))) return false;
       }
       return true;
@@ -92,8 +85,6 @@
     let overhead = 0, delay, finished, readFrame, wake;
     const observers = [], requests = [], tasks = [], frames = [];
     const supported = window.PerformanceObserver?.supportedEntryTypes ?? [];
-    // A reused control can be clickable well before its rows are current. Keep
-    // observing until verification, but sleep between changes once it matches.
     function observeChanges(records) {
       const now = performance.now();
       const before = changes;
@@ -185,14 +176,12 @@
           if (found.closest(opaque) || found.querySelector(opaque)) unavailable = unobservable;
           else if (!picturesReady(found)) unavailable = "result image has not loaded";
         }
-        // Keep a separate visible cue even if the content cannot be timed.
         if (unavailable === unobservable && (first != null || !feedback || priorFeedback))
           return stop(unobservable);
         const el = unavailable ? null : found;
         const cue = feedback && !priorFeedback && first == null && match(feedback, false);
-        // A button can show its selected state before its icon arrives.
         sawFeedback = el || (cue && (!(cue instanceof HTMLImageElement) || loaded(cue)));
-        // A callback precedes paint. Confirm the same usable result on the next frame.
+        // This comes before the paint: https://developer.mozilla.org/docs/Web/API/Window/requestAnimationFrame
         if (el && candidate === el) {
           result = performance.now();
           firstMatch ??= result;
@@ -239,7 +228,6 @@
       delay = now - startAt;
       if (old || match(ready, true)) return stop("result already usable before input");
       priorFeedback = Boolean(prior || (feedback && match(feedback, false)));
-      // An independent keyboard or pointer check belongs to the next action.
       window.addEventListener("keydown", nextInput, true);
       window.addEventListener("pointerdown", nextInput, true);
       mutations.observe(document, {subtree: true, attributes: true, childList: true, characterData: true});
@@ -267,8 +255,6 @@
     window.addEventListener(event, begin, true);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("pagehide", hidden);
-    // The caller independently verifies the result as part of the existing walk.
-    // Give an immediately verified change two frames, bounded by the same deadline.
     async function read(verified) {
       if (reading) throw Error("This action has already been read");
       reading = true;
@@ -302,7 +288,6 @@
     return read;
   }
 
-  // A preview tab or a bridge without a module loader evaluates the file here.
   if (typeof window !== "undefined") {
     if ("beginWalkTiming" in window) throw Error("Timing helper already installed");
     function beginWalkTiming(spec) {
@@ -314,8 +299,6 @@
     return;
   }
 
-  // Keep the observer's deadline in the driver too. A blocked document cannot
-  // fire its own timer. The walk retains ownership of the action and its errors.
   async function timed(page, spec, step) {
     const missing = reason => ({first_ms: null, usable_ms: null, confidence: "unavailable", reason});
     if (typeof setTimeout !== "function" || typeof clearTimeout !== "function") {
@@ -331,8 +314,6 @@
     const deadline = new Promise(resolve => {
       timer = setTimeout(() => {
         expired = true;
-        // Take a partial reading while a slow step continues. Never delay the
-        // step's return for a blocked page or promote a late verification.
         if (handle && !collection) {
           collection = collect(handle, false).then(value => {
             partial = {...value, reason: "observation deadline reached"};
@@ -379,7 +360,6 @@
       clearTimeout(timer);
     }
   }
-  // A driver can use this expression directly even without a module loader.
   if (typeof module !== "undefined") module.exports = timed;
   return timed;
 })();

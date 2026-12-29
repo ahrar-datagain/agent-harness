@@ -31,10 +31,10 @@ from .swap import publish
 class Ended(NamedTuple):
     """How an exchange came out."""
 
-    # The recorded object stands in its place.
     placed: bool
-    # Where what it replaced, or what never got there, is kept.
+    """The recorded object stands in its place."""
     kept: Path | None
+    """What it replaced, or what never got there."""
 
 
 class Unexpected(HarnessError):
@@ -57,13 +57,12 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
     """End an exchange that was begun, by what is at both places now. The destination lock is held.
 
     A place that cannot be read raises, and then everything stays as it is.
+    Only a folder that was recorded with a proof is asked for one.
     """
     plan = record.pending
     if plan is None:
         raise HarnessError("skill_pending_conflict")
     place = kept.area(dest, cross=plan.cross) / plan.stage
-    # Asked for only where one of the two was a folder with a proof. A link needs none,
-    # and a folder that was recorded without one is told by its number, as it was then.
     proof = bool(record.identity.copy_id or (plan.old and plan.old.copy_id))
     here, there = _look(dest.path, proof), _look(place, proof)
     placed = here == record.identity
@@ -79,7 +78,6 @@ def settle(dest: Destination, record: Receipt, timer: clock.Clock) -> Ended:
             timer,
         )
     if not placed and (there == record.identity or here == plan.old):
-        # The exchange was never made, so nothing of it was kept.
         for undone in listed:
             if undone.place == place and undone.object == plan.old:
                 kept.strike(undone)
@@ -133,6 +131,7 @@ def place(
 
     ``old`` is what the caller found there and decided about. If something else
     is there by now, nothing is changed.
+    Only a copy of ours has to be told from an equal one made later. So a link can take a folder's place on every system.
     """
     if swap.closed(dest.path):
         raise HarnessError("skill_folder_closed")
@@ -141,8 +140,6 @@ def place(
         pass
     cross = install.cross_volume(dest)
     work = install.workspace(dest, kept.area(dest, cross=cross), discovery)
-    # Only a copy of the harness's own has to be told from an equal one later. What stood
-    # there is kept whatever it is, so a link can take a folder's place on every system.
     if dest.mode == "copy":
         proven = ownership.stable_identity(work)
         if proven is None:
@@ -159,8 +156,6 @@ def place(
     except FileExistsError:
         raise HarnessError("skill_stage_occupied") from None
     made = _look(stage)
-    # It has to be what was just made: an empty folder, or a link with this text.
-    # Anything else is somebody's, and nothing is written there or taken away.
     if (
         made is None
         or made.mode != dest.mode
