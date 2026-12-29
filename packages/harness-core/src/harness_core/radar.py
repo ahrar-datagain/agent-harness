@@ -41,10 +41,10 @@ from harness_core.errors import HarnessError
 EVENTS: Final[tuple[str, ...]] = ("PostToolUse", "SessionStart", "SessionEnd")
 # What the folder for threads from other machines is called, after the name of its project.
 MOVED: Final = "_moved"
-# Folders that everybody has in their home folder. What lies in one has nothing to do with each other.
+# Folders that everybody has at home. What lies in one has nothing to do with each other.
 _HOME_FOLDERS: Final = frozenset({"Desktop", "Documents", "Downloads"})
 _TEMPORARY: Final = (Path("/tmp"), Path("/private/tmp"))
-# How much is looked at to see whether a folder merely holds projects. One with more in it is no single project.
+# How much is looked at to see if a folder merely holds projects. With more it is no single project.
 _MOST_INSIDE: Final = 10_000
 _MOST_BESIDE: Final = 1_000
 ACP_EVENTS: Final[tuple[str, ...]] = ("PreInvocation", "PostToolUse", "SessionStart")
@@ -113,7 +113,8 @@ CREATE INDEX IF NOT EXISTS claims_by_expiry ON claims(updated_at);
 class DirtyEntry:
     path: str
     repo: str
-    code: str  # two-char git porcelain status (e.g. ' M', '??', 'M ')
+    code: str
+    """The two letters of `git status --porcelain`, such as ` M`, `??` or `M `."""
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,8 @@ def owned_paths(claims: Sequence[ClaimRecord], owners: frozenset[str]) -> list[s
 def reported_claims(
     claims: Sequence[ClaimRecord], *, viewer: str = "", viewer_host: str = ""
 ) -> tuple[list[ClaimRecord], str]:
-    """Compare only direct, live pairs for display. Keep the underlying claims separate."""
+    """Compare only direct, live pairs for display. Keep the underlying claims separate. Two sessions that can message the same
+    host need not have run together."""
     present = {c.thread_id for c in claims}
     if viewer:
         present.add(viewer)
@@ -167,7 +169,6 @@ def reported_claims(
     }
     if viewer_host in present and viewer:
         links[viewer] = viewer_host
-    # Two sessions that can message the same host need not have run together.
     counts = Counter(links.values())
     names = {n: h for n, h in links.items() if counts[h] == 1 and h not in links}
     if not names:
@@ -241,9 +242,9 @@ def _observe_pairings(
     now: int,
     lease_minutes: int,
 ) -> None:
+    """A conflict stays unresolved for the whole lease. Recency alone cannot choose a host, and a previously learned link never
+    counts as fresh evidence."""
     ensure_actor_links(db)
-    # A conflict stays unresolved for the whole lease. Recency alone cannot
-    # choose a host. Never consume a previously learned link as fresh evidence.
     db.execute(
         """INSERT INTO actor_links(native_id,scope,provider,kind,host_id,observed_at,expires_at,source)
            SELECT key,?,?,value,?,?,?,'cli' FROM json_each(?) WHERE true
@@ -303,7 +304,8 @@ def git_folder(repo: Path) -> Path | None:
 
 
 def repo_owner(repo: Path) -> Path | None:
-    """Identify a repository by its main checkout, even if a linked slot has gone."""
+    """Identify a repository by its main checkout, even if a linked slot has gone. A submodule's Git directory can be under the
+    slot, in `modules/<name>`. A separate Git directory or a submodule is its own checkout."""
     dotgit = repo / ".git"
     if not dotgit.is_file():
         return repo if dotgit.is_dir() else None
@@ -311,10 +313,8 @@ def repo_owner(repo: Path) -> Path | None:
     if gitdir is None:
         return None
     parts = gitdir.parts
-    # A submodule's Git directory can be under the slot, in modules/<name>.
     if len(parts) > 3 and parts[-3:-1] == (".git", "worktrees"):
         return gitdir.parents[2]
-    # A separate Git directory or a submodule is its own checkout.
     return repo if gitdir.is_dir() else None
 
 
@@ -334,13 +334,13 @@ def _project_of(folder: Path) -> Path:
 
     T3 moves a thread only into a repository. So beside a project with several of them lies an empty one, `NAME_moved`,
     that ignores every file. Whoever works in one of its folders works in the project: claims and locks are the same.
+    Agents add lines of their own to what is ignored.
     """
     name = folder.name.removesuffix(MOVED)
     project = folder.with_name(name) if name else folder
     if project == folder or (project / ".git").exists() or not project.is_dir():
         return folder
     try:
-        # Agents add lines of their own.
         ignored = (folder / ".git/info/exclude").read_text(encoding="utf-8").split("\n")
     except OSError, UnicodeDecodeError:
         return folder
@@ -357,6 +357,8 @@ def _canonical_workspace(
     owner: Callable[[Path], Path | None],
     children: Callable[[Path], list[Path]],
 ) -> Path:
+    """In a multi-repo T3 task folder the child repos are linked worktrees that point back to sibling repos under one workspace
+    folder. A single one shows a task folder only of a workspace: what merely holds projects has none."""
     r = root.resolve()
     if (r / ".git").is_file():
         return _project_of(owner(r) or r)
@@ -364,8 +366,6 @@ def _canonical_workspace(
         return _project_of(r)
     if _is_container_excluded(r):
         return r
-    # Multi-repo T3 Task Folder: child repos are linked worktrees pointing back to sibling repos
-    # under one canonical parent workspace folder.
     around: Path | None = None
     for child in children(r):
         main = owner(child)
@@ -373,7 +373,6 @@ def _canonical_workspace(
             if around is not None:
                 return around
             around = main.parent
-    # A single one shows a task folder only of a workspace. What merely holds projects has none.
     return r if around is None or merely_holds(around) else around
 
 
@@ -662,8 +661,10 @@ class Around(NamedTuple):
     """The folder around a workspace, for which claims and locks in this workspace can be kept as well."""
 
     folder: Path
-    below: str  # How the paths of this workspace begin there.
-    shared: bool  # What names no file can be about this workspace too.
+    below: str
+    """How the paths of this workspace begin there."""
+    shared: bool
+    """What names no file can be about this workspace too."""
 
     def store(self, config: paths.HarnessPaths, kind: str) -> Path:
         return config.state / kind / (inbox.identity(self.folder) + ".sqlite3")
@@ -967,12 +968,13 @@ def _index_entries(slot: Path, *, repair: bool = False) -> list[str]:
 def _record_thread_workspace(
     config: paths.HarnessPaths, thread_id: str, workspace: Path
 ) -> None:
-    """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1)."""
+    """Remember which workspaces a thread claimed so SessionEnd releases all of them in O(1). A linked checkout can be removed
+    before its last SessionEnd arrives. The lock is the one of `files.update_state`. The index is read again before truncated
+    JSON is repaired, and an unsafe file, such as a link, is never replaced."""
     from harness_core.errors import render
 
     slot = _thread_index_slot(config, thread_id)
     try:
-        # A linked checkout can be removed before its last SessionEnd arrives.
         ws_str = str(canonical_workspace(workspace))
         try:
             if ws_str in _index_entries(slot):
@@ -981,8 +983,6 @@ def _record_thread_workspace(
             if exc.code != "state_file_invalid":
                 raise
         files.ensure_private_dir(slot.parent, base=config.state)
-        # Same lock as files.update_state. Re-read before repairing truncated JSON,
-        # and never replace unsafe files (including symlinks).
         with files.exclusive_lock(slot.parent / f".{slot.name}.lock", timeout_s=1.0):
             current = _index_entries(slot, repair=True)
             if ws_str not in current:
@@ -1001,7 +1001,8 @@ def release_thread_everywhere(
     extra_workspace: Path | None = None,
     state: Path | None = None,
 ) -> int:
-    """Close each workspace once, including indexes left by native hooks."""
+    """Close each workspace once, including indexes left by native hooks. If one fails the pointers to the workspaces stay, so
+    that it can be tried again."""
     from harness_core.errors import render
 
     ids = actor_ids(thread_id) if isinstance(thread_id, Actor) else owner_ids(thread_id)
@@ -1031,7 +1032,6 @@ def release_thread_everywhere(
         except (OSError, ValueError, RuntimeError, sqlite3.Error, HarnessError) as exc:
             failed = True
             print("warning radar release " + render(exc), file=sys.stderr)
-    # Keep workspace pointers available for retry on partial failure.
     cleanup = [] if failed else indexes
     roots = {config.state / "radar"}
     if state is not None:
@@ -1153,6 +1153,7 @@ def _release_claims(
     ids: frozenset[str],
     raw_paths: Sequence[str | Path] | None = None,
 ) -> int:
+    """One's own go first: a store of the folder around that cannot be read must not keep those."""
     ws = workspace.resolve()
     owners = json.dumps(sorted(ids))
     query = "DELETE FROM claims WHERE thread_id IN (SELECT value FROM json_each(?))"
@@ -1182,7 +1183,6 @@ def _release_claims(
                     WHERE NOT EXISTS (SELECT 1 FROM claims WHERE thread_id=j.value))""",
                 (owners,),
             )
-    # After one's own: a store of the folder around that cannot be read must not keep those.
     there = around(ws)
     if there and (
         mine := [
@@ -1882,6 +1882,8 @@ def _format_repo_chip(r: dict[str, Any]) -> str:
 
 
 def format_radar_text(data: dict[str, Any]) -> str:
+    """What Git has remarked closes nothing. A newer Git can say something that matters all the same, so somebody has to see
+    it."""
     checkout = str(data.get("checkout", "root"))
     canon = str(data.get("canonical_workspace", data["workspace"]))
     header = f"Workspace: {data['workspace']}"
@@ -1907,7 +1909,6 @@ def format_radar_text(data: dict[str, Any]) -> str:
         lines.append(
             f"{repo['repo']} local branches absent on remote: {repo['local_branches_absent_remote'] if repo['local_branches_absent_remote'] is not None else 'unknown'}"
         )
-        # It closes nothing. A newer Git can say something that matters all the same, so somebody has to see it.
         lines.extend(f"{repo['repo']}: {one}" for one in repo.get("remarks", [])[:3])
     for issue in inventory.get("issues", []):
         lines.append(f"NOT READY {parity.describe(issue)}. Run {issue['next_command']}")
@@ -2022,18 +2023,17 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
 
 
 def model_reminders(config: paths.HarnessPaths) -> list[str]:
-    """Notice and judge new versions. Say what changed, then what waits, each once."""
+    """Notice and judge new versions. Say what changed, then what waits, each once. The record belongs to this machine's own
+    state. A brief for another one, as a test asks for, must neither read nor write it. Without T3, or with settings that it
+    cannot use, nothing is said: `harness roster` explains that."""
     from harness_core import catalog, line_versions, version_news, version_trials
 
     if config.state != paths.resolve().state:
-        # The record belongs to this machine's own state. A brief for another
-        # one, as a test asks for, must neither read nor write it.
         return []
     snapshot = catalog.Catalog()
     try:
         record = line_versions.load(wait=0) if snapshot.problem else None
         if record and not (record.lines or record.broken):
-            # No T3 here, or settings it cannot use. `harness roster` explains that.
             return []
         look = version_trials.advance(snapshot, brief=True)
         return [*version_news.lines(look), *version_trials.waiting(look)]
@@ -2624,7 +2624,9 @@ def build_review_packet(
 
     It shows what was changed after the commit `since`, or else since the branch began. A reader is sent to these files and
     reads more of them than is shown. So nothing goes out at all (`change_shown.Held`) as long as anything in them may not,
-    wherever it stands and whoever has put it there, or if nobody could look for that."""
+    wherever it stands and whoever has put it there, or if nobody could look for that. The room is for what is critical first,
+    in whichever repository that is. If the caller has attached no context, the documents at the top of the repositories are
+    looked up. Each line of a diff begins with a sign or a word of Git, so none ends the block."""
     from harness_core import change_shown
 
     leaks = [one for one in (*report.get("leak_hits", ()), *report.get("leaks_now", ())) if rules is None or rules.looks_for(one["pattern"])]  # fmt: skip
@@ -2655,7 +2657,6 @@ def build_review_packet(
         repo: [p for p in rpaths if _in_workspace(ws, repo, p) in risky]
         for repo, rpaths in by_repo.items()
     }
-    # The room is for what is critical first, in whichever repository that is.
     for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):  # fmt: skip
         change = change_shown.shown(
             repo,
@@ -2672,7 +2673,6 @@ def build_review_packet(
         changes += [change.text] if change.text else []
         room -= len(change.text)
 
-    # Discover top-level architecture/repo docs when caller did not pre-attach context.
     arch_docs: list[str] = []
     if context is not None:
         arch_docs = cast(list[str], context.get("architecture_docs", []))
@@ -2743,7 +2743,6 @@ def build_review_packet(
     lines.append("## Path-Scoped Diff")
     lines += about
     if changes:
-        # Each line of it begins with a sign or a word of Git, so none ends the block.
         lines += ["```diff", *(text.rstrip("\n") for text in changes), "```"]
     return "\n".join(lines)
 
@@ -2818,6 +2817,7 @@ def _merge_pending_notice(
     files.ensure_private_dir(slot.parent, base=state)
 
     def _update(raw: files.JSON) -> files.JSON:
+        """Only the last notices are kept, so that what waits stays bounded."""
         cur = raw if isinstance(raw, dict) else {}
         raw_cols = cur.get("collisions")
         cols: list[str] = (
@@ -2835,7 +2835,6 @@ def _merge_pending_notice(
         )
         if watchdog_text and watchdog_text not in wd_list:
             wd_list.append(watchdog_text)
-        # Cap stored notices so pending state stays bounded.
         trimmed_cols = cast(list[files.JSON], cols[-3:])
         trimmed_wd = cast(list[files.JSON], wd_list[-2:])
         return {
@@ -2998,13 +2997,13 @@ def _shadow_status(conn: sqlite3.Connection | None, actor: Actor) -> str:
 
 
 def _moved_here(folder: Path) -> str:
-    """Completes the folder of a thread that has just come from another machine, and says where its work is now."""
+    """Completes the folder of a thread that has just come from another machine, and says where its work is now. Whatever goes
+    wrong, a session starts without this line rather than not at all."""
     from harness_core import move_there
 
     try:
         return move_there.welcome(folder)
     except Exception as exc:
-        # Whatever it is, a session starts without this line rather than not at all.
         print("warning moved thread " + type(exc).__name__, file=sys.stderr)
         return ""
 

@@ -192,11 +192,11 @@ def _both(one: tuple[str, ...], other: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _rules(checkout: Path, *, own: bool) -> MemoryPolicy:
+    """Closed until it is corrected. Which repository of this workspace it is, is said. Of another one only that it is another
+    one: its name and its table are nobody's business here."""
     try:
         return policies.load(checkout)
     except HarnessError as exc:
-        # Closed until it is corrected. Which repository of this workspace it is, is said. Of another one only that it is
-        # another one: its name and its table are nobody's business here.
         named = {**exc.detail, "repository": checkout.name}
         raise HarnessError(
             exc.code, detail=named if own else {"repository": "another_project"}
@@ -413,8 +413,7 @@ def copy_folder(config: paths.HarnessPaths) -> Path:
 
 def _keeper(config: paths.HarnessPaths) -> tuple[str | None, str]:
     """The other machine that is set to keep the notes of all, or why there is none. None for the name if it is this one:
-    then its own notes are those of all, and no copy counts."""
-    # Only for whoever asks for these notes.
+    then its own notes are those of all, and no copy counts. What this needs is loaded only for whoever asks for these notes."""
     from harness_core import machines, neighbours
 
     try:
@@ -484,7 +483,8 @@ def readers(store: Store) -> tuple[str, ...]:
 
 
 def may_read(store: Store, provider: str) -> bool:
+    """Those of a machine are screened with the private list each time instead."""
     if store.scope == "machine":
-        return True  # screened with the private list each time instead
+        return True
     allowed = readers(store)
     return "any" in allowed or provider in allowed

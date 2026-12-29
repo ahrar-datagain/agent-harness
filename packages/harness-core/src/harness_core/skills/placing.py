@@ -221,17 +221,20 @@ def is_ours(dest: Destination) -> bool:
     return its is not None and Visit(None).compare(dest.path, pin, its, bounded=True) is None  # fmt: skip
 
 
+def was_moved(dest: Destination) -> bool:
+    """Whether `put_aside` was stopped after its move, with the receipt still here. A copy that somebody else took away wasn't."""
+    record = dest.read({})
+    if record is None or record.pending or identify(dest.path) is not None:
+        return False
+    listed = kept.entries(dest.private)[0]
+    return any(one.object == record.identity == identify(one.place) for one in listed)
+
+
 def forget_moved(dest: Destination) -> bool:
-    """Forget a copy that `put_aside` had moved when it was stopped. One that somebody else took away stays on record."""
     with files.exclusive_lock(dest.private / "install.lock"):
-        record = dest.read({})
-        if record is None or record.pending or identify(dest.path) is not None:
-            return False
-        listed = kept.entries(dest.private)[0]
-        if not any(one.object == record.identity == identify(one.place) for one in listed):  # fmt: skip
-            return False
-        dest.forget()
-    return True
+        if gone := was_moved(dest):
+            dest.forget()
+    return gone
 
 
 def put_aside(dest: Destination, timer: clock.Clock, discovery: set[Path]) -> bool:
