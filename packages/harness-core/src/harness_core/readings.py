@@ -200,6 +200,7 @@ class Reading(NamedTuple):
     ended: float
     target: Row
     handed: float = 0.0
+    ticket: str = ""
 
     def counted(self) -> str:
         """How many findings of each weight are open."""
@@ -414,11 +415,11 @@ def everywhere(state: Path, now: float, tips: Collection[str] = (), *, wait: flo
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'reading_hands'").fetchone():  # fmt: skip
             ask = "SELECT thread, tip, why FROM reading_hands WHERE over = 0 AND why <> '' ORDER BY at DESC LIMIT ?"
             found["waits"] = [dict(row) for row in db.execute(ask, (MOST,))]
-            ask = """SELECT r.id, h.at FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
+            ask = """SELECT r.id, h.at, iif(json_valid(h.about), h.about ->> '$.ticket', '') FROM json_each(?) k CROSS JOIN readings r ON r.id = k.value
                        JOIN reading_hands h ON h.thread = r.thread AND h.tip = r.tip"""
-            handed = dict(db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),)).fetchall())  # fmt: skip
+            handed = {id_: (at, ticket or "") for id_, at, ticket in db.execute(ask, (json.dumps([one["id"] for one in found["readings"]]),))}  # fmt: skip
             for one in found["readings"]:
-                one["handed"] = handed.get(one["id"], 0.0)
+                one["handed"], one["ticket"] = handed.get(one["id"], (0.0, ""))
             ask = """SELECT thread, tip, unit, lead, coalesce(json_extract(about, '$.said'), at) AS said,
                             json_extract(about, '$.piece.repo') AS repo
                      FROM reading_hands WHERE over = 0 AND json_valid(about)
@@ -441,7 +442,7 @@ def _add(known: Known, machine: str, said: Row, shift: float) -> None:
             "model": model,
         }
         whose |= {name: row[name] + shift if row.get(name) else 0.0 for name in ("ended", "handed")}  # fmt: skip
-        about = row | whose
+        about = {"ticket": ""} | row | whose
         known.add(Reading(**{name: about[name] for name in Reading._fields}))
     for row in said.get("plans", ()):
         lead, when = (machine, row["lead"]), row["at"] + shift

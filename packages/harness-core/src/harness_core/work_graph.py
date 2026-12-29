@@ -273,7 +273,7 @@ class Look:
             self.read_in[world.now(reading.lead), reading.unit].add(reading.repo)
         self.closed: dict[Address, str] | None = None
         self.old: list[str] = []
-        self.keys = {key for _, said in world.tickets.values() for key in said.get("keys", ())}  # fmt: skip
+        self.keys = world.keys
         self.landed: set[str] = set()
         self.goes: set[str] = set()
         self.unseen: set[str] = set()
@@ -734,9 +734,10 @@ class Look:
 
     def _handed(self, who: Who, unit: str, hand: _Hand, open_: bool) -> Unit:
         """What became of a hand-in, and what comes next."""
-        one = self._unit(who, unit, self.lines.get((who.address, unit)))
+        line, read = self.lines.get((who.address, unit)), self.reads.of(hand.tip)
+        one = self._unit(who, unit, line)
         one.tip, one.since, one.now, one.closed = hand.tip, hand.began, False, not open_
-        read = self.reads.of(hand.tip)
+        one.ticket = next((x.ticket for x in (line, read) if x and x.tip == hand.tip and x.ticket), one.ticket)  # fmt: skip
         lead, whom = one.lead or self.lead, self._hears(one)
         if lead and (not read or read.state == readings.VOID):
             read = self._earlier(who.address, lead, unit, hand) or read
@@ -744,7 +745,6 @@ class Look:
         said = (read.ended or read.when) if read else 0.0
         if self._goes((who.address, unit)):
             self.unconfirmed.pop((who.address, hand.tip), None)
-            line = self.lines.get((who.address, unit))
             told = self.world.mark(line.key).first if line else 0.0
             one.since = self.came.get(hand.tip, Came(told or hand.began)).line
             one.state, one.next, one.by = GOING, "goes live by itself", "the harness"

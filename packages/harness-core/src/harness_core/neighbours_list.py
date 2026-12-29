@@ -56,6 +56,7 @@ NEW: Final = (
     "whose hand-in waits for a reader",
     "a question or a stopped thread of a kind that only a newer harness knows",
     "of each thread that rests its last words and whether something of its own wakes it, and when T3 told a lead of an end",
+    "on which ticket a hand-in and its reading stand",
 )
 """One line for every field that is new in `plain` since its 17th form, however deep, the newest last. It is a list and no number, because
 two branches once raised the same number to the same value, and Git put them together without a word. Two new lines clash: keep both."""
@@ -440,6 +441,7 @@ def _desk(said: Any) -> Row:
             "asked": literal(row.get("asked")),
             "seen": literal(row.get("seen")),
             "different": _texts(160)(row.get("different")),
+            "ticket": _texts(30)(row.get("ticket")),
         }
         return {
             **{"thread": _id(row["thread"]), "lead": _addresses(row["lead"])},
@@ -539,6 +541,7 @@ def _readings(said: Any) -> Row:
             **{
                 "ended": _time(row.get("ended", 0)),
                 "handed": _time(row.get("handed", 0)),
+                "ticket": _texts(30)(row.get("ticket")),
                 "target": target_from(row.get("target", {})),
             },
         }
