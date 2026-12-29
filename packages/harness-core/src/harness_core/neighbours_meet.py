@@ -205,7 +205,7 @@ def _goes_on(db: Any, theirs: Row, here: str, now: float) -> None:
     given: dict[str, int] = theirs["machines"].get(here, {}).get("parts", {})
     empty = packed({}, now)
     db.executemany(
-        """INSERT INTO parts SELECT ?1, ?2, ?3 + 1, ?4, ?5
+        """INSERT INTO parts(machine, name, number, at, said) SELECT ?1, ?2, ?3 + 1, ?4, ?5
             WHERE ?6 OR EXISTS(SELECT 1 FROM parts WHERE machine = ?1 AND name = ?2)
            ON CONFLICT(machine, name) DO UPDATE SET number = ?3 + 1 WHERE number < ?3""",
         [
@@ -255,7 +255,7 @@ def _take(db: Any, theirs: Row, rows: object, here: str, now: float) -> bool:
     ]
     woke(db, {id_: when for id_, _, _, when in heard}, now)
     db.executemany(
-        "INSERT INTO machines VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
+        "INSERT INTO machines(id, name, first, heard) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET name = ?2, heard = ?4",
         heard,
     )
     new = take_in(db, rows, theirs["id"], here, now)
@@ -328,7 +328,8 @@ class _Line:
                 _only_once(db, name, id_)
                 line = name, now, ANSWER_S, "", "", id_
                 db.execute(
-                    "INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line
+                    "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+                    line,
                 )
                 _goes_on(db, theirs, mine["id"], now)
                 lacks = _lacks(db, theirs, now)
@@ -376,7 +377,10 @@ def _only_once(db: Any, name: str, id_: str) -> None:
 def cannot(db: Any, name: str, why: str) -> None:
     """Say why this machine meets nobody, where the machines stand that were not reached."""
     line = name, time.time(), 0, "", why, ""
-    db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
+    db.execute(
+        "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+        line,
+    )
 
 
 def second(state: Path) -> bool:
@@ -514,7 +518,10 @@ class Teller:
                 about["rest"] = min(AGAIN_S, 2 * last) if before else ONCE_MORE_S
                 about["id"] = about["id"] or id_
             line = name, began, about["rest"], news, problem, about["id"]
-            db.execute("INSERT OR REPLACE INTO lines VALUES(?, ?, ?, ?, ?, ?)", line)
+            db.execute(
+                "INSERT OR REPLACE INTO lines(name, tried, rest, sent, problem, id) VALUES(?, ?, ?, ?, ?, ?)",
+                line,
+            )
         self.back.set()
         if new and not touched():
             from harness_core import live

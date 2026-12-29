@@ -3451,7 +3451,7 @@ def save_walk(
     """Record one walk sent to Colophon, before it is sent, and again in the same ``row`` once proven."""
     with open_db(config, workspace, write=True) as conn:
         return conn.execute(
-            "INSERT INTO walks VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
+            "INSERT INTO walks(id, subject, walk_json, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE"
             " SET walk_json = excluded.walk_json, updated_at = excluded.updated_at"
             " RETURNING id",
             (row, subject, json.dumps(walk), int(time.time())),

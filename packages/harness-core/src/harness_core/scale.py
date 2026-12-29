@@ -356,11 +356,11 @@ def acp_context(event: str, payload: dict[str, Any], state: Path) -> str:
 
 def _beside(what: str, ask: Callable[[], str]) -> str:
     """What one of those that come along says. One that fails takes nothing from the others, and is named."""
-    try:
+    from harness_core import unsaid
+
+    with unsaid.noted(what):
         return ask()
-    except Exception as exc:
-        print(f"{what} not shown ({type(exc).__name__}).", file=sys.stderr)
-        return ""
+    return ""
 
 
 def hook() -> None:

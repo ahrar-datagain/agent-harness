@@ -203,7 +203,7 @@ def tell(
         if (key in lies if at == READY else at > now - KEPT_S)
     ]
     db.execute("DELETE FROM pulls")
-    db.executemany("INSERT INTO pulls VALUES(?, ?, ?)", keep)
+    db.executemany("INSERT INTO pulls(me, url, at) VALUES(?, ?, ?)", keep)
     from harness_core.neighbours_list import keep as remember
 
     lacks = {
@@ -370,7 +370,7 @@ def _not_yet(state: Path, me: str, rows: list[Row], now: float) -> list[Row]:
         old = [row for row in rows if row["old"] and _OLD not in done]
         said = [row["url"] for row in new[:MOST]] + ([_OLD] if old else [])
         db.executemany(
-            "INSERT OR REPLACE INTO pulls VALUES(?, ?, ?)",
+            "INSERT OR REPLACE INTO pulls(me, url, at) VALUES(?, ?, ?)",
             [(who, url, now) for url in said],
         )
         return new + old

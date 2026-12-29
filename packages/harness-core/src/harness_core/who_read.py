@@ -78,6 +78,11 @@ class Word(NamedTuple):
         return [*self[:4], int(self.yes), json.dumps(self.ids), self.at, neighbours_list.join(self.who), self.model]  # fmt: skip
 
 
+_WORDS: Final = (
+    "SELECT place, line, nth, unit, yes, ids, at, who, model FROM read_words"
+)
+
+
 def _word(row: Sequence[Any], shift: float = 0, machine: str = "") -> Word:
     place, line, nth, unit, yes, ids, at, who, model = row
     return Word(place, line, nth, unit, bool(yes), tuple(json.loads(ids)), at + shift, neighbours.address(who), model, machine)  # fmt: skip
@@ -107,7 +112,7 @@ def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
         new += [Word(one.id, *w, one.at, one.reader, model) for w in read_words.said(one.text) if own or not w.yes]  # fmt: skip
     with migration_view.writing(state, at, also=_DDL) as db:
         had = db.execute("SELECT count(*) FROM read_words").fetchone()
-        db.executemany("INSERT OR IGNORE INTO read_words VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
+        db.executemany("INSERT OR IGNORE INTO read_words(place, line, nth, unit, yes, ids, at, who, model) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [w.row() for w in new])  # fmt: skip
         news = had != db.execute("SELECT count(*) FROM read_words").fetchone()
         db.execute("DELETE FROM read_words WHERE at < ?", (now - KEPT_S,))
         db.execute("DELETE FROM read_ids WHERE at < ?", (now - KEPT_S,))
@@ -143,7 +148,7 @@ def everywhere(state: Path, of: str, now: float) -> dict[str, Row]:
         why = str(kept.get("why", ""))
         if of == (of := f"{midnight:.0f} {kept.get('of', 0)} {why}".strip()):
             return {}
-        rows = [_word(row) for row in db.execute("SELECT * FROM read_words")]
+        rows = [_word(row) for row in db.execute(_WORDS)]
     said: dict[bool, list[Any]] = {True: [], False: []}
     for w in rows:
         w = w if older_read.safe(w.unit) else w._replace(unit="")
@@ -200,7 +205,7 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
     here, missing, words = threads.machine(), list[Silent](), list[Word]()
     with migration_view.opened(store(state)) as db:
         kept: Row = migration_view.kept(db, "cursor", "why") if db else {}
-        words += [_word(row) for row in db.execute("SELECT * FROM read_words")] if db else []  # fmt: skip
+        words += [_word(row) for row in db.execute(_WORDS)] if db else []  # fmt: skip
     last = kept.get("cursor", {}).get("at", 0.0)
     if why := kept.get("why") or ("" if now - last < LATE_S else f"it has not looked since {clock(last)}" if last else "it has never looked"):  # fmt: skip
         missing.append(Silent(here, "this machine", why, itself=True))
@@ -310,7 +315,7 @@ def _patches(state: Path, repo: Path, ids: Collection[str], now: float) -> dict[
 def _keep(state: Path, about: str, found: Mapping[str, str], now: float) -> None:
     if found:
         with migration_view.writing(state, store(state), also=_DDL) as db:
-            db.executemany("INSERT OR REPLACE INTO read_ids VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
+            db.executemany("INSERT OR REPLACE INTO read_ids(about, id, said, at) VALUES(?, ?, ?, ?)", [(about, x, said, now) for x, said in found.items()])  # fmt: skip
 
 
 def _deeper(repo: Path, deep: Collection[tuple[str, str]], ends_at: Mapping[str, Collection[str]]) -> set[tuple[str, str]]:  # fmt: skip
