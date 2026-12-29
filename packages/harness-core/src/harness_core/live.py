@@ -185,6 +185,11 @@ class Run:
         return f"LIVE-{self.id}"
 
 
+def names_commit(command: str) -> bool:
+    """Whether a command of the project says which commit it means. Any other one sees the files that lie in the main checkout."""
+    return bool(_GIVEN.search(command))
+
+
 def _wrong(key: str, reason: str) -> HarnessError:
     return workspace_policy.invalid(".harness.toml", f"{SECTION}.{key}", reason)
 
@@ -449,7 +454,7 @@ def ready(config: paths.HarnessPaths, root: Path, how: Plan, old: str, now: floa
     commit = _newest(tip, since, good)
     if commit and commit != tip:
         commit = ready(config, root, how, old, now, by_hand, commit).commit
-    if commit and commit != tip and (whole := next((x for x in ("put", "check") if getattr(how, x) and not _GIVEN.search(getattr(how, x))), "")):  # fmt: skip
+    if commit and commit != tip and (whole := next((x for x in ("put", "check") if getattr(how, x) and not names_commit(getattr(how, x))), "")):  # fmt: skip
         waits[f"`{whole}` doesn't say $COMMIT, so it means all that is on the main line, and that isn't ready as a whole."] = None  # fmt: skip
         commit = ""
     if not by_hand and (last := _barred(config, root, old, commit or tip, since)):
@@ -927,12 +932,19 @@ class Go:
         return self._unseen(one, " ".join([*ways, *wrong])) if ways or wrong else []
 
     def _checks(self, one: Run) -> tuple[list[str], bool]:
-        """What the check of the project says against it, and whether that is only that nobody could say it."""
+        """What the check of the project says against it, and whether that is only that nobody could say it. One that doesn't name `$COMMIT`
+        says something of this version only if that lies in the main checkout from its beginning to its end. Landing moves it on meanwhile."""
         from harness_core import landing
 
         if not self.how.check or landing.Lands(self.config, self.root).green(one.old, one.new):  # fmt: skip
             return [], False
-        said = call(self.how.check, self.root, self._env(one), self.how.limit_s, self._log(one), stop=self.stop)  # fmt: skip
+
+        def lies() -> bool:
+            return names_commit(self.how.check) or _commit(self.root, "HEAD") == one.new
+
+        said = call(self.how.check, self.root, self._env(one), self.how.limit_s, self._log(one), stop=self.stop) if lies() else None  # fmt: skip
+        if not said or not lies():
+            return ["Nobody could check it: `check` doesn't say $COMMIT, so it sees the main checkout, and another version lies there"], True  # fmt: skip
         if said.code in (None, AGAIN):
             return [f"Nobody could check it: {said.last}"], True
         return [f"The check says no: {said.last}"] if said.code else [], False
