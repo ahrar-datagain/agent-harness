@@ -50,8 +50,12 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
                 warning="Ignoring invalid starts.toml. Put provider and until above [repos]."
             )
         provider, until = data.pop("provider"), data.pop("until")
-        if "repo" in data and "repos" not in data:
-            data["repos"] = {data.pop("repo"): data.pop("project", "")}
+        single = "repo" in data and "repos" not in data
+        if single:
+            root = data.pop("repo")
+            data["repos"] = {
+                root if isinstance(root, str) else "": data.pop("project", "")
+            }
         projects = data.pop("repos")
         if (
             data
@@ -70,8 +74,13 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
                 or not label.isprintable()
                 or label != label.strip()
             ):
+                entry = (
+                    "repo and the optional project name"
+                    if single
+                    else f"entry {number} in [repos]"
+                )
                 return Preference(
-                    warning=f"Ignoring invalid starts.toml. Check entry {number} in [repos]. Use a full Git root ID and a plain display name."
+                    warning=f"Ignoring invalid starts.toml. Check {entry}. Use a full Git root ID and a plain display name."
                 )
             names.append(label or repo)
         if now >= until.timestamp():
@@ -92,7 +101,7 @@ def read(config: paths.HarnessPaths, now: float) -> Preference:
         RecursionError,
     ):
         return Preference(
-            warning="Ignoring invalid starts.toml. Supply repo, provider and an offset date-time for until."
+            warning="Ignoring invalid starts.toml. Set provider and until with a UTC offset. Use either [repos] or a single repo with an optional project name."
         )
 
 
