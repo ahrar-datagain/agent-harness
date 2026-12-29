@@ -181,9 +181,6 @@ class Run:
         return f"LIVE-{self.id}"
 
 
-# --- what a project says ---------------------------------------------------------------------------------------------
-
-
 def _wrong(key: str, reason: str) -> HarnessError:
     return workspace_policy.invalid(".harness.toml", f"{SECTION}.{key}", reason)
 
@@ -224,9 +221,6 @@ def read(table: Mapping[str, Any]) -> Plan:
 
 def plan(root: Path) -> Plan:
     return read(workspace_policy.load_section(root, SECTION))
-
-
-# --- commands of a project -------------------------------------------------------------------------------------------
 
 
 class Said(NamedTuple):
@@ -326,9 +320,6 @@ def seen(root: Path) -> str:
         log.unlink(missing_ok=True)
 
 
-# --- what is known of the versions of a project ----------------------------------------------------------------------
-
-
 def store(config: paths.HarnessPaths, root: Path) -> Path:
     """All worktrees of a repository have one."""
     name = own_changes.identity(root)[:16]
@@ -360,9 +351,6 @@ def _keep(config: paths.HarnessPaths, root: Path, one: Run, *, new: bool = False
         if there := new or at < len(all_):
             all_[at : at + 1] = [one]
     return there
-
-
-# --- what is ready ---------------------------------------------------------------------------------------------------
 
 
 class Ready(NamedTuple):
@@ -546,9 +534,6 @@ def _newest(tip: str, since: Mapping[str, _Commit], good: Collection[str]) -> st
     return last
 
 
-# --- what takes seconds ----------------------------------------------------------------------------------------------
-
-
 def _there(command: str, at: Path) -> bool:
     """Whether the program that a command begins with is there. What the shell itself knows is there as well."""
     word = next((x for x in command.split() if not re.fullmatch(r"\w+=\S*", x)), "")
@@ -651,9 +636,6 @@ class _files_of:
         shutil.rmtree(self.at, ignore_errors=True)
 
 
-# --- whether something got worse -------------------------------------------------------------------------------------
-
-
 class Look(NamedTuple):
     # Each sign by its words without numbers, so that "3 failed" and "4 failed" are one.
     bad: dict[str, str]
@@ -688,9 +670,6 @@ def _of_place(sign: str, all_: Collection[str]) -> str:
     """The place that a sign names, as in `NAME: what is wrong`."""
     name = sign.partition(":")[0].strip()
     return name if name in all_ else ""
-
-
-# --- one version from here to there ----------------------------------------------------------------------------------
 
 
 class Go:
@@ -1249,9 +1228,6 @@ class Go:
             desk.spread(state, at)
 
 
-# --- by itself -------------------------------------------------------------------------------------------------------
-
-
 def mine(config: paths.HarnessPaths, how: Plan) -> bool:
     """Whether this is the machine that brings it out. Two at once would both do it, so it is the one that the project names, or else
     the one that keeps the commits of all."""
@@ -1335,9 +1311,6 @@ def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
     processes.apart(call_)
 
 
-# --- a piece that doesn't get through -------------------------------------------------------------------------------
-
-
 def cut(root: Path, base: str, tip: str, found: Collection[str]) -> str:
     """Which part of a piece could go out now, although a reader has said no to it twice: the commits that no finding is about and that
     share no file with those. Empty if there is none, or if a finding names no file."""
@@ -1360,9 +1333,6 @@ def cut(root: Path, base: str, tip: str, found: Collection[str]) -> str:
         return ""
     names = ", ".join(id_[:9] for id_ in goes[:4]) + (f" and {len(goes) - 4} more" if len(goes) > 4 else "")  # fmt: skip
     return f"The second no. {len(goes)} of {len(all_)} commits could go out now: {names}. No finding is about them, and they share no file with the others. Say yes and the writer hands in just these, with nothing added, and the rest becomes a piece of its own."
-
-
-# --- what a person sees ----------------------------------------------------------------------------------------------
 
 
 def _on_ticket(root: Path, one: Run) -> str:

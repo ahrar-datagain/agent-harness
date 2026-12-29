@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple, Never
 
 from harness_core import files, installation, leak, paths, skills
+from harness_core.clock import SYSTEM
 from harness_core.errors import HarnessError, Roots, relativise
 from harness_core.leak.denylist import WORD_HINT
 from harness_core.leak.scan import Scanner
@@ -25,6 +26,7 @@ from harness_core.skills import (
     move,
     ownership,
     placements,
+    placing,
     presence,
     tree,
     validation,
@@ -1197,7 +1199,7 @@ class ReleaseRows:
     rows: list[skills.Row]
     notes: dict[tuple[int, int], Refusal]
     retired: list[tuple[int, str, str]]
-    removed: list[tuple[int, str]]
+    removed: list[tuple[int, str, bool]]
 
 
 def _ways(
@@ -1524,7 +1526,7 @@ def _release_rows(
     position = {name: index for index, name in enumerate(names)}
     notes: dict[tuple[int, int], Refusal] = {}
     retired: list[tuple[int, str, str]] = []
-    removed: list[tuple[int, str]] = []
+    removed: list[tuple[int, str, bool]] = []
     earlier: set[str] = set()
     listed: dict[tuple[int, int], placements.Placement] = {}
     inside = [home.skills_dir.resolve() for home in homes]
@@ -1550,13 +1552,17 @@ def _release_rows(
                 place = inside[row.home] / row.skill
                 link = ownership.Destination(place, records, root / "skills" / row.skill, store.releases, "link")  # fmt: skip
                 goes, why = row.kind == "release_link" or begun, ""
-                if goes and repair:
-                    try:
+                try:
+                    if row.kind == "copy" and not repair:
+                        goes = placing.is_ours(link)
+                    elif row.kind == "copy":
+                        goes = placing.put_aside(link, SYSTEM, {*inside, *agents})
+                    elif goes and repair:
                         goes = install.withdraw(link, {*inside, *agents})
-                    except (OSError, HarnessError) as exc:
-                        goes, why = False, getattr(exc, "code", "skill_io_error")
+                except (OSError, HarnessError) as exc:
+                    goes, why = False, getattr(exc, "code", "skill_io_error")
                 if goes:
-                    removed.append((row.home, row.skill))
+                    removed.append((row.home, row.skill, row.kind == "copy"))
                 else:
                     retired.append((row.home, row.skill, why))
             continue
@@ -1698,10 +1704,11 @@ def _install_release(
         else:
             placed += 1
         print(f"{label} / {name}  {_with_kept(words, row, scanner.display)}")
-    for home, name in report.removed:
+    for home, name, copy in report.removed:
         print(
             f"{scanner.display(homes[home].provider)} / {scanner.display(name)}  "
-            f"{'would be ' if args.dry_run else ''}taken away. The installed release no longer has this skill."
+            f"{'would be ' if args.dry_run else ''}taken away{' and kept' * copy}. The installed release no longer has this skill."
+            f"{' `harness skills inventory --kept` says where it lies.' * copy}"
         )
     for home, name, why in report.retired:
         blocked = True

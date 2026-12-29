@@ -30,7 +30,6 @@ type Span = tuple[int, int, str]
 
 type Finder = Callable[[str], Iterable[Span]]
 
-# --- class ids -------------------------------------------------------------------------------------------------------
 
 TOKEN_CLASSES: Final = (
     "token.prefixed",
@@ -122,8 +121,6 @@ def fix_hint(pattern_id: str) -> str:
     family = pattern_id.split(":", 1)[0].split(".", 1)[0]
     return FIX_HINTS.get(family, FIX_HINTS["scan"])
 
-
-# --- shared checks ---------------------------------------------------------------------------------------------------
 
 _PLACEHOLDER_WORDS: Final = frozenset(
     (
@@ -277,8 +274,6 @@ def _regex(
 
     return find
 
-
-# --- tokens ----------------------------------------------------------------------------
 
 _PREFIXED: Final = re.compile(
     r"_(?:live|test|sess|verify|mcp|mcr)[_-]?(?P<tail>[A-Za-z0-9_-]{12,128})"
@@ -545,8 +540,6 @@ def _find_dsn(text: str) -> Iterator[Span]:
             yield (start, end, "token.dsn")
 
 
-# --- addresses -------------------------------------------------------------------------
-
 _IPV4_TAIL: Final = re.compile(r"\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})")
 _VERSION_BEFORE: Final = re.compile(r"(?i)(?:\bv|\bversion)[ \t]*[:=]?[ \t]*$")
 _SSH_BEFORE: Final = re.compile(r"\bssh\b")
@@ -777,8 +770,6 @@ def _uid_ok(text: str, m: re.Match[str]) -> bool:
     return _path_start_ok(text, m.start())
 
 
-# --- people and threads ----------------------------------------------------------------
-
 _AT: Final = re.compile("@")
 _LOCAL_REVERSED: Final = re.compile(r"[A-Za-z0-9._%+\-]{1,64}")
 _DOMAIN: Final = re.compile(
@@ -1005,9 +996,6 @@ def is_example(
     return versions <= 1 and _WORDS.fullmatch(words) is not None
 
 
-# --- the value rules, in priority order ------------------------------------------------
-
-
 @dataclass(frozen=True, slots=True)
 class ValueRule:
     """A value rule: the classes it can report, how it finds them, and the regexes it
@@ -1114,7 +1102,6 @@ VALUE_RULES: Final = (
     _rule("ref.t3", _T3_LAUNCH),
 )
 
-# --- path rules ------------------------------------------------------------------------------------------------------
 
 _ENV_EXAMPLES: Final = frozenset((".env.example", ".env.sample"))
 _PRODUCT_EXAMPLES: Final = _ENV_EXAMPLES | {

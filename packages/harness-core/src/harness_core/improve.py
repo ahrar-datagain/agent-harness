@@ -88,9 +88,6 @@ def _day(now: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(now))
 
 
-# ---- In the front of the listener ----------------------------------------------------------------------------------------
-
-
 @dataclass(slots=True)
 class Window:
     """The steps after a moment in which the text of the trial came, or would have come."""
@@ -240,9 +237,6 @@ def seen(name: str, calls: Iterable[Row]) -> tuple[bool, bool]:
     return did, failed
 
 
-# ---- What was decided ----------------------------------------------------------------------------------------------------
-
-
 def decisions(state: Path) -> Row:
     """What was decided last: which text is being tried since when, and what came out of those before."""
     said = files.read_state(folder(state) / "improve.json", default={})
@@ -296,9 +290,6 @@ def exchange(state: Path, last: Row, others: Iterable[Row], now: float) -> Row |
     if last.get("decided", {}).get("at") == decided.get("at") and now - last.get("counted", 0) < SAYS_S:  # fmt: skip
         return None
     return {**own(state), "counted": now, "decided": decided}
-
-
-# ---- Once an hour, on one machine ----------------------------------------------------------------------------------------
 
 
 def judge(name: str, with_: list[sure.Sums], without: list[sure.Sums], tried_s: float) -> tuple[str, str] | None:  # fmt: skip

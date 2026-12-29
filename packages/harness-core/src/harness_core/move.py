@@ -106,9 +106,6 @@ class Unreached(No):
     """The other machine did not answer. What it did until then is not known."""
 
 
-# --- the other machine ------------------------------------------------------------------------------------------------
-
-
 def target(config: paths.HarnessPaths, name: str) -> tuple[Machine, bool]:
     """The machine of this name in host.toml, and whether threads may go there without a click."""
     known = machines.load(config) if "machines" in host.settings(config) else {}
@@ -191,8 +188,6 @@ def ask(
         why = (err.decode(errors="replace").strip().splitlines() or ["no answer"])[-1]
         raise Unreached(f"{name} can't be reached ({why[:200]}).") from None
 
-
-# --- what T3 knows of a thread -----------------------------------------------------------------------------------------
 
 _THREADS: Final = "orchestration_v2_projection_threads"
 _RUNS: Final = "orchestration_v2_projection_runs"
@@ -542,9 +537,6 @@ def _held(config: paths.HarnessPaths, thread: str, folder: Path) -> list[str]:
     return left
 
 
-# --- the records --------------------------------------------------------------------------------------------------------
-
-
 def _folder(config: paths.HarnessPaths) -> Path:
     return files.ensure_private_dir(config.state / "moves", base=config.state)
 
@@ -639,9 +631,6 @@ def _alone(config: paths.HarnessPaths, record: Mapping[str, Any]) -> Generator[N
                 raise
             raise No("This thread or its folder is being moved right now.") from None
         yield
-
-
-# --- getting ready -------------------------------------------------------------------------------------------------------
 
 
 def begin(
@@ -1155,9 +1144,6 @@ def _pack_notes(record: Record, into: Path) -> Path | None:
     return into
 
 
-# --- leaving ---------------------------------------------------------------------------------------------------------------
-
-
 def _wanted(config: paths.HarnessPaths, record: Mapping[str, Any]) -> None:
     """Raises `CalledOff` if somebody has taken the wish back. That holds on only inside of `_alone`, so whoever changes
     something asks it there, and never goes by what they have read before."""
@@ -1361,16 +1347,14 @@ def _state(thread: str) -> tuple[str, dict[str, Any]]:
     while True:
         try:
             with _store() as db:
-                # harness: allow-loop-io one row, and once more only if T3 could not be read
                 found = db.execute(_WHERE, (thread,)).fetchone()
-        except HarnessError, sqlite3.Error:  # T3 writes, or was just replaced.
+        except HarnessError, sqlite3.Error:
             if time.monotonic() > until:
                 raise
             time.sleep(LOOK_S)
             continue
         going: dict[str, Any] = json.loads(found[3]) if found and found[3] else {}
         state = str(going.get("state") or "")
-        # One that was deleted before it had gone goes nowhere. If T3 was at it just then, it can still say otherwise.
         if found and found[1] and state != "departed":
             return "" if state in ("pending", "departing") else "deleted", {}
         return state, going
@@ -1391,7 +1375,6 @@ def read_back[T](thread: str, read: Callable[[], T]) -> T | None:
     until = time.monotonic() + _STORE_S
     while True:
         try:
-            # harness: allow-loop-io one row, and once more only if T3 could not be read
             found = read() if there() else None
             return found if there() else None
         except HarnessError, OSError, sqlite3.Error:
@@ -1729,9 +1712,6 @@ def _bring_words(config: paths.HarnessPaths, record: Record) -> None:
         record["words"] = reason(error)
 
 
-# --- waiting for a person ------------------------------------------------------------------------------------------------
-
-
 def card(config: paths.HarnessPaths, record: Record, *, own: bool = False) -> Record:
     """Everything ready over there, and the thread waits for a person's click in T3.
 
@@ -1861,9 +1841,6 @@ def _further(config: paths.HarnessPaths, record: Record) -> Record:
             record = read(config.state / "moves" / f"{record['move']}.json")
             record["why"] = reason(error)
     return record
-
-
-# --- in the background -----------------------------------------------------------------------------------------------------
 
 
 def hand_over(config: paths.HarnessPaths, record: Record, wait: float) -> None:

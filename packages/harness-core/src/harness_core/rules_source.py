@@ -185,9 +185,6 @@ def _rule(lines: list[str], at: int, end: int, part: str, common: Mapping[str, s
     return Rule(name, part, text, {**note, **rest}, (at, end))
 
 
-# ---- What a reader gets --------------------------------------------------------------------------------------------------
-
-
 def written(source: Source, reader: str, machine: str, leads: Path) -> str:
     """What this provider reads on this machine, or whoever leads. Empty if there is nothing for them."""
     mine = [one for one in source.rules if reader in one.readers and one.here(machine)]
@@ -207,9 +204,6 @@ def written(source: Source, reader: str, machine: str, leads: Path) -> str:
             out += [""] * (out[-1] != "") + [f"## {at}", ""]
         out.append(one.text)
     return "\n".join(out) + "\n"
-
-
-# ---- In, out and back ----------------------------------------------------------------------------------------------------
 
 
 def place(config: paths.HarnessPaths) -> Path:
@@ -412,8 +406,6 @@ def back(config: paths.HarnessPaths, name: str) -> Source:
     return new
 
 
-# ---- Whether everybody has it --------------------------------------------------------------------------------------------
-
 SOON_S, AGAIN_S = 60, 600
 """The second try comes soon, because a machine may only have been busy. After that one asks less often."""
 
@@ -463,8 +455,6 @@ def by_hand(config: paths.HarnessPaths, changed: Iterable[str]) -> str:
     where = rules if ours[0] in here.get("rules", []) else other
     return f"`{ours[0]}` is written by a program, and your change there is gone with the next writing (what stood in it is kept). {where}."  # fmt: skip
 
-
-# ---- Dates ---------------------------------------------------------------------------------------------------------------
 
 _MONTHS: Final = "jan feb mar apr may jun jul aug sep oct nov dec".split()
 

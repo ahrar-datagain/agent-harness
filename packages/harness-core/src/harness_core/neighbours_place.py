@@ -37,8 +37,6 @@ DISK_GB: Final = 10
 MOST: Final = 3
 _GIB: Final = 1 << 30
 
-# ---- What a machine has for new work ------------------------------------------------------------------------------------
-
 
 def _busy() -> float:
     """The share of the last minute, in percent, in which somebody waited for a processor."""
@@ -253,9 +251,6 @@ def offer(
     return has, known, [git for git in all_ if git not in known]
 
 
-# ---- Who is near --------------------------------------------------------------------------------------------------------
-
-
 def _named(
     ws: Path, repos: Sequence[tuple[str, Path]], asked: Sequence[str]
 ) -> list[Row]:
@@ -341,9 +336,6 @@ def _alike(all_: World, some: Collection[Address], what: str) -> list[Address]:
 
     near = {who: said for who in words if (said := points(who))}
     return sorted(near, key=lambda who: (-near[who], who))[:MOST]
-
-
-# ---- Which machine ------------------------------------------------------------------------------------------------------
 
 
 def match(said: Row, ids: Collection[str]) -> tuple[Row | None, str]:
@@ -489,9 +481,6 @@ def _machines(
         rows,
         key=lambda row: (row["id"] not in ranks, ranks.get(row["id"], ()), row["id"]),
     )
-
-
-# ---- The answer ---------------------------------------------------------------------------------------------------------
 
 
 def place(
@@ -651,9 +640,6 @@ def _way(one: Row) -> str:
     if one["parent"]:
         said += f". Ask the one it worked for: {neighbours.send(one['environment'], one['parent'], one.get('parent_state', ''))}"
     return said
-
-
-# ---- The command --------------------------------------------------------------------------------------------------------
 
 
 def ask(config: HarnessPaths, folder: Path, asked: Row) -> Row:

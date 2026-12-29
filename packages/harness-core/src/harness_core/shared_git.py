@@ -64,9 +64,6 @@ _FETCH: Final = (
 )
 
 
-# --- handing out ------------------------------------------------------------------------------------------------------
-
-
 @contextmanager
 def offer(
     config: paths.HarnessPaths,
@@ -132,9 +129,6 @@ def _only(
         yield served
     finally:
         shutil.rmtree(served, ignore_errors=True)
-
-
-# --- taking in --------------------------------------------------------------------------------------------------------
 
 
 def _here(repo: Path) -> dict[str, str]:

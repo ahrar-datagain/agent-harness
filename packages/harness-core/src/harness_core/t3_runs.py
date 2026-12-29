@@ -14,7 +14,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
-from harness_core import files
+from harness_core import files, paths
 from harness_core.catalog import EFFORT_IDS, answers, credited, valid_selector
 from harness_core.errors import HarnessError
 
@@ -101,7 +101,7 @@ def _deny(*_: object) -> int:
 
 def _source() -> tuple[Path, os.stat_result]:
     """Check each component before traversing it. Never change host permissions."""
-    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    home = paths.t3_home()
     if not home.is_absolute():
         raise HarnessError("t3_run_source_missing")
     path = home / "userdata" / "statev2.sqlite"

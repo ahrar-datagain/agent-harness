@@ -156,9 +156,6 @@ class Found(NamedTuple):
     ages: list[Age]
 
 
-# --- the list of this machine -----------------------------------------------------------------------------------------
-
-
 class _Kept(NamedTuple):
     of: str
     """From what it was made: the last good night, the known secrets and what is forgotten."""
@@ -351,9 +348,6 @@ def _own(config: paths.HarnessPaths) -> tuple[list[list[Row]], float]:
         old = _clean(old, known)
     parts = [[x for x in y if key_of(x.thread) not in state.forgotten] for y in (old, since)]  # fmt: skip
     return parts, at
-
-
-# --- from machine to machine --------------------------------------------------------------------------------------------
 
 
 def _bare(text: str) -> bool:
@@ -565,9 +559,6 @@ def _visit(
             late.cancel()
     _tidy(config, there)
     return {"there": there, "at": now}
-
-
-# --- the search ---------------------------------------------------------------------------------------------------------
 
 
 def everywhere(config: paths.HarnessPaths, *, visits: bool = True) -> Found:

@@ -379,9 +379,6 @@ def _end(repo: Row, word: str) -> str:
     return repo["ends"][word].rpartition("..")[2]
 
 
-# --- the commit here -------------------------------------------------------------------------------------------------------
-
-
 def _git(repo: Path, *words: str) -> subprocess.CompletedProcess[str]:
     """A question to Git here, without a replaced commit and without anything that it would fetch for it."""
     clean = {k: v for k, v in offline().items() if not k.startswith("GIT_")}
@@ -546,9 +543,6 @@ def _names(repo: Path, area: str, *more: str) -> dict[str, str]:
     form = "--format=%(refname) %(objectname)"
     known = _git(repo, "for-each-ref", form, *more, area).stdout
     return {ref: oid for ref, oid in (row.split(" ") for row in known.splitlines())}
-
-
-# --- what is printed -------------------------------------------------------------------------------------------------------
 
 
 def _not_here(found: Row, ws: Path) -> list[str]:

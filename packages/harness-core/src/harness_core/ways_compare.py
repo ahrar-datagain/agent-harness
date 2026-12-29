@@ -102,9 +102,6 @@ def template(text: str) -> str:
     return _WITH_DIGIT.sub("0", text)
 
 
-# --- which belongs to which ------------------------------------------------------------------------------------------
-
-
 type Stretch = tuple[int, int, int, int]
 
 
@@ -213,9 +210,6 @@ def _pairs(
             y += 1
     yield from ((one, None) for one in range(x, len(a)))
     yield from ((None, one) for one in range(y, len(b)))
-
-
-# --- the changes from one to the other -------------------------------------------------------------------------------
 
 
 def _said(value: Any) -> str:
@@ -405,9 +399,6 @@ def _around(text: str, start: int, end: int) -> str:
     left = max(0, start - 60)
     right = min(len(text), max(end + 60, left + CUT))
     return (("…" if left else "") + text[left:right] + ("…" if right < len(text) else "")).strip()  # fmt: skip
-
-
-# --- noise -----------------------------------------------------------------------------------------------------------
 
 
 def _loose(trees: Sequence[Any], at: Place = ()) -> Iterator[Place]:
@@ -643,9 +634,6 @@ def _could_say(change: Change, here: Sequence[Collection[str | None]]) -> Collec
     # One word, and each time another one, is a name that somebody has drawn. That doesn't come a second time.
     drawn = len(words) == len(here) == 1 and sum(len(x) == 1 and _kind(x[0]) == "word" for x in texts[0]) > 1  # fmt: skip
     return fresh if drawn else None
-
-
-# --- whole folders ---------------------------------------------------------------------------------------------------
 
 
 def compare(

@@ -145,9 +145,6 @@ def unpack(packed: Path, to: Path) -> None:
     packed.unlink()
 
 
-# --- going the ways --------------------------------------------------------------------------------------------------
-
-
 @dataclass
 class _Trip:
     """All ways once, on one copy of one version."""
@@ -479,9 +476,6 @@ def keep(both: _Trips, to: Path) -> None:
             for part in ("out", "log"):
                 if (trip.folder / part).is_dir():
                     shutil.copytree(trip.folder / part, to / f"{which}-{i}" / part, symlinks=True)  # fmt: skip
-
-
-# --- on another machine ----------------------------------------------------------------------------------------------
 
 
 SAID, KEPT = "ways.json", "kept.tar"

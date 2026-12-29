@@ -29,6 +29,10 @@ rule: {pattern: time.sleep($S)}
 
 Try one alone: `ast-grep scan --rule FILE PATH`.
 
+**The answer fits on a screen.** Up to five findings of a rule stand one by one, ten in all, and first. A rule with more gets one line: how
+many, in which files, the most first, where the first ones are, and what settles it. With `--json` each sentence stands once, under `rules`,
+and the findings only say where.
+
 ## A rule out of a repair
 
 You have mended a mistake and committed the repair. If a program could have seen it, write the rule into any file and try it:
@@ -78,9 +82,15 @@ Everything else that is new or changed is red, and so are the old ones in the in
 what a sentence means. Say it with a name or a type, link it, or delete it. `harness verify-changed --fix PATH` deletes what is red, and
 leaves a file as it is if its code would not be the same afterwards.
 
-It says how many comments it deleted from how many files, and how many of them were old. More than 200 at once don't go: it changes nothing
-and says the number. Look at them first. If they are meant, name it: `harness verify-changed --fix --comments 240 PATH`.
-A number that is named has to be right, also below 200.
+It says how many comments it deleted from how many files, and prints the old ones with file, line and text, because nobody may have read
+them. After 30 lines it names the `git diff` that shows the others. In 24 of 60 old ones of the harness stood something that the code can't
+say, such as why a value is what it is. That goes into a name, or into one line with a link.
+
+More than 200 at once don't go: it changes nothing and says the number. Look at them first. If they are meant, name it:
+`harness verify-changed --fix --comments 240 PATH`. The answer has that call ready, with its number. A number that is named has to be
+right, also below 200.
+
+**Whoever writes such a comment hears it with one of their next steps,** in every project on Linux, [by the listener](listener.md#new-comments).
 
 Checked are Python, TypeScript, JavaScript, Go, CSS and shell, also shell scripts with no ending or a strange one, by their first line.
 Line ends alone are no change. `ast-grep-ignore` silences rules and never hides a comment. A note in JSX beside other code or between two

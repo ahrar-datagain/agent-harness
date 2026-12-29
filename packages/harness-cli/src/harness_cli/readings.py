@@ -193,7 +193,7 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         still = [unit or "all of it" for unit in units or [""] if its.stopped(mine, unit)]  # fmt: skip
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
-        if left := sorted({one.unit for one in its.stops if one.unit and its.world.now(one.who) == mine and its.stopped(mine, one.unit)} - {*units}):  # fmt: skip
+        if not units and (left := its.dropped_by(mine)):
             out.append(f"Still dropped: {', '.join(left)}. `harness desk go-on NAME` takes that back.")  # fmt: skip
         if still:
             out.append(f"But {', '.join(still)} was also stopped by a lead over you or at a shell. Only they lift that.")  # fmt: skip
@@ -245,9 +245,6 @@ def _stop(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> S
 
 def _go_on(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:
     return _word(opts, state, mine, now, False)
-
-
-# ---- "Ready" ------------------------------------------------------------------------------------------------------------
 
 
 def _author(thread: str, now: float) -> tuple[str, str]:
@@ -475,9 +472,6 @@ def answer(state: Path, mine: Address, unit: str, line: Mapping[str, str], now: 
         name = exc.code if isinstance(exc, HarnessError) else type(exc).__name__
         found, out = {"why": name}, [f"No reader can be asked for right now ({name}). Your line lies on the desk all the same. Say it once more in a minute."]  # fmt: skip
     return {"reading": found}, out
-
-
-# ---- How long they wait -------------------------------------------------------------------------------------------------
 
 
 def run(argv: Sequence[str]) -> int:

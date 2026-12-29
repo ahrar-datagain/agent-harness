@@ -226,6 +226,12 @@ def _checkout_link(
     return Change(before, Status("ok"), action)
 
 
+# On a volume without handles a copy of ours can't be told from another folder, so it waits.
+def _uncertain(old: Identity | None, record: Receipt | None) -> bool:
+    nameless = old is not None and old.mode == "copy" and old.copy_id is None
+    return nameless and record is not None and record.identity.mode == "copy"
+
+
 def _process(
     dest: Destination,
     spec: manifest.Manifest,
@@ -276,19 +282,14 @@ def _process(
                     verify_source,
                     writable,
                 )
-            # A directory without a copy receipt is foreign even on a volume
-            # without handles. One that has a receipt is on hold until verified.
-            if (
-                old
-                and old.mode == "copy"
-                and old.copy_id is None
-                and record
-                and record.identity.mode == "copy"
-            ):
+            if _uncertain(old, record):
                 raise HarnessError(ownership.identity_unavailable())
             recovered = writable and record is not None and record.pending is not None
-            if recovered and record is not None:
-                # The run that began it is gone. What is there says how it ended.
+            if recovered and record and record.pending and record.pending.phase == "retiring":  # fmt: skip
+                if left := install.settle_link(dest, record, old, write=True):
+                    dest.save(replace(left, checkout=False))
+                record, old = dest.read({}), identify(dest.path)
+            elif recovered and record is not None:
                 ended = placing.settle(dest, record, clock)
                 if ended.kept is not None and not ended.kept.is_symlink():
                     backups.append(ended.kept)

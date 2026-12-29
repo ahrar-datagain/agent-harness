@@ -17,12 +17,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from harness_core import clock, fs
+from harness_core import clock, files, fs
 from harness_core.errors import HarnessError
 
 from . import install, kept, ownership, swap, tree
 from .kept import Entry, Why
-from .manifest import Manifest
+from .manifest import Manifest, load
 from .ownership import Destination, Identity, Pending, Receipt, identify
 from .snapshot import Visit
 from .swap import publish
@@ -208,3 +208,50 @@ def place(
     if not ended.placed:
         raise HarnessError("skill_identity_changed")
     return ended.kept
+
+
+def is_ours(dest: Destination) -> bool:
+    """Whether a recorded copy still is, byte for byte, what its own release has."""
+    record, here = dest.read({}), identify(dest.path)
+    if (
+        dest.releases_root is None
+        or record is None
+        or record.pending
+        or record.identity.mode != "copy"
+        or here != record.identity
+    ):
+        return False
+    pin = record.release_id
+    spec = load(dest.releases_root / pin, pin)
+    return Visit(None).compare(dest.path, pin, spec.skills[dest.path.name]) is None
+
+
+def put_aside(dest: Destination, timer: clock.Clock, discovery: set[Path]) -> bool:
+    """Keep a copy of ours elsewhere whose skill the installed release no longer has. False if it isn't ours to the last byte.
+
+    The list names it before it moves. A stop in between leaves an entry without its object, and the next run strikes that.
+    """
+    with files.exclusive_lock(dest.private / "install.lock"):
+        if not is_ours(dest) or (old := identify(dest.path)) is None:
+            return False
+        if swap.closed(dest.path):
+            raise HarnessError("skill_folder_closed")
+        area = kept.area(dest, cross=install.cross_volume(dest))
+        work = install.workspace(dest, area, discovery)
+        swap.require_supported(work, "copy", None)
+        for undone in kept.entries(dest.private)[0]:
+            if undone.object == old:
+                kept.strike(undone)
+        place = work / clock.filename_stamp(clock=timer)
+        entry = kept.add(dest, place, dest.path, old, "repair", timer)
+        with (
+            tree.directory(dest.path.parent) as src,
+            tree.directory(work, owned=True) as dst,
+        ):
+            swap.move_at(src, dest.path.name, dst, place.name)
+            if ownership.identify(place, dir_fd=dst) != old:
+                swap.move_at(dst, place.name, src, dest.path.name)
+                kept.strike(entry)
+                raise HarnessError("skill_path_occupied")
+        dest.forget()
+    return True

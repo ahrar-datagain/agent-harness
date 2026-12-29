@@ -2,6 +2,7 @@
 
 import ast
 import re
+import shlex
 import tempfile
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
@@ -15,7 +16,11 @@ LONGEST: Final = 100
 AT_ONCE: Final = 200
 """More are only deleted if the call names their number, so that a fault of this check is seen before it's saved."""
 _SAYS: Final = f"This comment has no link and no tool reads it, nor is it one line of up to {LONGEST} characters right above a definition."  # fmt: skip
-_FIX: Final = "Say it with a name or a type, link it, or delete it: `harness verify-changed --fix PATH` does."  # fmt: skip
+_FIX: Final = "Say it with a name or a type, or delete it: `harness verify-changed --fix PATH` does. Link only what really gives the reason, such as a ticket."  # fmt: skip
+KEEP: Final = f"What the code can't say goes into a name or a type, or into one line of up to {LONGEST} characters right above a definition. Link only what really gives the reason, such as a ticket."  # fmt: skip
+BY_HAND: Final = (
+    "Take it out by hand. `--fix` can't, because the code beside it would change too."
+)
 _LINK: Final = re.compile(r"https?://\w")
 _TOOL: Final = re.compile(
     r"""(?:^[\s#/*{!]*|\s(?:\#|//)\s*)(?:
@@ -253,11 +258,22 @@ def _code(path: str, data: bytes, hits: Iterable[Hit]) -> tuple[list[bytes], str
     return (left + data[at:]).split(), tree
 
 
-def delete(
-    red: dict[Path, dict[str, list[Red]]], named: int = 0
-) -> tuple[list[Red], int]:
-    """Take these comments out and nothing else: which went, and from how many files. A file that would say something
-    else without them stays as it is."""
+def command(files: Iterable[str], number: int = 0, *more: str) -> str:
+    """The call that takes them out, to be copied. Above `AT_ONCE` it needs their number."""
+    named = ("--comments", str(number)) if number > AT_ONCE else ()
+    call = shlex.join(("harness", "verify-changed", "--fix", *named, *more))
+    whole = f"{call} {shlex.join(files)}"
+    return (
+        f"`{whole}`"
+        if len(whole) < 1000
+        else f"`{call}` with the files that you have changed"
+    )
+
+
+def can_go(
+    red: dict[Path, dict[str, list[Red]]],
+) -> list[tuple[Path, bytes, bytes, list[Red]]]:
+    """Each file before and after, with what goes. One that would say something else without them stays as it is."""
     ready: list[tuple[Path, bytes, bytes, list[Red]]] = []
     for repo, files in red.items():
         old = {path: (repo / path).read_bytes() for path in files}
@@ -290,12 +306,20 @@ def delete(
                 and there.issuperset(one.hit[3:6] for one in files[path])
             ):
                 ready.append((repo / path, old[path], data, gone))
+    return ready
+
+
+def delete(
+    red: dict[Path, dict[str, list[Red]]], named: int = 0
+) -> dict[Path, list[Red]]:
+    """Take these comments out and nothing else, and say which went from which file."""
+    ready = can_go(red)
     every = [one for *_, gone in ready for one in gone]
     if (named or len(every) > AT_ONCE) and named != len(every):
         raise TooMany(every, len(ready), named)
-    count, went = 0, list[Red]()
+    went: dict[Path, list[Red]] = {}
     for file, before, data, gone in ready:
         if file.read_bytes() == before:
             file.write_bytes(data)
-            count, went = count + 1, went + gone
-    return went, count
+            went[file] = gone
+    return went

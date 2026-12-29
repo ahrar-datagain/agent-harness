@@ -201,9 +201,6 @@ def _projects(new: Mapping[tuple[str, str], Begun]) -> dict[tuple[str, str], str
     return {key: id_ for key, id_ in found.items() if id_}
 
 
-# ---- What it says -------------------------------------------------------------------------------------------------------
-
-
 def told(said: Iterable[Mapping[str, list[list[int]]]], until: str) -> Row:
     """Of one project, from all machines: since when there is the picture, whom it has reached, and the first ten steps in the week up to this
     day and in the one before the picture. Empty as long as nobody has it."""
