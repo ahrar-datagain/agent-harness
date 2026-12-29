@@ -202,11 +202,12 @@ still be used. A missing reviewer suggestion stops no `land-check`.
 
 ## Pictures of a page
 
-`[ui]` accepts `require_visual_proof` and `require_visual_review`. Each defaults to false. Review requires proof.
+`[ui]` accepts `require_visual_proof`. It defaults to false.
 `harness ui attach` hands the pictures in, and `route_specs` names the design page that belongs to each address.
 
 **Some settings do nothing any more:** `[land]`, `enforce` in `[parity]`, and in `[ui]` `require_evaluator`, `version_url`,
 `allowed_origins`, `frontend_repo` and `backend_repo`. They were about the close of a work item, which is gone since December 2026.
+In `[ui]` also `require_visual_review`: nobody has ever given a verdict on pictures alone.
 Neither do `[candidate]` and `[handoff]`, and in `[ui]` `require_walkthrough`, `assertions`, `storage_state`, `spec_storage_state`,
 `frontend_sha_field`, `backend_sha_field`, `deployment_id_field`, `wait_ms`, `max_console_errors` and
 `auth_path_patterns`. They belonged to a browser that the harness drove itself until December 2026. A file that still has them is
