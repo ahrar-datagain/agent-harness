@@ -353,61 +353,61 @@ class World:
     marks: dict[str, Mark] = field(default_factory=dict[str, Mark])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
     states: dict[Address, str] = field(default_factory=dict[Address, str])
-    # Of each machine why its list doesn't count right now. Empty if it does.
     machines: dict[str, str] = field(default_factory=dict[str, str])
-    # Whose list is here and can't be read.
+    """Of each machine why its list doesn't count right now. Empty if it does."""
     unread: set[str] = field(default_factory=set[str])
-    # When each list was up to date, and when a thread has left for another machine.
+    """Whose list is here and can't be read."""
     listed: dict[str, float] = field(default_factory=dict[str, float])
+    """When each list was up to date."""
     left: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Children of T3 that have done their task. A message to one starts a new task.
+    """When a thread has left for another machine."""
     done: set[Address] = field(default_factory=set[Address])
-    # How the last turn ended of each thread that T3 has settled by itself. It isn't open, but nobody has closed it, so what it
-    # has out still comes back to it.
+    """Children of T3 that have done their task. A message to one starts a new task."""
     rested: dict[Address, str] = field(default_factory=dict[Address, str])
-    # When a thread has last handed something out. It was there then, whatever an older list says.
+    """How the last turn ended of each thread that T3 itself has settled. What it has out comes back to it."""
     alive: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known.
+    """When a thread has last handed something out. It was there then, whatever an older list says."""
     led: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # When that was noted.
+    """Who gave a thread its work. `NOBODY` if a person did. It isn't in here if that isn't known."""
     noted: dict[Address, float] = field(default_factory=dict[Address, float])
-    # The same thread at another address. `moved` has whoever took over as well.
+    """When it was noted who gave a thread its work."""
     moves: dict[Address, Address] = field(default_factory=dict[Address, Address])
-    # Of which machines nobody can say right now who has stopped there.
+    """The same thread at another address. `moved` has whoever took over as well."""
     unseen: set[str] = field(default_factory=set[str])
+    """The machines of which nobody can say right now who has stopped there."""
     lost: dict[str, str] = field(default_factory=dict[str, str])
-    # What can't be seen or told right now, though the desk itself can be read.
     blind: list[str] = field(default_factory=list[str])
-    # When something last happened in a thread that can still go on.
+    """What can't be seen or told right now, though the desk itself can be read."""
     last: dict[Address, float] = field(default_factory=dict[Address, float])
-    # Why nobody can say what the other machines have. Empty if everything was read.
+    """When something last happened in a thread that can still go on."""
     trouble: str = ""
-    # In which repositories a thread works, by the name that they have on every machine.
+    """Why nobody can say what the other machines have. Empty if everything was read."""
     repos: dict[Address, Collection[str]] = field(
         default_factory=dict[Address, Collection[str]]
     )
+    """In which repositories a thread works, by the name that they have on every machine."""
     projects: dict[Address, str] = field(default_factory=dict[Address, str])
-    # Who leads in the place of whom, and since when.
     heirs: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
-    # When a thread of this machine last heard from another one.
+    """Who leads in the place of whom, and since when."""
     heard: dict[tuple[str, Address], float] = field(
         default_factory=dict[tuple[str, Address], float]
     )
-    # What each machine says of its readings, and by how much its clock differs. `readings` knows what it means.
+    """When a thread of this machine last heard from another one."""
     readings: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    """What each machine says of its readings, and by how much its clock differs. `readings` reads it."""
     older: dict[str, Row] = field(default_factory=dict[str, Row])
-    # The same of what it says for the board, and what the open threads are called and when they were at work last.
     boards: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
-    # On which tickets the threads of each machine work, and by how much its clock differs. `ticket_of` knows what it means.
+    """What each machine says for the board, and how the open threads are called and when they last worked."""
     tickets: dict[str, tuple[float, Row]] = field(
         default_factory=dict[str, tuple[float, Row]]
     )
+    """On which tickets each machine's threads work, and how much its clock differs. `ticket_of` reads it."""
     titles: dict[Address, tuple[str, float]] = field(
         default_factory=dict[Address, tuple[str, float]]
     )
@@ -416,13 +416,13 @@ class World:
     queue_held: set[Address] = field(default_factory=set[Address])
     moving: set[Address] = field(default_factory=set[Address])
     words: list[Assignment] = field(default_factory=list[Assignment])
-    # Keep the local row keys for conditional removal at publication. Other machines own their rows.
     local_words: dict[Assignment, str] = field(default_factory=dict[Assignment, str])
+    """The local row keys, for conditional removal at publication. Other machines own their rows."""
     old_notices: bool = False
-    # Before explicit assignments a report could name a lead, even after another report replaced it.
     past: list[tuple[float, Address, Address]] = field(
         default_factory=list[tuple[float, Address, Address]]
     )
+    """Before explicit assignments a report could name a lead, even after another report replaced it."""
     spoke: list[tuple[float, Address, Address, float]] = field(
         default_factory=list[tuple[float, Address, Address, float]]
     )
@@ -436,28 +436,28 @@ class World:
         default_factory=dict[Address, tuple[bool, str]]
     )
     """Of each thread that rests, whether something of its own wakes it, and its last words (`threads.ends`)."""
-    # Identity only. Old addresses must never become open, eligible or wakeable from these facts.
     origins: dict[Address, tuple[str, Collection[str]]] = field(
         default_factory=dict[Address, tuple[str, Collection[str]]]
     )
+    """Identity only. Old addresses must never become open, eligible or wakeable from these facts."""
     handed_in: dict[Address, set[str]] = field(default_factory=dict[Address, set[str]])
     roots: dict[str, Collection[str]] = field(
         default_factory=dict[str, Collection[str]]
     )
-    # Whether T3 was asked how the threads of this machine are, and not only the last look.
     fresh: bool = False
-    # What `who_hears` puts together once for all its answers.
+    """Whether T3 was asked how the threads of this machine are, and not only the last look."""
     known: Any = field(default=None, repr=False, compare=False)
+    """What `who_hears` puts together once for all its answers."""
     newest: dict[tuple[Address, str], Line] = field(
         default_factory=dict[tuple[Address, str], Line]
     )
     last_line: dict[Address, Line] = field(default_factory=dict[Address, Line])
     halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])  # fmt: skip
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
-    # What each machine is called, and from when it is what is known of it.
     told: dict[str, tuple[str, float]] = field(
         default_factory=dict[str, tuple[str, float]]
     )
+    """What each machine is called, and from when it is what is known of it."""
 
     def now(self, address: Address) -> Address:
         """Where a thread is now, or who leads in its place."""
