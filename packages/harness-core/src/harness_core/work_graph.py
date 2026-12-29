@@ -785,7 +785,10 @@ class Look:
             one.next, one.by = "lands on the main line", self._puts(hand, whom)
             self._hold(one, LANDING, one.since, whom, self._lands(hand), "read and right")  # fmt: skip
         else:
-            plan = self.reads.plan(self.world.now(lead), unit) if lead else None
+            chief = self.world.now(lead) if lead else None
+            plan = self.reads.plan(chief, unit) if chief else None
+            stop = self.reads.stopped(chief, unit) if chief else None
+            joined = self.reads.read_with(chief, unit, read)[0] if chief else ""
             if plan and not plan.target and not plan.joined:
                 one.state, one.next, one.by = READY, "lands on the main line, nobody has to read it", self._puts(hand, whom)  # fmt: skip
                 self._hold(one, LANDING, hand.began, whom, self._lands(hand), "nobody has to read it")  # fmt: skip
@@ -793,8 +796,9 @@ class Look:
                 one.state, one.next, one.by = WAITS, "is read and taken in", self.called(whom)  # fmt: skip
                 one.why = "it is handed in"
                 self._hold(one, READER, hand.began, whom, "reads it or names a reader", "it is handed in, and no reader is named")  # fmt: skip
+            elif joined and not stop:
+                one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"  # fmt: skip
             else:
-                stop = self.reads.stopped(self.world.now(lead), unit) if lead else None
                 why = "readers are stopped" if stop else self.reads.waits.get(hand.tip, "") or (read.why if read else "")  # fmt: skip
                 from harness_core import fresh_readers
 

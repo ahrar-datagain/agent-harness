@@ -280,6 +280,14 @@ class Known:
         its = [one for one in its if one.unit in (unit, "")]
         return max(its, key=lambda one: (one.unit != "", one.when), default=None)
 
+    def read_with(self, lead: Address, unit: str, own: Reading | None) -> tuple[str, Reading | None]:  # fmt: skip
+        """The piece with which this one is read, and the last reading of that. A reader of its own goes before, unless it broke off."""
+        plan = self.plan(lead, unit)
+        if not plan or not plan.joined or own and own.state != VOID:
+            return "", None
+        its = (one for one in self.readings if one.unit == plan.joined and self.world.now(one.lead) == lead)  # fmt: skip
+        return plan.joined, max(its, key=lambda one: one.when, default=None)
+
     def _words(self, lead: Address, unit: str) -> list[list[Stop]]:
         """What was said of this unit at a shell, by its lead, and by its name by each lead over that one, each the newest last."""
         from harness_core import who_hears
@@ -1268,22 +1276,21 @@ def _whole(its: Known, one: Reading) -> str:
 
 def note(its: Known, line: desk.Line, now: float) -> str:
     """What stands behind a line on the desk that is ready. A lead who has named nobody reads once, at the end of the desk, how
-    to do it. A reader of its own that broke off counts for nothing once the piece is read with another one."""
+    to do it."""
     if not line.ready or not line.tip:
         return ""
     lead = its.world.now(line.lead)
     one = its.of(line.tip)
     if (waits := its.waits.get(line.tip)) and (not one or one.state == VOID or not one.began):  # fmt: skip
         return waits
-    plan = its.plan(lead, line.unit)
-    if not one or (one.state == VOID and plan and plan.joined):
+    joined, last = its.read_with(lead, line.unit, one)
+    if not one or joined:
         if its.stopped(lead, line.unit):
             return "no reader, because it is stopped"
-        if plan and plan.joined:
-            its_ = [x for x in its.readings if x.unit == plan.joined and its.world.now(x.lead) == lead]  # fmt: skip
-            last = max(its_, key=lambda x: x.when, default=None)
+        if joined:
             state_ = f", last {last.state.upper()} on {last.tip[:12]}" if last and last.state != VOID else ""  # fmt: skip
-            return f"is read with {plan.joined}{state_}"
+            return f"is read with {joined}{state_}"
+        plan = its.plan(lead, line.unit)
         if plan and not plan.target:
             return "nobody has to read it"
         return "no reader has begun yet" if plan else ""
