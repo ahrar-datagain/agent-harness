@@ -408,18 +408,28 @@ def _samples(counts: dict[str, int]) -> Report:
 
 
 def placement_targets(snapshot: catalog.Catalog) -> dict[str, list[Report]]:
-    """Only model selections resolved by the receiving machine's current review policy."""
-    policy = Advice(snapshot).policy
-    order = policy.orders["review"]
-    entries: list[Report] = []
-    for selector in order["lines"]:
-        instance, _, line = selector.partition("/")
-        result = snapshot.resolve(
-            instance, line, order["effort"], trial="review" in policy.trial
-        )
-        if result["ok"]:
-            entries.append(result["target"])
-    return {"review": entries}
+    """Targets resolved by the receiving machine, including its effort options and reserved providers."""
+    from harness_core import goes_on
+
+    advice = Advice(snapshot)
+    policy = advice.policy
+    reserved = goes_on.reserved_for_readers()
+    targets: dict[str, list[Report]] = {"review": [], "writer": []}
+    for kind, entries in targets.items():
+        order = policy.orders[kind]
+        for selector in order["lines"]:
+            instance, _, line = selector.partition("/")
+            if kind == "writer" and instance in reserved:
+                continue
+            result = snapshot.resolve(
+                instance, line, order["effort"], trial=kind in policy.trial
+            )
+            if not result["ok"]:
+                continue
+            target = result["target"]
+            if kind == "review" or advice.available(instance, result):
+                entries.append(target)
+    return targets
 
 
 class Advice:
@@ -476,11 +486,38 @@ class Advice:
                     )
         return roster
 
-    def advise(self, kind: str) -> Report:
-        from harness_core import selection
+    def available(self, instance: str, result: Report) -> bool:
+        model = catalog.version_key(result["target"]["model"])
+        return (
+            instance in self.catalog.ready()
+            and result["age_seconds"] <= catalog.DEFAULT_MAX_AGE_HOURS * 3600
+            and self._capacity(instance).for_model(model) != "exhausted"
+            and has_room(
+                self.catalog,
+                instance,
+                model,
+                self.policy.thresholds["exhausted_percent"],
+                0,
+            )
+        )
 
-        order = self.policy.orders[kind]
-        warnings: list[str] = []
+    def advise(self, kind: str) -> Report:
+        from harness_core import selection, start_provider
+
+        order: Report = self.policy.orders[kind].copy()
+        wish = start_provider.read(paths.resolve(), self.catalog.now.timestamp())
+        warnings = [wish.warning] if wish.warning else []
+        provider = wish.at(Path.cwd())
+        reserved: tuple[str, ...] = ()
+        if provider:
+            from harness_core import goes_on
+
+            if kind not in ("review", "evaluate"):
+                reserved = goes_on.reserved_for_readers()
+            lines = sorted(
+                order["lines"], key=lambda line: line.partition("/")[0] != provider
+            )
+            order.update(lines=lines, owner_ruling=True, source="starts.toml")
         try:
             evidence = selection.stops()
         except HarnessError as exc:
@@ -556,6 +593,11 @@ class Advice:
                 if prior["tested_effort"] != result["applied_effort"]:
                     flags.append("effort_mismatch")
                 entry["priors"].append(prior | {"stale": flags})
+            if provider and (
+                instance in reserved or not self.available(instance, result)
+            ):
+                entry["reason"] = "unavailable"
+                continue
             entry["eligible"] = entry["capacity"] != "exhausted"
             entry["reason"] = "eligible" if entry["eligible"] else "exhausted"
             if entry["eligible"] and target is None:
