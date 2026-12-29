@@ -1,13 +1,15 @@
 import json
 import os
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
 
-from invented import ENV, HOME, SHOP, git, harness, note, shop, t3
+from invented import ENV, HOME, SHOP, TREES, git, harness, note, shop, t3
 
 from harness_core import (
     change_page,
+    gc,
     live,
     neighbours,
     neighbours_look,
@@ -20,7 +22,9 @@ from harness_core import (
 ABOUT = "Three helpers hand in, two get their reader's yes and one a no."
 
 shop()
-t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))
+store = t3(
+    *((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead")
+)
 git("switch", "-q", "main")
 runs = HOME / "runs"
 (SHOP / ".harness.toml").write_text(
@@ -73,7 +77,7 @@ tips, first = dict[str, str](), commit("main~1")
 def hand_in(step: str, line: str, verdicts: dict[str, str]) -> None:
     rows = list[dict[str, object]]()
     for name, said in verdicts.items():
-        at, n = HOME / name, len(tips)
+        at, n = TREES / f"t3-{name}", len(tips)
         git("worktree", "add", "-qb", f"t3/{name}", str(at), line)
         (at / f"src/{name}.py").write_text(f"{name} = {n}\n")
         git("add", ".", at=at)
@@ -166,3 +170,15 @@ gh.chmod(0o755)
 harness("4-pull-request", "live", "go", "--by-itself", "--lands")
 at_github = subprocess.run(["git", "--git-dir", str(HOME / "hub.git"), "log", "--format=%s", "main"], env=ENV, capture_output=True, text=True).stdout
 note("4-pull-request", f"On the main line at GitHub:\n{at_github}")
+with sqlite3.connect(store) as db:
+    db.execute("UPDATE orchestration_v2_projection_runs SET status='completed'")
+    db.execute(
+        """UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,
+        '$.worktreePath',? || substr(thread_id,5),'$.branch','t3/' || substr(thread_id,5), '$.settledOverride','settled',
+        '$.settledAt','2000-01-01T00:00:00Z') WHERE thread_id IN ('mcp:one','mcp:three')""",
+        (str(TREES / "t3-"),),
+    )
+(TREES / "t3-three/unsaved").write_text("keep me")
+gc.hourly(config)
+for name in ("t3-one", "t3-three"):
+    note("5-clean", f"{name} still here: {(TREES / name).exists()}")

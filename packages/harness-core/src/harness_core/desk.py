@@ -2192,7 +2192,36 @@ def _for_lead(
         lead[1],
         [*["quiet"] * bool(first), *["open"] * any(ask.id in again for ask in new)],
     )
+    out += who_joins(state, found, lead, first, now, space - sum(len(t) + 1 for t in out))
     return [HEAD, *out, said_once.once(_ALL)]
+
+
+def who_joins(state: Path, world: World, lead: Address, lines: Collection[Line], now: float, room: float = math.inf) -> list[str]:
+    hint = "This project doesn't land by itself. Whoever leads it joins it after the checks on a clean export, and only the active lead pushes."
+    repos = list[Collection[str]]()
+    for x in lines:
+        if x.ready:
+            if repo := repo_of(world, x):
+                repos.append((repo,))
+            else:
+                who = threads.follow(world.moves, x.sender)
+                known = world.repos.get(who) or world.origins.get(who, ("", ()))[1]
+                repos.append(known or world.repos.get(world.now(x.lead)) or world.repos.get(lead, ()))
+    if repos and room > len(hint):
+        from harness_core import live, older
+
+        with suppress(*neighbours.broken(), LookupError):
+            roots = older.repositories(state)
+            manual = set[str]()
+            for r in set(chain.from_iterable(repos)) & roots.keys():
+                with suppress(*neighbours.broken()):
+                    if (roots[r] / ".git").exists() and not live.plan(roots[r]).line:
+                        manual.add(r)
+            if any(group and manual.issuperset(group) for group in repos):
+                with writing(state, HOOK_S) as db:
+                    ask = "INSERT OR IGNORE INTO desk_told(thread, what, at) VALUES(?, 'who joins', ?)"
+                    return [hint] if db.execute(ask, (lead[1], now)).rowcount else []
+    return []
 
 
 def tell(state: Path, thread: str, what: Collection[str], now: float, over: str = "") -> None:

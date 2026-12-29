@@ -1,7 +1,7 @@
 # Agent Harness
 
-Project leads with captains forward the owner's words to the responsible captain immediately.
-Assign one for new subjects. Captains direct and verify work. Without captains the lead does both.
+Project leads forward the owner's words immediately to the subject captain.
+If none is assigned, start a visible captain first. Captains direct writers and verify work.
 
 After [setup](README.md#what-the-machine-needs), find commands with `harness --help` and `harness COMMAND --help`.
 Search [docs](docs/) with `git grep -il 'topic' -- docs/`. For replaying agent instructions see `harness bench --help`.
