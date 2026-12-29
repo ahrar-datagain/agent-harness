@@ -1,0 +1,19 @@
+promise = "A refusal ends only when its reader or the replacement given its points later approves the whole repair."
+harm = "An incomplete repair can go live, or a finished repair can wait forever."
+describes = [
+    "packages/harness-core/src/harness_core/who_read.py:answers",
+    "packages/harness-core/src/harness_core/who_read.py:_appointed",
+    "packages/harness-core/src/harness_core/who_read.py:_decided",
+]
+confirmed = "0d5d09b841867679f71286b058b9bd229a57bfef"
+leaves_out = "The proof starts with resolved commit identities, ancestry, version contents and recorded handovers. The comparison checks approval for reporting and release, leaving Git resolution, message delivery and display text outside the proof."
+
+[[check]]
+run = "Readers.lean Readers.decision"
+
+[[check]]
+run = "Readers.lean Readers.withoutReader"
+without = "A yes counts without checking who spoke."
+
+[[check]]
+run = "../../.venv/bin/python compare.py"

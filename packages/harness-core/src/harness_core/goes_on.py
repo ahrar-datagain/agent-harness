@@ -379,14 +379,18 @@ def _seconds(said: object) -> float:
 
 _READS: Final = re.compile(
     r"""^\W*(?:(?:outside|second|final|last|fresh|independent|cross-provider)\s+)*
-        (?:review(?:er|s)?|readers?|reading|evaluation)\b(?!['’]s)
-      | ^[^·]*\b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
+        (?:review(?:er|s)?|readers?|reading|reads|evaluation|attack)\b(?!['’]s)
+      | ·\s*reads\b
+      | \b(?:low|medium|high|xhigh|max)\s*·\s*(?:(?:second|outside)\s+)*
         (?:reads|readers?|reviews?|reviewer|challenges|judges|evaluates)\b
       | ·\s*(?:outside|independent)\s+reader\b(?!['’]s)
       | \b(?:another\s+provider\s+than|independent\s+review|recheck|second\s+eyes)\b""",
     re.IGNORECASE | re.VERBOSE,
 )
-"""How the title of a reader begins: "REVIEW K3 · …", "OUTSIDE READER 4 · …", "Neon xhigh · reads …"."""
+_WRITES: Final = re.compile(
+    r"(?:^[^·]*\b|(?:[·,:(&]|\band|\bthen)\s*)(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?|build(?:s|ing)?|writes?)\b(?!\s+nothing\b)",
+    re.IGNORECASE,
+)
 _PINNED: Final = re.compile(
     r"\b(?:claude|opus|fable|sonnet|haiku|codex|astra|sol|gpt|gemini|neon)\b[^·();]{0,40}\bbecause\b",
     re.IGNORECASE,
@@ -399,7 +403,7 @@ _READER: Final = "it is a reader, which must not run on the provider of whoever 
 
 def reads(title: str) -> bool:
     """Whether a thread with this title only reads what others have written."""
-    return bool(_READS.search(title))
+    return bool(_READS.search(title) and not _WRITES.search(title))
 
 
 SECTION: Final = "moves"

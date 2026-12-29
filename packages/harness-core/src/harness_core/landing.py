@@ -181,21 +181,22 @@ class Lands:
                 return f"nobody knows here what was said on {world.told.get(machine, (machine, 0.0))[0]}: {why}"  # fmt: skip
         return world.trouble
 
-    def _stuck(self, its: Said, line: str) -> dict[str, dict[str, tuple[str, str]]]:
-        """By commit that isn't on the line, the open pieces that have it and can't go, each with its commit and who holds it, if it isn't only unread."""
-        world, on = its.world, dict[str, dict[str, tuple[str, str]]]()
+    def _stuck(self, its: Said, line: str) -> dict[str, dict[tuple[threads.Address, str], tuple[str, str]]]:  # fmt: skip
+        """By commit that isn't on the line, the open pieces that have it and can't go, each by its lead and name, with its commit and who holds
+        it, if it isn't only unread. A stop counts for that name under that lead, and two leads can have the same name."""
+        world, on = its.world, dict[str, dict[tuple[threads.Address, str], tuple[str, str]]]()  # fmt: skip
         for x in (x for x in world.latest() if x.tip and not x.note):
             lead, why = world.now(x.lead), self.held(its, Piece(x.tip, [x]))
             goes = world.verdicts.get(x.tip) == readings.GO or (plan := its.reads.plan(lead, x.unit)) and not plan.target and not plan.joined  # fmt: skip
             if its.reads.stopped(lead, x.unit) or not world.dealt(x) and (why or x.ready and not goes):  # fmt: skip
-                on.setdefault(x.tip, {})[x.unit] = x.tip, why
+                on.setdefault(x.tip, {})[lead, x.unit] = x.tip, why
         for commit, below in ((x, y) for x, its_ in parity.outside(self.root, {*who_has.commits_of(self.root, [*on])} - {""}, [line]).items() for y in its_):  # fmt: skip
             on.setdefault(below, {}).update(on.get(commit, {}))
         return on
 
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         """Each of these that has its yes or needs none, and why it can't go all the same."""
-        found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line)  # fmt: skip
+        found, answered, on = list[Piece](), its.reads.answered(), self._stuck(its, line) if some else {}  # fmt: skip
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
@@ -205,9 +206,9 @@ class Lands:
                 one = one._replace(prior=None)
             if not one.prior and state != readings.GO and (state != readings.VOID or not nobody and not all(live.needs_nobody(self.how, x) for x in new.values())):  # fmt: skip
                 continue
-            mine = {x.unit for x in one.lines} | {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
+            mine = {(its.world.now(x.lead), x.unit) for x in one.lines} | {who for who, (tip, _) in on.get(one.tip, {}).items() if tip != one.tip}  # fmt: skip
             others = {x: {who: why for who, (_, why) in on.get(x, {}).items() if who not in mine} for x in new}  # fmt: skip
-            stuck = next((f"it shares commits with {who}: {why}" for its_ in others.values() for who, why in its_.items() if why), "")  # fmt: skip
+            stuck = next((f"it shares commits with {who}: {why}" for its_ in others.values() for (_, who), why in its_.items() if why), "")  # fmt: skip
             kind, why = ("", why) if (why := self.held(its, one)) else (_ALONG, stuck)
             if not why:
                 parts, base = ([*new, *one.prior.tips], self.kept["watch"]) if one.prior else ([*new], line)  # fmt: skip

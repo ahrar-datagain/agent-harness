@@ -196,6 +196,8 @@ def _prune_one_radar_db(db_path: Path, *, now: int, apply: bool) -> int:
         )
         conn.row_factory = sqlite3.Row
         try:
+            if not files.has_schema(conn):
+                return 0
             cfg = radar.effective_settings(conn)
             cutoff = now - int(cfg["lease_minutes"]) * 60
             if apply:

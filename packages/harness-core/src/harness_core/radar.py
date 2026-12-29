@@ -796,29 +796,37 @@ def open_db(
 
 
 @contextmanager
-def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) -> Any:
-    if not write and not path.is_file():
-        yield None
-        return
+def workspace_store(
+    state: Path, path: Path, ddl: str, *, write: bool, versioned: bool = False
+) -> Generator[Any]:
     if write:
-        files.ensure_private_dir(path.parent, base=config.state)
+        files.ensure_private_dir(path.parent, base=state)
+    else:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            yield None
+            return
     conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
+    with closing(conn), conn:
         if write:
             conn.execute("PRAGMA synchronous=NORMAL")
-            ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if ver < 1:
+            if not versioned or conn.execute("PRAGMA user_version").fetchone()[0] < 1:
                 files.share_sqlite(conn)
-                conn.executescript(_DDL)
-                conn.execute("PRAGMA user_version=1")
-                try:
-                    os.chmod(path, 0o600)
-                except OSError:
-                    pass
-            conn.execute("BEGIN IMMEDIATE")
-            if ver < 2:
+                conn.executescript("BEGIN IMMEDIATE;" + ddl)
+                with suppress(OSError):
+                    path.chmod(0o600)
+            else:
+                conn.execute("BEGIN IMMEDIATE")
+        yield conn if write or files.has_schema(conn) else None
+
+
+@contextmanager
+def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) -> Any:
+    with workspace_store(config.state, path, _DDL, write=write, versioned=True) as conn:
+        if write:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 2:
                 if not any(
                     r["name"] == "checkout"
                     for r in conn.execute("PRAGMA table_info(claims)")
@@ -828,17 +836,6 @@ def _open_store(config: paths.HarnessPaths, path: Path, *, write: bool = False) 
                     )
                 conn.execute("PRAGMA user_version=2")
         yield conn
-        if write:
-            conn.execute("COMMIT")
-    except BaseException:
-        if write:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-        raise
-    finally:
-        conn.close()
 
 
 def _parse_int_setting(
@@ -1361,7 +1358,8 @@ def _unread_around(
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
-                    db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
+                    if files.has_schema(db):
+                        db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
             except _UNREAD:
                 unread.append((what, path))
     return unread
