@@ -17,6 +17,7 @@ import filecmp
 import hashlib
 import json
 import os
+import pwd
 import secrets
 import shutil
 import socket
@@ -75,9 +76,6 @@ class No(Exception):
 def here() -> str:
     """What people call this machine: the name in the settings of whoever asked. Its own one often says nothing to them."""
     return _called or socket.gethostname()
-
-
-# --- small things ---------------------------------------------------------------------------------------------------
 
 
 # An edit can have the old size and modification time. A scan must also check the change time, and must
@@ -163,8 +161,20 @@ def state() -> Path:
     return Path(base) / "agent-harness"
 
 
+def t3_home(given: str, home: Path) -> Path:
+    """The folder of T3, by T3CODE_HOME and HOME. This is the one place for the whole harness, as `t3_program` is.
+
+    Every agent of T3 inherits T3CODE_HOME. With it a trial in a home of its own would reach the real T3, so that is refused."""
+    if not given:
+        return home / ".t3"
+    own, mine = Path(pwd.getpwuid(os.geteuid()).pw_dir).resolve(), home.resolve()
+    if mine != own and not Path(given).resolve().is_relative_to(mine):
+        raise No("This HOME is a trial, and T3CODE_HOME leads to a T3 outside of it. Unset T3CODE_HOME.")  # fmt: skip
+    return Path(given)
+
+
 def _t3() -> Path:
-    return Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    return t3_home(os.environ.get("T3CODE_HOME", ""), Path.home())
 
 
 def _private(folder: Path) -> Path:
@@ -313,9 +323,6 @@ def moved(project: Path) -> Path:
 
 def is_repo(folder: Path) -> bool:
     return (folder / ".git").exists() and not folder.is_symlink()
-
-
-# --- questions ------------------------------------------------------------------------------------------------------
 
 
 def _nearest(path: Path) -> Path:
@@ -536,9 +543,6 @@ def _used(repo: Path, branch: str, but: Path | None = None) -> str:
     return ""
 
 
-# --- getting everything ready ----------------------------------------------------------------------------------------
-
-
 def _take(source: IO[bytes], size: int, into: Path, digest: str) -> None:
     seen = hashlib.sha256()
     with into.open("wb") as out:
@@ -740,9 +744,6 @@ def _enter(folder: Path, title: str) -> None:
         raise No(f"T3 on {here()} did not take the project {title}.")
 
 
-# --- notes ----------------------------------------------------------------------------------------------------------
-
-
 def _note_place(
     one: str, home: str, old: Iterable[Mapping[str, str]] = (), folder: Path = Path()
 ) -> Path:
@@ -825,9 +826,6 @@ def _alike(one: Path, other: Path) -> bool:
     return other.is_file() and filecmp.cmp(one, other, shallow=False)
 
 
-# --- taking back ------------------------------------------------------------------------------------------------------
-
-
 def undo(job: Mapping[str, Any], _: IO[bytes]) -> dict[str, Any]:
     """Take away what this move brought. Never after the thread has arrived."""
     move: str = job["move"]
@@ -855,9 +853,6 @@ def _drop(repo: Path, move: str, number: int, folder: Path | None) -> None:
     )
     if names:
         run_git(repo, "update-ref", "--stdin", data=names + "\n")
-
-
-# --- arriving ---------------------------------------------------------------------------------------------------------
 
 
 def _arrived(note: Mapping[str, Any]) -> tuple[Path, str] | None:
@@ -1105,9 +1100,6 @@ def _ours(link: Path) -> bool:
         one.get("stage") in ("gone", "done") and _is_at(one["folder"], goal)
         for one in left
     )
-
-
-# --- the thread that arrived -------------------------------------------------------------------------------------------
 
 
 def welcome(folder: Path) -> str:
@@ -1503,9 +1495,6 @@ def hello(told: Mapping[str, Any]) -> str:
         stood.still_open,
     )
     return "\n".join(filter(None, parts))
-
-
-# --- looking around, and whole projects ----------------------------------------------------------------------------------
 
 
 def look(_: Mapping[str, Any], __: IO[bytes]) -> dict[str, Any]:

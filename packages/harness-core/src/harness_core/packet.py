@@ -74,7 +74,6 @@ BACK_S: Final = 1.0
 WROTE_S: Final = 86_400
 """How far back a lead's machine looks for what the helper has written to them. Only there it stands."""
 
-# ---- What T3 knows of a helper ------------------------------------------------------------------------------------------
 
 _T3: Final = "orchestration_v2_projection_"
 _THREADS, _MESSAGES, _RUNS = _T3 + "threads", _T3 + "messages", _T3 + "runs"
@@ -204,8 +203,6 @@ def _rests(db: sqlite3.Connection, thread: str, but: str = "") -> Helper | None:
         began or "", last[2] or "", used if type(used) is int else None,
     )  # fmt: skip
 
-
-# ---- Which moment it is, and which piece --------------------------------------------------------------------------------
 
 _KIND: Final = r"(?:piece|task|unit(?! tests?\b)|job|order)"
 _GIVES: Final = re.compile(
@@ -462,8 +459,6 @@ def _hands_in(text: str) -> bool:
     return bool(done) and not _OPEN_YET.search(top) and not _GOES_ON.search(top)
 
 
-# ---- The rows -----------------------------------------------------------------------------------------------------------
-
 _DDL: Final = """
 CREATE TABLE IF NOT EXISTS packets(
   thread TEXT NOT NULL, piece TEXT NOT NULL, project TEXT NOT NULL, provider TEXT NOT NULL, half INTEGER NOT NULL,
@@ -589,8 +584,6 @@ def count(state: Path, now: float) -> int:
         db.executemany("DELETE FROM packets WHERE thread = ? AND at = ?", gone)
     return sum(row[3] is None for row in done)
 
-
-# ---- The packet ---------------------------------------------------------------------------------------------------------
 
 _ALL_SAID: Final = f"""
     SELECT m.updated_at, {_json("m", "text")}, coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")}), {_json("m", "linkedSender.environmentId")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
@@ -1123,9 +1116,6 @@ def letters(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-# ---- The two doors ------------------------------------------------------------------------------------------------------
-
-
 def _leads(state: Path, who: Helper, line: Row, sender: Address, world: Callable[[], desk.World]) -> bool:  # fmt: skip
     """Whether this one gives the helper its work: it has begun it, the helper has handed in to it, or it has taken over from them."""
     began = who.there or threads.machine(), who.parent
@@ -1199,9 +1189,6 @@ def before_send(config: paths.HarnessPaths, call: Row, me: str, now: float, unti
         if made.counts:
             made.counts()
     return {"message": said, "freshContext": True} if said else None
-
-
-# ---- When the two sit on two machines -----------------------------------------------------------------------------------
 
 
 def _elsewhere(config: paths.HarnessPaths, there: str, to: str, text: str, me: Address, now: float, until: float) -> str:  # fmt: skip
@@ -1462,9 +1449,6 @@ def _gives(config: paths.HarnessPaths, its: _Read, reader: Address, now: float, 
         return LATE
     _note(config.state, who, piece.name, FOUND, now, _count(text))
     return ""
-
-
-# ---- What `harness` says of it ------------------------------------------------------------------------------------------
 
 
 def own(state: Path, now: float, days: int = 30) -> Row:

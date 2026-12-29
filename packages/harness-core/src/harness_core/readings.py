@@ -303,6 +303,14 @@ class Known:
             held += [one for one in [named if named.stops else words[-1]] if one.stops]
         return next((one for one in held if one.unit), held[0] if held else None)
 
+    def dropped_by(self, mine: Address) -> list[str]:
+        """What this one has dropped by its name and not taken back. All shells are one."""
+        said: dict[str, bool] = {}
+        for one in sorted(self.stops, key=lambda one: one.when):
+            if one.unit and (self.world.now(one.who) == mine if mine[1] else not one.who[1]):  # fmt: skip
+                said[one.unit] = one.stops
+        return sorted(unit for unit, stops in said.items() if stops)
+
     def renewed(self, lead: Address, unit: str, plans: bool = True) -> float:
         """Since when the rounds of a unit count: somebody has let it go on, or has named another reader for it."""
         words = [one for some in self._words(lead, unit) for one in some]
@@ -353,9 +361,6 @@ class Known:
                 for x in after
             )
         }
-
-
-# ---- The store ----------------------------------------------------------------------------------------------------------
 
 
 def store(state: Path) -> Path:
@@ -486,9 +491,6 @@ def stop_of(state: Path, lead: Address, unit: str, now: float) -> Stop | None:
     return its.stopped(its.world.now(lead), unit)
 
 
-# ---- What a lead says ---------------------------------------------------------------------------------------------------
-
-
 ANY: Final[Row] = {"providerInstanceId": "any", "model": "any"}
 """The target of a lead who leaves it to `places` who reads. An older harness finds nobody of that name, and says so."""
 
@@ -552,9 +554,6 @@ def says(state: Path, who: Address, units: Collection[str], stops: bool, now: fl
             "INSERT OR REPLACE INTO reading_stops VALUES(?, ?, ?, ?)",
             [(who[1], unit, int(stops), now) for unit in units or [""]],
         )
-
-
-# ---- From "ready" to the reader -----------------------------------------------------------------------------------------
 
 
 class Piece(NamedTuple):
@@ -851,8 +850,6 @@ def rounds(last: Reading | None) -> int:
     return last.round if last.state == FIX else last.round - 1
 
 
-# ---- What the reader is told --------------------------------------------------------------------------------------------
-
 FIRST: Final = """\
 YOUR FIRST QUESTION, before any other: is it what was asked for, in the words of whoever asked? Look for their sentence in \
 the writer's `Asked:` line, at the top of their `PIECE.md`, or in the ticket. If it isn't there, use \
@@ -1031,8 +1028,6 @@ def title(id_: str, unit: str, step: Step) -> str:
     effort = " ".join(str(x) for x in step.target.get("options", {}).values())
     return f"reading {id_} · {unit}, round {step.round} · {step.target['model']} {effort}".strip()  # fmt: skip
 
-
-# ---- What T3 says of the readers ----------------------------------------------------------------------------------------
 
 NOTHING: Final = "it ended without a verdict"
 NAMELESS: Final = "its FIX names nothing that stops the piece"
@@ -1253,9 +1248,6 @@ STILL: Final = f"(state = 'open' OR (state = 'void' AND ((why = '{FULL}' AND end
 longer than a week, and one that was given up counts until it is told that it is over, which is noted as its end."""
 
 
-# ---- What is shown ------------------------------------------------------------------------------------------------------
-
-
 def _short(model: str) -> str:
     """A model without the provider in front of it, which counts for the rules and not for people."""
     return model.partition("/")[2] or model
@@ -1370,9 +1362,6 @@ def unplanned(state: Path, world: World, mine: Address, lines: Collection[desk.L
             if not any(world.now(plan.lead) == mine for plan in its.plans):
                 return "You have named no reader, so nobody reads what is ready by itself: `harness desk plan --reader any`, or `--nobody` if none of it needs one."
     return ""
-
-
-# ---- What the writer and the lead hear ----------------------------------------------------------------------------------
 
 
 def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: float = 5) -> None:  # fmt: skip

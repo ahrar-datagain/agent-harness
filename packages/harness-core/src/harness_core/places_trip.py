@@ -81,9 +81,6 @@ def key(now: float) -> str:
     return f"{int(now)}-{token_hex(4)}"
 
 
-# --- from here --------------------------------------------------------------------------------------------------------
-
-
 def go(
     config: paths.HarnessPaths,
     name: str,
@@ -242,9 +239,6 @@ def _packed(some: list[File], checked: bool) -> bytes:
             )
             tar.addfile(about, io.BytesIO(one.data))
     return raw.getvalue()
-
-
-# --- over there -------------------------------------------------------------------------------------------------------
 
 
 def serve(argv: Sequence[str]) -> int:

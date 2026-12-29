@@ -16,6 +16,7 @@ import sqlite3
 import stat
 import sys
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -27,6 +28,7 @@ from harness_core import (
     processes,
     radar,
     receipts,
+    t3_runs,
     telemetry,
     watchdog,
 )
@@ -71,10 +73,10 @@ def _open_paths_under(prefix: str) -> set[str]:
 
 
 def _scan_stale_git_locks(
-    workspace: Path, *, now: float, min_age_s: int = _SAFE_LOCK_AGE_S
+    repos: Iterable[Path], *, now: float, min_age_s: int = _SAFE_LOCK_AGE_S
 ) -> list[dict[str, Any]]:
     locks: list[dict[str, Any]] = []
-    for repo in parity.members(parity.checked_workspace(workspace)):
+    for repo in repos:
         git_dir = repo / ".git"
         if not git_dir.is_dir():
             continue
@@ -128,7 +130,8 @@ def clean_dead_git_locks(
     ts = time.time() if now is None else now
     removed = 0
     try:
-        for item in _scan_stale_git_locks(workspace, now=ts, min_age_s=min_age_s):
+        repos = parity.members(parity.checked_workspace(workspace))
+        for item in _scan_stale_git_locks(repos, now=ts, min_age_s=min_age_s):
             if item["safe_to_remove"] and _remove_lock(item):
                 removed += 1
     except parity.UnsafeCheckout as exc:
@@ -365,6 +368,15 @@ def cleanup_worktrees_and_branches(
             hold = "topic_evidence_required"
         elif unknown or repo.get("unknown_claims"):
             hold = "unknown_claim"
+        its: dict[str, list[str]] = {}
+        if os.path.lexists(paths.t3_home(home=cfg.home)):
+            trees = [Path(wt["path"]) for wt in candidate_trees]
+            try:
+                its = t3_runs.working_in(
+                    {str(p) for t in trees for p in (t, t.parent)}, now=True
+                )
+            except OSError, sqlite3.Error, HarnessError:
+                hold = "t3_unreadable"
         unjudged = {
             b["branch"]
             for b in repo["branches"]
@@ -383,6 +395,7 @@ def cleanup_worktrees_and_branches(
                 or not wt["branch"]
                 or wt["owners"]
                 or str(path if root == ws else path.parent) in claimed
+                or not its.keys().isdisjoint((str(path), str(path.parent)))
             ):
                 reason = "protected_or_active_worktree"
             elif (
@@ -587,12 +600,15 @@ def run_gc(
     shm_root: Path = Path("/dev/shm"),
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Run workspace hygiene audit (and optional safe cleanup when apply=True)."""
+    """Audit the workspace, and clean up if `apply`. A repository that can't be read is named beside the others, and stops the clean-up.
+    Size and age alone never show whose shared scratch something is."""
     if scratch and not apply:
         raise HarnessError("gc_scratch_requires_fix")
     requested = apply
     try:
-        ws = parity.checked_workspace(workspace)
+        ws, broken = parity.usable(workspace)
+        if apply and broken:
+            raise next(iter(broken.values()))
     except parity.UnsafeCheckout as exc:
         return {
             "ok": False,
@@ -616,7 +632,8 @@ def run_gc(
 
     expired_slots = watchdog.prune_slots(config, now=int(ts), apply=apply)
     expired_claims = _prune_all_radar_dbs(config, now=int(ts), apply=apply)
-    stale_locks = _scan_stale_git_locks(ws, now=ts)
+    read = [repo for repo in parity.members(ws) if repo not in broken]
+    stale_locks = _scan_stale_git_locks(read, now=ts)
     rule_bloat = _scan_rule_bloat(ws)
 
     cleaned: list[str] = []

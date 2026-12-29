@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
@@ -84,9 +85,6 @@ def _word(row: Sequence[Any], shift: float = 0, machine: str = "") -> Word:
 
 def store(state: Path) -> Path:
     return state / "readings" / "words.sqlite3"
-
-
-# ---- What is said here --------------------------------------------------------------------------------------------------
 
 
 def look(state: Path, here: str, now: float, *, at_once: bool = False) -> None:
@@ -162,13 +160,29 @@ def fails(state: Path, exc: Exception, now: float) -> None:
         neighbours_list.keep(db, now, why=f"its messages can't be read ({code})")
 
 
-# ---- What is known here of all machines ---------------------------------------------------------------------------------
+def hears(state: Path, now: float) -> None:
+    """Take in all that was said here until now, for whoever is about to do something that a no has to stop. The look of the minute can be a
+    minute old. What can't be read is said to all, and holds up nobody here."""
+    for ask in (partial(look, state, threads.machine(), now, at_once=True), partial(readings.look_all, state, now)):  # fmt: skip
+        try:
+            # harness: allow-loop-io the words first, because taking them in says that all could be read
+            ask()
+        except (*neighbours.broken(), TypeError, LookupError) as exc:
+            fails(state, exc, now)
 
 
 def known(state: Path, now: float) -> tuple[list[Word], list[str]]:
     """All words that count, the oldest first, and a sentence for each machine whose words can be missing."""
     words, silent = heard(state, now)
     return words, [f"{one.name}: {one.why}" for one in silent]
+
+
+def with_verdicts(words: Sequence[Word], reads: readings.Known) -> list[Word]:
+    """These words and the verdicts of our own readers that aren't among them yet. A machine tells its verdicts at once, and all that was said
+    there only every other minute."""
+    there = {x.place for x in words}
+    its = (verdict(x.id, x.ended or x.when, x.unit, x.state, x.base, x.tip, x.reader, x.model) for x in reads.readings if x.state in (readings.GO, readings.FIX))  # fmt: skip
+    return sorted([*words, *(x for x in its if x.place not in there)], key=lambda x: x.at)  # fmt: skip
 
 
 class Silent(NamedTuple):
@@ -217,9 +231,6 @@ def heard(state: Path, now: float) -> tuple[list[Word], list[Silent]]:
         elif why := said[id_][READ]:
             missing.append(Silent(id_, name, why, itself=True))
     return sorted(words, key=lambda w: w.at), missing
-
-
-# ---- The question -------------------------------------------------------------------------------------------------------
 
 
 class Answer(NamedTuple):

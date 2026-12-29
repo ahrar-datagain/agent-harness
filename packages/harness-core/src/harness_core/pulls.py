@@ -79,9 +79,6 @@ def day_of(ends: float) -> str:
     return str(datetime.fromtimestamp(ends - 1, UTC).date())
 
 
-# ---- What somebody has said to leave alone ------------------------------------------------------------------------------
-
-
 def left_file(state: Path) -> Path:
     return state / "pulls" / "left.json"
 
@@ -115,9 +112,6 @@ def leave(state: Path, urls: Collection[str], until: float, now: float) -> None:
     # The next look says it to the other machines, and takes away what lies ready.
     if neighbours.wants(state, str(Path.home()), now):
         neighbours.begin()
-
-
-# ---- Who hears of it ----------------------------------------------------------------------------------------------------
 
 
 def _open(all_: World, who: Address) -> bool:
@@ -220,9 +214,6 @@ def tell(
     }
     said = {"rows": shown, "holds": all_.holds, "lacks": lacks, "more": all_.more}
     remember(db, now, **{SHOWN: {**said, "covered": all_.covered}})
-
-
-# ---- What is said -------------------------------------------------------------------------------------------------------
 
 
 def _what(row: Row, now: float) -> str:

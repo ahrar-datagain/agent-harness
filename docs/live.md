@@ -35,7 +35,7 @@ wait for it, and `seen` still says whether it has arrived.
 
 1. **Ready** is the newest commit of the main line in which everything has its [reader's yes](readings.md). Documents, colours and what stands in
    `aside` need none. Where [only what has its yes comes onto the line](parity.md#onto-the-line), `read = "landed"` says so. A reader's no
-   stops it there too. Only our own reader's yes counts, here as well. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
+   stops it there too, also if another one has said yes: then only `harness live go` by hand sends it. It is asked for once more right before `put`. Only our own reader's yes counts, here as well. The look [every minute](neighbours.md) starts it. There are no fixed hours. What becomes ready while a version is on its way
    goes with the next one, all together.
 2. **What takes seconds comes first:** the commands above are there, and the layout and lint of the whole tree, the lock file and `quick` are right. What was wrong
    in the live version already stops nothing. In a [protected public repository](protect-a-repository.md) the leak scan comes as well.
@@ -64,7 +64,10 @@ ready goes out without waiting for one that came later.
 - It is worse, and somebody has sent another one to some places: `back` runs only for the places that still have this one. If it doesn't know `$PLACE`, the lead decides.
 - It runs nowhere any more: nothing is taken back. If the version before it is there again, this one counts as gone back and waits for its repair.
 
-A place that was away gets nothing either if the others have another version by then.
+A place that was away gets what is live as soon as it answers. But nothing goes there by itself if somebody has sent something by hand meanwhile, to this place
+or to another one. The lead hears that once, and the next version goes to all places again. By hand counts, at a place that nobody could see, what the
+version doesn't contain, and what is older than what was seen there last before this version. At a place that had the version, it is by hand as well if the one before runs there
+again and the harness hasn't taken it back itself.
 
 **It never goes back over a change of stored data** (`migrations/`, `alembic/versions/`, `db/migrate/`), because that could lose what was written since.
 Then the lead is asked at once. The same if nobody can say whether it is worse.

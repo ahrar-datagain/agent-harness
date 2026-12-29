@@ -275,9 +275,6 @@ def _unpack(data: bytes) -> Row:
     return cast(Row, row)
 
 
-# ---- At the shared place ------------------------------------------------------------------------------------------------
-
-
 def _allowed(config: paths.HarnessPaths, who: str, asked: Row) -> None:
     """Both ends must already have the whole program. No names, sentences or files go before the answer to this question."""
     tips = asked["tips"]
@@ -423,9 +420,6 @@ def give(config: paths.HarnessPaths) -> int:
                 shared.refusal(exc if isinstance(exc, No) else No(type(exc).__name__)),
             )
     return 0
-
-
-# ---- On the machine making or asking for a picture -----------------------------------------------------------------------
 
 
 def _visit(

@@ -14,7 +14,7 @@ from itertools import batched
 from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 
-from harness_core import files
+from harness_core import files, paths
 from harness_core.catalog import EFFORT_IDS, answers, credited, valid_selector
 from harness_core.errors import HarnessError
 
@@ -101,7 +101,7 @@ def _deny(*_: object) -> int:
 
 def _source() -> tuple[Path, os.stat_result]:
     """Check each component before traversing it. Never change host permissions."""
-    home = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    home = paths.t3_home()
     if not home.is_absolute():
         raise HarnessError("t3_run_source_missing")
     path = home / "userdata" / "statev2.sqlite"
@@ -434,25 +434,26 @@ _ACTIVE = ("preparing", "queued", "starting", "running", "waiting")
 TESTED_MIGRATION = 164
 
 
-def working_in(folders: Collection[str]) -> dict[str, list[str]]:
-    """The threads T3 records for each of these folders. An archived or deleted thread works nowhere, and a host that
-    cannot be read shows nothing."""
+def working_in(folders: Collection[str], *, now: bool = False) -> dict[str, list[str]]:
+    """The threads T3 records for each of these folders. An archived or deleted thread works nowhere. With `now` a settled one doesn't either,
+    and any whose turn runs or waits does."""
     if not folders:
         return {}
+    ended = f"""{_field("t", "$.archivedAt")} IS NOT NULL OR {_field("t", "$.deletedAt")} IS NOT NULL"""  # fmt: skip
+    if now:
+        turn = f"""SELECT 1 FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
+                    WHERE r.thread_id = t.thread_id AND r.status IN {_ACTIVE}"""
+        ended = f"""({ended} OR {_field("t", "$.settledOverride")} IS 'settled') AND NOT EXISTS ({turn})"""  # fmt: skip
     found: dict[str, list[str]] = {}
-    try:
-        with reader() as db:
-            db.set_authorizer(_sync_authorize)
-            for folder, thread in db.execute(
-                f"""SELECT {_field("t", "$.worktreePath")} AS folder, t.thread_id FROM {_THREADS} t
-                     WHERE folder IN (SELECT value FROM json_each(?1))
-                       AND {_field("t", "$.archivedAt")} IS NULL
-                       AND {_field("t", "$.deletedAt")} IS NULL ORDER BY t.thread_id""",
-                (json.dumps(sorted(folders)),),
-            ):
-                found.setdefault(folder, []).append(thread)
-    except OSError, sqlite3.Error, HarnessError:
-        return {}
+    with reader() as db:
+        db.set_authorizer(_sync_authorize)
+        for folder, thread in db.execute(
+            f"""SELECT {_field("t", "$.worktreePath")} AS folder, t.thread_id FROM {_THREADS} t
+                 WHERE folder IN (SELECT value FROM json_each(?1)) AND NOT ({ended})
+                 ORDER BY t.thread_id""",
+            (json.dumps(sorted(folders)),),
+        ):
+            found.setdefault(folder, []).append(thread)
     return found
 
 

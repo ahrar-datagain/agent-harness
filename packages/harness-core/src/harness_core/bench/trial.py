@@ -115,9 +115,6 @@ class Tried(NamedTuple):
     """What the part is for. A second sample counts as seen by every part that is for the same, whatever it is called."""
 
 
-# --- the part ---------------------------------------------------------------------------------------------------------
-
-
 def silent(moment: Moment) -> dict[str, Any]:
     """The old side of a part that is new: nobody says anything."""
     return {"points": []}
@@ -156,9 +153,6 @@ def _run(job: Part, moment: Moment) -> Answer:
     except Exception as exc:
         # Its text can hold what the person has said.
         return Answer([], 0, time.monotonic() - began, type(exc).__name__)
-
-
-# --- which moments ----------------------------------------------------------------------------------------------------
 
 
 def _first(moment: Moment) -> bool:
@@ -218,9 +212,6 @@ def pick(moments: Iterable[Moment], used: Collection[str], most: int, at: str, s
     return chosen
 
 
-# --- what came of it --------------------------------------------------------------------------------------------------
-
-
 def _case(point: Mapping[str, Any], later: Sequence[str]) -> str:
     said = "\n".join(f"{name}: {point[name]}" for name in point if name not in ("sure", "came", "quote"))  # fmt: skip
     return f"THE POINT\n{said}\n\n{_WROTE}\n" + "\n---\n".join(one[:900] for one in later)  # fmt: skip
@@ -272,9 +263,6 @@ def _judge(moments: Sequence[Moment], sides: Mapping[str, dict[str, Answer]]) ->
         for point in points:
             point["came"], point["quote"] = came, quote
     return got.tokens, got.why
-
-
-# --- the numbers ------------------------------------------------------------------------------------------------------
 
 
 type Weights = Mapping[str, float]
@@ -367,9 +355,6 @@ def rule(tried: Tried) -> tuple[bool | None, str]:
         return None, f"{size} moments of {many} projects, and {LEAST} of {PROJECTS} are needed"  # fmt: skip
     said = f"{tried.all.verdict} over all, {up} of {many} projects gain, old and new differ in {tried.all.differ} threads"  # fmt: skip
     return True if tried.all.verdict == BETTER and up >= 2 else None, said
-
-
-# --- the trial --------------------------------------------------------------------------------------------------------
 
 
 def run(state: Path, new: str, old: str = "", most: int = LEAST + 6, at: str = "both", second: bool = False, but: str = "", about: str = "") -> Tried:  # fmt: skip

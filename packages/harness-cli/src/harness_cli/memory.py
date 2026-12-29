@@ -276,9 +276,6 @@ def _day(ns: int) -> str:
     return notes.utc_date(ns // 1_000_000_000)
 
 
-# --- find ---------------------------------------------------------------------------------------------------------------
-
-
 def _files(
     seen: ask.Seen, roots: Sequence[Path], home: Path
 ) -> tuple[dict[str, Any], str]:
@@ -596,9 +593,6 @@ def _find(args: argparse.Namespace, cli: argparse.ArgumentParser) -> int:
     return code
 
 
-# --- status -------------------------------------------------------------------------------------------------------------
-
-
 def _describe(folder: ask.Folder) -> dict[str, Any]:
     store, seen = folder.store, folder.notes
     file = notice.index_file(store) if store.present else None
@@ -814,9 +808,6 @@ def _status(args: argparse.Namespace) -> int:
         )
     print("\n".join(map(sharing.line, lines)))
     return 0
-
-
-# --- add and retire -----------------------------------------------------------------------------------------------------
 
 
 def _admit(reach: Reach, handle: BinaryIO, source: Path) -> None:

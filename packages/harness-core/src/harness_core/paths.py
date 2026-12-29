@@ -88,11 +88,14 @@ def _home(env: Mapping[str, str]) -> Path:
 
 def t3_home(env: Mapping[str, str] | None = None, *, home: Path | None = None) -> Path:
     """Resolve the same T3 directory for explicit hook environments and CLI defaults."""
+    from harness_core import move_there
+
     source = os.environ if env is None else env
-    configured = source.get("T3CODE_HOME")
-    if configured:
-        return Path(configured)
-    return (home if home is not None else _home(source)) / ".t3"
+    mine = home if home is not None else _home(source)
+    try:
+        return move_there.t3_home(source.get("T3CODE_HOME", ""), mine)
+    except move_there.No:
+        raise HarnessError("trial_reaches_real_t3", detail={"unset": "T3CODE_HOME"}) from None  # fmt: skip
 
 
 def search_path(home: Path) -> str:
@@ -145,7 +148,6 @@ class HarnessPaths:
     cache: Path
     runtime: Path | None
 
-    # --- config (never committed) -----------------------------------------------------------------------------------
     @property
     def host_toml(self) -> Path:
         return self.config / "host.toml"
@@ -178,8 +180,6 @@ class HarnessPaths:
     def keys_dir(self) -> Path:
         return self.config / "keys"
 
-    # --- state ----------------------------------------------------------------------------------------------------
-
     @property
     def memory_dir(self) -> Path:
         """Notes the harness owns: the machine-wide ones, and an old archive."""
@@ -204,7 +204,6 @@ class HarnessPaths:
         """32 random bytes (0600) that key the `<path:xxxxxxxx>` tokens of value-free errors."""
         return self.state / "salt"
 
-    # --- data -----------------------------------------------------------------------------------------------------
     @property
     def skill_releases_dir(self) -> Path:
         """Skill bundles, one folder per manifest digest. Beside the runtime, because a bundle must outlive a
@@ -216,7 +215,6 @@ class HarnessPaths:
         """One record per released revision, naming the digest of the bundle it shipped."""
         return self.data / "skill-revisions"
 
-    # --- creating -------------------------------------------------------------------------------------------------
     def ensure_state_dir(self, path: Path) -> Path:
         """Create a directory at or under the state directory 0700 (`harness_core.files.ensure_private_dir`)."""
         return ensure_private_dir(path, base=self.state)
@@ -224,7 +222,6 @@ class HarnessPaths:
     def ensure_config_dir(self, path: Path) -> Path:
         return ensure_private_dir(path, base=self.config)
 
-    # --- value-free output ----------------------------------------------------------------------------------------
     def roots(
         self, projects: Mapping[str, str | os.PathLike[str]] | None = None
     ) -> Roots:

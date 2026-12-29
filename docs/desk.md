@@ -290,7 +290,8 @@ machine until then and starts it. What is due and could not be done, for whateve
 parts can ask for a look too: `stopped.look_again(state, key, at)`.
 
 **What it can't see or tell, it says** in `harness desk`, and to each lead once a day: that T3 can't be read, that
-`account-helper` is missing, or that no phone has shown the line yet.
+`account-helper` is missing, or that no phone has shown the line yet. If a machine can't read its own desk or readings, what it said
+last stays here, and the line says since when.
 
 A turn that hangs while it runs is not looked for. In 6,139 turns that ended well no step took longer than 3 minutes to follow
 the one before, and among those that were cut off there was one silence of more than 10.

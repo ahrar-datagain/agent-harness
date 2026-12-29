@@ -79,9 +79,6 @@ def rings(said: table.Said) -> list[Ring]:
     return sorted(found, key=lambda one: -(one.now / max(one.before, 1e-9)))
 
 
-# ---- What it can have been ----------------------------------------------------------------------------------------------
-
-
 def versions(config: paths.HarnessPaths, one: Ring) -> list[tuple[float, str, str]]:
     """The versions of the harness from the day before the first of the two on, until its end: when, which, and what was in it."""
     at, moved = table.versions(config)

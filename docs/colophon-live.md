@@ -20,6 +20,9 @@ minutes since then instead of 12, so it should be about 8 minutes now. That is a
 4. The command line program goes to npm if npm lacks its number, because the pages that come next describe it.
 5. The new `web` starts, and after it whatever else the new settings concern, for example Caddy.
 6. The script asks for three pages, searches once, and does both again a minute later.
+7. Every ten minutes nucleus looks for a new command line program in the release that passed both checks, installs it from npm
+   and changes [the number in `colophon.program`](everywhere.md) for the other machines. If somebody moves the link back by hand,
+   it stays there until a release brings a new program.
 
 At the end the lead has one line [on the desk](desk.md). Visitors wait a few seconds while a part starts again. When 0.56.5 went live, none of 1,500
 requests failed, and the slowest took seven seconds. New settings can cost the requests of one or two seconds.
@@ -32,6 +35,7 @@ requests failed, and the slowest took seven seconds. New settings can cost the r
 | A version that doesn't work | The version before comes back, with its settings. [Changes of the database stay](#going-back) |
 | Something, and somebody brings a version live by hand in the same minutes | Theirs stays, and the line says so |
 | A new command line program that npm refuses | The rest goes live all the same. It is said once, and the next version tries again |
+| npm is slow, the row lacks its number or installation fails | The release stays live. Nucleus keeps the old program, says why once and tries again in ten minutes |
 | Anything while no machine has room for the checks | It waits, and tries again each minute |
 
 ## Going back

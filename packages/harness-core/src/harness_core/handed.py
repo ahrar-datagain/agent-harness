@@ -375,9 +375,6 @@ class World:
         return sorted(new, key=lambda job: job.when)
 
 
-# ---- The store ----------------------------------------------------------------------------------------------------------
-
-
 def store(state: Path) -> Path:
     return state / "handed" / "handed.sqlite3"
 
@@ -705,8 +702,6 @@ def _remember(state: Path, giver: Address, now: float) -> None:
         desk.remember(state, [giver[1]], now)
 
 
-# ---- Whether it has begun at all, or waits for room -----------------------------------------------------------------------
-
 CARRIES: Final = "HARNESS_HANDED"
 """For whatever a command calls: the folder of the command that was handed out."""
 
@@ -748,9 +743,6 @@ def _room(folder: Path) -> Row:
     first = min(waits, key=lambda one: one[1]) if waits and len(waits) == len(now_) else ("", 0.0, 0.0, "")  # fmt: skip
     waited += max((before for _, _, before, _ in now_), default=0.0)
     return {"waited": waited, "waits": first[1], "why": first[3]}
-
-
-# ---- Where it runs ------------------------------------------------------------------------------------------------------
 
 
 def _systemd(*argv: str, seconds: float = 20) -> subprocess.CompletedProcess[str]:
@@ -1172,8 +1164,6 @@ def ends(state: Path, name: str, code: int, said: str, result: str, now: float) 
     return str(row[0])
 
 
-# ---- The way to the other machine ---------------------------------------------------------------------------------------
-
 THERE: Final = 'exec "$HOME/.local/bin/harness" handed-there'
 _WHY: Final = {
     2: "its harness is too old for this",
@@ -1399,8 +1389,6 @@ def hand_out(
             db.execute("DELETE FROM handed_out WHERE id = ?", (id_,))
         raise
 
-
-# ---- How it is told -----------------------------------------------------------------------------------------------------
 
 HEAD: Final = "What you handed out has come back:"
 _ALL: Final = "Read the last day's job details with `harness handed --recent`."
@@ -2143,9 +2131,6 @@ def _set_already(db: sqlite3.Connection, now: float, due: float) -> bool:
     return bool(row and now < row[0] <= due)
 
 
-# ---- The list -----------------------------------------------------------------------------------------------------------
-
-
 def stands(one: Out, found: World, now: float) -> str:
     """How something stands that has not come back. What nobody knows is never called running."""
     job, name = found.jobs.get(one.id), one.place or "this machine"
@@ -2218,9 +2203,6 @@ def forget(state: Path, mine: Address, name: str, now: float) -> str:
         db.execute("UPDATE handed_out SET over = ? WHERE id = ?", (now, id_))
         db.execute("INSERT OR IGNORE INTO handed_read VALUES(?, ?, ?)", (id_, mine[1], now))  # fmt: skip
     return id_
-
-
-# ---- The hook -----------------------------------------------------------------------------------------------------------
 
 
 def hook() -> None:

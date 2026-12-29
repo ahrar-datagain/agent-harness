@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import warnings
 from collections import Counter
@@ -84,6 +85,7 @@ class Comparison:
             "unscanned": self.unscanned,
             "comparison_errors": self.errors,
             "comparison_notes": self.notes,
+            "comments_can_go": sum(len(x[3]) for x in comments.can_go(self.comments)),
         }
 
     def fingerprint(self, fp: receipts.TreeFingerprint) -> receipts.TreeFingerprint:
@@ -720,3 +722,36 @@ def compare(
                 f"Could not compare {prefix or repo.name} ({type(exc).__name__}){why}"
             )
     return result
+
+
+def tell_comments() -> None:
+    """For the listener, in the form of a project's own check: which new comments of these files the rule refuses."""
+    repo = Path.cwd()
+    files = [one.removeprefix("./") for one in sys.argv[1:]]
+    files = [p for p in files if (repo / p).is_file() and not (repo / p).is_symlink()]
+    head = git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", missing=True)
+    prior = _prior(repo, head.decode().strip(), files)
+    found = code_rules.scan(repo, files, [code_rules.RULES / "parts.yml"])
+    result = Comparison()
+    rows: list[Row] = []
+    with tempfile.TemporaryDirectory(prefix="comments-") as folder:
+        before = {name: Path(folder) / ref.path for name, ref in prior.items()}
+        _stage(Path(folder), prior, repo)
+        cfg = sensors.load_config(radar.resolve_workspace(repo))
+        _rule_rows(result, repo, "", comments.unhidden(repo, files, found), before, cfg)
+        taken = {id(one) for *_, gone in comments.can_go(result.comments) for one in gone}  # fmt: skip
+        for path, red in result.comments.get(repo, {}).items():
+            stood = _bare(before[path].read_text("utf-8", "replace")) if path in before else ""  # fmt: skip
+            text = (repo / path).read_text("utf-8", "replace")
+            now, near = _bare(text), ["", *text.split("\n"), ""]
+            for one in red:
+                hit, bare = one.hit, _bare(one.hit.text)
+                if now.count(bare) <= stood.count(bare):
+                    continue
+                lines = enumerate(hit.text.split("\n"), hit.first)
+                line = next((n for n, words in lines if _bare(words) not in stood), hit.first)  # fmt: skip
+                rule = hit.rule if id(one) in taken else comments.STAYS
+                around = comments.flat(near[hit.first - 1 : hit.last + 2])
+                rows.append(dict(path=path, line=line, column=1, rule=rule, message=hit.text, around=around))  # fmt: skip
+    print(json.dumps({"tools": ["comments"], "findings": rows}))
+    sys.exit(bool(rows))

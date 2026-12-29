@@ -239,9 +239,6 @@ def _ways(
     return None, 0
 
 
-# ---- The text -----------------------------------------------------------------------------------------------------------
-
-
 def _text(kept: Mapping[str, Any], often: Sequence[tuple[str, int]], left: str, ways: Sequence[Mapping[str, Any]]) -> str:  # fmt: skip
     """As much as fits. First the second file of each part goes, then the end of its sentence, then the ways that say least, the rest of the
     sentences, and at last what would be the smallest parts."""

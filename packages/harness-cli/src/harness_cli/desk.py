@@ -426,9 +426,11 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
     world, had, known = desk.world(state, mine[0]), set[Address](), True
     old = world.typed(desk.address(opts.at or mine[0], opts.thread))
     if opts.thread == "project":
-        name, repos = desk.project_there(mine, now)
+        name, repos, unread = desk.project_there(mine, now)
         had = desk.leads(state, world, mine, repos, now)
         head = f"You lead all of {name} now. What is about the project as a whole comes to you, and to nobody else."
+        if unread:
+            head += f" {', '.join(unread)} can't be read, so what is about that alone doesn't come to you yet. Repair it, and say this once more."
     elif opts.thread in desk.PARTS:
         had = desk.leads(state, world, mine, [opts.thread], now)
         head = f"What the harness itself has to say of {desk.PARTS[opts.thread]} comes to you now."
@@ -445,7 +447,7 @@ def _take_over(opts: argparse.Namespace, state: Path, mine: Address, now: float)
         head += f' Until now that was "{threads.one_line(title, 60)}". Their desk stays theirs, unless you say `harness desk take-over {one[1]}{at}`.'
     if not known:
         head += f" No open thread {old[1]} is known there, so check the ID. If it is settled already, all is well."
-    return found, [head, *out]
+    return {**found, "said": head}, [head, *out]
 
 
 def _mine(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Said:

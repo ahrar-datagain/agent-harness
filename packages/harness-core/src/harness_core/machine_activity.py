@@ -46,6 +46,7 @@ _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
                 "provider_instance_id",
                 "payload_json",
                 "requested_at",
+                "completed_at",
             ),
             "TEXT",
         ),
@@ -78,7 +79,7 @@ _ACTIVE: Final = f"""
            {threads.CURRENT_STATE}, count(r.thread_id)
       FROM candidates o CROSS JOIN {threads.CURRENT_TURN}
      CROSS JOIN {_THREADS} t INDEXED BY sqlite_autoindex_{_THREADS}_1 ON t.thread_id = o.thread_id
-     WHERE (r.status = 'running' OR r.status IN ('queued', 'preparing', 'starting') AND r.requested_at > ?)
+     WHERE (r.status = 'running' OR r.status IN ('queued', 'preparing', 'starting') AND {threads.asked("r")} > ?)
        AND {threads.OPEN_THREAD} AND NOT ({threads.DEPARTED})
      GROUP BY 1, 2
 """

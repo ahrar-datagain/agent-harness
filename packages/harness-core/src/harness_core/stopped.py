@@ -232,9 +232,6 @@ def _giver(world: World, thread: str) -> str:
     return "\t".join(max(its)[1]) if its else ""
 
 
-# ---- Who takes no step hears of it --------------------------------------------------------------------------------------
-
-
 def _phone() -> Path:
     """The way of whoever looks after the accounts to the owner's phone."""
     # Only there, and never by `PATH`: a test with a home of its own must not ring a real phone.
@@ -550,8 +547,6 @@ def _line(rings: Collection[tuple[Ask, Hears]], world: World) -> str:
     said += many(len(deaf), "A lead that others wait for can't be reached", "leads that others wait for can't be reached")  # fmt: skip
     return ". ".join([*said, "Open T3 to see which."])
 
-
-# ---- Somebody looks again when it is time -------------------------------------------------------------------------------
 
 EACH_S: Final = 300
 """So often somebody looks as long as a thread works here. One that ends with an error starts no hook."""

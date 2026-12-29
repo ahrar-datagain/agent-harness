@@ -79,9 +79,6 @@ class Held(Stop):
     """Nothing goes out until somebody has looked."""
 
 
-# ---- Which projects have a map ------------------------------------------------------------------------------------------
-
-
 class Project(NamedTuple):
     """`repos` has the prefix of each repository in the map, and `of` the part of each file. `commits` is what the map was made of, for each
     repository by its first commit, and empty as long as another machine still makes it. `whole` has all repositories of the project, also those
@@ -152,9 +149,6 @@ def parts(state: Path, repos: Collection[str]) -> dict[tuple[str, str], int]:
     return next((one.of for one in projects(state) if one.repos.keys() & {*repos}), dict[tuple[str, str], int]())  # fmt: skip
 
 
-# ---- When ---------------------------------------------------------------------------------------------------------------
-
-
 def _folder(state: Path) -> Path:
     return state / "views"
 
@@ -191,9 +185,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
     files.ensure_private_dir(at.parent, base=state)
     files.atomic_write(at, json.dumps({"signs": signs, "at": now}).encode())
     processes.apart([sys.executable, "-m", "harness_cli", "desk", "graph", "--send"])
-
-
-# ---- What ---------------------------------------------------------------------------------------------------------------
 
 
 def _names(config: paths.HarnessPaths) -> bool:
@@ -245,9 +236,6 @@ def news(body: Row) -> tuple[str, str]:
 def _due(before: Row, now: Sequence[str], at: float) -> bool:
     """Whether it has to go out: something is new, or it's time to say again who was at work when."""
     return before.get("news") != now[0] or before.get("slow") != now[1] and at - before.get("at", 0) >= SLOW_S - 30  # fmt: skip
-
-
-# ---- The maps -----------------------------------------------------------------------------------------------------------
 
 
 class _Maps:
@@ -350,9 +338,6 @@ def _drawing(at: Path) -> Row:
 def _commits(of: Project | Row) -> list[str]:
     """What it was made of, as the bodies say it in short."""
     return sorted(one[:9] for one in of.commits.values()) if isinstance(of, Project) else sorted(str(of.get("commit", "")).split("+"))  # fmt: skip
-
-
-# ---- One run ------------------------------------------------------------------------------------------------------------
 
 
 class _Run:
@@ -623,9 +608,6 @@ def _ended(run: _Run, why: str, *, held: bool = False) -> None:
 def _matter(name: str) -> str:
     """The other machines take only plain letters here, and a project can be called anything."""
     return f"views.{_digest(name)}" if name else "views"
-
-
-# ---- Whether a page stands still ----------------------------------------------------------------------------------------
 
 
 def still(state: Path, now: float) -> Iterator[tuple[str, Path, str]]:

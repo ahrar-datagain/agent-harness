@@ -321,17 +321,23 @@ def refresh_if_old(config: paths.HarnessPaths, main: Path) -> None:
             refresh(config, [main])
 
 
-def reserved(config: paths.HarnessPaths, ws: Path) -> list[Row]:
+def reserved(
+    config: paths.HarnessPaths, ws: Path
+) -> tuple[list[Row], dict[Path, parity.Broken]]:
     """Every open reservation of a workspace: those of the list here, and those of the machine that gives the numbers as
-    they were last read. Nobody is asked. `machine` is where a reservation is if not here."""
+    they were last read. Nobody is asked. `machine` is where a reservation is if not here. With them the repositories that
+    can't be read, of which nobody can say it."""
     found = [s | {"machine": ""} for s in locks.list_migrations(config, ws)]
     ws = radar.canonical_workspace(ws)
-    if name := giver(config):
-        for main in dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws)):
-            about = {"repo": radar.repo_key(main, ws), "machine": name}
-            slots = copied(config, main).get("slots", ())
-            found += [slot | about for slot in slots if slot["status"] == "reserved"]
-    return found
+    if not (name := giver(config)):
+        return found, {}
+    mains = dict.fromkeys(radar.repo_owner(r) or r for r in parity.members(ws))
+    copies, broken = parity.apart(mains, lambda main: copied(config, main))
+    for main, copy in copies.items():
+        about = {"repo": radar.repo_key(main, ws), "machine": name}
+        slots = copy.get("slots", ())
+        found += [slot | about for slot in slots if slot["status"] == "reserved"]
+    return found, broken
 
 
 def copied(config: paths.HarnessPaths, main: Path) -> Row:
@@ -346,9 +352,6 @@ def keep(config: paths.HarnessPaths, main: Path, copy: Row) -> None:
     with suppress(sqlite3.Error, OSError), view.writing(config.state, store) as db:
         row = ("giver", now, json.dumps(copy | {"tried": now}))
         db.execute("INSERT OR REPLACE INTO kept(name, at, said) VALUES(?, ?, ?)", row)
-
-
-# --- the machine that gives them ---------------------------------------------------------------------------------------
 
 
 def answer(config: paths.HarnessPaths, asked: Mapping[str, Any]) -> Row:

@@ -153,8 +153,6 @@ class _Board:
         self.nobody()
         self.saves()
 
-    # ---- What stands there -----------------------------------------------------------------------------------------------
-
     def asks(self, words: Sequence[Word]) -> None:
         """Read the tickets that have changed: all are asked for in one question every hour, and one that Colophon names at once."""
         known: Row = self.row["tickets"]
@@ -237,17 +235,17 @@ class _Board:
         in a closed ticket, so there the new name of a repository is only for whoever looks for it."""
         self.there = {key: Ticket.of(key, row, self.lines(key).get("items", ()), self.row["open"]) for key, row in self.row["tickets"].items()}  # fmt: skip
         names: dict[str, list[str]] = self.row["names"]
+        used = {old.repo for one in self.there.values() for old in one.now.values()}
+        labels = {name: self.label(names[name][0], name) for name in used & names.keys()}  # fmt: skip
         for one in self.there.values():
             for id_, old in one.now.items():
-                if old.repo in names and (label := self.label(names[old.repo][0], old.repo)) != old.repo:  # fmt: skip
+                if (label := labels.get(old.repo, old.repo)) != old.repo:
                     one.now[id_] = old._replace(repo=label)
                     if one.shut:
                         one.was[id_] = one.was[id_]._replace(repo=label)
         lines = [(ticket, one) for ticket in self.there.values() for one in ticket.now.values()]  # fmt: skip
         lines.sort(key=lambda at: (not (at[0].shut or at[1].done), at[0].newest))
         self.on = {id_: (ticket, one.id) for ticket, one in lines for id_ in one.numbers}  # fmt: skip
-
-    # ---- What has been said ----------------------------------------------------------------------------------------------
 
     def round(self, words: Sequence[tuple[str, Word]]) -> bool:
         """Put everything in and write what differs. False if somebody was there in between, so that it has to be thought through again."""
@@ -426,8 +424,6 @@ class _Board:
         self.on[one.id] = ticket, old.id
         return {ticket.key}
 
-    # ---- Where it belongs ------------------------------------------------------------------------------------------------
-
     def like(self, project: str, one: Fault) -> Ticket:
         """The ticket with an open line about the same function, or a collecting ticket with room. On 231 faults that people had put together
         by hand the function was right for 37 of 45. With no line to go by a program would only guess."""
@@ -462,8 +458,6 @@ class _Board:
                 commit = next((live[id_] for id_ in one.numbers if id_ in live), one.of)
                 if commit != one.of:
                     ticket.now[one.id] = one._replace(done=True, how=LIVE, of=commit)
-
-    # ---- Write it --------------------------------------------------------------------------------------------------------
 
     def ops(self, one: Ticket) -> list[Row]:
         """What differs. All else on the ticket is somebody else's."""
@@ -552,8 +546,6 @@ class _Board:
             _, _, _, above, me = fits(True)[0]
             parent = self.make(older.line_id(f"subject:{project}"), ["--project", project, "--type", above, f"--summary={_SUBJECT}", f"--description={_LOOSE}", *["--assignee", "me"] * me])  # fmt: skip
         return type_, assignee, parent
-
-    # ---- When all are gone, and who has them -----------------------------------------------------------------------------
 
     def ends(self) -> None:
         """Close a ticket when its last line has its tick. One that asks for a person or a proof stays open, and so does one that somebody
