@@ -15,9 +15,9 @@ Name a reader once. Otherwise automatic reading waits and you are asked once, te
 ```sh
 harness desk plan --reader '{"providerInstanceId": "codex", "model": "...", "options": {"reasoningEffort": "xhigh"}}'
 harness desk plan --reader any                       # whoever can begin now
-harness desk plan --reader TARGET --unit ORDERS      # only this unit
-harness desk plan --with LISTS --unit ORDERS         # one reader for both: it begins for whoever says "ready" for LISTS
-harness desk plan --nobody --unit ORDERS             # nobody has to read it
+harness desk plan --reader TARGET --unit SEARCH      # only this unit
+harness desk plan --with LISTS --unit SEARCH         # one reader for both: it begins for whoever says "ready" for LISTS
+harness desk plan --nobody --unit SEARCH             # nobody has to read it
 harness desk plan                                    # what holds now
 harness desk stop UNIT ...                           # the piece is dropped: it leaves every desk, and nobody reads it
 harness desk stop                                    # no reader begins any more, for all units
@@ -179,7 +179,7 @@ A reader ends its answer with this block.
 ## Verdict
 ```
 VERDICT 7c41e90b FIX 571691153009419ecc7b31ce8df050ac5783c07c
-HIGH orders.py:12 · a buyer pays too much · MADE: nothing · SEEN: ordered two things, the sum had the first one twice
+HIGH tasks.py:12 · a finished task stays in the list · MADE: nothing · SEEN: finished one of two, and both were still there
 ```
 ````
 
@@ -231,7 +231,7 @@ stop a new piece:
 ```
 ## OLDER
 
-- HIGH: a cancelled order still counts in the total · `app/orders.py:74` · TWICE: 3 December, the buyer's call in EX-12, and 17 December, EX-40
+- HIGH: a deleted note comes back · `app/notes.py:74` · TWICE: 3 December, what its writer said in EX-12, and 17 December, EX-40
 ```
 
 The version in which they saw it is the one from which the piece began. In a file the form with a heading and the lines `Where:`, `When:` and `With:`
@@ -276,8 +276,8 @@ is asked at one place, and a commit that was taken back there names nothing.
 ```sh
 harness older                                   # the tickets with open faults, the gravest first, and who works on each
 harness older EX-24                             # its open lines, with their numbers
-harness older no 77b0c1d2 "The cancelled order already drops out before the count"       # no fault, for everybody
-harness older group 3fa1b2c4 77b0c1d2 --new "Cancelled orders still count" --cause "The count reads the old state"
+harness older no 77b0c1d2 "The deleted note is gone before the list is read"       # no fault, for everybody
+harness older group 3fa1b2c4 77b0c1d2 --new "Deleted notes come back" --cause "The list is read from the old copy"
 harness older group 3fa1b2c4 --to EX-24         # into a ticket that is there
 harness older add FILE                          # a report that no reader has said here
 harness older rule RULE.yml                     # whether a rule would have seen what your last commit repairs

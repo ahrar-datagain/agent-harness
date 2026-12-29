@@ -140,7 +140,7 @@ It came here just now, whole, under refs/harness/got/3a18edd95c5e…. No branch 
 | --- | --- |
 | `3a18edd95c5e` | This commit, wherever it was made |
 | `small:t3/slots` | A branch by its machine, as it is at the shared place now |
-| `small:refs/harness/open/shop-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
+| `small:refs/harness/open/acme-1a2b3c4d` | The newest snapshot of what is open in that folder there and not committed yet |
 
 Several go in one command. A range is refused with `--get`: its last commit brings the others.
 
@@ -358,8 +358,8 @@ receiver checks again just before starting. Existing threads stay on their machi
 
 ```toml
 [places.shut]
-"~/Documents/shop/access" = ["notes/**/*.md"]
-"~/Documents/shop/PASSWORDS.md" = []
+"~/Documents/acme/access" = ["notes/**/*.md"]
+"~/Documents/acme/PASSWORDS.md" = []
 ```
 
 **With `auto`**, the task can travel without a file. The harness leaves behind closed paths and links to them, `.env`

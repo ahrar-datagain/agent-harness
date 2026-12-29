@@ -5,7 +5,7 @@ that they couldn't before. On the list of earlier changes, the sentence stands b
 keeps the names that agents use.
 
 ```sh
-harness desk say --people "You can see all your orders, even those from last year."
+harness desk say --people "You can see your whole list, even entries from last year."
 ```
 
 You can describe what you're working on before you hand it in. Give the sentence again with

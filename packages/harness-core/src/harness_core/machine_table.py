@@ -1,5 +1,3 @@
-"""One capacity reading per receiver, independent of the names by which jobs may be sent there."""
-
 import math
 import re
 from collections import defaultdict
@@ -15,9 +13,18 @@ STATES: Final = ("empty", "partly", "full", "away")
 AGENT_BASIS: Final = "Linux Claude"
 _PERCENT: Final = ("cpu_pct", "cpu_wait", "memory_wait", "disk_wait")
 _AMOUNTS: Final = (
-    "idle_cores", "load", "memory_free_gb", "memory_total_gb", "disk_free_gb",
-    "disk_total_gb", "read_bps", "write_bps", "latency_ms", "receive_bps", "send_bps",
-)  # fmt: skip
+    "idle_cores",
+    "load",
+    "memory_free_gb",
+    "memory_total_gb",
+    "disk_free_gb",
+    "disk_total_gb",
+    "read_bps",
+    "write_bps",
+    "latency_ms",
+    "receive_bps",
+    "send_bps",
+)
 _LABEL: Final = {
     "cpu_pct": "CPU",
     "memory_free_gb": "RAM",
@@ -43,7 +50,6 @@ def fields(value: object) -> View:
 
 
 def reading_time(value: object, now: float) -> float:
-    """Older reports lack a sender clock. Allow at most one sample interval ahead."""
     return min(now, number(value, now + machine_sample.PERIOD) or 0.0)
 
 
@@ -58,7 +64,6 @@ def _counts(source: View, key: str) -> dict[str, int]:
 
 
 def sample(value: object) -> Row:
-    """Only measured fields and settings cross machines. A partial sample stays partial."""
     source = fields(value)
     if not (at := number(source.get("at"), 1e11)):
         return {}
@@ -71,18 +76,13 @@ def sample(value: object) -> Row:
     if source.get("disk_backed") is True:
         out["disk_backed"] = True
     for key in (*_AMOUNTS, *_PERCENT, "cores"):
-        if (
-            n := number(source.get(key), 100 if key in _PERCENT else 1 << 62)
-        ) is not None:
+        if (n := number(source.get(key), 100 if key in _PERCENT else 1 << 62)) is not None:
             out[key] = n
     cutoffs: Row = {}
     for key in _LABEL:
         pair = fields(source.get("cutoffs")).get(key, ())
         if type(pair) in (list, tuple) and len(pair) == 2:
-            if all(
-                number(v, 1 << 62 if key.endswith("_gb") else 100) is not None
-                for v in pair
-            ):
+            if all(number(v, 1 << 62 if key.endswith("_gb") else 100) is not None for v in pair):
                 cutoffs[key] = list(pair)
     out["cutoffs"] = cutoffs
     if source.get("cutoff_error"):
@@ -95,14 +95,10 @@ def sample(value: object) -> Row:
 
 
 def _invalid_host(view: View) -> bool:
-    return (
-        view.get("obstacle") == "host_settings_invalid"
-        or fields(view.get("host")).get("host_error") == "host_settings_invalid"
-    )
+    return view.get("obstacle") == "host_settings_invalid" or fields(view.get("host")).get("host_error") == "host_settings_invalid"
 
 
 def _runs(view: View) -> str:
-    """A job can be held up even on an idle host. Only the job's own account can say."""
     if view.get("obstacle") == "observation_only":
         return "view only"
     if _invalid_host(view):
@@ -124,19 +120,9 @@ def _runs(view: View) -> str:
 
 
 def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
-    """The tightest resource decides. Two accounts can put different limits on the same machine. How much is read and written
-    can't stand in for a wait that nobody has measured. Where waits aren't counted, both have to be known before it is called
-    idle. Free space falls as a machine fills, and what is to stay free is still there when it is just reached. Within a state
-    the machine comes first that is furthest from its next limit."""
-    rates_only = row.get("disk_wait_supported") is False and all(
-        row[key] is not None for key in ("read_bps", "write_bps")
-    )
+    rates_only = row.get("disk_wait_supported") is False and all(row[key] is not None for key in ("read_bps", "write_bps"))
     missing = next(
-        (
-            f"{_LABEL[k]} unknown"
-            for k in _NEEDED
-            if row[k] is None and not (k == "disk_wait" and rates_only)
-        ),
+        (f"{_LABEL[k]} unknown" for k in _NEEDED if row[k] is None and not (k == "disk_wait" and rates_only)),
         "",
     )
     if row["cores"] is None:
@@ -186,7 +172,6 @@ def _capacity(row: Row, current: Sequence[View]) -> tuple[int, float, str]:
 
 
 def activity(logins: Mapping[str, View]) -> Row:
-    """Each T3 login reports its own agents. Keep distinct account limits and the busiest three across logins."""
     result: Row = {}
     for section in ("agents", "requested"):
         if logins and all(section in info for info in logins.values()):
@@ -205,9 +190,7 @@ def activity(logins: Mapping[str, View]) -> Row:
                 label = provider if len(logins) == 1 else f"{provider} ({name})"
                 providers[label] = report
     if "top" in result:
-        result["top"] = sorted(
-            result["top"], key=lambda item: -(item.get("seconds") or 0)
-        )[:3]
+        result["top"] = sorted(result["top"], key=lambda item: -(item.get("seconds") or 0))[:3]
     return result
 
 
@@ -217,13 +200,6 @@ def _one(
     now: float,
     siblings: Sequence[View] = (),
 ) -> tuple[float, Row]:
-    """The sample is of the whole machine, because a run manager may see only some of its cores: never what a job may take,
-    nor how idle those few are. Other logins on this boot limit the room too, but they are no way to the machine and no
-    answer for one that is silent. If the newest login couldn't read its settings, another one may have measured the space,
-    always free and total of the same disk. A login may know only the virtual disk, so the tighter pair counts, or none if a
-    mount that is set is missing. Two logins can have T3 servers of their own: the busiest main thread and the largest log
-    count, and no server twice. What fits has to hold for all, so for each size the tightest login counts with its own
-    evidence, and none if a manager at work holds its estimate back."""
     current: list[View] = []
     statuses: list[str] = []
     logins: dict[str, View] = {}
@@ -241,7 +217,7 @@ def _one(
             statuses.append("?")
     if current:
         current.extend(siblings)
-    sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]  # fmt: skip
+    sample: View = max(current, key=lambda v: ("activity" in v or bool(v.get("t3")), v["host"]["at"]), default={"host": dict[str, Any]()})["host"]
     cores = sample.get("cores")
     row: Row = {
         "name": aliases[0],
@@ -264,11 +240,7 @@ def _one(
         row["disk_wait_supported"] = False
     if row["disk_free_gb"] is None:
         disk: View = max(
-            (
-                v["host"]
-                for v in current
-                if number(v["host"].get("disk_free_gb")) is not None
-            ),
+            (v["host"] for v in current if number(v["host"].get("disk_free_gb")) is not None),
             key=lambda h: h["at"],
             default=dict[str, Any](),
         )
@@ -280,9 +252,7 @@ def _one(
             free = number(host.get("disk_free_gb"))
             if free is None or free < row["disk_free_gb"]:
                 row["disk_free_gb"] = free
-                row["disk_total_gb"] = (
-                    number(host.get("disk_total_gb")) if free is not None else None
-                )
+                row["disk_total_gb"] = number(host.get("disk_total_gb")) if free is not None else None
         report = fields(view.get("t3"))
         when = reading_time(report.get("t3_at"), now)
         if when and now - when <= listener_cost.T3_WINDOW:
@@ -301,9 +271,7 @@ def _one(
             if not reports or any(key not in _counts(v, "fits") for v in reports):
                 continue
             source = min(reports, key=lambda h: (h["fits"][key], -h["at"]))
-            row.setdefault("fits", {})[key] = (
-                0 if STATES[level] == "full" else source["fits"][key]
-            )
+            row.setdefault("fits", {})[key] = 0 if STATES[level] == "full" else source["fits"][key]
             if key == "agents":
                 row["agent_basis"] = AGENT_BASIS
             if key in (intervals := _counts(source, "intervals")):
@@ -317,15 +285,10 @@ def _rated(
     *,
     siblings: Mapping[str, Sequence[View]] | None = None,
 ) -> list[tuple[float, Row]]:
-    """Grade each physical host once. Each login keeps its own permissions."""
     grouped: dict[tuple[str, str], list[str]] = defaultdict(list)
     for name, view in views.items():
         identity = fields(view.get("host")).get("id")
-        key = (
-            ("host", identity)
-            if isinstance(identity, str) and identity.strip()
-            else ("alias", name)
-        )
+        key = ("host", identity) if isinstance(identity, str) and identity.strip() else ("alias", name)
         grouped[key].append(name)
     return [
         _one(
@@ -344,35 +307,21 @@ def rows(
     *,
     siblings: Mapping[str, Sequence[View]] | None = None,
 ) -> list[Row]:
-    """Build a snapshot from the answers by alias, without granting an alias any of another's permissions."""
     if views is None:
         return []
     result = _rated(views, now, siblings=siblings)
-    result.sort(
-        key=lambda pair: (STATES.index(pair[1]["state"]), pair[0], pair[1]["name"])
-    )
+    result.sort(key=lambda pair: (STATES.index(pair[1]["state"]), pair[0], pair[1]["name"]))
     return [row for _, row in result]
 
 
 def by_destination(offers: Mapping[str, View], now: float) -> dict[str, Row]:
-    """The same state for every login on a host. Keep each offer's eligibility independent. The table has checked these limits
-    for each login already. A burst can use up what is left before the next sample."""
-    views = {
-        machine: {"host": offer.get("host", {}), "t3": offer}
-        for machine, offer in offers.items()
-    }
+    views = {machine: {"host": offer.get("host", {}), "t3": offer} for machine, offer in offers.items()}
     result: dict[str, Row] = {}
     for fraction, row in _rated(views, now):
         rating = row | {"tightness": fraction}
         if row["state"] == "empty":
-            limits = [
-                sample["cutoffs"]
-                for name in row["aliases"]
-                if current_at(sample := views[name]["host"], now)
-            ]
+            limits = [sample["cutoffs"] for name in row["aliases"] if current_at(sample := views[name]["host"], now)]
             rating["cpu_partly"] = min(limit["cpu_pct"][0] for limit in limits)
-            rating["memory_partly"] = max(
-                limit["memory_free_gb"][0] for limit in limits
-            )
+            rating["memory_partly"] = max(limit["memory_free_gb"][0] for limit in limits)
         result.update(dict.fromkeys(row["aliases"], rating))
     return result
