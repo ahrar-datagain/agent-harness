@@ -330,13 +330,17 @@ def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
             continue
         paths_ = map(Path, files)
         stems = {p.parent.name if p.stem == "__init__" else p.stem for p in paths_}
+        in_git = any((folder / ".git").exists() for folder in (repo, *repo.parents))
+        if not (stems := stems - {""}) or not in_git:
+            continue
         names = f"({'|'.join(map(re.escape, sorted(stems)))})"
-        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+{names}( as [[:alnum:]_]+)?,?$"  # fmt: skip
+        called = "( as [[:alnum:]_]+)?[[:space:]]*"
+        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+([[:alnum:]_]+{called},[[:space:]]*)*{names}{called}([,)#].*)?$"  # fmt: skip
         asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
         if found := [
             *filter(None, git(repo, *asked, missing=True).decode().split("\0"))
         ]:
-            only = rf'"([\w.]+\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
+            only = rf'"([\w.]*\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
             steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
     return steps
 

@@ -287,7 +287,11 @@ def _process(
             ):
                 raise HarnessError(ownership.identity_unavailable())
             recovered = writable and record is not None and record.pending is not None
-            if recovered and record is not None:
+            if recovered and record and record.pending and record.pending.phase == "retiring":  # fmt: skip
+                if left := install.settle_link(dest, record, old, write=True):
+                    dest.save(replace(left, checkout=False))
+                record, old = dest.read({}), identify(dest.path)
+            elif recovered and record is not None:
                 # The run that began it is gone. What is there says how it ended.
                 ended = placing.settle(dest, record, clock)
                 if ended.kept is not None and not ended.kept.is_symlink():

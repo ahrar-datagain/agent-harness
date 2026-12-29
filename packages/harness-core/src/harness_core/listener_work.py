@@ -537,9 +537,6 @@ def _known(ask: Ask) -> str:
     return ""
 
 
-"""What of a question says where its text belongs, in the record of what conversations are filled with."""
-
-
 def _unread(ask: Ask) -> str:
     """Once an hour: messages of this machine that nobody reads, for the desk of whoever leads there."""
     from harness_core import waiting

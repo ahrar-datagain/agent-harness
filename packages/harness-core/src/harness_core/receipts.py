@@ -3166,13 +3166,12 @@ def standing_rejection(
     `capture` is the caller's own evidence, and `holds` says whether its pass is still an independent one. If that is the pass that
     would clear the rejection and it doesn't hold, the rejection stands."""
     with open_db(config, workspace) as conn:
-        if (
-            conn is None
-            or not conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
-            ).fetchone()
-        ):
+        if conn is None:
             return None
+        numbered = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='capture_verdicts'"
+        ).fetchone()
+    with open_db(config, workspace, write=not numbered) as conn:
         try:
             row = conn.execute(
                 """WITH mine AS (SELECT * FROM capture_verdicts
