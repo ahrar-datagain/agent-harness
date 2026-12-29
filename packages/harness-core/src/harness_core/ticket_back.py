@@ -231,9 +231,9 @@ def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
     said = " ".join(one["text"].split())
     person = "Your user" if one.get("user") else one["person"]
     head = f"{person} wants {one['key']} to start now ({address(one['key'])})" if one["wanted"] else f"{person} said in {one['key']} ({address(one['key'])})"
-    forward = "With captains, forward to the responsible captain now."
+    forward = "No captain? Assign a visible one. Forward to them now."
     if one["wanted"]:
-        actions = f"{forward} Without captains, who takes it? Your answer goes in the ticket."
+        actions = f"{forward} Your answer goes in the ticket."
         head = older.cut(head, desk.LETTERS - len(actions) - 2)
         text = f"{head}. {actions} {why}"
     else:
