@@ -8,7 +8,6 @@ from harness_core.errors import HarnessError
 from harness_core.leak.repository import git
 
 SETTING: Final = "rerere.enabled"
-PAGE: Final = "docs/clashes.md says what it compares and what it misses."
 _ORDER: Final = (b"<" * 7, b"=" * 7, b">" * 7)
 _LOOKS_AT: Final = 8000
 
