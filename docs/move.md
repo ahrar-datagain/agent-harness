@@ -75,7 +75,7 @@ on, and goes forward or back from there.
 | --- | --- |
 | Commits, staged, open and new files | Yes, each in the state it had |
 | Stashes | No, they stay in the list where they are. The thread hears how many were made on its branch and what they are called, before it leaves and on arrival. Apply and commit one that it needs, or name its number in the conversation |
-| Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay. Those whose name has the thread's branch, its number or one of its open work items in it are named, as a project can have a thousand names of other work |
+| Commits that only `refs/keep`, `refs/lead` or the reflog hold | Yes, if the conversation or a note names their number. They lie under `refs/keep/moved` there. The others stay. Those whose name has the thread's branch or its number in it are named, as a project can have a thousand names of other work |
 | Files and links in the thread's folder beside the repositories | Yes |
 | Notes elsewhere, such as `/dev/shm/notes` | Only with `--notes PATH`, to the same path if possible. A file that is there already stays, and yours lies in `~/moved-notes`. The thread hears where |
 | Files with secrets by their name or folder, such as `.env`, `.netrc`, `.kube/config` or a key ([the list](../packages/harness-core/src/harness_core/secret_files.py)), and notes with a password in them | **No.** Each is named with the reason and the line in it, before the thread leaves and on arrival. One that is open work in a repository, so that Git doesn't ignore it, goes along and is named |

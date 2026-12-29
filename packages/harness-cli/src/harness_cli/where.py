@@ -1,7 +1,3 @@
-"""`harness where "a few words"`: the places of this program that a wish is about, with their code, who uses them and what they use.
-With `--show FILE:NAME` one place whole, with `--parts` what the program consists of and who is at work in which part, and with `--ways`
-what happens in it from one end to the other."""
-
 import argparse
 import json
 import sys
@@ -29,7 +25,9 @@ def _parts(found: dict[str, Any], working: Sequence[dict[str, Any]]) -> str:
 
 def run(argv: Sequence[str]) -> int:
     parser = argparse.ArgumentParser(
-        prog="harness where", description=__doc__, allow_abbrev=False
+        prog="harness where",
+        description='`harness where "a few words"`: the places of this program that a wish is about, with their code, who uses them and what they use.\nWith `--show FILE:NAME` one place whole, with `--parts` what the program consists of and who is at work in which part, and with `--ways`\nwhat happens in it from one end to the other.',
+        allow_abbrev=False,
     )
     parser.add_argument("words", nargs="*", help="what you want to change or find")
     parser.add_argument(

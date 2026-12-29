@@ -89,6 +89,7 @@ class _Known:
     began: dict[Address, Address] = field(default_factory=dict[Address, Address])
     """Who gave the work, before a subject or an explicit transfer decides who leads it."""
     whole: set[Address] = field(default_factory=set[Address])
+    captains: set[Address] = field(default_factory=set[Address])
     awaiting_moves: set[str] = field(default_factory=set[str])
     subjects: dict[Address, str] = field(default_factory=dict[Address, str])
     tickets: dict[tuple[str, str], set[Address]] = field(
@@ -298,7 +299,12 @@ def _awaiting_moves(world: World, known: _Known) -> set[str]:
         lead = leads(world, who)
         if not lead or lead not in known.whole:
             continue
-        left = max(world.left.get(address, 0) for address in old)
+        left = max(
+            (world.left.get(address, 0) for address in old if address in world.moved),
+            default=None,
+        )
+        if left is None:
+            continue
         room = 0 if who[0] == world.here else ROOM_S
         if left and _listed_at(world, who) >= left + room:
             continue
@@ -354,7 +360,7 @@ def _subjects(world: World, known: _Known) -> None:
 
     names: dict[tuple[str, str], set[Address]] = defaultdict(set)
     projects: set[Address] = set()
-    captains: set[Address] = set()
+    captains = known.captains
     for who, (title, _) in world.titles.items():
         head, _, rest = title.partition(" · ")
         if (
@@ -506,6 +512,18 @@ def subject_captain(world: World, writer: Address) -> Address | None:
     return None
 
 
+def captain_hold(world: World, sender: Address, to: Address) -> bool:
+    known = _known(world)
+    captain, writer = whose(world, sender), whose(world, to)
+    if captain not in known.captains or to == NOBODY or to[0] == desk.PART:
+        return False
+    if writer in known.whole:
+        return False
+    return above(world, captain, writer) or (
+        writer not in world.states and not_known(world, writer)
+    )
+
+
 def started_by(world: World, writer: Address) -> Address | None:
     return _known(world).began.get(_now(world, writer))
 
@@ -645,16 +663,17 @@ def names(world: World, mine: Address, to: Address) -> bool:
 
 
 def answers(world: World, mine: Address, to: Address) -> bool:
-    """Whether a report to somebody is only an answer between two writers, and names no lead: the same one has begun both, and neither leads
-    a writer. A reader that somebody has is no writer below them."""
     from harness_core.leading import reads
 
     known = _known(world)
     starter, other = (known.began.get(_now(world, x), NOBODY) for x in (mine, to))
     if starter == NOBODY or not same(world, starter, other):
         return False
+    sender, recipient = whose(world, mine), whose(world, to)
+    if recipient in known.subjects and sender not in known.subjects:
+        return False
     lead = {whose(world, by) for x, by in known.leads.items() if not reads(x, world.titles.get(x, ("",))[0])}  # fmt: skip
-    return lead.isdisjoint((whose(world, mine), whose(world, to)))
+    return lead.isdisjoint((sender, recipient))
 
 
 def default_lead(world: World, mine: Address, last: Address | None, began: Address | None) -> Address | None:  # fmt: skip
@@ -938,7 +957,7 @@ def _up(world: World, who: Address | None, me: Address | None, waited: float) ->
     return Hears(None, OWNER, why, passed, _patience(passed))
 
 
-def hears(world: World, lead: Address, at: float | None = None, x: Address | None = None, waited: float = 0) -> Hears:  # fmt: skip
+def hears(world: World, lead: Address, at: float | None = None, x: Address | None = None, waited: float = 0, *, hold: bool = False) -> Hears:  # fmt: skip
     """Who hears of something that belongs to this lead, and how. `x` is the thread that it is about, if there is one: nobody
     hears news of themselves. `waited` is how long nobody has heard it yet. The chain of the assignment comes first. After that
     a former lead is better than leaving the work with nobody."""
@@ -947,6 +966,8 @@ def hears(world: World, lead: Address, at: float | None = None, x: Address | Non
         return _whole(world, lead, me, waited)
     who = whose(world, lead, at) if lead != NOBODY else NOBODY
     found = _up(world, who, me, waited)
+    if hold and me and found.passed and captain_hold(world, me, lead):
+        return Hears(whose(world, me), STEP, ITSELF, [])
     if not found.whom and me and (word := _known(world).words.get(me)) and who == whose(world, word[1]):  # fmt: skip
         seen = {me, who, *(one for one, _ in found.passed)}
         for previous in reversed(word[2]):
@@ -982,7 +1003,8 @@ def news(world: World, one: Line | Ask) -> Hears:
     waited = world.at - one.when
     if one.lead == NOBODY:
         return of(world, one.sender, waited=waited)
-    return hears(world, one.lead, x=one.sender, waited=waited)
+    hold = isinstance(one, Ask) and one.kind == desk.DONT
+    return hears(world, one.lead, x=one.sender, waited=waited, hold=hold)
 
 
 def nobody_yet(world: World, one: Line | Ask) -> bool:

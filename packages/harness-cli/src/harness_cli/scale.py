@@ -1,5 +1,3 @@
-"""Manage scale reminders separately from Git interception and skill installation."""
-
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,7 +16,10 @@ def entry(
 
 
 def run(argv: Sequence[str]) -> int:
-    cli = argparse.ArgumentParser(prog="harness scale", description=__doc__)
+    cli = argparse.ArgumentParser(
+        prog="harness scale",
+        description="Manage scale reminders separately from Git interception and skill installation.",
+    )
     modes = cli.add_subparsers(dest="action", required=True)
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)

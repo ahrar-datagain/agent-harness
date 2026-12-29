@@ -826,20 +826,19 @@ class Look:
             elif joined and not stop:
                 one.state, one.next, one.by = WAITS, f"is read with {joined}", "the harness"  # fmt: skip
             else:
-                why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read else "")  # fmt: skip
-                from harness_core import fresh_readers
-
-                decides = fresh_readers.needs_name(why)
-                why = why.partition(", and does so by itself")[0]
+                why = "readers are stopped" if stop else self.reads.why_waits(who.address, hand.tip) or (read.why if read and read.why != readings.FULL else "")  # fmt: skip
                 one.state, one.next, one.by = WAITS, "a reader begins", "the harness"
-                if decides:
-                    one.next, one.by = "names its reader", self.called(whom)
                 one.why = threads.one_line(why, _LETTERS) or "no reader has it yet"
                 if stop:
                     self._hold(one, STOPPED, max(hand.began, stop.when), whom, "lets readers begin again")  # fmt: skip
                 else:
-                    does = "names its reader, and nobody else can" if decides else "names another reader, if this takes too long"  # fmt: skip
-                    self._hold(one, READER, hand.began, whom, does)
+                    self._hold(
+                        one,
+                        READER,
+                        hand.began,
+                        whom,
+                        "names another reader, if this takes too long",
+                    )
         one = self._asked(one, self.asks.get(who.address, ()), only=unit)
         if possible := self.unconfirmed.get((who.address, hand.tip)):
             role, contact = ("The writer", who.address) if open_ else ("The lead", whom)
@@ -971,13 +970,9 @@ class Look:
                 does = "can give it another provider before it goes on by itself" if itself else "gives it another provider, or waits until there is room"  # fmt: skip
                 self._hold(one, ACCOUNT, ask.when, whom, does, text)
             elif ask.text.startswith(readings.STOOD):
-                nobody = ask.text.startswith(readings.STOOD[2])
-                if nobody and one.state != WAITS:
-                    continue
-                began = one.held.since if nobody and one.held else ask.when
                 one.state, one.why, one.since = STUCK, text, ask.when
                 one.next, one.by = "gets it going again", to
-                self._hold(one, READER if nobody else ANSWER, began, whom, "names another reader" if nobody else "decides how it goes on", text)  # fmt: skip
+                self._hold(one, ANSWER, ask.when, whom, "decides how it goes on", text)
             else:
                 one.state, one.why, one.since = STUCK, text, ask.when
                 one.next, one.by = "gets it going again", to

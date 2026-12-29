@@ -55,7 +55,6 @@ _UTILITY_COMMANDS = {
     "ways": ("harness_cli.ways", "run"),
     "tickets": ("harness_cli.tickets", "run"),
     "listener": ("harness_cli.listener", "run"),
-    "reader": ("harness_cli.reader", "run"),
     "memory": ("harness_cli.memory", "run"),
 }
 
@@ -98,7 +97,7 @@ def _usage() -> str:
         f"Core autonomous workflow:\n"
         f"  brief       Compact (<10-line) situational project brief for session start\n"
         f"  radar       Live git-aware cross-worktree claims, collisions, and advisory hooks\n"
-        f"  work        Tickets: who holds something already, put in what was found, look (place, add, show, status, context)\n"
+        f"  work        Tickets: who holds something already, put in what was found, look (place, add, show, status/list)\n"
         f"  verify-changed  Format, lint, types and the tests of the changed files, remembered for this exact content\n"
         f"  land-check  Whether changed files can go onto the line: rules, secrets, clashes and what has not been run\n"
         f"  lock        Atomic cross-worktree singleton resource locks (status/list, acquire, release, prune)\n"
@@ -111,7 +110,7 @@ def _usage() -> str:
         f"  readings    How long hand-ins waited until a reader looked at them, what for, and which wait now\n"
         f"  handed      Start a command here or on another machine, and its end comes back by itself (run, stop, show)\n"
         f"  ui          Put a finished walk on Colophon (publish, status), and pages, pictures and verdicts for a reader (routes, attach, record)\n"
-        f"  consult     Pick an opposite-provider reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
+        f"  consult     Pick an available reviewer target (`delegate_task` JSON) & architecture-grounded review brief\n"
         f"  roster      List T3 model lines and usage or resolve a line to a delegate_task target\n"
         f"  run         Wait for room on this machine, then run a command in a service that ends all of it\n"
         f"  live        What of this project is live, what is ready, what is on its way, and what went back and why (go, yes, no)\n"
@@ -123,7 +122,6 @@ def _usage() -> str:
         f"  ways        Go the main ways of this project on the old and on the new version, and say what is different (run)\n"
         f"  tickets     What a ticket would show now of the work on it, and what hasn't arrived there (show, leave, take)\n"
         f"  listener    What our own checks cost for each step of an agent, and what each of our texts costs and changes (status, texts)\n"
-        f"  reader      Ends of turns that a fresh model has read in the person's place, what it cost and what came of it\n"
         f"  where       Show the places of a program that a few words are about, with their code (--show FILE:NAME, --parts)\n"
         f"  reach       Show the places most like those that a piece of work has changed, so that no door is forgotten\n"
         f"  bench       Try a change of the harness on work that really happened, before any agent gets it (collect, label, try, check-the-judge, halves)\n"

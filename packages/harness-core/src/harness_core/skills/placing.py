@@ -21,7 +21,7 @@ from harness_core import clock, files, fs
 from harness_core.errors import HarnessError
 
 from . import install, kept, ownership, swap, tree
-from .kept import Entry, Why
+from .kept import Entry
 from .manifest import Manifest, load
 from .ownership import Destination, Identity, Pending, Receipt, identify
 from .snapshot import Visit
@@ -125,7 +125,6 @@ def place(
     timer: clock.Clock,
     verify_source: Callable[[], None],
     discovery: set[Path],
-    why: Why,
 ) -> Path | None:
     """The five steps. Returns where what stood in the place is kept. The destination lock is held.
 
@@ -187,7 +186,7 @@ def place(
         if made.mode == "copy":
             install.copy_tree(dest.source, stage, writable=True)
         if old is not None:
-            entry = kept.add(dest, stage, dest.path, old, why, timer)
+            entry = kept.add(dest, stage, dest.path, old, "repair", timer)
         install.verify(dest, stage, record, manifest, visit)
         verify_source()
         if identify(dest.path) != old or identify(stage) != made:
@@ -207,7 +206,7 @@ def place(
 
 def is_ours(dest: Destination) -> bool:
     """Whether a recorded copy still is, byte for byte, what its own release has."""
-    record, here = dest.read({}), identify(dest.path)
+    record, here = dest.read(), identify(dest.path)
     if (
         dest.releases_root is None
         or record is None
@@ -223,7 +222,7 @@ def is_ours(dest: Destination) -> bool:
 
 def was_moved(dest: Destination) -> bool:
     """Whether `put_aside` was stopped after its move, with the receipt still here. A copy that somebody else took away wasn't."""
-    record = dest.read({})
+    record = dest.read()
     if record is None or record.pending or identify(dest.path) is not None:
         return False
     listed = kept.entries(dest.private)[0]

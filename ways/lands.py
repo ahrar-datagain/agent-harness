@@ -1,6 +1,3 @@
-"""Three helpers hand in, two get their reader's yes and one a no. What has its yes goes onto the main line and live, and nobody does it.
-Where that line lies at GitHub, the pull request of a fourth one is merged."""
-
 import json
 import os
 import subprocess
@@ -19,6 +16,8 @@ from harness_core import (
     threads,
     who_read,
 )
+
+ABOUT = "Three helpers hand in, two get their reader's yes and one a no."
 
 shop()
 t3(*((name, f"{name.upper()} · a piece", "lead") for name in ("one", "two", "three", "four")), ("lead", "LEAD · the shop", ""), ("reader", "READER", "lead"))  # fmt: skip

@@ -126,6 +126,17 @@ BROUGHT: Final = f"""json_valid(m.payload_json) AND coalesce({_json("m", "create
 """What came in with a thread from another machine. T3 no longer says whose it is."""
 _BY_AGENT: Final = f"""coalesce({_json("m", "senderThreadId")}, {_json("m", "linkedSender.threadId")},
        {_json("m", "delegatedCompletion")}) IS NOT NULL"""
+_PROMPT: Final = f"""
+    SELECT {TYPED} AND NOT ({_BY_AGENT}) AND {_json("m", "createdBy")} = 'user'
+      FROM {_RUNS} r INDEXED BY {_RUNS}_thread_status_idx
+      LEFT JOIN {_MESSAGES} m ON m.thread_id = r.thread_id AND m.run_id = r.run_id AND m.role = 'user'
+       AND m.message_id = coalesce((
+           SELECT coalesce({_json("i", "messageId")}, '') FROM {_ITEMS} i INDEXED BY {_ITEMS}_run_ordinal_idx
+            WHERE i.run_id = r.run_id AND i.thread_id = r.thread_id AND i.type = 'user_message'
+            ORDER BY i.ordinal DESC LIMIT 1), {_json("r", "userMessageId")})
+     WHERE r.thread_id = ? AND r.status IN ('preparing', 'starting', 'running', 'waiting')
+     ORDER BY r.ordinal DESC LIMIT 1
+"""
 # By when a message came in, because its own time is that of the owner's device.
 _NEW: Final = f"""
     SELECT m.updated_at, m.created_at, {TYPED}, {_json("m", "text")}, {_BY_AGENT}
@@ -135,14 +146,6 @@ _NEW: Final = f"""
 _EARLIER: Final = f"""
     SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = ? AND m.role = 'user' AND {TYPED} ORDER BY m.updated_at DESC
-"""
-# Among the last 2,000 that came in, from whomever: a lead can have many thousands from its helpers.
-_LAST: Final = f"""
-    SELECT m.created_at, {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
-     WHERE m.thread_id = ?1 AND m.role = 'user' AND {TYPED} AND m.updated_at >= coalesce((
-           SELECT n.updated_at FROM {_MESSAGES} n INDEXED BY {_MESSAGES}_latest_user_idx
-            WHERE n.thread_id = ?1 AND n.role = 'user' ORDER BY n.updated_at DESC LIMIT 1 OFFSET 2000), '')
-     ORDER BY m.updated_at DESC LIMIT ?2
 """
 # Only once for each thread, and only the last ones: a long conversation can have thousands.
 _WROTE: Final = f"""
@@ -258,6 +261,30 @@ class Place(NamedTuple):
 
 def store(state: Path) -> Path:
     return state / "words" / "all.sqlite3"
+
+
+def owner_prompt(thread: str) -> bool:
+    columns = {
+        _RUNS: {**_COLUMNS[_RUNS], "run_id": "TEXT"},
+        _ITEMS: {
+            **_COLUMNS[_ITEMS],
+            "run_id": "TEXT",
+            "ordinal": "INTEGER",
+            "payload_json": "TEXT",
+        },
+        _MESSAGES: {**_COLUMNS[_MESSAGES], "run_id": "TEXT"},
+    }
+    indexes = {
+        _RUNS + "_thread_status_idx": ("thread_id", "status"),
+        _ITEMS + "_run_ordinal_idx": ("run_id", "ordinal"),
+    }
+    with t3_runs.table_reader(
+        columns,
+        indexes,
+        functions=("json_valid", "json_extract", "coalesce", "glob"),
+        wait=0,
+    ) as db:
+        return db.execute(_PROMPT, (thread,)).fetchone() == (1,)
 
 
 def _any(state: Path) -> bool:
@@ -592,15 +619,6 @@ def _texts(
         ).fetchall():
             raw[thread, at] = said, []
     return _Texts(raw, on, most).of
-
-
-def typed_last(thread: str, most: int) -> list[tuple[float, str]]:
-    """What a person has typed last in this thread, the newest first, without passwords and without T3's own addresses in it. A
-    command to the provider is none, and neither is a picture without a word."""
-    with _t3() as t3:
-        rows = t3.execute(_LAST, (thread, 2 * most)).fetchall()
-    said = [(_seconds(str(at)), _shown(str(text or ""), ()).plain) for at, text in rows if not _COMMAND.match(str(text or ""))]  # fmt: skip
-    return [one for one in said if one[1]][:most]
 
 
 @cache

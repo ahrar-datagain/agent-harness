@@ -1,7 +1,3 @@
-"""`harness rules`: a person's general rules, one source for every provider and every machine, each rule with its reason.
-
-A person changes a rule by saying it. An agent that hears one calls `harness rules say` with their words, on whichever machine."""
-
 import argparse
 import io
 import re
@@ -60,7 +56,7 @@ until: the day on which it ends (such as 3 Jan 2027), only if the words name one
 
 def main(argv: Sequence[str] | None = None, *, typed: str = "") -> int:
     """`typed`: when a person typed the words, if another machine has found them."""
-    parser = argparse.ArgumentParser(prog="harness rules", description=(__doc__ or "").split("\n\n")[0].replace("`", ""))  # fmt: skip
+    parser = argparse.ArgumentParser(prog="harness rules", description="harness rules: a person's general rules, one source for every provider and every machine, each rule with its reason.")  # fmt: skip
     does = parser.add_subparsers(
         dest="does", metavar="{status,show,why,say,back,bring,night}"
     )

@@ -1,31 +1,19 @@
-"""Show or change which version of a model line is in use on this machine."""
-
 import argparse
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from harness_core import (
-    catalog,
-    line_versions,
-    selection,
-    version_news,
-    version_trials,
-)
+from harness_core import catalog, line_versions
 from harness_core.errors import HarnessError
 
-from .roster_runs import age
-
 _HELP = {
-    "versions": "Show the version of each line that everybody gets, what is on trial, what failed and what people left.",
-    "upgrade": "Sync the record of runs, notice new versions and write down what passed and what failed.",
+    "versions": "Show the version in use for each line and what people chose or left.",
     "use": "Use a version now. It stays until a person ends that.",
-    "back": "Leave a version, in use or on trial. It is not offered again.",
-    "pin": "Keep a line on one version, and try nothing newer.",
-    "release": "End what a person chose for a line. The rule decides again at once.",
-    "allow": "Let a version that was left or failed be tried anew.",
-    "noted": "Take a line about a version away. Nothing else changes. What lasts comes back after a week.",
+    "back": "Leave a version out of the choices for its line.",
+    "pin": "Keep a line on one version.",
+    "release": "End a choice and use the newest eligible version.",
+    "allow": "Let a version that was left be chosen again.",
 }
 ACTIONS = tuple(_HELP)
 _REFRESH = "In T3, open Settings, Providers, and select Refresh provider status."
@@ -36,7 +24,7 @@ _HINTS = {
     "line_versions_not_listed": "T3 does not list this version. harness roster shows what it lists.",
     "line_versions_two_readings": "This is the name of the line and of one version in it, so nobody can tell which is meant. Name another version. harness roster versions shows them.",
     "line_versions_never_here": "This version is not known here, or it was left already. Nothing was changed.",
-    "line_versions_not_sent_back": "Nobody left this version, and it has not failed. Nothing was changed.",
+    "line_versions_not_sent_back": "Nobody left this version. Nothing was changed.",
     "line_versions_nothing_left": "T3 lists no other version that nobody left. Nothing was changed.",
     "line_versions_not_held": "No person chose a version for this line. Nothing was changed.",
     "line_versions_owner": "The owner decided this. Only --by owner changes it.",
@@ -45,36 +33,20 @@ _HINTS = {
     "line_versions_readonly": "This session may not write the record of the model versions. Run it in one that may.",
     "line_versions_not_written": "Nothing was written. Look at the disk and run it again.",
     "line_versions_busy": "Another session is writing to the record of the versions. Try again.",
-    "version_news_none": "No line with this mark is shown now. A newer one has another mark. Nothing was changed.",
-    "roster_config_invalid": "Check roster-facts.toml in the harness config directory.",
-}
-_FOUND = {
-    "listed": "T3 lists it now",
-    "passed": "it passed",
-    "failed": "it failed",
-    "not passed": "it has not passed any more",
-    "not failed": "it has not failed any more",
-}
-_WHY = {
-    "trial": "its trial is done",
-    "worked_here": "it has worked here",
-    "does_not_start": "it does not start here",
-    "corrected": "a run was corrected",
 }
 
 
 def _parse(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="harness roster", description=__doc__, allow_abbrev=False
+        prog="harness roster",
+        description="Show or change which version of a model line is in use on this machine.",
+        allow_abbrev=False,
     )
     actions = parser.add_subparsers(dest="action", required=True)
     for name, text in _HELP.items():
         sub = actions.add_parser(name, description=text, allow_abbrev=False)
         sub.add_argument("--json", action="store_true")
-        if name in ("versions", "upgrade"):
-            continue
-        if name == "noted":
-            sub.add_argument("marks", metavar="MARK", nargs="+")
+        if name == "versions":
             continue
         whole = name == "release"
         sub.add_argument(
@@ -87,120 +59,62 @@ def _parse(argv: Sequence[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _line(
-    key: line_versions.Key, line: line_versions.Line, look: version_trials.Look
-) -> dict[str, Any]:
-    """What holds for one line now, and what it rests on."""
-    listed = look.snapshot.listed(*key)
+def _line(snapshot: catalog.Catalog, key: line_versions.Key) -> dict[str, Any]:
+    line = snapshot.record.line(key)
+    listed = snapshot.listed(*key)
     model, why = line.answer(listed)
-    trouble = look.snapshot.list_trouble(*key)
-    lasts = version_trials.lasting(key, line, look)
-    now = line_versions.now().timestamp()
+    trouble = snapshot.list_trouble(*key)
     return {
         "instance": key[0],
         "line": key[1],
         "in_use": model,
         "why": why,
         "choice": line.choice and line.choice._asdict(),
-        "trouble": f"{lasts.text} {version_trials.offer(lasts.ways)}" if lasts else "",
-        "trials": [
-            {
-                "model": tried,
-                "age_seconds": int(now - line.versions[tried].begun),
-                "why": version_trials.explain(key, line, tried, look),
-            }
-            for tried in line.tried(listed)
-        ],
-        "passed": {m: v.passed._asdict() for m, v in line.versions.items() if v.passed},
-        "failed": {m: v.failed._asdict() for m, v in line.versions.items() if v.failed},
         "left": {m: word._asdict() for m, word in line.left.items()},
         "list": trouble["text"] if trouble else "",
     }
 
 
-def found(changes: Sequence[version_trials.Change]) -> list[dict[str, Any]]:
-    return [
-        {"instance": key[0], "line": key[1], "model": model, "what": what, "why": why}
-        for (key, model, what, why) in changes
-    ]
-
-
 def _versions(snapshot: catalog.Catalog) -> dict[str, Any]:
-    look = version_trials.view(snapshot)
+    keys = {(i, line) for i, line, _ in snapshot.models()}
+    keys.update(key for key, line in snapshot.record.lines.items() if line.words)
     return {
-        "news": version_news.lines(look),
-        "lines": [_line(*of, look) for of in sorted(look.record.lines.items())],
-        "notes": look.record.notes(),
-        "due": found(look.due),
-        "stopped": _stopped(look),
+        "lines": [_line(snapshot, key) for key in sorted(keys)],
+        "notes": snapshot.record.notes(),
     }
-
-
-def _upgrade(snapshot: catalog.Catalog) -> dict[str, Any]:
-    synced = selection.drain()
-    look = version_trials.advance(snapshot, failed=synced["error"])
-    lists = {key: look.snapshot.list_trouble(*key) for key in sorted(look.plan.lines)}
-    return {
-        "sync": synced,
-        "found": found(look.changes),
-        "due": found(look.due),
-        "waiting": [*version_news.lines(look), *version_trials.waiting(look)],
-        "lists": {"/".join(key): of["text"] for key, of in lists.items() if of},
-        "stopped": _stopped(look),
-        "settled": not (look.record.broken or look.stopped or look.due),
-    }
-
-
-def _stopped(look: version_trials.Look) -> dict[str, Any] | None:
-    if look.stopped is None:
-        return None
-    return look.stopped | {"way_out": version_trials.way_out(look.stopped)}
 
 
 def _say(snapshot: catalog.Catalog, args: argparse.Namespace) -> dict[str, Any]:
-    said = version_trials.say(
+    key, name, already, line = line_versions.say(
         snapshot, args.action, args.target, by=args.by, reason=args.reason
     )
-    listed = snapshot.again().listed(*said.key)
-    model, why = said.line.answer(listed)
-    known, left = said.line.versions.get(said.model), said.model in said.line.left
+    model, why = line.answer(snapshot.listed(*key))
+    trouble = snapshot.list_trouble(*key)
     stays = ""
-    if args.action in line_versions.CHOOSE and (left or (known and known.failed)):
-        had = "was left" if left else "failed"
-        stays = f"That {said.model} {had} stays on record, and it counts again after a release."
-        if not said.line.refusal(listed, "allow", said.model, args.by):
-            stays += f" To take it back in: harness roster allow {said.key[0]}/{said.model} --by {args.by} --reason WHY."
+    if args.action in line_versions.CHOOSE and name in line.left:
+        stays = f"That {name} was left stays on record, and it counts again after a release. To take it back in: harness roster allow {key[0]}/{name} --by {args.by} --reason WHY."
     return {
-        "instance": said.key[0],
-        "line": said.key[1],
+        "instance": key[0],
+        "line": key[1],
         "word": args.action,
-        "model": said.model,
-        "already": said.already,
-        "found": found(said.found),
+        "model": name,
+        "already": already,
         "in_use": model,
         "why": why,
         "stays": stays,
-        "warning": said.trouble,
+        "warning": trouble["text"] if trouble else "",
     }
-
-
-def described(row: Mapping[str, Any]) -> str:
-    why = f" · {_WHY[row['why']]}" if row["why"] else ""
-    return f"{row['instance']}/{row['model']}: {_FOUND[row['what']]}{why}"
 
 
 _ANSWERS = {
     "chosen": "a person chose it",
-    "passed": "it is the newest one that passed",
-    "untried": "none has passed yet",
-    "failed": "it failed too, and nothing else is left",
+    "newest": "it is the newest eligible version",
     "left": "a person left every version that T3 lists",
+    "missing": "T3 lists no version of this line",
 }
 
 
 def _show_said(result: dict[str, Any]) -> None:
-    for row in result["found"]:
-        print(described(row))
     if result["already"]:
         print("It is so already. Nothing was decided anew.")
     where = f"{result['instance']}/{result['line']}"
@@ -211,45 +125,13 @@ def _show_said(result: dict[str, Any]) -> None:
         print(f"Warning: {result['warning']}")
 
 
-def _show_upgrade(result: dict[str, Any]) -> None:
-    for row in result["found"]:
-        print(described(row))
-    for row in result["due"]:
-        print("Found, but it could not be written now:", described(row))
-    if not result["found"] and not result["due"]:
-        print("Nothing new was found.")
-    for line in result["waiting"]:
-        print(line)
-    if error := result["sync"]["error"]:
-        print(f"The sync failed ({error}).")
-    for name, trouble in result["lists"].items():
-        print(f"{name}: {trouble}")
-    _show_stopped(result["stopped"])
-
-
-def _show_stopped(stopped: dict[str, Any] | None) -> None:
-    if stopped:
-        print(f"Nothing is decided by itself now. {stopped['way_out']}")
-
-
-def _show_noted(result: dict[str, Any]) -> None:
-    print(f"Noted: {', '.join(result['noted'])}.")
-
-
 def _show_versions(result: dict[str, Any]) -> None:
     for note in result["notes"]:
         print("Warning:", note)
-    for line in result["news"]:
-        print(line)
     for row in result["lines"]:
         _show_line(row)
     if not result["lines"] and not result["notes"]:
-        print(
-            "Nothing is recorded yet. harness roster upgrade writes down what works here."
-        )
-    for row in result["due"]:
-        print("Written with the next upgrade or session start:", described(row))
-    _show_stopped(result["stopped"])
+        print("No versions listed.")
 
 
 def _show_line(row: dict[str, Any]) -> None:
@@ -261,32 +143,19 @@ def _show_line(row: dict[str, Any]) -> None:
         parts.append(
             f"{choice['word']} {choice['model']} {day} by the {choice['by']}, from {choice['thread'] or 'no thread'}: {choice['why']}"
         )
-    for trial in row["trials"]:
-        parts.append(f"{trial['model']} on trial for {age(trial['age_seconds'])}")
-    for model, fact in row["failed"].items():
-        parts.append(f"{model} failed: {_WHY[fact['why']]}")
     for model, word in row["left"].items():
         parts.append(f"{model} left by the {word['by']}: {word['why']}")
     print(" · ".join(parts))
-    trials = [f"{t['model']}: {t['why']}" for t in row["trials"] if t["why"]]
-    for text in filter(None, [row["trouble"], *trials, row["list"]]):
-        print("  " + text)
+    if row["list"]:
+        print("  " + row["list"])
 
 
 def run(argv: Sequence[str]) -> int:
     args = _parse(argv)
     snapshot = catalog.Catalog()
-    status = 0
     try:
         if args.action == "versions":
             result, show = _versions(snapshot), _show_versions
-        elif args.action == "upgrade":
-            result, show = _upgrade(snapshot), _show_upgrade
-            status = int(not result["settled"])
-        elif args.action == "noted":
-            look = version_trials.view(snapshot)
-            result = {"noted": version_news.note(look, args.marks)}
-            show = _show_noted
         else:
             result, show = _say(snapshot, args), _show_said
     except HarnessError as exc:
@@ -299,4 +168,4 @@ def run(argv: Sequence[str]) -> int:
         print(json.dumps(result))
     else:
         show(result)
-    return status
+    return 0

@@ -55,12 +55,11 @@ class Ask(NamedTuple):
     later: list[Callable[[], str]]
     goes_on: bool = False
     """Whether this conversation still has what it was told before. Only the front knows that."""
-    holds: Callable[[], bool] = lambda: False
-    """Whoever asks waits for longer. Only at events that have time for that."""
     ready: Callable[[], None] = lambda: None
     """Whoever asks needn't wait any more."""
     cut: Callable[[str], object] = str
     """A look between two steps has run out of time at this part."""
+    routed: bool = False
 
 
 def calls(ask: Ask) -> Iterator[Row]:
@@ -155,10 +154,61 @@ def _lessons(ask: Ask) -> str:
     return moments.come(paths.resolve(), ask.provider, ask.payload, me, ask.later)
 
 
+def _captains(ask: Ask) -> str:
+    from harness_core import desk, neighbours, task_names, threads, waiting, who_hears
+    from harness_core.memory import moments
+
+    me = os.environ.get("T3CODE_THREAD_ID", "")
+    if not me or waiting._helper(ask.payload) or not neighbours.switched_on():  # pyright: ignore[reportPrivateUsage]
+        return ""
+    if not (folder := moments.folder(ask.payload)) or not (here := threads.machine()):
+        return ""
+    mine = here, me
+    if not (world := desk.for_prompt(ask.state, mine)):
+        return ""
+    repos = world.roots.get(os.path.normpath(folder))
+    if (
+        not repos
+        or world.now(mine) != mine
+        or set(repos) != set(world.repos.get(mine, ()))
+    ):
+        return ""
+    subjects = who_hears.subjects(world, mine, repos)
+    if not subjects:
+        return ""
+    lines = [
+        "Send the owner's request to the captain for that subject now. Let the captain study the code and direct the writers."
+    ]
+    for who, subject in sorted(
+        subjects.items(), key=lambda item: (item[1].casefold(), item[0])
+    ):
+        name = threads.one_line(subject)
+        title = world.titles[who][0]
+        state = world.states[who]
+        work = task_names.does(title.partition("·")[2])
+        report = world.last_line.get(who)
+        description = f" — {work}" if work else ""
+        doing = ""
+        if report and not report.ready and report.text and threads.follow(world.moves, report.sender) == who and not world.dealt(report):  # fmt: skip
+            doing = f" Latest report “{threads.one_line(report.text)}”"
+        destination = neighbours.send(*who, state, forward=True)
+        lines.append(
+            f"- {name}{description} ({threads.one_line(state)}).{doing} {destination}"
+        )
+    return "\n".join(lines)
+
+
+def _owner_prompt(ask: Ask) -> bool:
+    from harness_core import words
+    from harness_core.memory import moments
+
+    if ask.event != "SessionStart" and moments.asked(ask.payload):
+        with unsaid.noted("captains"):
+            return words.owner_prompt(os.environ["T3CODE_THREAD_ID"])
+    return False
+
+
 def _picture(ask: Ask) -> str:
-    """What the program consists of. It is handed over at each start and at each turn, and goes out once in a conversation (`said_once`):
-    so also one that is there already gets it, and one that was cut down gets it again. At a step only whoever began before it was made
-    has something to get. Gemini asks before each call of its model, so there the number of the call says what is a step."""
     from harness_core import neighbours, waiting, where_start
     from harness_core.memory import moments
 
@@ -169,7 +219,10 @@ def _picture(ask: Ask) -> str:
     who = str(ask.payload.get("session_id") or ask.payload.get("conversationId") or "")
     step = "PostTool" in ask.event or ask.payload.get("invocationNum")
     with suppress(*neighbours.broken()):
-        return (where_start.later if step else where_start.begins)(Path(folder), who)
+        if not step:
+            return where_start.begins(Path(folder), who)
+        text = where_start.later(Path(folder), who)
+        return "" if text and _captains(ask) else text
     return ""
 
 
@@ -382,7 +435,7 @@ def _tested(ask: Ask) -> str:
     from harness_core.errors import HarnessError
 
     folder = ask.payload.get("cwd") or (ask.payload.get("workspacePaths") or [""])[0]
-    if ask.goes_on or ask.payload.get("source") in ("resume", "compact") or not isinstance(folder, str) or not folder:  # fmt: skip
+    if ask.routed or ask.goes_on or ask.payload.get("source") in ("resume", "compact") or not isinstance(folder, str) or not folder:  # fmt: skip
         return ""
     with suppress(HarnessError, OSError):
         return needs.told(Path(folder), ask.provider)
@@ -429,21 +482,6 @@ def _ended(ask: Ask) -> str:
     inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
     if me and not inside and neighbours.switched_on():
         handed.turn_over(ask.state, time.time())
-    return ""
-
-
-def _read(ask: Ask) -> str | Row:
-    """Whether the message waits for something that the agent could do itself, or leaves open what the person wrote last."""
-    from harness_core import neighbours, reader, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
-    said = ""
-    if me and not inside and neighbours.switched_on():
-        said = reader.at_end(ask.provider, ask.payload, ask.state, me, ask.deadline, ask.holds, ask.ready)  # fmt: skip
-    if said:
-        return {"go_on": True, "hookSpecificOutput": {"additionalContext": said}}
-    ask.ready()
     return ""
 
 
@@ -561,8 +599,14 @@ _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
 _SAME: Final = ("same file", _same)
 # It takes 1 ms and `_waiting` 30, and after 12 the agent goes on.
 _STEP: Final = (_NEXT[0], _SAME, *_NEXT[1:])
-# An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
-_PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:], ("leads", _leads))
+_CAPTAINS: Final = ("captains", _captains)
+_PROMPT: Final = (
+    _NEXT[0],
+    ("lessons", _lessons),
+    _CAPTAINS,
+    *_NEXT[1:],
+    ("leads", _leads),
+)
 _CHANGES: Final = (
     ("rules", _written),
     ("migrations", _migrations),
@@ -583,6 +627,7 @@ _TURN: Final = (
 """`where` takes longest and nobody waits for it, so nothing that is said stands behind it."""
 _BEGIN: Final = (
     ("leads", _leads),
+    _CAPTAINS,
     ("checks", _checks),
     ("begins", _begins),
     ("commits", _commits),
@@ -592,9 +637,6 @@ _BEGIN: Final = (
     ("drawn", _drawn),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
-_STOP: Final = (_END[0], ("reader", _read), _END[1])
-"""Claude may go on because of the reader, and then its turn has not ended."""
-_LAST: Final = (*_END, ("reader", _read))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places),),
@@ -618,7 +660,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("compact", _summary),
             *_BEGIN[1:],
         ),
-        "Stop": _STOP,
+        "Stop": _END,
         "StopFailure": _END,
         "SessionEnd": (("released", _released),),
         "PreCompact": (("compact", _summary),),
@@ -635,13 +677,14 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
-        "Stop": _LAST,
+        "Stop": _END,
         "PreToolUse": (("places", _places),),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
         "PreInvocation": (
             ("lessons", _lessons),
+            _CAPTAINS,
             _SAME,
             ("checks", _checks),
             ("waiting", _waiting),
@@ -650,7 +693,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         ),
         "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
-        "Stop": _LAST,
+        "Stop": _END,
         "PreToolUse": (
             ("places", _places),
             ("leads", _leads),
@@ -678,11 +721,15 @@ if without := {name for events in PARTS.values() for parts in events.values() fo
 
 def load() -> None:
     """Everything of ours, once. A new release writes over these files, and nothing may be read from them after that."""
-    from harness_core import paths, stays
+    from harness_core import neighbours, neighbours_list, paths, stays
     from harness_core.memory import moments
 
     stays.load()
-    moments.warm(paths.resolve())
+    config = paths.resolve()
+    moments.warm(config)
+    if neighbours.store(config.state).is_file():
+        with unsaid.noted("captains"), neighbours.writing(config.state, 0.1) as db:
+            neighbours_list.keep_roles(db, time.time())
 
 
 def _forgets() -> list[Callable[[], None]]:
@@ -762,11 +809,6 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     if provider == "codex":
         _names(event, payload)
 
-    def holds() -> bool:
-        if may := head.get("reads", False):
-            says({"holds": True})
-        return may
-
     def cut(at: str) -> None:
         says({"cut": at})
 
@@ -779,11 +821,14 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
         head.get("deadline", float("inf")),
         [],
         head.get("goes_on", False),
-        holds,
         lambda: says({"ready": True}),
         cut,
     )
     for name, part in PARTS.get(provider, {}).get(event, ()):
+        if part is _captains and payload.get("invocationNum"):
+            continue
+        if ask.routed and part in (_picture, _where, _drawn, _slow):
+            continue
         if part is _notices and not ask.later:
             continue
         began, said = _spent(), cast("str | Row", "")
@@ -796,10 +841,19 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
                 )
             continue
         text, more = _apart(said)
+        if part is _captains:
+            ask = ask._replace(routed=bool(text))
+            more["routed"] = ask.routed
+            if ask.routed and not _owner_prompt(ask):
+                text = ""
         row: Row = {"part": name, "said": text, "more": more}
         says({**row, "ms": round(_spent() - began, 3)})
-        if more.get("go_on"):
-            break
+        if (
+            part is _captains
+            and event != "SessionStart"
+            and time.monotonic() >= ask.deadline
+        ):
+            ask.ready()
     if tried := head.get("looks"):
         from harness_core import improve
 
