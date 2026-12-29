@@ -7,6 +7,7 @@ import os
 import time
 from contextlib import suppress
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Final, cast
 
@@ -162,10 +163,11 @@ class Costs:
             if isinstance(said, dict) and isinstance(rows := said.get("hours"), dict):
                 self.hours = cast(dict[str, Row], rows)
 
-    def hour(self) -> Row:
+    def hour(self, back: int = 0) -> Row:
         self.changed = True
         new: Row = {"steps": 0, "ms": 0.0, "waited": 0.0, "late": 0, "parts": {}}
-        return self.hours.setdefault(time.strftime("%Y-%m-%dT%H"), new)
+        at = datetime.fromtimestamp(time.time() - HOUR_S * back)
+        return self.hours.setdefault(at.isoformat(timespec="hours"), new)
 
     def part(self, name: str, ms: float, late: bool) -> None:
         row = self.hour()["parts"].setdefault(name, [0, 0.0, 0])
@@ -194,6 +196,13 @@ def cost(state: Path) -> dict[str, Row]:
     costs = Costs(folder(state) / "costs.json")
     costs.load()
     return costs.hours
+
+
+def last_hour(state: Path) -> Row:
+    """The last whole hour. Without a step if nobody did anything in it."""
+    costs = Costs(folder(state) / "costs.json")
+    costs.load()
+    return costs.hour(1)
 
 
 def looks(row: Row) -> tuple[int, dict[str, int]]:

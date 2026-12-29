@@ -301,7 +301,7 @@ class Front:
             worker = await self.idle.get()
         finally:
             self.waiting -= 1
-        before = used_ms(worker.pid)
+        before, told, over = used_ms(worker.pid), 0.0, False
         try:
             async with asyncio.timeout(asked.limit.hard):
                 worker.writes.write(asked.head + asked.body)
@@ -324,6 +324,7 @@ class Front:
                         asked.looked.set()
                         asked.decided.set()
                         self.costs.hour()["ms"] += row["end"]
+                        over = True
                         if row.get("goes"):
                             break
                         if more:
@@ -342,6 +343,7 @@ class Front:
                     )
                     came = row["part"]
                     self.costs.part(came, row["ms"], late)
+                    told += row["ms"]
                     if "did" in row and asked.window:
                         self.said.step(
                             asked.window, row["did"], row["failed"], len(asked.body)
@@ -374,9 +376,9 @@ class Front:
                         asked.more |= row["more"]
         except TimeoutError, OSError, ValueError:
             print(f"A worker was ended at {asked.event}. The last that came was: {came}.", file=sys.stderr, flush=True)  # fmt: skip
-            lost = max(0.0, used_ms(worker.pid) - before)
-            self.costs.part(f"ended after {came}", lost, False)
-            self.costs.hour()["ms"] += lost
+            took = 0.0 if over else max(0.0, used_ms(worker.pid) - before)
+            self.costs.part(f"ended after {came}", max(0.0, took - told), False)
+            self.costs.hour()["ms"] += took
         with suppress(ProcessLookupError):
             os.killpg(worker.pid, signal.SIGKILL)
         worker.writes.close()

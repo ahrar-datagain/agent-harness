@@ -459,20 +459,18 @@ def _dear(ask: Ask) -> str:
     """Once an hour: whether our own checks cost so much here that somebody feels it. One line on one desk, at most once a day."""
     from harness_core import listener_cost, neighbours, who_hears
 
-    rows = [*listener_cost.cost(ask.state).items()][-2:-1]
+    row = listener_cost.last_hour(ask.state)
     told = listener_cost.folder(ask.state) / "told"
-    ms, waited, steps = listener_cost.per_step([row for _, row in rows])
-    if steps < FEW:
-        return ""
+    ms, waited, steps = listener_cost.per_step([row])
     share = ms * steps / 3_600_000 / (os.cpu_count() or 1)
-    if share <= DEAR_SHARE and waited <= DEAR_WAIT_MS:
+    if steps < FEW or (share <= DEAR_SHARE and waited <= DEAR_WAIT_MS):
         if told.exists():
             who_hears.matter(ask.state, "listener", "OUR CHECKS", "")
         return ""
     with suppress(FileNotFoundError):
         if time.time() - told.stat().st_mtime < 86_400:
             return ""
-    parts = sorted(rows[0][1]["parts"].items(), key=lambda one: -one[1][1])
+    parts = sorted(row["parts"].items(), key=lambda one: -one[1][1])
     most = f", most of it in `{parts[0][0]}`" if parts else ""
     at = neighbours.name_here(ask.state) or os.uname().nodename
     why = f"On {at} our own checks take {share:.1%} of the machine{most}, and an agent waits {waited / 1000:.2f} s for them at each step. More than {DEAR_SHARE:.0%} or {DEAR_WAIT_MS / 1000} s is too much. See: harness listener"  # fmt: skip
@@ -485,8 +483,7 @@ def _cut_off(ask: Ask) -> str:
     """Once an hour: whether many looks between two steps run out of time here. One line on one desk until they don't."""
     from harness_core import listener_cost, neighbours, who_hears
 
-    hours = [listener_cost.looks(row) for row in [*listener_cost.cost(ask.state).values()][-2:-1]]  # fmt: skip
-    looks, cuts = hours[0] if hours else (0, {})
+    looks, cuts = listener_cost.looks(listener_cost.last_hour(ask.state))
     why, at = "", neighbours.name_here(ask.state) or os.uname().nodename
     if looks >= FEW and sum(cuts.values()) > looks * CUT_SHARE:
         why = f"On {at} more than a tenth of the looks between two steps run out of time, most of them at `{max(cuts, key=cuts.__getitem__)}`. What has come for a thread there reaches it later. See: harness listener"  # fmt: skip
