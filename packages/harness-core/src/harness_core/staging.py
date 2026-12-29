@@ -194,6 +194,10 @@ class Stages(Rollout):
             return self.data
         if requested:
             require(self.data.get("visit") and self.visit().id == requested, "This staging visit is no longer current.")
+        used = {*self.data["rejected"], *(item["release"]["name"] for item in self.data["history"])}
+        if not self.bind(self.running().commits, used):
+            require(not requested and not self.data.get("visit"), "The pair for this visit is unavailable.")
+            return self.data
         name, pins, safe = self.manifest()
         if pins == self.running().commits:
             require(not requested, "Already running.")
@@ -238,7 +242,7 @@ def due(config: paths.HarnessPaths, root: Path, how: live.Plan, now: float) -> N
     visit: Row = data.get("visit") or {}
     until = visit.get("ways_at", 0) + promotion.QUIET
     delay = 30 if data.get("pending") or visit else 120
-    manifest = root / how.staging
+    manifest = folder / "pair.json" if how.staging is True else root / how.staging
     signs = [manifest.stat().st_mtime_ns if manifest.is_file() else 0, max((w.at for w in who_read.known(config.state, now)[0]), default=0)]
     at = before.get("at", 0)
     if before.get("signs") == signs and at <= now < at + delay and not at < until <= now:
