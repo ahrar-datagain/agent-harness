@@ -17,7 +17,7 @@ STEPS = {
     "map": ("where the prices", "where --parts", "where --ways", "where --show src/prices.py:price", "reach HEAD~1..HEAD", "ui routes src/prices.py"),  # fmt: skip
     "desk": ("desk", "desk open", "handed", "older", "readings --days 1", "tickets", "numbers", "bench label"),  # fmt: skip
     "machine": ("machines", "disk", "move", "gc", "copies status", "history status", "compact status", "listener texts", "live"),  # fmt: skip
-    "people": ("rules", "roster", "vault list", "creds list", "memory status", "skills list", "ways", "ways last", "hooks status", "doctor"),  # fmt: skip
+    "people": ("rules", "roster", "vault list", "creds list", "memory status", "skills list", "ways", "ways last", "hooks loss status", "doctor"),  # fmt: skip
 }  # fmt: skip
 """Each of these is one person's hour. They don't need one another."""
 

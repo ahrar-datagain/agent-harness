@@ -63,9 +63,6 @@ def group_by_repo(
     return grouped
 
 
-_group_by_repo = group_by_repo
-
-
 def _find_tool(repo: Path, name: str) -> list[str] | None:
     """Prefer the repo's local virtualenv / node_modules binary, then uv/PATH. Pyright takes the first Python on the path, and
     calls all wrong that isn't installed there, so it is told which one."""
@@ -283,11 +280,6 @@ def receipt_plans(ws: Path, rec: dict[str, Any]) -> list[verify_plan.Plan]:
     grouped = group_by_repo(ws, rec["targets"])
     plans, _ = plan_tests(ws, grouped, verify_policy.load(ws))
     return [plan for batch in plans.values() for plan in batch]
-
-
-def matches_receipt(ws: Path, rec: dict[str, Any]) -> bool:
-    """Check all declared commands and inputs before reusing a test receipt."""
-    return verify_plan.matches(rec["steps"], receipt_plans(ws, rec))
 
 
 def proof_refusals(
