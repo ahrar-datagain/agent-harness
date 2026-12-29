@@ -344,6 +344,7 @@ def plan(
     *,
     remove: bool = False,
     registration: Registration,
+    keep_slot: bool = False,
 ) -> Change:
     info, raw = _snapshot(path)
     change = Change(path, state, info, raw, raw, removing=remove)
@@ -463,7 +464,7 @@ def plan(
                     "digest": digest(value.encode()),
                 }
             return change
-        if codex and index + 1 < len(groups):
+        if codex and (keep_slot or index + 1 < len(groups)):
             change.splice(text, current.start, current.end, compact(EMPTY))
             change.receipt = {**record, "slot": index, "vacant": digest(change.after)}
             return change

@@ -46,6 +46,7 @@ _UTILITY_COMMANDS = {
     "skills": ("harness_cli.skills", "run"),
     "gc": ("harness_cli.radar", "run_gc"),
     "sensors": ("harness_cli.radar", "run_sensors"),
+    "setup": ("harness_cli.setup", "run"),
     "onboard": ("harness_cli.onboarding", "onboard_main"),
     "rules": ("harness_cli.rules", "main"),
     "history": ("harness_cli.history", "run"),
@@ -128,6 +129,7 @@ def _usage() -> str:
         f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
         f"  scale       Advisory-only scale-architect hooks (zero PreToolUse blocks)\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
+        f"  setup       Preview and install or update this Git checkout for your account (--dry-run, --yes)\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
         f"  rules       The person's general rules, one source for all providers and machines (say, why, show, back, bring, night)\n"
         f"  history     Find what was said in T3, Codex and Claude, kept as plain text every night (find, status, write, forget, nightly)\n"
@@ -220,7 +222,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
     status = value_free_main(lambda: _dispatch(given))
-    if status != 2:
+    if status != 2 and (not given or given[0] != "setup"):
         _called(given)
     says_it = {"doctor", "onboard"}.intersection(given[:1])
     if status not in (0, 2, 130) and not says_it:

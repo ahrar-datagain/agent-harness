@@ -155,11 +155,15 @@ def unfinished(config: paths.HarnessPaths) -> bool:
     if prefix is None:
         return False
     try:
-        installed_at = (prefix / "release.json").stat().st_mtime
+        record = prefix / "release.json"
+        release = files.read_state(record, base=config.data)
+        if isinstance(release, dict) and release.get("setup") is True:
+            return False
+        installed_at = record.stat().st_mtime
         with suppress(FileNotFoundError):
             if finished(config).stat().st_mtime >= installed_at:
                 return False
-    except OSError:
+    except OSError, HarnessError:
         return False
     return time.time() - installed_at > 300
 
