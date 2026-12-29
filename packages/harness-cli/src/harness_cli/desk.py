@@ -332,7 +332,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
     other = noticed and board.describe(state, mine, unit, people, now)
     if not text and not asks:
         desk.spread(state, now)
-        out = [f"So people read it on the board of your lead: {people}"] if noticed else []  # fmt: skip
+        out = [f"Saved the sentence for people: {people}"] if noticed else []
         if people and not noticed:
             out.append(
                 "No title for this change on the project page. The description on your lead’s board stays as it was."

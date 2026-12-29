@@ -22,7 +22,8 @@ piece of its own: say what it is good for, with `--unit NAME` if it has another 
 `harness desk say --people "…"` corrects the last title you handed in under that name and keeps both examples.
 Give the same `--unit NAME` if you used one, and a new name for the next part. A repair marked `nothing` after a request
 for changes keeps the original title. To remove that title, say `--people nothing` on its own. The description on
-your lead’s board stays as it was. With `[people]` and, for example, `our_words = ["reader", "hand-in"]` in the project's
+your lead’s board stays as it was. On that board, “Out” keeps the words it had when the change went out, unless a private
+name prevented them from appearing. With `[people]` and, for example, `our_words = ["reader", "hand-in"]` in the project's
 `.harness.toml`, the desk asks once per commit whether you can describe what people can now do or see in their own words.
 The change goes through either way.
 
