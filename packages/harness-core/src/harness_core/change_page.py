@@ -1,4 +1,5 @@
 import argparse
+import ast
 import json
 import re
 import shutil
@@ -137,15 +138,32 @@ def records(
         if re.fullmatch(r"[\w-]+", name)
     }
     for at, body in older_git.blobs(root, scripts):
-        if about := re.search(rb'^ABOUT = "([^"\n]+)"$', body, re.M):
-            scripts[at]["about"] = about[1].decode(errors="replace")
-        elif doc := re.match(rb'"""(.+?)"""', body, re.S):
+        if doc := re.match(rb'"""(.+?)"""', body, re.S):
             scripts[at]["about"] = (
                 " ".join(doc[1].decode(errors="replace").split())
                 .partition(". ")[0]
                 .rstrip(".")
                 + "."
             )
+        elif b"ABOUT" in body:
+            try:
+                module = ast.parse(body)
+            except (SyntaxError, ValueError, RecursionError) as exc:
+                print(
+                    f"Cannot read the description in {at[1]} ({type(exc).__name__}).",
+                    file=sys.stderr,
+                )
+                continue
+            for node in module.body:
+                match node:
+                    case ast.Assign(
+                        targets=[ast.Name(id="ABOUT")],
+                        value=ast.Constant(value=str(about)),
+                    ):
+                        scripts[at]["about"] = about
+                        break
+                    case _:
+                        continue
     files: dict[str, dict[str, set[str]]] = {}
     own = _changes(commits, versions, hands.keys(), results, files)
     pictures: Row = {}
