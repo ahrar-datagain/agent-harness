@@ -93,7 +93,7 @@ def execute(command: Sequence[str], cwd: Path, env: dict[str, str], timeout: flo
 
 def build(tree: Path, work: Path, *, offline: bool = True) -> tuple[tuple[Path, ...], Path]:
     wheel_dir, environment = work / "wheels", work / "environment"
-    keep = ("PATH", "HOME", "UV_CACHE_DIR", "XDG_CACHE_HOME", "UV_PYTHON_INSTALL_DIR", "TMPDIR")
+    keep = ("PATH", "HOME", "UV_CACHE_DIR", "XDG_CACHE_HOME", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "TMPDIR")
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(UV_PYTHON_DOWNLOADS="never", UV_NO_PROGRESS="1")
     uv = ["uv", *["--offline"] * offline, "--no-config"]

@@ -9,6 +9,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -20,7 +21,7 @@ import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 
 HOME = Path(os.path.expanduser("~"))
 ACCOUNT = Path(pwd.getpwuid(os.getuid()).pw_dir)
@@ -484,33 +485,68 @@ def tools(pin: dict[str, str], *, check: bool = False, base: Path = data(), fetc
             need(base, str(env / "bin/python3"), "-Ic", "import requests, yaml, cryptography, sqlite3")
             env.rename(agent)
     found["python3"] = str(agent / "bin/python3")
-    if sys.platform == "linux":
-        query = 'import sqlite3;print(sqlite3.sqlite_version,sqlite3.connect(":memory:").execute("select sqlite_source_id()").fetchone()[0][:4])'
-        sql, year = need(base, python, "-Ic", query).split()
-        cli = base / f"sqlite3-{sql}"
-        if not cli.exists():
-            code = int("".join(f"{int(x):02}" for x in sql.split("."))) * 100
-            with tempfile.TemporaryDirectory(dir=base) as temp:
-                need(Path(temp), "curl", "-fsSL", f"https://www.sqlite.org/{year}/sqlite-tools-linux-x64-{code}.zip", "-o", "sql.zip")
-                binary = Path(zipfile.ZipFile(Path(temp, "sql.zip")).extract("sqlite3", temp))
-                binary.chmod(0o755)
-                if need(base, str(binary), "--version").split()[0] != sql:
-                    raise OSError("SQLite versions differ")
-                binary.rename(cli)
-        found["sqlite3"] = str(cli)
     return found
+
+
+def sqlite(python: str) -> str:
+    base = data()
+    query = 'import sqlite3;print(sqlite3.sqlite_version,sqlite3.connect(":memory:").execute("select sqlite_source_id()").fetchone()[0][:4])'
+    sql, year = need(base, python, "-Ic", query).split()
+    cli = base / f"sqlite3-{sql}"
+    if not cli.exists():
+        code = int("".join(f"{int(x):02}" for x in sql.split("."))) * 100
+        with tempfile.TemporaryDirectory(dir=base) as temp:
+            need(Path(temp), "curl", "-fsSL", f"https://www.sqlite.org/{year}/sqlite-tools-linux-x64-{code}.zip", "-o", "sql.zip")
+            binary = Path(zipfile.ZipFile(Path(temp, "sql.zip")).extract("sqlite3", temp))
+            binary.chmod(0o755)
+            if need(base, str(binary), "--version").split()[0] != sql:
+                raise OSError("SQLite versions differ")
+            binary.rename(cli)
+    return str(cli)
+
+
+def managed(entry: Path, receipt: Path) -> bool:
+    if receipt.is_symlink():
+        return False
+    if not os.path.lexists(entry):
+        return not os.path.lexists(receipt)
+    if entry.name != "python3":
+        return entry.is_symlink() and receipt.is_file() and os.readlink(entry) == receipt.read_text()
+    info = entry.lstat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o755:
+        return False
+    if receipt.is_file():
+        expected = receipt.read_bytes()
+    elif sys.platform == "linux" and not receipt.exists():
+        expected = (
+            "#!/bin/sh\n# Python for agents, newest, with the packages Ubuntu's own has. Ubuntu's own is /usr/bin/python3\n"
+            f'p={data()}/agent-python/bin/python3\n[ -x "$p" ] || p=/usr/bin/python3\nexec "$p" "$@"\n'
+        ).encode()
+    else:
+        return False
+    return info.st_size == len(expected) and entry.read_bytes() == expected
+
+
+def declaration(text: str) -> str:
+    doc = tomllib.loads(text)
+    if not text.rstrip().endswith("\n[end]") or doc.keys() != {"row", "end"} or doc["end"] != {} or not isinstance(doc["row"], list):
+        return ""
+    rows = [r for r in cast(list[dict[str, Any]], doc["row"]) if r.get("id") == "programs.agent-python"]
+    if len(rows) != 1 or rows[0].keys() != {"id", "what", "program"} or rows[0]["program"] != ["python3"]:
+        return ""
+    what = rows[0]["what"]
+    if not isinstance(what, str) or not what.strip():
+        return ""
+    return f'[[row]]\nid = "programs.agent-python"\nwhat = {json.dumps(what, ensure_ascii=False)}\nprogram = ["python3"]\n[end]\n'
 
 
 def select(program: Path) -> None:
     file = HOME / ".config/agent-harness/everywhere.toml"
-    if not file.is_file() or (program / "pending").is_dir():
+    if file.is_symlink() or not file.is_file() or (program / "pending").is_dir():
         return
     try:
-        text = file.read_text()
-        rows = tomllib.loads(text).get("row", [])
-        if not text.rstrip().endswith("\n[end]") or not any(
-            r.get("id") == "programs.agent-python" and r.get("program") == ["python3"] and not ({"on", "but"} & r.keys()) for r in rows
-        ):
+        text = file.read_bytes().decode()
+        if not declaration(text):
             return
         record = json.loads((program / "release.json").read_text())
         pin = record.get("tools")
@@ -518,27 +554,41 @@ def select(program: Path) -> None:
             pin = json.loads(need(root, "git", "show", f"{record['installed_revision']}:runtime.json"))
         if not pin:
             return
-        chosen = tools(pin)
+        bin_ = HOME / ".local/bin"
+        bin_.mkdir(parents=True, exist_ok=True)
+        commands = ("python3", "uv", "sqlite3") if sys.platform == "linux" else ("python3",)
+        markers = {name: data() / f".selected-{name}" for name in commands}
+        wanted = {name: os.path.lexists(bin_ / name) for name, marker in markers.items() if managed(bin_ / name, marker)}
+        if not wanted:
+            return
+        chosen = tools(pin, check="python3" not in wanted)
+        for name, replacing in wanted.items():
+            if file.is_symlink() or file.read_bytes() != text.encode():
+                return
+            target = sqlite(chosen["python"]) if name == "sqlite3" else chosen[name]
+            entry, marker = bin_ / name, markers[name]
+            saved = f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n' if name == "python3" else target
+            if marker.is_file() and marker.read_bytes() == saved.encode():
+                continue
+            with tempfile.TemporaryDirectory(dir=bin_) as temp:
+                fresh = Path(temp, name)
+                if name == "python3":
+                    fresh.write_text(saved)
+                    fresh.chmod(0o755)
+                else:
+                    fresh.symlink_to(target)
+                if file.is_symlink() or file.read_bytes() != text.encode() or not managed(entry, marker) or os.path.lexists(entry) != replacing:
+                    continue
+                if replacing:
+                    fresh.replace(entry)
+                else:
+                    os.link(fresh, entry, follow_symlinks=False)
+                with tempfile.TemporaryDirectory(dir=marker.parent) as stage:
+                    new = Path(stage, name)
+                    new.write_text(saved)
+                    new.replace(marker)
     except (OSError, ValueError, AttributeError, KeyError, TypeError, zipfile.BadZipFile) as exc:
-        print(f"Leaving the agent programs in place: {exc}", file=sys.stderr)
-        return
-    bin_ = HOME / ".local/bin"
-    bin_.mkdir(parents=True, exist_ok=True)
-    for name, target in chosen.items():
-        if name == "python" or sys.platform == "darwin" and name != "python3":
-            continue
-        entry = bin_ / name
-        script = f'#!/bin/sh\nexec {shlex.quote(target)} "$@"\n'
-        if entry.is_file() and (entry.read_bytes() == script.encode() if name == "python3" and not entry.is_symlink() else entry.resolve() == Path(target)):
-            continue
-        with tempfile.TemporaryDirectory(dir=bin_) as temp:
-            fresh = Path(temp, name)
-            if name == "python3":
-                fresh.write_text(script)
-                fresh.chmod(0o755)
-            else:
-                fresh.symlink_to(target)
-            fresh.replace(entry)
+        print(f"Could not finish selecting agent programs: {exc}", file=sys.stderr)
 
 
 def build(new: Path, python: str) -> Path:

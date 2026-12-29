@@ -94,6 +94,10 @@ def _why(exc: Exception) -> str:
 def rows(config: paths.HarnessPaths) -> tuple[list[Row], list[str]] | None:
     if (raw := host.read(config.config / NAME)) is None:
         return None
+    return parsed(raw)
+
+
+def parsed(raw: bytes) -> tuple[list[Row], list[str]]:
     try:
         said = tomllib.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
