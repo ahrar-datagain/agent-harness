@@ -197,6 +197,8 @@ def read(table: Mapping[str, Any]) -> Plan:
         raise _wrong("promotion", "expected_manual_predict_or_automatic_with_staging")
     if bool(how.staging) != bool(how.repositories) or how.staging and not all((how.put, how.seen, how.back, how.look, how.check, how.line)):
         raise _wrong("staging", "expected_repositories_line_check_put_seen_back_look")
+    if how.promotion == "automatic" and how.yes != NOBODY:
+        raise _wrong("yes", "automatic_promotion_requires_nobody")
     if how.via and (how.staging or how.put or how.seen or not how.line):
         raise _wrong("via", "expected_only_a_line_and_no_deployment")
     return how
@@ -306,8 +308,17 @@ def places(root: Path, how: Plan, log: Path) -> Seen:
 
 
 def seen(root: Path) -> str:
-    if plan(root).staging:
-        raise Unseen("live_staging", "Only an exact release identifies the running version.")
+    from harness_core import live_release, live_setup
+
+    how = plan(root)
+    if not live_setup.permitted(paths.resolve(), root, how):
+        raise Unseen("live_setup", live_setup.WAIT)
+    if how.staging or how.via:
+        primary, index = live_release.member(root, how)
+        project = live_release.Project(Go(primary, ""))
+        full, _, status, _ = project.seen("production")
+        live_release.require(status == "ok", "Production is not confirmed.")
+        return full.commits[index]
     folder = store(paths.resolve(), root).parent
     log = folder / f"asked-{token_hex(3)}.log"
     try:
@@ -1300,7 +1311,7 @@ def hears(state: Path, now: float) -> None:
 
 
 def goes_by_itself(how: Plan) -> bool:
-    return not (how.staging or how.via) and (bool(how.put and how.seen) or how.line.startswith(REMOTE))
+    return bool(how.put and how.seen or how.via) or how.line.startswith(REMOTE)
 
 
 def _goes_live(root: Path) -> Plan | None:
@@ -1312,6 +1323,11 @@ def _goes_live(root: Path) -> Plan | None:
 
 
 def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, now: float) -> None:
+    if how.staging:
+        from harness_core import staging
+
+        staging.due(config, root, how, now)
+        return
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
     for one in runs(config, root):
@@ -1349,8 +1365,10 @@ def busy(lock: Path) -> bool:
         return True
 
 
-def begin(root: Path, *, ahead: bool = False, lands: bool = False) -> None:
+def begin(root: Path, *, ahead: bool = False, lands: bool = False, visit: str = "") -> None:
     call_ = [sys.executable, "-m", "harness_cli", "live", "--workspace", str(root), "go", "--by-itself", *["--ahead"] * ahead, *["--lands"] * lands]
+    if visit:
+        call_.extend(["--visit", visit])
     if manager := shutil.which("systemd-run"):
         names = [
             f"--setenv={k}={v}"

@@ -3,9 +3,10 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from harness_core import calm_git, files, landing, live, live_setup, own_changes, ways, who_read, workspace_policy
+from harness_core import calm_git, desk, files, landing, live, live_setup, own_changes, ways, who_read, workspace_policy
 from harness_core.promotion import Release, Version
 
 type Row = dict[str, Any]
@@ -40,6 +41,14 @@ def release(row: Row, count: int) -> Release:
     return one
 
 
+def member(root: Path, how: live.Plan) -> tuple[Path, int]:
+    primary = (root / how.via).resolve()
+    project = live.plan(primary)
+    roots = tuple((primary / x).resolve() for x in project.repositories)
+    require(project.staging and root.resolve() in roots, "This repository does not belong to the staged release.")
+    return primary, roots.index(root.resolve())
+
+
 class Decision(NamedTuple):
     approved: bool
     held: bool
@@ -59,6 +68,7 @@ class Project:
         require(all(self.ids) and len(set(self.ids)) == self.count, "Every repository must have its own history.")
         require(self.tasks.build and self.tasks.ways and self.how.check, "Set check, build and the everyday ways.")
         require(live_setup.permitted(go.config, go.root, go.how), live_setup.WAIT)
+        self.settings = self.policy()
 
     def manifest(self) -> tuple[str, Version, bool]:
         try:
@@ -76,7 +86,7 @@ class Project:
         for root, base, pin in zip(self.roots, bases, pins, strict=True):
             since = live.between(root, base, pin)
             lands = landing.Lands(self.config, root)
-            lands.kept.setdefault("watch", own_changes.identity(root))
+            lands.kept["watch"] = own_changes.identity(root)
             direct = set(calm_git.look(root, "rev-list", "--first-parent", pin, "--").decode().split())
             words = its.verdicts(direct)
             prior = {x.ids[0] for x in words if not x.yes and x.ids[0] in direct} - since.keys() - {base}
@@ -86,6 +96,14 @@ class Project:
             approved &= all(answers[x].state == who_read.YES or len(one.parents) == 2 and not one.files for x, one in since.items())
             lines = [x for x in its.world.lines if x.tip in answers and x.ready]
             held |= bool(lands.held(its, landing.Piece(pin, lines)))
+            units = {word.unit for answer in answers.values() for word in answer.words}
+            lead = its.world.now((desk.PART, lands.kept["watch"]))
+            held |= any(
+                ask.kind == desk.DONT
+                and its.world.open(ask)
+                and (ask.unit in units or ask.unit == "LIVE" and lead in (its.world.now(ask.sender), its.world.now(ask.lead)))
+                for ask in its.world.asks
+            )
         return Decision(approved and not refused, held, refused)
 
     def current(self) -> landing.Said:
@@ -111,19 +129,23 @@ class Project:
             require(calm_git.look(root, "merge-base", pin, line, missing=True).decode().strip() == pin, "The commit has not landed.")
             wrong = live.first(root, how, base, pin, self.log, source_only=root != self.go.root)
             require(not wrong, " ".join(wrong))
+            if root != self.go.root and how.check:
+                require(live.names_commit(how.check), "The member check must use $COMMIT.")
+                checked = live.call(how.check, root, {"COMMIT": pin, "LIVE": base}, how.limit_s, self.log)
+                require(checked.code == 0, "A member check did not pass.")
         env = {"COMMITS": json.dumps(pins), "RELEASE": name}
         require(self.command(self.how.check, env).code == 0, "Required checks did not pass.")
         if self.file.exists():
             stored = document(self.file.read_text())
             old = release(stored, self.count)
-            if old.name == name and stored.get("policy") == self.policy():
+            if old.name == name and stored.get("policy") == self.settings:
                 require(old.commits == pins, "The same release name was used for different commits.")
                 return old, safe
         built = self.command(self.tasks.build, env)
         require(built.code == 0, "The build failed.")
         full = release(document(built.text), self.count)
         require((full.name, full.commits) == (name, pins), "Build output belongs to another release.")
-        files.atomic_write(self.file, json.dumps(asdict(full) | {"policy": self.policy()}).encode())
+        files.atomic_write(self.file, json.dumps(asdict(full) | {"policy": self.settings}).encode())
         return full, safe
 
     def seen(self, target: str, operation: str = "") -> tuple[Release, str, str, str]:

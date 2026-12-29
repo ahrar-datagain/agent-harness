@@ -113,6 +113,12 @@ def allow(config: paths.HarnessPaths, root: Path) -> None:
 
 def permitted(config: paths.HarnessPaths, root: Path, how: live.Plan, world: desk.World | None = None) -> bool:
     state = config.state
+    if how.via:
+        primary = (root / how.via).resolve()
+        how = live.plan(primary)
+        if not how.staging or root.resolve() not in {(primary / x).resolve() for x in how.repositories}:
+            return False
+        root = primary
     if not how.put and not how.seen or not _record(state).exists() and not how.on and not how.staging:
         return True
     repo = own_changes.identity(root)

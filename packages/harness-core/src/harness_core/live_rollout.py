@@ -19,7 +19,6 @@ class Rollout(Project):
     def __init__(self, go: live.Go) -> None:
         super().__init__(go)
         self.path = go.folder / _STATE
-        self.settings = self.policy()
         self.data: Row = document(self.path.read_text()) if self.path.exists() else {}
         self.part = f"live.staging.{go.folder.name}"
 
@@ -34,6 +33,7 @@ class Rollout(Project):
 
     def visit(self) -> Visit:
         row = self.data["visit"]
+        require(type(row.get("id")) is str and row["id"], "Missing visit identity.")
         return Visit(row["id"], release(row["release"], self.count), row["checked"], row["put"], row["seen"], row["ways_at"], row["healthy"])
 
     def running(self) -> Release:
@@ -143,7 +143,7 @@ class Rollout(Project):
         require(status == "ok", "Production is not confirmed.")
         self.healthy(PRODUCTION, current, operation, tasks=True)
         item = dict(release=asdict(current), operation=operation, at=time.time(), safe=False, proven=True, prediction=False)
-        self.save(history=[item], policy=self.settings, correct=[], rejected=[], repositories=self.ids)
+        self.save(history=[item], policy=self.settings, correct=[], rejected=[], repositories=self.ids, mode=self.how.promotion)
 
     def stage(self) -> None:
         old = self.running()
@@ -173,4 +173,6 @@ class Rollout(Project):
             self.save(visit=None, prediction="")
             raise
         observed = Visit(visit.id, visit.release, True, True, True, visit.ways_at or time.time(), True)
+        if not visit.ways_at:
+            neighbours.wakes_at(self.config.state, observed.ways_at + promotion.QUIET)
         self.save(visit=asdict(observed), started=self.data["started"] if visit.ways_at else self.go.clock())

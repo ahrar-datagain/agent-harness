@@ -34,6 +34,7 @@ def _parser() -> argparse.ArgumentParser:
     those.add_parser("prepare", help="Check and build the complete staging release without sending it.")
     those.add_parser("allow", help="As the project lead, approve the settings requested on your desk.")
     go = those.add_parser("go", help="Bring out what is ready on the main line.")
+    go.add_argument("--visit", default="", help=argparse.SUPPRESS)
     go.add_argument("--by-itself", action="store_true", help="As the harness calls it: only what has its reader's yes.")
     go.add_argument("--unseen", action="store_true", help="You have looked yourself: send it even if nobody can go its main ways. That is written down.")
     go.add_argument("--ahead", action="store_true", help="As the harness calls it while the last version is watched: look at the next one, and send nothing.")
@@ -83,6 +84,13 @@ def run(argv: Sequence[str]) -> int:
         print(json.dumps({"live": None, "wait": live_setup.WAIT}) if args.json else live_setup.WAIT)
         return 1 if args.action else 0
     how = live.plan(root)
+    if args.action == "go" and args.visit and (not args.by_itself or not how.staging or args.lands):
+        parser.error("a scheduled visit belongs to a staged release")
+    if (how.staging or how.via) and args.action == "go" and args.lands:
+        if args.unseen or args.ahead or not live.mine(config, how):
+            parser.error("landing requires the release machine and no overrides")
+        landing.of(config, root).all()
+        return 0
     if how.via:
         print(f"This repository goes out through {how.via}.")
         return 1 if args.action else 0
@@ -95,10 +103,11 @@ def run(argv: Sequence[str]) -> int:
         try:
             go = live.Go(root, _me())
             if args.action in ("go", "promote"):
-                if args.action == "go" and (args.unseen or args.ahead or args.lands or args.by_itself):
-                    parser.error("staging requires a full release and a hand start")
+                if args.action == "go" and (args.unseen or args.ahead):
+                    parser.error("staging requires a full release and all checks")
                 with files.exclusive_lock(go.folder / "one.lock", timeout_s=0):
-                    view = staging.Stages(go).work(getattr(args, "visit", ""))
+                    run = staging.Stages(go)
+                    view = run.work(args.visit) if args.action == "promote" else run.work(scheduled=args.visit)
             else:
                 run = staging.Stages(go)
                 view = run.preview(bool(args.action)) | {"staging": run.data}

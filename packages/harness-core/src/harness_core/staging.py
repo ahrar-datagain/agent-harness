@@ -1,15 +1,22 @@
+import json
 import time
+from pathlib import Path
 from secrets import token_hex
+from typing import cast
 
-from harness_core import calm_git, landing, live, promotion, who_hears
-from harness_core.live_release import Row, release, require
+from harness_core import calm_git, files, landing, live, neighbours, paths, promotion, who_hears, who_read
+from harness_core.live_release import Row, release, require, strings
 from harness_core.live_rollout import PRODUCTION, STAGE, Rollout
 from harness_core.promotion import Release, Version
 
 
+class Waiting(live.Unseen):
+    pass
+
+
 class Stages(Rollout):
     def correct(self) -> tuple[Version, ...]:
-        return tuple(tuple(x) for x in self.data["correct"])
+        return tuple(strings({"version": item}, "version", self.count) for item in self.data["correct"])
 
     def previous(self, facts: landing.Said) -> Release | None:
         history: list[Row] = self.data["history"]
@@ -125,16 +132,33 @@ class Stages(Rollout):
         require(self.running() == visit.release, "Production went back after verification.")
         who_hears.matter(self.config.state, self.part, "", "")
 
-    def work(self, requested: str = "") -> Row:
+    def work(self, requested: str = "", *, scheduled: str = "") -> Row:
+        try:
+            return self.advance(requested, scheduled)
+        except Waiting:
+            raise
+        except live.Unseen, OSError:
+            if not self.data.get("pending") and self.data.get("visit") and not (requested and self.visit().id != requested):
+                self.save(visit=None, prediction="")
+            raise
+
+    def advance(self, requested: str, scheduled: str) -> Row:
         if self.data.get("alert"):
             self.alert(self.data["alert"])
         if not self.data:
             require(not requested, "No staging visit is ready.")
             self.baseline()
-        require(self.settings == self.data["policy"], "Settings changed. The prior operation needs review.")
+        if self.settings != self.data["policy"]:
+            require(not self.data.get("pending") and not self.data.get("returning"), "Finish the pending operation under the approved settings.")
+            require(tuple(self.data["repositories"]) == self.ids, "The release belongs to different repositories.")
+            self.save(policy=self.settings, visit=None, prediction="", mode=self.how.promotion)
+        previous = self.running()
         if self.data.get("pending"):
             self.reconcile()
         self.monitor()
+        if previous != self.running():
+            require(not requested, "The running release changed.")
+            return self.data
         if requested:
             require(self.data.get("visit") and self.visit().id == requested, "This staging visit is no longer current.")
         name, pins, safe = self.manifest()
@@ -153,8 +177,11 @@ class Stages(Rollout):
         self.watch()
         visit = self.visit()
         if self.decision(self.current(), visit.id):
-            if requested:
-                self.promote(requested)
+            auto = promotion.automatic(self.correct(), authorized=self.how.promotion == "automatic" and scheduled == visit.id)
+            if requested or auto:
+                if auto:
+                    self.save(prediction="")
+                self.promote(requested or scheduled)
             elif self.data.get("prediction") != visit.id:
                 self.save(prediction=visit.id if self.how.promotion != "manual" else "manual")
                 who_hears.matter(
@@ -165,5 +192,26 @@ class Stages(Rollout):
                     folder=self.go.root,
                 )
         else:
-            require(not requested, "Wait for this staging visit to pass all checks and 15 quiet minutes.")
+            if requested:
+                raise Waiting("live_wait", "Wait for this staging visit to pass all checks and 15 quiet minutes.")
         return self.data
+
+
+def due(config: paths.HarnessPaths, root: Path, how: live.Plan, now: float) -> None:
+    folder = live.store(config, root).parent
+    last = folder / "stage-looked.json"
+    before = cast(Row, files.read_state(last))
+    data = cast(Row, files.read_state(folder / "stages.json"))
+    visit: Row = data.get("visit") or {}
+    until = visit.get("ways_at", 0) + promotion.QUIET
+    delay = 30 if data.get("pending") or visit else 120
+    manifest = root / how.staging
+    signs = [manifest.stat().st_mtime_ns if manifest.is_file() else 0, max((w.at for w in who_read.known(config.state, now)[0]), default=0)]
+    at = before.get("at", 0)
+    if before.get("signs") == signs and at <= now < at + delay and not at < until <= now:
+        neighbours.wakes_at(config.state, min(at + delay, until) if until > now else at + delay)
+        return
+    if not live.busy(folder / "one.lock"):
+        files.atomic_write(last, json.dumps({"signs": signs, "at": now}).encode())
+        live.begin(root, visit=visit.get("id", ""))
+    neighbours.wakes_at(config.state, now + delay)

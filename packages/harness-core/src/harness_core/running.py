@@ -35,7 +35,25 @@ class Runs(NamedTuple):
 def of(state: Path, repo: Path, version: older_git.Version | None = None) -> Runs:
     version = version or older_git.version(repo)
     runs = Runs(repo, version.tip, version.ref)
-    if not live.plan(repo).seen:
+    how = live.plan(repo)
+    if how.staging or how.via:
+        from harness_core import live_release
+
+        primary, index = live_release.member(repo, how)
+        project = live.plan(primary)
+        data = live.store(paths.resolve(state_dir=str(state)), primary).with_name("stages.json")
+        saved = live_release.document(data.read_text()) if data.exists() else {}
+        recorded = saved.get("history", [])
+        pending: Row = saved.get("pending") or {}
+        if saved.get("alert") or saved.get("returning") or pending.get("target") == "production" or not recorded or not recorded[0]["proven"]:
+            return runs._replace(sees=True)
+        versions = tuple(
+            (live_release.release(item["release"], len(project.repositories)).commits[index], float(item["at"]))
+            for item in reversed(recorded)
+            if item["proven"]
+        )
+        return runs._replace(sees=True, versions=versions, at=versions[-1][1])
+    if not how.seen:
         return runs
     all_ = live.runs(paths.resolve(state_dir=str(state)), repo)
     there = sorted((one for one in all_ if one.state == live.LIVE and one.seen_at), key=lambda one: one.seen_at)

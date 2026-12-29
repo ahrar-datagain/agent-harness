@@ -152,7 +152,7 @@ def commit_of(root: Path, name: str) -> str:
 def live(root: Path) -> tuple[str, str]:
     from harness_core import live as live_
 
-    if workspace_policy.load_section(root, "live").get("seen"):
+    if (how := workspace_policy.load_section(root, "live")).get("seen") or how.get("via"):
         return live_.seen(root), "live"
     for name in ("HEAD", "main", "master"):
         if commit := commit_of(root, f"refs/remotes/origin/{name}"):
