@@ -518,13 +518,15 @@ def _received(said: Any) -> str:
     return "\n".join(rows) if fits else ""
 
 
-def for_people(world: World) -> dict[tuple[Address, str, str], Shown]:
-    """What each commit handed in has for people, by the thread, the unit and the beginning of the commit. Of all machines."""
+def for_people(state: Path, world: World) -> dict[tuple[Address, str, str], Shown]:
+    """What each commit handed in has for people, by the thread, the unit and the beginning of the commit. Of all machines, and of
+    this one as it is right now."""
+    parts = {**world.boards, world.here: (0.0, _said(state))}
     return {
         ((machine, row["thread"]), row["unit"], row["tip"]): Shown(
             row.get("people", ""), row.get("before", ""), row.get("now", "")
         )
-        for machine, (_, said) in world.boards.items()
+        for machine, (_, said) in parts.items()
         for row in said.get("handed", ())
     }
 
@@ -1119,18 +1121,21 @@ def output(path: str, flag: str) -> tuple[str, str]:
     """What came out, as it stands in a file: as much as somebody takes in at a glance. And what the writer has to hear of the rest."""
     from harness_core import credential_text, screen
 
-    if path == NOTHING:
+    if desk.NOTHING.fullmatch(path.strip()):
         return NOTHING, ""
-    try:
-        whole = screen.rows(Path(path).expanduser().read_text(errors="replace"))
-    except OSError as exc:
-        raise No("board_no_output", f"{flag} can't be read ({type(exc).__name__}). It is a file with what came out, or the word {NOTHING}.") from None  # fmt: skip
-    kept, beyond = whole[:ROWS], len(whole) - ROWS
+    at = Path(path).expanduser()
+    if not at.is_file() or not os.access(at, os.R_OK):
+        raise No("board_no_output", f"{flag} is no file that can be read. It takes a file with what came out, or the word {NOTHING}.")  # fmt: skip
+    with at.open("rb") as file:
+        raw = file.read(_BIG + 1)
+    whole = screen.rows(raw.decode(errors="replace"))
+    beyond, over = len(whole) - ROWS, "more than " if len(raw) > _BIG else ""
+    kept = whole[:ROWS]
     if any(found.sure for found in credential_text.find("\n".join(kept))):
         raise No("desk_secret", f"This looks like a password or a key, in what {flag} shows. It goes to other machines, so leave it out.")  # fmt: skip
     _nothing_private("\n".join(kept), f"What {flag} shows has")
     wide = sum(len(one) > WIDTH for one in kept)
-    left = f"{beyond} more {'row' if beyond == 1 else 'rows'}"
+    left = f"{over}{beyond} more {'row' if beyond == 1 else 'rows'}"
     said = [f"{left} left out"] if beyond > 0 else []
     said += [f"{wide} cut after {WIDTH} letters"] if wide else []
     kept = [one if len(one) <= WIDTH else one[: WIDTH - 1] + "…" for one in kept]
