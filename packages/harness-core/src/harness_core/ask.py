@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
 
-from harness_core import everywhere, paths, processes
+from harness_core import everywhere, paths, processes, start_provider
 
 _USUAL: Final = tomllib.loads(Path(__file__).with_suffix(".toml").read_text())
 MODEL: Final[str] = _USUAL["model"]
@@ -45,14 +45,28 @@ class Reply(NamedTuple):
     tokens_in: int
     tokens_out: int
     seconds: float
+    blocked: bool = False
+
+
+def unavailable(config: paths.HarnessPaths) -> str:
+    wish = start_provider.read(config, time.time())
+    if wish.warning:
+        return "cannot verify the provider setting in starts.toml"
+    if wish.required and wish.provider != "claudeAgent":
+        from harness_core import goes_on
+
+        return f"{goes_on.NAMES[wish.provider]} is required but unavailable for this question"
+    return ""
 
 
 def ask(system: str, text: str, *, model: str = MODEL, effort: str = EFFORT, limit_s: float = LIMIT_S) -> Reply:
     config, began = paths.resolve(), time.monotonic()
 
-    def none(why: str, tokens: tuple[int, int] = (0, 0)) -> Reply:
-        return Reply(None, why, *tokens, round(time.monotonic() - began, 1))
+    def none(why: str, tokens: tuple[int, int] = (0, 0), *, blocked: bool = False) -> Reply:
+        return Reply(None, why, *tokens, round(time.monotonic() - began, 1), blocked)
 
+    if why := unavailable(config):
+        return none(why, blocked=True)
     if not (program := shutil.which("claude", path=everywhere.search_path(config))):
         return none(NO_PROGRAM)
     folder = config.state / "ask"
