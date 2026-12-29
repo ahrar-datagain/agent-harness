@@ -295,17 +295,6 @@ def _leads(ask: Ask) -> str:
     return rules_lead.text(paths.resolve(), me, begins) if begins or not step else ""
 
 
-def _slow(ask: Ask) -> str:
-    """What can become slow with much data: in what was just written, or in what the person asks for."""
-    from harness_core import scale
-
-    if ask.provider == "antigravity":
-        return scale.acp_context(ask.event, ask.payload, ask.state / "scale")
-    if ask.event == "UserPromptSubmit":
-        return scale.context(ask.event, ask.payload, ask.state / "scale")
-    return _joined(scale.context("PostToolUse", call, ask.state / "scale") for call in edits(ask))  # fmt: skip
-
-
 def _migrations(ask: Ask) -> str:
     """All numbers for whoever has a migration in hand, and at a turn what has become red for this thread."""
     from harness_core import migration_view
@@ -613,10 +602,8 @@ _CHANGES: Final = (
     ("migrations", _migrations),
     ("others", _others),
     ("faults", _faults),
-    ("scale", _slow),
 )
 _TURN: Final = (
-    ("scale", _slow),
     ("commits", _commits),
     ("migrations", _migrations),
     ("others", _others),
@@ -834,7 +821,7 @@ def _does(head: Row, body: bytes, says: Callable[[Row], None]) -> None:
     for name, part in PARTS.get(provider, {}).get(event, ()):
         if part is _captains and payload.get("invocationNum"):
             continue
-        if ask.routed and part in (_picture, _where, _drawn, _slow):
+        if ask.routed and part in (_picture, _where, _drawn):
             continue
         if part is _notices and not ask.later:
             continue

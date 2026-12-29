@@ -72,7 +72,6 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Skill authoring & sync: [docs/adding-a-skill.md](docs/adding-a-skill.md)
 - Daily text of what was said: [docs/history.md](docs/history.md)
 - Rules for code as YAML, ours and a project's, and which comments may stay: [docs/code-rules.md](docs/code-rules.md)
-- Scale advisory hooks: [docs/scale.md](docs/scale.md)
 - Tickets, refused ticket calls, and what a ticket shows by itself: [docs/work-tickets.md](docs/work-tickets.md#what-happens-shows-on-the-ticket-by-itself)
 - A ticket that a person marks and that starts its agent by itself: [docs/ticket-starts.md](docs/ticket-starts.md)
 - Notes found by asking, and which of them still hold: [docs/memory.md](docs/memory.md)

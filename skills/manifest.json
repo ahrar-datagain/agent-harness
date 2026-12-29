@@ -85,9 +85,9 @@
         "sha256": "c961489cff559f00b199bc75a98269415314c4b78a5e4a35f1fe697c97e0dfa2"
       },
       {
-        "bytes": 4675,
+        "bytes": 4569,
         "path": "references/hosts/providers.md",
-        "sha256": "3a7ff9b8d1c5c9dd965ab7a7d4432f69a2e5fda446398165d9fcf2b3fb68c1a6"
+        "sha256": "9755a3b5b6f6a085c0508a5e631aba8f76c3459f1f844236ef2da14bfdb5ae82"
       },
       {
         "bytes": 10211,
@@ -97,9 +97,9 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 5971,
+        "bytes": 5831,
         "path": "SKILL.md",
-        "sha256": "117c10d48b592e9d7d0f0dca08f68f7ea2a6cd01968ecf4b924385b784d52ce8"
+        "sha256": "dae4a3731b69c6e80f24112c8a5162fb3c8f3602b87dbf550d43b947fe37f9c5"
       },
       {
         "bytes": 4126,

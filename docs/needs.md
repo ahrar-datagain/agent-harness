@@ -43,7 +43,7 @@ and be noted as passed.
 | The form of Python files (ruff) | the project uses ruff | a file for it, or its name in what the project needs and starts. Without that only what can't run is said: a broken sentence, a name that is nowhere |
 | pyright, eslint, oxlint in `verify-changed` | the project uses it | the same. One that only this machine has says nothing. pyright also needs a `pyproject.toml` at the top, else it would look at everything there is |
 | Checks after each edit | a line for the project | `[listener.checks]` of `host.toml` |
-| Somebody else in the same file, the known faults of a file, what gets slow with much data | nothing | they look at the file that was just changed, and at what is written down about it |
+| Somebody else in the same file and the known faults of a file | nothing | they look at the file that was just changed, and at what is written down about it |
 | Routes, for the pages that a change touches and calls to an address that is gone | nothing | it reads FastAPI, Starlette, Next.js, Express and Hono, and says so if it finds none |
 | Main ways, going live | a line for the project | `[ways]` and `[live]` of `.harness.toml` |
 | Whether files that also run on another machine have everything with them | a line for the project | `[travels]` of `.harness.toml` |

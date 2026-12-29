@@ -271,7 +271,7 @@ and never keep an agent from working.
 | `harness gc` | What is left over: finished worktrees, merged branches, dead locks. It only lists them. `--fix` removes what is certain to be merged |
 | `harness skills` · `rules` | Links the skills for all three agents · a person's general rules, one source for every agent and machine |
 | `harness onboard` | Points this machine to this copy |
-| `harness scale` · `compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
+| `harness compact` · `hooks` | Helpers for single projects and agents. [What they do](#optional-checks-and-shared-rules) |
 
 ### What works with what
 

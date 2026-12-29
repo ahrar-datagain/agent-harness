@@ -80,7 +80,6 @@ NEEDS: Final[Mapping[str, tuple[str, ...]]] = {
     "same file": NOTHING,
     "rules": NOTHING,
     "faults": NOTHING,
-    "scale": NOTHING,
     "checks": NOTHING,
     **dict.fromkeys(
         "began begins captains clock commands commits compact dear improve kept known leads leftovers notices others places reader"
