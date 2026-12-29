@@ -292,7 +292,7 @@ def _unheard(world: World) -> list[tuple[Ask, Hears]]:
 def _ready(state: Path, world: World) -> list[tuple[desk.Line, Address]]:
     """Only the lead's own machine can wake them. Check the newest state even if an older one was ready."""
     found: list[tuple[desk.Line, Address]] = []
-    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.when < who_hears.OLD_S]  # fmt: skip
+    ready = [x for x in world.latest() if x.ready and not world.dealt(x) and world.at - x.said < who_hears.OLD_S]  # fmt: skip
     for line in landing.later(state, world, ready):
         hears = world.hears(line)
         if (
@@ -350,7 +350,6 @@ def tells(state: Path, now: float) -> None:
         if at:
             wakes_at(state, at)
         else:
-            # harness: allow-private-unlink The mark in our own private state that nobody waits for any more.
             alarm(state).unlink(missing_ok=True)
     except (OSError, ValueError, LookupError, sqlite3.Error, HarnessError) as exc:
         with suppress(OSError, sqlite3.Error, HarnessError):
