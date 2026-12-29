@@ -30,7 +30,6 @@ from harness_core import (
     radar,
     t3_runs,
     threads,
-    used_up,
     version_news,
     version_trials,
     versions,
@@ -160,7 +159,7 @@ def lines(config: paths.HarnessPaths) -> Iterator[Line]:
         if news:
             yield from _found(config, at)
             continue
-        if code.startswith((used_up.ACCOUNT, versions.BEHIND)):
+        if code.startswith(versions.BEHIND):
             whom = who_hears.leads_part(config.state, "")
             if whom and whom[0] == here:
                 yield Line(code, "", f"{one['message']} {step}")

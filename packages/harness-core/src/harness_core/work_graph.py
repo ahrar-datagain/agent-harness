@@ -27,7 +27,6 @@ from harness_core import (
     landing,
     neighbours,
     neighbours_list,
-    older,
     older_git,
     parity,
     paths,
@@ -250,7 +249,7 @@ class Look:
         self.reads = readings.known(state, world, self.now)
         self.its = {who for who in world.projects if self._ours(who)}
         self.lead = self._lead()
-        self.lands = min((landing.since(paths.resolve(state_dir=str(state)), root) for id_, root in older.repositories(state).items() if id_ in self.repos), default=float("inf"))  # fmt: skip
+        self.lands = min((x["since"] for x in landing.by_itself(state, self.repos).values()), default=float("inf"))  # fmt: skip
         self.names = task_names.names(world, self.its)
         self.leading = {lead for who in self.its if (lead := who_hears.leads(world, who))}  # fmt: skip
         self.tickets = {(machine, id_): one for machine, (_, said) in world.tickets.items() for id_, one in said.get("threads", {}).items()}  # fmt: skip
@@ -899,7 +898,9 @@ class Look:
         return self._asked(one, self.asks.get(who.address, ()))
 
     def _asked(self, one: Unit, asks: Iterable[desk.Ask], only: str = "") -> Unit:
-        """What its thread has asked, or why it has stopped, goes before all else."""
+        """What its thread has asked, or why it has stopped, goes before all else. It lies with whoever hears of its sender now: whoever was
+        asked can have handed over since. What begins with `readings.STOOD` is said by the harness and not by its thread: it still has no
+        reader after an hour, or its readers get no further."""
         if one.who.requested and one.state in (BUILDING, REPAIR) and not one.closed:
             if self.now - one.who.requested >= _START_S:
                 one.why = one.who.now
@@ -916,14 +917,13 @@ class Look:
                 and self.how(one.who.address) in desk.WORKS | threads.REQUESTED
             ):
                 continue
-            if ask.kind == desk.RESTS and one.rests and one.held:
+            if ask.kind == desk.RESTS and ask.text and one.rests and one.held:
                 one.why = (
                     f"it rests, and said last: {threads.one_line(ask.text, _LETTERS)}"
                 )
                 one.held = one.held._replace(says=f"it said last: {threads.one_line(ask.text, _LETTERS)}")  # fmt: skip
             if ask.kind == desk.RESTS or only and ask.unit != only:
                 continue
-            # With whom it lies now. Whoever was asked can have handed over since.
             whom = self._hears(one, ask.lead)
             to, text = self.called(whom), threads.one_line(ask.text, _LETTERS)
             one.rests = False
@@ -943,7 +943,6 @@ class Look:
                 does = "can give it another provider before it goes on by itself" if itself else "gives it another provider, or waits until there is room"  # fmt: skip
                 self._hold(one, ACCOUNT, ask.when, whom, does, text)
             elif ask.text.startswith(readings.STOOD):
-                # The harness says this and not its thread: it still has no reader after an hour, or its readers get no further.
                 nobody = ask.text.startswith(readings.STOOD[2])
                 if nobody and one.state != WAITS:
                     continue

@@ -125,14 +125,13 @@ class _Board:
     def __init__(self, run: ticket_writer.Run, who: Mapping[str, Sequence[Address]]) -> None:  # fmt: skip
         self.run, self.state, self.now, self.who = run, run.state, run.now, who
         self.row: Row = run.kept.setdefault(FAULTS, {})
-        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "alone", "open", "who", "past"):  # fmt: skip
+        for name in ("had", "tickets", "names", "called", "off", "bad", "ended", "named", "open", "who", "past"):  # fmt: skip
             self.row.setdefault(name, {})
         self.parts = older.parts(run.state, run.world)
         self.projects: list[str] = run.place.get("projects", [])
         self.there: dict[str, Ticket] = {}
         self.on: dict[str, tuple[Ticket, str]] = {}
         self.new: dict[str, tuple[Fault, Word]] = {}
-        self.hour = False
         self.last = digest(self.row)
         self.setups: dict[str, Row] = {}
         self.labels: dict[str, str] = {}
@@ -157,7 +156,7 @@ class _Board:
         """Read the tickets that have changed: all are asked for in one question every hour, and one that Colophon names at once."""
         known: Row = self.row["tickets"]
         if not 0 <= self.now - self.row.get("asked", 0) < _HOUR:
-            self.hour, self.row["called"] = True, {}
+            self.row["called"] = {}
             for repo, root in self.run.repos.items():
                 self.label(
                     repo, root.name, older.project(root) or self.called(root.name)
@@ -605,29 +604,32 @@ class _Board:
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip
 
     def nobody(self) -> None:
-        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. That they get fewer is said once an hour at
-        most. Of several leads it is the one of whose repositories most of these tickets are."""
+        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. Each is news once. If one goes, or comes back
+        within a day, the line on their desk says so and nobody is told. Of several leads it is the one of whose repositories most of these
+        tickets are."""
         late = defaultdict[str, dict[str, str]](dict)
         open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
         graves = older.alone(open_, self.row["who"].keys())
         for key, grave in graves.items():
             late[self.there[key].project][key] = older.many(grave)
-        told: Row = self.row["alone"]
-        for project in {*late, *told}:
-            its = late.get(project, {})
-            keys, said = told.get(project, ([], False))
-            if its.keys() == {*keys} and (said or not self.hour) or (its and its.keys() < {*keys} and not self.hour):  # fmt: skip
-                continue
+        named: Row = self.row["named"]
+        for project in {*late, *named}:
+            its, was = late.get(project, {}), named.get(project, {"at": {}, "text": ""})
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
             why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
+            if its and why == was["text"]:
+                continue
             repos = sorted({repo for repo, name in self.row["names"].values() if name == project})  # fmt: skip
             folder = next((self.run.repos[repo] for repo in repos if repo in self.run.repos), None)  # fmt: skip
             led = {repo: lead for repo in repos if (lead := who_hears.whose(self.run.world, (desk.PART, repo)))[0] != desk.PART}  # fmt: skip
             most = Counter(lead for key in its for lead in {led.get(one.repo) for one in graves[key]})  # fmt: skip
             to = (desk.PART, max(led, key=lambda repo: most[led[repo]])) if led else None  # fmt: skip
-            told[project] = [first, who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, to=to)]  # fmt: skip
+            at = {key: self.now if key in its else when for key, when in was["at"].items() if key in its or self.now - when < _DAY}  # fmt: skip
+            news = its.keys() - at.keys()
+            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, to=to, quiet=not news):  # fmt: skip
+                named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
             if not its:
-                del told[project]
+                del named[project]
 
     def notes(self) -> None:
         """What every machine has to know: which of its words stand there, which faults are open and which are over, and who has each ticket.

@@ -29,9 +29,9 @@ from harness_core.where_ways import WRITES, Deed, Way
 
 type Row = dict[str, Any]
 
-FORM: Final = 2
+FORM: Final = 3
 """It goes up when the same commit gives other ways."""
-_NAMED: Final = frozenset((1, FORM))
+_NAMED: Final = frozenset((1, 2, FORM))
 """From a row in one of these forms the names are taken over, so that nobody is asked for them again."""
 WAIT_S: Final = 120.0
 EACH: Final = 3
@@ -223,8 +223,15 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], of: Ma
     all_, links = where_steps.steps([where_steps.Repo(one.db, one.repo, one.commit, prefix if several else "") for prefix, one in maps])  # fmt: skip
     found = where_ways.ways(all_, links)
     old: list[Row] = [*kept.get("ways", []), *kept.get("none", [])]
-    old = [row for row in old if row["told"]]
+    old = [row.copy() for row in old if row["told"]]
     names: dict[str, str] = {row["key"]: row["name"] for row in kept.get("steps", []) if row["told"]}  # fmt: skip
+    by_place = {f"{step.path}:{step.name}": step.key for step in all_}
+    split = {row["key"]: key for row in kept.get("steps", []) if (key := by_place.get(row["at"], "")).startswith(row["key"] + " @ ")}  # fmt: skip
+    if split:
+        names = {split.get(key, key): name for key, name in names.items()}
+        for row in old:
+            for field in ("keys", "pool"):
+                row[field] = [split.get(key, key) for key in row[field]]
     told: dict[int, Told | None] = {}
     ids: dict[int, str] = {}
     for n, way in enumerate(found):
