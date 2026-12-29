@@ -137,10 +137,6 @@ def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, floa
     def latest(who: Address) -> float:
         return max(world.began.get(who, 0), turns.get(who, Turn()).ended)
 
-    def priority(who: Address) -> tuple[float, float, Address]:
-        turn = turns.get(who, Turn())
-        return turn.typed, -(turn.created or float("inf")), who
-
     for name, members in _others(world, visible, projects, children).items():
         candidates = [who for who in members if not turns.get(who, Turn()).helper]
         if not candidates:
@@ -151,7 +147,10 @@ def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, floa
                 local.update({who[1]: (None, "") for who in candidates if who[0] == world.here})
                 continue
             alarm = min(alarm, due)
-        head = max(candidates, key=priority)
+        if all(turns.get(who, Turn()).created for who in candidates):
+            head = max(candidates, key=lambda who: (turns[who].typed, -turns[who].created, who))
+        else:
+            head = max(candidates, key=lambda who: (turns.get(who, Turn()).typed, world.states[who] in _WORKS, world.began.get(who, 0), who))
         projects[head] = name
         children[head] = [who for who in members if who != head]
 
