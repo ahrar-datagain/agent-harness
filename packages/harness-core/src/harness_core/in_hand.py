@@ -178,9 +178,9 @@ def _desks(state: Path, world: desk.World, numbers: Set[str], now: float) -> Ite
 
 
 def _handed(state: Path, world: desk.World, numbers: Set[str], now: float) -> Iterator[Line]:  # fmt: skip
+    """The beginning of a number is enough, so each is known by all its beginnings that are asked for."""
     found = handed.world(state, world.here, now, world)
     names = {one.id: one.name for one in (*found.jobs.values(), *found.out.values())}
-    # The beginning of one is enough, so each is known by all its beginnings that are asked for.
     long = {len(number) for number in numbers}
     for id_, name in names.items():
         for number in {id_[:size] for size in long} & numbers:
@@ -195,7 +195,7 @@ def _commits(state: Path, numbers: Sequence[str], here: Path) -> Iterator[Line]:
         roots = {radar.canonical_workspace(Path(top)): None} | roots
 
     def look(root: Path) -> list[Line]:
-        # One that is gone or can't be read has no commit for anybody here.
+        """One that is gone or can't be read has no commit for anybody here."""
         with suppress(*neighbours.broken(), subprocess.SubprocessError):
             if not root.is_dir():
                 return []

@@ -14,6 +14,7 @@ ask something, or change files, and nobody has asked for it. Which ones those ar
 
 The settings go along in the environment and not with `-c`: a hook or a filter can have a `=` in its name, and `-c` takes
 that apart in the wrong place. Programs that merge files are not switched off, because without them the result is another.
+A submodule is only named, because the second Git that shows more of it is not told that no program is wanted.
 """
 
 import os
@@ -31,52 +32,47 @@ _OFF: Final = {
     "maintenance.auto": "false",
     "gc.auto": "0",
     "diff.external": "",
-    # A submodule is shown by a second Git, which is not told that no program is wanted.
     "diff.submodule": "short",
     "log.showSignature": "false",
-    # These two are programs as well, but nobody's. An empty name would be an error. A signature counts as none then.
     "core.alternateRefsCommand": "true",
     **{f"gpg.{kind}program": "false" for kind in ("", "openpgp.", "x509.", "ssh.")},
 }
-# What of a hook or a filter is said, by the kind. Without `required` Git goes on where the program is missing.
+"""`true` and `false` are nobody's programs. An empty name would be an error. No signature counts then."""
 _NAMED: Final = {
     "hook": {"enabled": "false"},
     "filter": {"clean": "", "smudge": "", "process": "", "required": "false"},
 }
-# Of the settings of whoever calls these stay: which files Git reads, who somebody is, and where a search ends. All else
-# can name another repository or a program. `git -c` of a Git that has called us comes in GIT_CONFIG_PARAMETERS, and
-# would win over what is said here.
+"""What is said of a hook or a filter. Without `required` Git goes on where the program is missing."""
 _STAYS: Final = ("GIT_CONFIG_", "GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_CEILING_")
-# What the harness asks. All else is refused: a new question has to be tried first, with every program set up that Git has
-# a setting for (`tests/test_calm_git.py`). Git answers these from what it has stored.
+"""Which files Git reads, who somebody is, and where a search ends. All else can lead elsewhere."""
 _FROM_STORE: Final = frozenset(
     "cat-file check-attr check-ignore config diff-tree for-each-ref log ls-files ls-tree merge-base merge-tree mktree"
     " patch-id reflog refs remote rev-list rev-parse show show-ref worktree".split()
 )
-# Some of these do several things. Of those only these are asked, and without a word they only show something.
+"""Git answers these from its store. Try a new one first with every program set up that it can start."""
 _ACTIONS: Final[Mapping[str, tuple[str, ...]]] = {
     "worktree": ("list", "remove"),
     "reflog": ("show",),
     "refs": ("exists", "list", "verify"),
     "remote": ("get-url",),
 }
+"""Some of these do several things. Only these are asked, and without a word they only show something."""
 _READS_SETTINGS: Final = frozenset(("--get", "--get-all", "--get-regexp", "--list"))
 # Settings that name a program, beside those that are switched off by name.
 _PROGRAM: Final = re.compile(r"(?i)(?:hook|filter)\..*|diff\..*\.(?:command|textconv)")
 # These can write a name, and then the hooks matter.
 _NAMES: Final = frozenset(("init", "symbolic-ref", "update-ref"))
-# For these it looks at the files of the checkout, so the filters are looked up as well. The first four also start a second
-# Git in each submodule.
 _IN_PARTS: Final = frozenset(("diff", "diff-files", "diff-index", "status"))
+"""These also start a second Git in each submodule."""
 _FROM_FILES: Final = frozenset((*_IN_PARTS, "hash-object"))
-# What can be said to Git itself before the question, and how many words that takes. `-C` is not among them, because the
-# programs of another repository would be looked up here.
+"""For these Git looks at the files of the checkout, so the filters are looked up as well."""
 _BEFORE: Final = {
     **{"-c": 2, "--shallow-file": 2, "--git-dir": 2, "--work-tree": 2},
     **{"--literal-pathspecs": 1, "--no-optional-locks": 1, "--no-replace-objects": 1},
 }
-# With these a question starts a program, or writes a file. Git also takes the beginning of an option for the whole.
+"""How many words each one takes. Not `-C`, because the programs of another repository would count."""
 _STARTS: Final = ("--ext-diff", "--filters", "--output", "--submodule", "--textconv")
+"""These start a program or write a file. Git also takes the beginning of an option for the whole."""
 _WHOLE: Final = frozenset(("--filter", "--text"))
 _MODIFIED: Final = re.compile(r"-[a-z]*m[a-z]*$")
 _VERBOSE: Final = re.compile(r"-[a-z]*v")
@@ -87,6 +83,8 @@ _NO_PROGRAM: Final = ("--no-ext-diff", "--no-textconv")
 
 
 def _clean() -> dict[str, str]:
+    """The settings of whoever calls, without those that could name another repository or a program. `git -c` of a Git that has
+    called us comes in GIT_CONFIG_PARAMETERS, and would win over ours."""
     return {
         key: value
         for key, value in os.environ.items()
@@ -122,7 +120,8 @@ def _inside(repo: Path, env: dict[str, str], before: Sequence[str]) -> list[Path
 def _set_up(
     at: Path, env: dict[str, str], kinds: str, deep: bool, before: Sequence[str] = ()
 ) -> dict[str, str]:
-    """The settings that switch off the hooks and filters of a repository, and of the submodules in it."""
+    """The settings that switch off the hooks and filters of a repository, and of the submodules in it. A submodule that Git
+    can't read starts nothing. One that has not answered in time could."""
     asked = ("config", "-z", "--name-only", "--get-regexp", rf"^({kinds})\.")
     off: dict[str, str] = {}
     raw = repository.git(at, *before, *asked, missing=True, env=env)
@@ -134,7 +133,6 @@ def _set_up(
         try:
             off |= _set_up(inner, env, kinds, deep)
         except HarnessError as exc:
-            # One that Git can't read starts nothing. One that has not answered in time could.
             if exc.detail.get("reason") == "timeout":
                 raise
     return off
@@ -198,14 +196,14 @@ def _sets_a_program(setting: str = "") -> bool:
 
 
 def _only_that(what: str, args: Sequence[str]) -> bool:
-    """Whether a command that does several things is asked for one that is known here."""
+    """Whether a command that does several things is asked for one that is known here. The name of a setting alone reads it, and
+    with a value it is written."""
     options = _options(args)
     words = [one for one in args if one not in options]
     if what in _ACTIONS:
         return words[0] in _ACTIONS[what] if words else what != "worktree"
     if what != "config" or _READS_SETTINGS.intersection(options):
         return True
-    # Its name alone reads a setting, and with a value it is written.
     writes = len(words) == 2 and not _sets_a_program("=".join(words))
     return not options and (len(words) == 1 or writes)
 

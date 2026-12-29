@@ -1,6 +1,6 @@
 """Which Git the harness needs, and what to say where a machine has an older one.
 
-This is the place of the number, and a test holds every page to it. `harness doctor` looks at it beforehand. Everybody else
+This is the place of the number, and README.md and AGENTS.md name the same one. `harness doctor` looks at it beforehand. Everybody else
 asks only after Git has failed: most of the harness works with an older one, so nothing is refused
 for its version alone. After a failure an old Git is the first thing to look at, and never shown
 to be the reason. So whoever says it also says what else it can be.
@@ -15,11 +15,9 @@ from pathlib import Path
 
 from harness_core.leak.repository import offline
 
-# The smallest version with which everything works. What needs the newest ones:
-#   2.54  a check of commits that is set up in Git's configuration, and `git hook list -z`
-#   2.51  %(objectmode) of `git cat-file`: which files a proof stands for
 NEEDED = "2.54.0"
-# The README and the prompt that sets a machine up name the same commands. A test compares them.
+"""2.54 for hooks in Git's settings and `git hook list -z`, 2.51 for `%(objectmode)` of `cat-file`."""
+# The README and the prompt that sets a machine up name the same commands.
 ON_MACOS = "brew install git"
 ON_UBUNTU = (
     "sudo add-apt-repository -y ppa:git-core/ppa",

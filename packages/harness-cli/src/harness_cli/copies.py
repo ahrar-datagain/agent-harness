@@ -36,6 +36,8 @@ _HELD = "Somebody holds this machine, for example for a release. The nightly run
 
 
 def run(argv: Sequence[str]) -> int:
+    """At night it's no failure that a copy has something to look at. Nearly every one has, and the timer would tell a
+    person."""
     parser = argparse.ArgumentParser(
         prog="harness copies", description=__doc__, allow_abbrev=False
     )
@@ -130,7 +132,6 @@ def run(argv: Sequence[str]) -> int:
         print(f"There is no copy in {root} yet. Start one: harness copies write")
         return 1
     left = copies_text.lacking(state)
-    # Nearly every copy has something to look at. That is no failure of the run, which the timer would tell a person about.
     code = int(copies_night.failed(state) if nightly else bool(left))
     if args.json:
         short = {name: copies_text.counted(its) for name, its in left.items()}
