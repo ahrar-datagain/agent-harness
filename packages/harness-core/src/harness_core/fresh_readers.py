@@ -215,7 +215,7 @@ _MESSAGES: Final = "orchestration_v2_projection_messages"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _SHAPE: Final[dict[str, Mapping[str, str]]] = {
     _RUNS: dict.fromkeys(("run_id", "thread_id", "status", "payload_json"), "TEXT") | {"ordinal": "INTEGER"},
-    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json"), "TEXT"),
+    _MESSAGES: dict.fromkeys(("message_id", "thread_id", "role", "created_at", "payload_json", "run_id"), "TEXT"),
     _ITEMS: dict.fromkeys(("thread_id", "run_id", "type", "payload_json"), "TEXT"),
 }
 _BY: Final = {
@@ -224,7 +224,7 @@ _BY: Final = {
     _ITEMS + "_thread_type_idx": ("thread_id", "type", "status"),
 }
 _TURNS: Final = f"""
-    SELECT r.status, json_extract(r.payload_json, '$.startedAt', '$.completedAt'),
+    SELECT r.status, json_array(json_extract(r.payload_json, '$.startedAt'), json_extract(r.payload_json, '$.completedAt'), r.run_id),
            CASE WHEN coalesce(json_extract(r.payload_json, '$.usageLimitContinuationOfRunId'),
                               json_extract(r.payload_json, '$.restartContinuationOfRunId')) IS NULL
                 THEN instr(coalesce(json_extract(m.payload_json, '$.text'), ''), ?2) BETWEEN 1 AND ?3 END
@@ -233,16 +233,15 @@ _TURNS: Final = f"""
      WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 20
 """
 _ANSWER: Final = f"""
-    SELECT json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
-     WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1
+    SELECT m.run_id, json_extract(m.payload_json, '$.text') FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
+     WHERE m.thread_id = ? AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 20
 """
 
 
 _WHY: Final = f"""
     SELECT i.type, json_extract(i.payload_json, '$.failure.message') FROM {_ITEMS} i INDEXED BY {_ITEMS}_thread_type_idx
      WHERE i.thread_id = ?1 AND i.type IN ('run_interrupt_request', 'error')
-       AND i.run_id = (SELECT r.run_id FROM {_RUNS} r INDEXED BY {_RUNS}_thread_ordinal_idx
-                        WHERE r.thread_id = ?1 ORDER BY r.ordinal DESC LIMIT 1)
+       AND i.run_id = ?2
 """
 
 
@@ -277,7 +276,7 @@ def begins(state: Path, said: Row) -> Row:
 
 def _turns(thread: str, mark: str) -> list[tuple[str, str, bool]]:
     first = 1 if thread.startswith(readings.OURS) else sys.maxsize
-    with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "instr", "coalesce")) as db:
+    with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract", "json_array", "instr", "coalesce")) as db:
         rows = db.execute(_TURNS, (thread, mark, first)).fetchall()
     found, mine = list[tuple[str, str, bool]](), False
     for status, times, begun in reversed(rows):
@@ -293,27 +292,32 @@ def stands(state: Path, said: Row) -> Row:
         at = next((n for n, turn in enumerate(turns) if turn[2]), None)
         if at is None:
             continue
-        status, times, _ = turns[0] if thread.startswith(readings.OURS) else turns[at]
-        began, ended = json.loads(times)
+        if thread.startswith(readings.OURS):
+            first = max(n for n, turn in enumerate(turns) if turn[2])
+            at = next((n for n in range(first + 1) if json.loads(turns[n][1])[0]), 0)
+        status, times, _ = turns[at]
+        began, ended, run = json.loads(times)
         its: Row = {"status": status, "began": readings.seconds(began), "ended": readings.seconds(ended)}
         if thread.startswith(readings.OURS) and status in t3_runs.FINISHED:
-            its |= _end(thread, status, its["ended"])
+            its |= _end(thread, status, its["ended"], run, readings.marked(mark))
         found[thread] = its
     return {"ok": True, "readers": found}
 
 
-def _end(thread: str, status: str, ended: float) -> Row:
+def _end(thread: str, status: str, ended: float, run: str, id_: str) -> Row:
     with t3_runs.table_reader(_SHAPE, _BY, functions=("json_extract",)) as db:
-        row = db.execute(_ANSWER, (thread,)).fetchone()
-        whys = dict(db.execute(_WHY, (thread,)).fetchall())
+        replies: dict[str, str] = {}
+        for which, text in db.execute(_ANSWER, (thread,)):
+            replies.setdefault(which, text or "")
+        whys = dict(db.execute(_WHY, (thread, run)))
     ran = t3_runs.model_at(thread, ended)
     until = t3_runs.full_until(thread) if status == "failed" else None
-    answer = whys.get("error") if status == "failed" else row[0] if row else ""
+    answer = next((text for text in replies.values() if f"VERDICT {id_} " in text.replace("*", "").replace("`", "")), replies.get(run, ""))
     stopped_ = status == "interrupted" and "run_interrupt_request" in whys
     if (stopped_ or status == "cancelled") and time.time() < ended + 60:
         return {"status": "waiting"}
     return {
-        "answer": str(answer or ""),
+        "answer": str(whys.get("error") or "") if status == "failed" else answer,
         "ran": [[ran.instance, ran.model]] if ran else [],
         "until": until,
         "stopped": stopped_,
