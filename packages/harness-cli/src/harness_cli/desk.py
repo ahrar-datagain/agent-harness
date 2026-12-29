@@ -63,7 +63,8 @@ As a lead:
   harness desk take-over machines   what the harness itself knows to be broken on our machines comes to you
   harness desk plan --reader any [--unit UNIT]   who reads what is ready: whoever has room, or a TARGET. One begins by itself for whoever says "ready"
   harness desk board                what people see of all pieces, and its page on Colophon
-  harness desk stop [UNIT ...]      no reader begins any more. `go-on` lifts it. Both also work without a thread
+  harness desk stop NAME ...        drop a piece: it leaves every desk and the page, and nobody reads it. `go-on` takes that back
+  harness desk stop                 no reader begins any more. `go-on` lifts it. Both also work without a thread
 
 What the owner has said:
   harness desk open                 what is open, and what became of the rest
@@ -478,10 +479,10 @@ def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     rows: list[dict[str, Any]] = []
     out: list[str] = []
     for line in lines:
-        end = world.dealt(line)
-        if end and not opts.all and now - end > desk.TAKEN_S:
+        over = world.became(line)
+        if over and not opts.all:
             continue
-        status = world.became(line) or ("ready" if line.ready else "report")
+        status = over or ("ready" if line.ready else "report")
         rows.append(
             {
                 "unit": line.unit,
@@ -502,7 +503,9 @@ def _units(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> 
     warnings = list(filter(None, [world.trouble, *world.blind]))
     out += warnings
     if hidden:
-        out.append(f"{hidden} dealt with more than a day ago. Add --all to see them.")
+        out.append(
+            f"Over: {hidden}. They are live, dealt with, stopped, or read and nobody is at them. `--all` shows them too."
+        )
     return {
         "ok": True,
         "project": title,
@@ -699,7 +702,7 @@ def run(argv: Sequence[str]) -> int:
     units.add_argument(
         "--all",
         action="store_true",
-        help="include units dealt with more than a day ago",
+        help="also what is over, and what became of it",
     )
     for one in (say, close, answer, go_on, take, over, yours, units):
         one.add_argument("--json", action="store_true", default=argparse.SUPPRESS)

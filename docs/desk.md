@@ -64,9 +64,9 @@ harness desk                                                      # what your le
 ## All the units of a project
 
 `harness desk units` shows the latest line of each unit, newest first. Each line gives the state, the writer's words,
-the branch, the full commit ID and how long ago the writer spoke. A unit stays visible for a day after its lead
-has dealt with it. The last line counts any older ones. Add `--all` to see them. Anyone can look without marking
-a line as read.
+the branch, the full commit ID and how long ago the writer spoke. What is over isn't there: what is live, dealt with or stopped, and a report
+that was read and whose writer is gone or at something else. The last line counts those. `--all` shows them too, with what became of
+them. Anyone can look without marking a line as read.
 
 The command uses the repositories of your thread or, at a shell, of your folder. With
 `harness desk units "Project title"` it uses all the repositories known under that title. A writer who shares
@@ -89,8 +89,12 @@ harness desk mine --yes           # take responsibility for the selected writers
 **You put a piece off?** Say it to its agent: `harness desk say "Rests until Monday: the client sends the file then" --unit NAME --to THREAD`. It wakes nobody. The agent reads it when it goes on, and until then
 [it stands on the ticket](work-tickets.md#what-happens-shows-on-the-ticket-by-itself), so nobody takes the piece for forgotten.
 
+**You drop a piece?** `harness desk stop NAME ...`, once. It leaves every desk, the list and [the page](graph.md), its questions go with it, and no
+reader begins for it. A lead can also drop a piece of whoever they lead, and a person any piece at a shell. `harness desk go-on NAME` takes
+it back. What is handed in under that name later lies on the desk again, but gets a reader only after `go-on`.
+
 **The desk clears itself.** It holds what is still true and what you can do something about. What is over goes without a word, and
-`harness desk units` still has the latest of every piece. One place decides it for every page: `World.open` and `World.dealt` in
+`harness desk units --all` still has the latest of every piece. One place decides it for every page: `World.open` and `World.dealt` in
 `harness_core/desk.py`.
 
 | What | It goes |
@@ -105,7 +109,7 @@ notices were still true.
 
 **A hand-in is on the main line** as it is, as the same change under another number, or put together anew. Then at least half the lines of
 each of its commits stand there, or stood there when the commit came in under its old name. It stays if a commit adds nothing that can be
-looked for, if a small one isn't there whole, or if all of it is less than ten lines. `harness desk units` says for a day what became of
+looked for, if a small one isn't there whole, or if all of it is less than ten lines. `harness desk units --all` says what became of
 it: `went live by itself`, `is on the main line` if it doesn't [run yet](readings.md#when-a-repair-is-live), or `was taken back`. Only a
 machine that can see what runs says that it is live, and none that can't takes that back.
 

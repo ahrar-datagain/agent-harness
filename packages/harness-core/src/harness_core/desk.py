@@ -98,8 +98,6 @@ BACK: Final = "was taken back"
 """What the mark of a hand-in says that nobody had to take off the desk: that it runs, that it doesn't run yet where the project says how to
 see what does (`running`), and that it had come and is gone again."""
 RUNS: Final = (LIVE, LANDED, BACK)
-TAKEN_S: Final = 86_400
-"""A unit stays in the short project view for a day after its lead has dealt with it."""
 OVER_S: Final = KEPT_S
 """So long the others hear of what is over."""
 PAST_S: Final = 90 * 86_400
@@ -421,7 +419,8 @@ class World:
     newest: dict[tuple[Address, str], Line] = field(
         default_factory=dict[tuple[Address, str], Line]
     )
-    halted: dict[str, float] = field(default_factory=dict[str, float])
+    last_line: dict[Address, Line] = field(default_factory=dict[Address, Line])
+    halted: dict[tuple[Address, str], float] = field(default_factory=dict[tuple[Address, str], float])  # fmt: skip
     verdicts: dict[str, str] = field(default_factory=dict[str, str])
     # What each machine is called, and from when it is what is known of it.
     told: dict[str, tuple[str, float]] = field(
@@ -458,21 +457,31 @@ class World:
     def dealt(self, line: Line) -> float:
         """Since when nobody has to do anything about a line: its lead has taken it, it is on the main line, or it was stopped by name."""
         mark = self.mark(line.key)
-        return mark.first or mark.over if mark.over >= line.at else self.halted.get(line.key, 0)  # fmt: skip
+        return mark.first or mark.over if mark.over >= line.at else self.dropped(line)  # fmt: skip
+
+    def dropped(self, one: Line | Ask) -> float:
+        """Since when its piece is stopped by name (`harness desk stop NAME`). What is said after that is new."""
+        when = self.halted.get((self.now(one.sender), one.unit), 0)
+        return when if when >= one.when else 0
 
     def became(self, line: Line) -> str:
-        """What has become of a line that is dealt with, in words. Nothing if it isn't."""
+        """What has become of a line that is over, in words. Nothing if it isn't. A report is over once it was read and its writer is gone
+        or at something else."""
         mark = self.mark(line.key)
         if mark.over >= line.at:
             return mark.said or "dealt with"
-        return "stopped" if self.dealt(line) else ""
+        if self.dealt(line):
+            return "stopped"
+        who = self.now(line.sender)
+        there = who in self.states and who not in self.done and self.last_line.get(who, line) == line  # fmt: skip
+        return "" if line.ready or there or not self.read(line) else "read"
 
     def open(self, ask: Ask) -> bool:
         """Whether it still holds. This is the one place that says so, for every page and whoever has said it: nobody has answered it or
         taken it back, its piece isn't over, and the question behind it still has the same answer. In doubt it holds."""
         from harness_core import readings
 
-        if ask.over or self.mark(ask.id).over >= ask.at:
+        if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
             return False
         if ask.kind in _STILL:
             return self._wanted(ask)
@@ -481,7 +490,7 @@ class World:
             return not line or not (self.dealt(line) or line.tip in self.verdicts or ask.at < line.at)  # fmt: skip
         if not line or not line.ready or not (end := self.dealt(line)):
             return True
-        if line.key not in self.halted and self.mark(line.key).said not in (LIVE, LANDED):  # fmt: skip
+        if self.mark(line.key).said not in (LIVE, LANDED):
             return True
         return ask.at > line.at and (ask.kind == DONT or ask.when > end)
 
@@ -820,19 +829,22 @@ def _stops(world: World, machine: str, said: Row, shift: float) -> None:
 
 
 def _pieces(state: Path, world: World, wait: float) -> None:
-    """What `World.open` goes by: the last word on each piece, the verdict on its commit, and since when it is stopped. A stop of all
-    readers stops no piece, and what is handed in after a stop is new."""
-    from harness_core import readings
+    """What `World.open` goes by: the last word on each piece and of each writer, the verdict on its commit, and since when it is stopped.
+    A stop of all readers stops no piece."""
+    from harness_core import readings, who_hears
 
     world.newest = {(world.now(line.sender), line.unit): line for line in world.latest()}  # fmt: skip
+    world.last_line = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].when)}  # fmt: skip
     ready = [line for line in world.newest.values() if line.ready and line.tip]
     with suppress(*readings.broken()):
         its = readings.known(state, world, world.at, {line.tip for line in ready}, wait=wait)  # fmt: skip
         world.verdicts = {tip: one.state for (tip, whose), one in its.tips.items() if not whose and one.state != readings.VOID}  # fmt: skip
-        for line in ready:
-            stop = its.stopped(world.now(line.lead), line.unit)
-            if stop and stop.unit and stop.when >= line.when:
-                world.halted[line.key] = stop.when
+        named = {one.unit for one in its.stops if one.unit}
+        for one in (*world.newest.values(), *world.asks):
+            if one.unit in named:
+                lead = world.now(one.lead) if one.lead[1] else who_hears.leads(world, one.sender)  # fmt: skip
+                if (stop := its.stopped(lead or NOBODY, one.unit)) and stop.unit:
+                    world.halted[world.now(one.sender), one.unit] = stop.when
 
 
 def _rests(world: World) -> None:
@@ -841,8 +853,7 @@ def _rests(world: World) -> None:
     from harness_core import who_hears
 
     asked_ = {world.now(ask.sender) for ask in world.asks if world.open(ask) and ask.kind != WENT}  # fmt: skip
-    last_ = {who: line for (who, _), line in sorted(world.newest.items(), key=lambda one: one[1].when)}  # fmt: skip
-    for sender, line in last_.items():
+    for sender, line in world.last_line.items():
         unit = line.unit
         last = world.last.get(sender, world.at)
         when = max(line.when, last)

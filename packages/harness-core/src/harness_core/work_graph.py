@@ -543,9 +543,7 @@ class Look:
             return 0.0, ""
         if hand.tip in self.landed and not (hand.tip in self.bare and line and line.ready):  # fmt: skip
             return came, _UNSEEN if hand.tip in self.unseen else desk.LIVE
-        if mark and taken and line and line.ready:
-            return mark.first or mark.over, ""
-        return 0.0, ""
+        return self.world.dealt(line) if line and line.ready else 0.0, ""
 
     def _goes(self, key: tuple[Address, str]) -> bool:
         line, hand = self.lines.get(key), self.hands[key]
@@ -597,11 +595,10 @@ class Look:
         record is open, or it has changed what isn't on the line yet."""
         its = self.tickets.get(address)
         steps = its["steps"] if its and not its["helps"] else ()
-        if self.asks.get(address) or line and self.world.mark(line.key).over < line.at:
+        if self.asks.get(address) or line and not self.world.dealt(line) and not self.world.read(line):  # fmt: skip
             return True
         if any(not done for _, done in steps) or address in self.holds and not handed:
             return True
-        # Nobody knows of a thread that has never said anything whether it is finished, unless it has only just come to rest.
         return not line and not handed and self.now - self.world.last.get(address, 0.0) < OLD_S  # fmt: skip
 
     def _open(self, key: tuple[Address, str], hand: _Hand, who: Who) -> bool:

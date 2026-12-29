@@ -15,7 +15,8 @@ harness desk plan --reader TARGET --unit ORDERS      # only this unit
 harness desk plan --with LISTS --unit ORDERS         # one reader for both: it begins for whoever says "ready" for LISTS
 harness desk plan --nobody --unit ORDERS             # nobody has to read it
 harness desk plan                                    # what holds now
-harness desk stop [UNIT ...]                         # no reader begins any more, without a name for all units
+harness desk stop UNIT ...                           # the piece is dropped: it leaves every desk, and nobody reads it
+harness desk stop                                    # no reader begins any more, for all units
 harness desk go-on [UNIT ...]                        # readers may begin again, with three new rounds
 ```
 
@@ -27,7 +28,8 @@ What you see is one line for each unit: `being read by ... for 12 min, round 1 o
 If nobody has room, the line says at what time somebody will.
 
 `stop` and `go-on` also work in a shell without a thread. Then they count for all units of all leads, and only a shell lifts
-what a shell has stopped. Another machine hears it with the next exchange, usually within a minute.
+what a shell has stopped. By its name a lead can also stop a piece of whoever they lead, and only they lift that. Another machine hears it
+with the next exchange, usually within a minute.
 
 ## As a writer
 

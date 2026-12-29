@@ -57,7 +57,7 @@ def add(sub: Any) -> Mapping[str, Any]:
     how.add_argument("--with", dest="joined", default="", metavar="UNIT", help="it is read together with this one")  # fmt: skip
     how.add_argument("--nobody", action="store_true", help="nobody has to read it")
     plan.add_argument("--unit", action="append", default=[], help="only for this one. Without it for all of yours")  # fmt: skip
-    stop = sub.add_parser("stop", allow_abbrev=False, help="no reader begins any more")
+    stop = sub.add_parser("stop", allow_abbrev=False, help="drop a piece by its name: it leaves every desk and the page. Without a name no reader begins any more")  # fmt: skip
     on = sub.add_parser("go-on", allow_abbrev=False, help="readers may begin again, with new rounds")  # fmt: skip
     for one in (stop, on):
         one.add_argument("units", nargs="*", metavar="UNIT", help="without a name: all")
@@ -160,6 +160,27 @@ def _who(target: Row) -> str:
     return f"{target['providerInstanceId']}/{target['model']} {options}".strip()
 
 
+def _dropped(world: desk.World, units: Collection[str]) -> list[str]:
+    """What a stop by name has done, for each of these names. Only what is in nobody's hands any more is called dropped."""
+    about = [one for one in (*world.newest.values(), *world.asks) if one.unit in units]
+    left = {one.unit: one for one in about if (world.open(one) if isinstance(one, desk.Ask) else not world.dealt(one))}  # fmt: skip
+    known = {one.unit for one in about}
+    out: list[str] = []
+    if gone := ", ".join(unit for unit in units if unit in known and unit not in left):
+        out.append(f"Dropped: {gone}. It leaves every desk and the page, and no reader begins for it. `harness desk go-on NAME` takes that back.")  # fmt: skip
+    for unit, one in left.items():
+        lead = world.titles.get(world.now(one.lead), ("",))[0] or "somebody"
+        out.append(f'{unit} stays: it is with "{threads.one_line(lead, 80)}", whom you don\'t lead.')  # fmt: skip
+    if unknown := ", ".join(unit for unit in units if unit not in known):
+        out.append(f"Nobody has said anything about {unknown} yet, so nothing is dropped there. `harness desk units` has the names.")  # fmt: skip
+    for who, name in {
+        (world.now(one.sender), one.unit) for one in about if one.unit not in left
+    }:
+        if world.states.get(who) in desk.WORKS:
+            out.append(f"The writer of {name} is at work and doesn't hear this by itself: {desk.message(world, who, f'{name} is dropped. Stop there.')}")  # fmt: skip
+    return out
+
+
 def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stops: bool) -> Said:  # fmt: skip
     units = _units(opts.units)
     readings.says(state, mine, units, stops, now)
@@ -172,9 +193,11 @@ def _word(opts: argparse.Namespace, state: Path, mine: Address, now: float, stop
         out = [f"Readers may begin again for {named}{whose}, with {readings.ROUNDS} new rounds."]  # fmt: skip
         out += _answered(state, its, mine, units, now)
         if still:
-            out.append(f"But {', '.join(still)} was also stopped by somebody at a shell. Only they lift that.")  # fmt: skip
+            out.append(f"But {', '.join(still)} was also stopped by a lead above you or at a shell. Only they lift that.")  # fmt: skip
         return {"ok": True, "units": units, "stopped": bool(still)}, out
     out = [f"No reader begins any more for {named}{whose}. `harness desk go-on` lifts it."]  # fmt: skip
+    if units:
+        out = _dropped(its.world, units)
     runs = [one for one in its.readings if one.state == readings.OPEN and one.began]
     runs = [one for one in runs if whose or its.world.now(one.lead) == mine]
     runs = [one for one in runs if not units or one.unit in units]
