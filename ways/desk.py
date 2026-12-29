@@ -25,6 +25,14 @@ harness("1-empty", "desk", me=lead)
 harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)  # fmt: skip
 asked = harness("3-asked", "desk", me=lead)
 harness("4-ready", "desk", "say", "The list of orders opens at once.", "--ready", "--asked", "Open the list within one second.", "--seen", "The list opened in 0.2 s at 10:30.", "--not-done", "nothing", "--different", "nothing", "--people", "The list of orders is there at once.", me=helper)  # fmt: skip
+harness(
+    "4-why",
+    "desk",
+    "say",
+    "--before",
+    "nothing: The only example has a real address in it.",
+    me=helper,
+)
 harness("5-desk", "desk", me=lead)
 harness("6-units", "desk", "units", me=lead)
 harness("6-graph", "desk", "graph", me=lead)

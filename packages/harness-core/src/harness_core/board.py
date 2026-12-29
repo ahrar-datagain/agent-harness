@@ -534,6 +534,8 @@ def beside(its: Shown | None) -> list[str]:
     if not its:
         return []
     out = [f"  For people: {its.people}"] if its.people else []
+    if its.now and not its.before:
+        return [*out, f"  Why it can't be shown: {its.now}"]
     for name, text in (("Before", its.before), ("Now", its.now)):
         out += [f"  {name}:", *(f"    {one}" for one in text.split("\n"))] if text else []  # fmt: skip
     return out
