@@ -56,7 +56,6 @@ def _base64(value: bytes) -> Iterable[bytes]:
         if len(inner) >= 4:
             yield inner
             yield inner.replace(b"+", b"-").replace(b"/", b"_")
-            # And once more in an address.
             yield inner.replace(b"+", b"%2B").replace(b"/", b"%2F")
             yield inner.replace(b"+", b"%2b").replace(b"/", b"%2f")
 
@@ -107,19 +106,20 @@ def _numbers(text: str, signs: str, shape: str) -> str:
 
 
 def _in_html(one: str) -> Iterable[str]:
+    """Also twice, for a page that shows the source of a page."""
     plain = html.escape(one, quote=False)
     for single, double in _IN_HTML:
         text = plain.replace('"', double).replace("'", single)
         yield text
         for signs, shape in product(_IN_HTML_TOO, _NUMBERS):
             yield _numbers(text, signs, shape)
-        # Twice, where a page shows the source of a page.
         yield html.escape(text, quote=False)
     for signs, shape in product(("", *_IN_HTML_TOO), _NUMBERS):
         yield _numbers(one, "&<>\"'" + signs, shape)
 
 
 def _in_script(one: str) -> Iterable[str]:
+    """Between single quotes the double one needs no sign before it."""
     for signs, shape, plain in product(_IN_SCRIPT, _IN_SCRIPT_TOO, (True, False)):
         text = [
             shape.format(ord(sign))
@@ -128,12 +128,12 @@ def _in_script(one: str) -> Iterable[str]:
             for sign in one
         ]
         yield "".join(text)
-        # Between single quotes the double one needs no sign before it.
         yield "".join('"' if it == '\\"' else it for it in text)
 
 
 def _written(one: str) -> Iterable[str]:
-    """The ways in which programs write down a text inside of something else."""
+    """The ways in which programs write down a text inside of something else. The last ones are those of Python, YAML and SQL,
+    and three of a shell."""
     yield one
     json_ = {json.dumps(one)[1:-1], json.dumps(one, ensure_ascii=False)[1:-1]}
     json_ |= {text.replace("/", "\\/") for text in json_}
@@ -147,7 +147,6 @@ def _written(one: str) -> Iterable[str]:
             for way in (text, text.replace("~", "%7E"), quote(text, safe="")):
                 yield way
                 yield re.sub(r"%[0-9A-F]{2}", lambda hit: hit[0].lower(), way)
-    # Python, YAML and SQL, and three ways of a shell.
     yield from (repr(one)[1:-1], repr(one.encode())[2:-1], one.replace("'", "''"))
     yield from (one.replace("'", "'\\''"), one.replace("'", "'\"'\"'"))
     yield re.sub(r"[^\w@%+=:,./-]", r"\\\g<0>", one)
@@ -240,7 +239,7 @@ class Mask:
     def _out(self, text: bytes, early: int = -1) -> bytes:
         """What can go out of all that is held now. With ``early`` all up to there goes, before anybody knows whether the
         rest of a value comes. A part of one that is too long for chance goes as a note, and it is still held, because the
-        next line can go on with it."""
+        next line can go on with it. What begins in the middle of a value may go on, so all of it waits, but not for ever."""
         joined = _Joined(text)
         hits = [*self._hits(text, self._words)]
         for start, end in self._hits(joined.text, self._long):
@@ -259,7 +258,6 @@ class Mask:
             spans.append((start, end))
         for start, end in reversed(spans):
             if start < to < end:
-                # What begins in the middle of a value may go on, so all of it waits. But not for ever.
                 to = start if len(text) - start < self._most else end
         out, at = b"", self._told
         for start, end in spans:
