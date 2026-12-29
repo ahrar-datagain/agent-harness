@@ -147,6 +147,9 @@ def places(world: desk.World, now: float, turns: Activity) -> tuple[Places, floa
                 local.update({who[1]: (None, "") for who in candidates if who[0] == world.here})
                 continue
             alarm = min(alarm, due)
+        if not any(turns.get(who, Turn()).typed for who in candidates):
+            conversations = [who for who in candidates if world.led.get(who, desk.NOBODY) not in world.moves]
+            candidates = conversations or candidates
         if all(turns.get(who, Turn()).created for who in candidates):
             head = max(candidates, key=lambda who: (turns[who].typed, -turns[who].created, who))
         else:
