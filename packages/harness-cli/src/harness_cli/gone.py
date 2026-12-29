@@ -55,8 +55,8 @@ _GONE: Final[dict[tuple[str, ...], str]] = {
     "verdict. `harness consult` still picks who gives a second opinion.",
     ("consult", "--mode evaluate"): "`harness consult --mode evaluate` is gone: `harness desk say --ready` brings a reader for the whole "
     "piece. `harness consult` still picks who gives a second opinion.",
-    ("older", "give"): "`harness older give` is gone: whoever works on a ticket has its faults. Start one agent for the ticket, "
-    "and `harness older KEY` shows its lines.",
+    ("older", "give"): "`harness older give` is gone. The captain assigns one writer per ticket, or the lead in a project "
+    "without captains. `harness older KEY` shows its faults.",
     ("older", "back"): "`harness older back` is gone: tell your lead that you don't take them. If they belong elsewhere: "
     "`harness older group ID --to KEY`.",
     ("older", "mender"): "`harness older mender` is gone: whoever works on a ticket has its faults.",

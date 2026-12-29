@@ -68,25 +68,24 @@ its lists come without the text. Each ticket has its `wish` (`at`, `from`, `word
 
 ## What stands still
 
-`harness desk graph --waits` is for a captain and for whoever leads the project. The cause that has cost the most hours stands first, and in it the
-piece that has waited the longest. **Behind each piece stands who can do something about it now.** That isn't always who gave the order: a question
-lies with whoever leads now, a ready commit that waits on the way to the main line with its lead, and a piece that needs another one first with whoever is at that
-one. The same stands in the data as `held` of each piece.
+`harness desk graph --waits` shows the costliest delay first, then the piece that has waited longest.
+Each piece names who can act now (`held` in the data). Without captains the project lead takes the captain's part below.
+With captains the lead handles owner contact, cross-subject decisions, escalations and authorized release.
 
 | Cause | It waits since | Who can do something |
 |---|---|---|
-| `reader` nobody reads it yet | the first word of this commit | its lead names another reader |
-| `verdict` it is being read | the reader began | the reader, or the lead if the reader isn't at work |
+| `reader` nobody reads it yet | the first word of this commit | the captain names another reader |
+| `verdict` it is being read | the reader began | the reader, or the captain if the reader isn't at work |
 | `needs` another piece comes first | it was ready itself. Colophon doesn't say since when a ticket waits | whoever can do something about that other piece |
-| `landing` ready, and not on the main line | the verdict | nobody has to: it goes [by itself](parity.md#onto-the-line). If it stays, `harness live` tells its lead why |
-| `live` on the main line, and doesn't run yet | it came there | its lead |
+| `landing` ready, and not on the main line | the verdict | it goes [by itself](parity.md#onto-the-line). The captain handles delays |
+| `live` on the main line, and doesn't run yet | it came there | the captain checks why and escalates any release decision |
 | `answer` it has asked whoever leads it, or says that it is stuck | the question | with whom the question lies now |
 | `person` a question or a click for the person | the question | the person, in its conversation |
-| `account` its account is empty | that was said | its lead gives it another provider |
-| `start` a requested turn has yet to begin after five minutes | the request | its lead checks why the turn hasn't begun |
-| `stopped` somebody has stopped it, or its readers | the stop | who stopped it if that was an agent, or else its lead |
-| `error` its last turn ended with an error | the error | its lead |
-| `silence` it rests and nobody has said why, or nobody is at a repair | its last step | its lead |
+| `account` its account is empty | that was said | the captain waits or chooses a permitted provider |
+| `start` a requested turn has yet to begin after five minutes | the request | the captain checks why |
+| `stopped` somebody has stopped it, or its readers | the stop | the agent who stopped it, otherwise the captain |
+| `error` its last turn ended with an error | the error | the captain |
+| `silence` it rests and nobody has said why, or nobody is at a repair | its last step | the captain |
 
 Who waits only for their own helpers at work stands still for nobody, and isn't in it. That a machine has no room can't be told: a run that waits
 for it says nowhere whose it is.
@@ -106,7 +105,7 @@ for it says nowhere whose it is.
 - **alive, quiet, stuck** describes the conversation. A running turn is alive. A requested turn stays quiet until it starts, with the request time in `who.now`. A failed turn or an interruption with no known stopper is stuck. A question on one piece leaves the writer's other pieces alone.
 - **When a person or an identified agent stops a thread**, it is quiet even if its last turn had already finished successfully.
   After a day its current piece leaves the project page. Open hand-ins stay visible. The graph for agents keeps the stopped piece
-  so its lead can write to the thread or settle it.
+  for the captain or direct lead.
 - **When a piece leaves the graph:** a lead has taken it or [dropped it](desk.md#as-a-lead), or its commit is on the live line, also if a lead
   has put it together anew. Then at least half of the lines that
   its own commits added stand there. Of 40 hand-ins of one day those that had landed had 63 % and more, all others 9 % and less.

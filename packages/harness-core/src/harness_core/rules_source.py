@@ -194,7 +194,7 @@ def written(source: Source, reader: str, machine: str, leads: Path) -> str:
     else:
         head = [f"# {source.title}", "", f"Written for `{machine}` from one source by `harness rules`. Never change this file."]  # fmt: skip
         if any(LEADS in one.readers and one.here(machine) for one in source.rules):
-            head[-1] += f" **You lead** if a person talks to you or you start other agents. In T3 the harness then hands you the rules for that. If you don't have them, read `{leads}` first."  # fmt: skip
+            head[-1] += f" If a person talks to you or you start agents, T3 supplies the rules for leads. If missing, read `{leads}` first. Receiving them grants no project role."  # fmt: skip
     out = [*head, ""]
     at = ""
     for one in mine:

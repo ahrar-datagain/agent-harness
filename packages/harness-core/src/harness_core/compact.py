@@ -699,7 +699,7 @@ def _advise(
     if data.get("agent_id"):
         text = (
             f"Context is {size} and you just {DONE[kind]}. If more of your assignment remains, consider ending with a "
-            "short hand-off report (done, remaining, files, failing checks) so the lead can continue in a fresh agent."
+            "short hand-off report (done, remaining, files, failing checks) for whoever continues the work."
         )
         return {
             "hookSpecificOutput": {"hookEventName": event, "additionalContext": text}

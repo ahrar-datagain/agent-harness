@@ -242,7 +242,7 @@ def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
     person = "Your user" if one.get("user") else one["person"]
     head = f"{person} wants {one['key']} to start now ({address(one['key'])})" if one["wanted"] else f"{person} said in {one['key']} ({address(one['key'])})"  # fmt: skip
     if one["wanted"]:
-        text = f"{head}. {why} Who takes it? Your answer stands in the ticket."
+        text = f"{head}. {why} Forward to the responsible captain now. In a project without captains, who takes it? Your answer goes in the ticket."
     else:
         room = desk.LETTERS - len(head) - len(why) - 8
         text = f'{head}: "{said[:room]}{"…" * (len(said) > room)}" {why}'
