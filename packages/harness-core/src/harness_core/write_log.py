@@ -36,7 +36,7 @@ LONG_S: Final = 120
 """Whoever has read for so long, at each look in between, is named."""
 MINUTE_S: Final = 55
 STAYS_S: Final = 600
-"""So long a line stays at least. After an end the log is small again within seconds, and nobody would have read it."""
+"""So long a line stays at least."""
 POLITE_S: Final = 10
 SAMPLES: Final = 4
 _PROC: Final = Path("/proc")
@@ -150,8 +150,10 @@ def _looks(config: paths.HarnessPaths, store: Path, now: float) -> None:
             kept["at"] = now
             if key == NOBODY:
                 said[key] = f"It is over {HUGE >> 20} MB, and nobody is seen reading, so the cause is another one."  # fmt: skip
-            else:
-                said[key] = _about(config, store, found[key])
+            elif text := _about(config, store, found[key]):
+                said[key] = text
+            elif said.pop(key, "") and not said:
+                who_hears.matter(config.state, PART, "", "")
     files.atomic_write(note, json.dumps({**kept, "seen": seen, "said": said}).encode(), durable=False)  # fmt: skip
     if said:
         at = neighbours.name_here(config.state) or os.uname().nodename
@@ -244,13 +246,17 @@ def _keeps(one: Reader, store: Path) -> str:
 
 
 def _about(config: paths.HarnessPaths, store: Path, one: Reader) -> str:
-    """The end comes first, because what was seen gets old."""
-    why = _keeps(one, store) or _ends(one, store)
-    where = f", from {neighbours.name_of(config.state, one.ssh)}" if one.ssh else ""
+    """Why this one goes on. Empty if it was ended: that is written down, and nobody has to do anything any more."""
+    came = neighbours.name_of(config.state, one.ssh)
+    where = f", from {came}" if one.ssh else ""
     who = f"`{one.name}` (process {one.pid}{where}, since {desk.clock(began(one.start))})"  # fmt: skip
-    if not why:
-        return f"{who} read without a break, and nobody waited for it: ENDED."
-    return f"{who} reads without a break. {_stays(why)}"
+    its = leftovers.program(one.pid)
+    strange = leftovers.STRANGE if came == one.ssh else ""
+    if why := _keeps(one, store) or strange or _ends(one, store):
+        return f"{who} reads without a break. {_stays(why)}"
+    if its:
+        leftovers.ended(config.state, who, its)
+    return ""
 
 
 def _stays(why: str) -> str:
