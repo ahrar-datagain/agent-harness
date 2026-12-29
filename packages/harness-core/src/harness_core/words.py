@@ -259,7 +259,7 @@ def _own_errors() -> Generator[None]:
 
 
 @contextmanager
-def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
+def _writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:
     at = store(state)
     files.ensure_private_dir(at.parent, base=state)
     with (
@@ -269,8 +269,7 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
         files.share_sqlite(db)
         db.execute("PRAGMA synchronous=FULL")
         at.chmod(0o600)
-        db.executescript(f"BEGIN IMMEDIATE;{_DDL}")
-        try:
+        with migration_view.whole(db, at, _DDL, reads):
             if db.execute("PRAGMA user_version").fetchone()[0] < _FORM:
                 db.execute(
                     """INSERT OR IGNORE INTO listed(thread, at, until) SELECT thread, at, ? FROM words
@@ -282,10 +281,6 @@ def _writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
             if not db.execute("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'seen'").fetchone():
                 db.execute("ALTER TABLE notes ADD COLUMN seen TEXT NOT NULL DEFAULT ''")
             yield db
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
 
 
 @contextmanager
@@ -696,16 +691,17 @@ def _vault(t3: Any, me: str) -> Callable[[str, str], str]:
 def beside(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     with _t3() as t3:
         known = _take_in(state, t3, me, now, _STEP_S, room >= _VAULT_SAYS)
+        if known.line:
+            return known.line
         said, due = "", ""
         try:
-            left = max(0, room - len(known.line) - 2) if known.line else room
             if known.leads:
-                said = _open_ones(state, t3, known, me, now, begins, left)
-            due = _due(state, t3, me, now, left - (len(said) + 2 if said else 0), known.leads)
+                said = _open_ones(state, t3, known, me, now, begins, room)
+            due = _due(state, t3, me, now, room - (len(said) + 2 if said else 0), known.leads)
         except migration_view.Late, HarnessError, sqlite3.Error, OSError:
-            if not known.line and not said:
+            if not said:
                 raise
-    return "\n\n".join(filter(None, (known.line, said, due)))
+    return "\n\n".join(filter(None, (said, due)))
 
 
 def _promises(
@@ -807,7 +803,7 @@ def _open_ones(state: Path, t3: Any, known: _Known, me: str, now: float, begins:
             said = _reminds(db, t3, known, {me, *old}, me, now, room)
             if not said and broke <= known.shown:
                 return ""
-    with _writing(state, _STEP_S) as db:
+    with _writing(state, _STEP_S, reads=bool(said)) as db:
         db.execute(
             "UPDATE threads SET shown = max(shown, ?), told = ? WHERE thread = ?",
             (broke, now if said else known.told, me),

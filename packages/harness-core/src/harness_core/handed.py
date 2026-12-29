@@ -1,7 +1,6 @@
 import json
 import math
 import os
-import pwd
 import re
 import shlex
 import signal
@@ -86,7 +85,6 @@ CREATE TABLE IF NOT EXISTS handed_home(
 CREATE TABLE IF NOT EXISTS handed_unreached(
   place TEXT PRIMARY KEY, at REAL NOT NULL, why TEXT NOT NULL
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS handed_clock(one INTEGER PRIMARY KEY, due REAL NOT NULL) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS handed_read(
   id TEXT NOT NULL, thread TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY(id, thread)
 ) STRICT, WITHOUT ROWID;
@@ -152,8 +150,6 @@ class World:
     lost: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
     unreached: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
 
-    received: dict[tuple[str, Address], float] = field(default_factory=dict[tuple[str, Address], float])
-
     @property
     def here(self) -> str:
         return self.board.here
@@ -186,7 +182,7 @@ class World:
         return any(who_hears.same(self.board, who, mine) for who in self.read.get(what, ()))
 
     def news(self, mine: Address) -> list[Job]:
-        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine)]
+        new = [job for job in self.of(mine) if job.ended and not self.has_read(job.id, mine) and _GOES + job.id not in self.read]
         return sorted(new, key=lambda job: job.when)
 
 
@@ -208,15 +204,15 @@ HOOK_S: Final = 0.1
 
 
 @contextmanager
-def writing(state: Path, wait: float = 5) -> Generator[sqlite3.Connection]:
-    with migration_view.writing(state, store(state), wait, also=_DDL) as db:
+def writing(state: Path, wait: float = 5, reads: bool = False) -> Generator[sqlite3.Connection]:
+    with migration_view.writing(state, store(state), wait, also=_DDL, reads=reads) as db:
         yield db
 
 
 @contextmanager
 def reading(state: Path) -> Generator[sqlite3.Connection | None]:
     with migration_view.opened(store(state)) as db:
-        ask = "SELECT 1 FROM sqlite_schema WHERE name = 'handed_clock'"
+        ask = "SELECT 1 FROM sqlite_schema WHERE name = 'handed_unreached'"
         yield db if db and db.execute(ask).fetchone() else None
 
 
@@ -342,7 +338,6 @@ def _reads(found: World, read: Read) -> None:
     for id_, thread, at in read:
         if thread:
             found.read[id_].add((found.here, thread))
-            found.received[id_, (found.here, thread)] = at
         else:
             found.noted[id_] = at
 
@@ -353,23 +348,18 @@ def read_here(state: Path, here: str, now: float) -> list[list[str]]:
     return sorted(rows, key=lambda row: (-found.jobs[row[0]].when, row))
 
 
-def seen(state: Path, ids: Collection[str], now: float, thread: str = "", wait: float = 5, *, once: Collection[str] = ()) -> set[str]:
-    if not ids:
-        return set()
-    packed = json.dumps([*ids])
-    with writing(state, wait) as db:
-        if thread:
-            db.execute(
-                "DELETE FROM handed_read WHERE id IN (SELECT 'sending:' || value FROM json_each(?))",
-                (packed,),
-            )
-        rows = db.execute(
-            """INSERT OR IGNORE INTO handed_read(id, thread, at) SELECT value, ?, ? FROM json_each(?)
-               WHERE value NOT IN (SELECT id FROM handed_read WHERE id IN (SELECT value FROM json_each(?)))
-               RETURNING id""",
-            (thread, now, packed, json.dumps([*once])),
-        )
-        return {row[0] for row in rows}
+def seen(state: Path, ids: Collection[str], now: float, thread: str, wait: float = 5, *, goes: Collection[str] = (), reads: bool = False) -> None:
+    if not ids and not goes:
+        return
+    with writing(state, wait, reads) as db:
+        db.execute(_UNSENT, (json.dumps([*ids]),))
+        rows = json.dumps([*ids, *(_GOES + id_ for id_ in goes)])
+        add = "INSERT OR IGNORE INTO handed_read(id, thread, at) SELECT value, ?, ? FROM json_each(?)"
+        db.execute(add, (thread, now, rows))
+
+
+_GOES: Final = "sending:"
+_UNSENT: Final = f"DELETE FROM handed_read WHERE id IN (SELECT '{_GOES}' || value FROM json_each(?))"
 
 
 def pending(state: Path) -> set[str]:
@@ -461,14 +451,14 @@ def _boot() -> str:
 
 
 def _surroundings() -> dict[str, str]:
-    names = "HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME T3CODE_HOME HARNESS_RADAR HARNESS_HANDED_CLOCK".split()
+    names = "HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME XDG_CACHE_HOME T3CODE_HOME HARNESS_RADAR".split()
     return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
 _LOAD: Final = "import sys; sys.path.append(sys.argv[1]); from harness_core.handed import came; came()"
 
 
-STAYS: Final = "--property=KillMode=process"
+KEEPS_WHAT_IT_STARTS: Final = "--property=KillMode=process"
 
 
 def _came() -> list[str]:
@@ -489,7 +479,7 @@ def _last_line(folder: Path) -> str:
     given = [f"export {shlex.join([f'{k}={v}'])}" for k, v in _surroundings().items()]
     names = [f"--setenv={name}" for name in _surroundings()]
     unit = f"--unit={_prefix(folder.parents[2])}tells-{folder.name}"
-    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, STAYS, *names, "--", *_came()]
+    tell = ["systemd-run", "--user", "--quiet", "--collect", unit, KEEPS_WHAT_IT_STARTS, *names, "--", *_came()]
     at = shlex.quote(str(folder))
     return "\n".join(
         [
@@ -765,6 +755,7 @@ def begins(state: Path, giver: Address, name: str, now: float) -> str:
     _remember(state, giver, now)
     id_ = token_hex(6)
     _tidy(state, now)
+    neighbours.wakes_at(state, now + AGAIN_S)
     with writing(state) as db:
         if db.execute("SELECT 1 FROM handed_jobs WHERE name = ? AND ended = 0", (name,)).fetchone():
             raise No("handed_twice", f"Something called {name} is still out. Take another name, or end that one first.")
@@ -776,7 +767,6 @@ def begins(state: Path, giver: Address, name: str, now: float) -> str:
             "INSERT INTO handed_out(id, thread, kind, name, place, begun, longest, sure) VALUES(?, ?, ?, ?, '', ?, 0, ?)",
             (id_, giver[1], COMMAND, name, now, now),
         )
-    watch(state, now)
     return id_
 
 
@@ -955,6 +945,7 @@ def hand_out(
 ) -> Row:
     _remember(config.state, mine, now)
     id_ = token_hex(6)
+    neighbours.wakes_at(config.state, now + min(by + 1 if by else AGAIN_S, AGAIN_S))
     with writing(config.state) as db:
         if not _has_target(db):
             db.execute("ALTER TABLE handed_out ADD COLUMN target TEXT")
@@ -983,10 +974,8 @@ def hand_out(
         said = there(config, place, ask)
         with writing(config.state) as db:
             db.execute("UPDATE handed_out SET sure = ? WHERE id = ?", (time.time(), id_))
-        watch(config.state, now, min(by + 1, AGAIN_S) if by else 0)
         return said
     except Unknown:
-        watch(config.state, now)
         raise
     except BaseException:
         with writing(config.state) as db:
@@ -1132,22 +1121,8 @@ def between(state: Path, thread: str, now: float, room: int) -> str:
     news, shown, ids = _step(found, mine, now, room)
     if not ids:
         return ""
-    files.ensure_private_dir(store(state).parent, base=state)
-    try:
-        with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
-            _received(state, found, now, ids)
-            ends = [one.ids[0] for one in news[:shown] if not one.waits and one.ids[0] in found.jobs]
-            substitutes = [key for key in ends if found.now(found.jobs[key].giver) != mine]
-            new = seen(state, ids, now, thread, HOOK_S, once=substitutes)
-    except HarnessError as exc:
-        if exc.code in ("state_lock_busy", "state_lock_reentrant"):
-            return ""
-        raise
-    if not new:
-        return ""
-    said = [f"- {one.text}" for one in news[:shown] if new.intersection(one.ids)]
-    if not said:
-        return ""
+    seen(state, ids, now, thread, HOOK_S, reads=True)
+    said = [f"- {one.text}" for one in news[:shown]]
     if more := len(news) - shown:
         said.append(f"{more} more: `harness handed`.")
     return "\n".join([HEAD, *said, said_once.once(_ALL)])
@@ -1157,23 +1132,30 @@ _BEGINS: Final = f"{who_hears.OURS} What you handed out"
 WAKES: Final = f"{_BEGINS} has come back:"
 
 
-def _received(state: Path, found: World, now: float, only: Collection[str] | None = None) -> None:
+def _settles(state: Path, here: str, now: float) -> list[float]:
     from harness_core import kept_messages
 
-    attempts: dict[str, dict[str, float]] = defaultdict(dict)
-    for marker, (machine, thread) in found.received:
-        id_ = marker.removeprefix("sending:")
-        if marker == id_ or machine != found.here or found.told(id_):
-            continue
-        if (job := found.jobs.get(id_)) and (only is None or id_ in only):
-            attempts[thread][id_] = job.when
-    for thread, when in attempts.items():
-        messages = kept_messages.direct(found.here, thread, min(when.values()) - desk.NEAR_S)
-        came_ = {id_ for _, text, _ in messages if text.startswith(_BEGINS) for id_ in re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", text)}
-        received = sorted(when.keys() & came_)
-        seen(state, received, now, thread, HOOK_S)
-        for id_ in received:
-            found.read[id_].add((found.here, thread))
+    going: dict[str, dict[str, float]] = defaultdict(dict)
+    with reading(state) as db:
+        ask = f"SELECT thread, substr(id, {len(_GOES) + 1}), at FROM handed_read WHERE id GLOB '{_GOES}*'"
+        for thread, id_, at in db.execute(ask) if db else ():
+            going[thread][id_] = at
+    waits: list[float] = []
+    for thread, sent in going.items():
+        inbox = kept_messages.direct(here, thread, min(sent.values()) - desk.NEAR_S)
+        texts = "\n".join(text for _, text, _ in inbox if text.startswith(_BEGINS))
+        came_ = sent.keys() & {*re.findall(r"(?m)^\[handed:([a-f0-9]{12})\] ", texts)}
+        seen(state, came_, now, thread)
+        left = {id_: at + AGAIN_S - now for id_, at in sent.items() if id_ not in came_}
+        _unsent(state, [id_ for id_, wait in left.items() if wait <= 0])
+        waits += [wait for wait in left.values() if wait > 0]
+    return waits
+
+
+def _unsent(state: Path, ids: Collection[str]) -> None:
+    if ids:
+        with writing(state) as db:
+            db.execute(_UNSENT, (json.dumps([*ids]),))
 
 
 def tells(state: Path, now: float) -> float:
@@ -1186,14 +1168,15 @@ def tells(state: Path, now: float) -> float:
     if leads:
         files.ensure_private_dir(store(state).parent, base=state)
         with files.exclusive_lock(store(state).parent / "tells.lock", timeout_s=0):
+            going = _settles(state, here, now)
             found = world(state, here, now)
             if who_hears.fresh(found.board):
-                _received(state, found, now)
                 leads, waits = _leads(found, now)
-                waits += _wake(state, found, leads, now)
+                waits += going + _wake(state, found, leads, now)
             else:
                 waits.append(AGAIN_S)
-    return min(waits, default=0.0)
+    waits += [AGAIN_S] * bool(still_out(state, now - OLD_S))
+    return now + min(waits) if waits else 0
 
 
 def _keeps(state: Path, found: World) -> None:
@@ -1270,7 +1253,6 @@ def _leads(found: World, now: float) -> tuple[list[Address], list[float]]:
 
 def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> list[float]:
     waits: list[float] = []
-    declined: list[tuple[str, str]] = []
     for lead in leads:
         if who_hears.reach(found.board, lead, returning=True).how != who_hears.WAKE:
             continue
@@ -1291,8 +1273,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             continue
         ends = [one.ids[0] for one in news[:SHOWN] if one.ids[0] in found.jobs]
         lines = {f"handed:{(id_ := one.ids[0])}": f"[handed:{id_}] " * (id_ in ends) + one.text for one in news[:SHOWN]}
-        markers = ["sending:" + id_ for id_ in ends]
-        started = seen(state, markers, now, lead[1])
+        seen(state, (), now, lead[1], goes=ends)
         sent = who_hears.wake(
             state,
             found.board,
@@ -1301,7 +1282,7 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
             now,
             WAKES,
             returning=returning,
-            check_reply=bool(markers),
+            check_reply=bool(ends),
         )
         if sent:
             seen(
@@ -1314,32 +1295,23 @@ def _wake(state: Path, found: World, leads: Collection[Address], now: float) -> 
                 waits.append(TOGETHER_S + 1)
         else:
             if sent is False:
-                declined.extend((marker, lead[1]) for marker in started)
+                _unsent(state, ends)
             waits.append(AGAIN_S)
-    if declined:
-        with writing(state) as db:
-            db.execute(
-                "DELETE FROM handed_read WHERE (id, thread) IN (SELECT value ->> 0, value ->> 1 FROM json_each(?))",
-                (json.dumps(declined),),
-            )
     return waits
 
 
 def at_look(state: Path) -> None:
-    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
-        now = time.time()
-        try:
-            soon = tells(state, now)
-        except HarnessError as exc:
-            if exc.code != "state_lock_busy":
-                raise
-            soon = TOGETHER_S
-        watch(state, now, soon)
-        _tidy(state, now)
-    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
-        from harness_core import kept_messages
+    from harness_core import kept_messages, stopped
 
-        kept_messages.at_look(state, time.time())
+    now, due = time.time(), set[float]()
+    for does in (stopped.tells, tells, kept_messages.at_look):
+        try:
+            due.add(does(state, now))
+        except OSError, ValueError, LookupError, sqlite3.Error, HarnessError:
+            due.add(now + TOGETHER_S)
+    with suppress(OSError, ValueError, LookupError, sqlite3.Error, HarnessError):
+        neighbours.wakes_at(state, min(due - {0}, default=now + OLD_S))
+        _tidy(state, now)
 
 
 def came() -> None:
@@ -1352,63 +1324,6 @@ def came() -> None:
         from harness_core.neighbours_look import reader
 
         reader()
-
-
-def _has_clock() -> bool:
-    if os.environ.get("HARNESS_HANDED_CLOCK") == "1":
-        return True
-    with suppress(OSError, KeyError):
-        return os.path.samefile(Path.home(), pwd.getpwuid(os.getuid()).pw_dir)
-    return False
-
-
-def _later(state: Path, seconds: float = 0) -> bool:
-    names = [f"--setenv={name}={value}" for name, value in _surroundings().items()]
-    when = [f"--on-active={round(seconds)}"] if seconds else []
-    when.append(f"--unit={_prefix(state)}tells-{token_hex(4)}")
-    try:
-        return not _systemd("systemd-run", "--user", "--quiet", "--collect", STAYS, *when, *names, "--", *_came()).returncode
-    except Unknown:
-        return False
-    except No:
-        if seconds:
-            sleeps = ["/bin/sh", "-c", 'sleep "$1"; shift; exec "$@"', "handed"]
-            subprocess.Popen(
-                [*sleeps, str(round(seconds)), *_came()],
-                **dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL),
-                cwd="/",
-                start_new_session=True,
-            )
-        return bool(seconds)
-
-
-def tell_soon(state: Path) -> None:
-    if not _later(state):
-        migration_view.away("from harness_core.handed import came; came()")
-
-
-def watch(state: Path, now: float, soon: float = 0) -> None:
-    with reading(state) as db:
-        if not db or not _has_clock():
-            return
-        ask = "SELECT 1 FROM handed_out WHERE over = 0 AND begun + longest > ? AND id NOT IN (SELECT id FROM handed_read) LIMIT 1"
-        if not soon and not db.execute(ask, (now - OLD_S,)).fetchone():
-            return
-        due = now + (soon or AGAIN_S)
-        if _set_already(db, now, due):
-            return
-    with writing(state) as db:
-        if _set_already(db, now, due):
-            return
-        db.execute("INSERT OR REPLACE INTO handed_clock(one, due) VALUES(1, ?)", (due,))
-    if not _later(state, due - now):
-        with writing(state) as db:
-            db.execute("DELETE FROM handed_clock WHERE due = ?", (due,))
-
-
-def _set_already(db: sqlite3.Connection, now: float, due: float) -> bool:
-    row = db.execute("SELECT due FROM handed_clock").fetchone()
-    return bool(row and now < row[0] <= due)
 
 
 def stands(one: Out, found: World, now: float) -> str:

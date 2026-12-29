@@ -1130,7 +1130,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 teller.new.clear()
                 before = time.thread_time()
                 memory.git = compare_here(state)
-                stopped.tells(state, time.time())
                 handed.at_look(state)
                 cost = time.thread_time() - before
                 compared += cost
@@ -1145,7 +1144,6 @@ def _reads(config: paths.HarnessPaths, moves: move_rest.Rest, readers: fresh_rea
                 if asked := neighbours.asked(state):
                     look(config, asked=asked, memory=memory)
                     write_log.look(state)
-                    stopped.tells(state, time.time())
                     handed.at_look(state)
                     last = time.monotonic()
                 if asked or not teller.due():

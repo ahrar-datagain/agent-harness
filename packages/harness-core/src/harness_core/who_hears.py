@@ -952,7 +952,7 @@ OURS: Final = "From the harness, not from your user."
 
 
 def claim(state: Path, who: str, way: str, keys: Collection[str], now: float, *, at_step: bool = False) -> list[str]:
-    with desk.writing(state, desk.HOOK_S if at_step else 5) as db:
+    with desk.writing(state, desk.HOOK_S if at_step else 5, reads=at_step) as db:
         ask = "SELECT what FROM desk_told WHERE thread = ?"
         told = {row[0] for row in db.execute(ask, (who,))}
         if not (new := [key for key in keys if f"{way}:{key}" not in told]):

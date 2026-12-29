@@ -705,13 +705,8 @@ def _answer(opts: argparse.Namespace, state: Path, mine: Address, now: float) ->
         out = "The program that writes the tickets reads it within a minute, and what follows from it happens by itself. There is nothing to send."
     elif desk.ours(ask):
         out = "The harness has said that itself. It says it again only if something about it changes."
-    elif held:
-        out = f"{ask.unit} {held}"
-    elif desk.state_of(world, to) in desk.WORKS:
-        out = f"{ask.unit} reads it at their next step."
     else:
-        call = desk.message(world, to, f'To "{ask.text}": {text}')
-        out = f"{ask.unit} rests. This brings it to them: {call}"
+        out = desk.answer_comes(world, ask, text)
     return {"ok": True, "id": ask.id, "to": list(to)}, [out]
 
 
