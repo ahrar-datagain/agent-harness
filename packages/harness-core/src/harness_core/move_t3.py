@@ -400,18 +400,6 @@ def says(thread: str, what: str, text: str, model: Mapping[str, object]) -> None
         give(thread, {"commandId": what, "messageId": f"{what}:message", "text": text, "modelSelection": model})  # fmt: skip
 
 
-@contextmanager
-def begins_anew() -> Generator[Callable[[str, str], None]]:
-    """Give threads a message with which each begins a new conversation. One that works gets it as its next turn. T3 writes a person's
-    name on whatever comes this way, so the source says that it came from a program, as with its own command (`words.TYPED`)."""
-    with _orders("message.dispatch", {**_MESSAGE, "freshContext": True}) as give:
-
-        def send(thread: str, text: str) -> None:
-            give(thread, {"text": text, "messageId": f"harness:{secrets.token_hex(12)}"})  # fmt: skip
-
-        yield send
-
-
 class New(NamedTuple):
     """A thread to begin, with a worktree of its own. Without a `base` it has none and begins in the folder of its project, for whoever
     only reads."""

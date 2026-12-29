@@ -5,12 +5,11 @@ import json
 import os
 import shlex
 import sys
-import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-from harness_core import compact, files, fs, packet, paths
+from harness_core import compact, files, fs, paths
 from harness_core.guard import settings
 from harness_core.guard.settings import PROBLEMS, recovery_order
 
@@ -207,7 +206,6 @@ def run(argv: Sequence[str]) -> int:
     cli = argparse.ArgumentParser(prog="harness compact", description=__doc__)
     modes = cli.add_subparsers(dest="action", required=True)
     modes.add_parser("files", help="Show all files this thread edited, by checkout.")
-    modes.add_parser("packets", help="What a piece costs since every one begins with a small conversation, and what it cost before, on all machines.")  # fmt: skip
     for name in ("show", "add", "status", "remove"):
         sub = modes.add_parser(name)
         sub.add_argument("--agent", choices=("claude",))
@@ -220,14 +218,6 @@ def run(argv: Sequence[str]) -> int:
     config = paths.resolve()
     if opts.action == "files":
         print(compact.own_work(config.state, full=True))
-        return 0
-    if opts.action == "packets":
-        now = time.time()
-        waits = packet.count(config.state, now)
-        said = packet.everywhere(config, now)
-        for line in packet.summary(said):
-            print(line)
-        print(f"Counted on {len(said)} machines. {waits} moments are still open here. See docs/compact.md.")  # fmt: skip
         return 0
     root = config.state / "compact"
     try:
@@ -247,7 +237,6 @@ def run(argv: Sequence[str]) -> int:
         good = for_home(
             config, path, opts.action, getattr(opts, "dry_run", False), conf
         )
-        # Save thresholds only once the hooks carrying them are in place.
         if good and opts.action == "add" and not opts.dry_run:
             config.ensure_state_dir(root)
             files.update_state(root / "config.json", lambda _: {"v": 1, **conf})

@@ -1298,17 +1298,11 @@ def fetch(config: paths.HarnessPaths, now: float) -> None:
 
 
 def serve(argv: Sequence[str] = ()) -> int:
-    """The other end of `there` and of `in_time.ask`, started over ssh by a machine of the same owner."""
-    from harness_core import in_time
-
+    """The other end of `there`, started over ssh by a machine of the same owner. It doesn't read to the end: a version before keeps the way
+    open for an answer."""
     said: Row
     try:
-        # Not to the end: whoever waits for the answer keeps the way open and says more.
-        line = in_time.Line(sys.stdin.fileno(), sys.stdout.fileno())
-        ask = cast(Row, json.loads(line.hears() or ""))
-        if ask["do"] in in_time.DOES:
-            in_time.answer(paths.resolve().state, ask, line)
-            return 0
+        ask = cast(Row, json.loads(sys.stdin.readline()))
         if ask["do"] not in DOES:
             raise No("handed_older", "Its harness is older and doesn't know this yet.")
         said = DOES[ask["do"]](paths.resolve().state, ask)

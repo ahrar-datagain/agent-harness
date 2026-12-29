@@ -1673,39 +1673,6 @@ def one(graph: Graph, unit: Unit) -> Row:
     }  # fmt: skip
 
 
-def beside(body: Row, thread: Address, ticket: str = "", *, new: bool = False) -> list[str]:  # fmt: skip
-    """What an agent has to know of the others when a piece begins, in four lines at most: who waits for it, what it waits for, who changes the
-    same places, and who works on the same ticket. `body` is that of `work`. Of a `new` piece nobody knows yet which places it changes."""
-    units: dict[str, Row] = {one["id"]: one for one in body.get("units", ())}
-    mine = {id_ for id_, one in units.items() if one["who"] and one["who"]["link"] == _link(thread)}  # fmt: skip
-    tickets = {ticket} if ticket else {units[id_]["ticket"] for id_ in mine} - {""}
-    found: dict[str, tuple[int, str]] = {}
-
-    def add(id_: str, rank: int, text: str) -> None:
-        if id_ not in mine and id_ in units and (id_ not in found or found[id_][0] > rank):  # fmt: skip
-            one = units[id_]
-            how = one["who"]["state"] if one["who"] else "nobody is on it"
-            found[id_] = rank, f"- {one['name']} ({one['state']}{f', {how}' if how != ALIVE else ''}) {text}"  # fmt: skip
-
-    for link in body.get("links", ()):
-        one, other, kind, why = link["from"], link["to"], link["kind"], link.get("why", "")  # fmt: skip
-        if kind == NEEDS and units.get(other, {}).get("ticket") in tickets:
-            add(one, 0, f"waits for this ticket: {why}")
-        elif kind == NEEDS and units.get(one, {}).get("ticket") in tickets:
-            add(other, 1, f"has to be done first: {why}")
-        elif kind == AFTER and other in mine and not new:
-            add(one, 0, "stands on your commits, so say there what you change in them")
-        elif kind == AFTER and one in mine and not new:
-            add(other, 1, "is what yours stands on")
-        elif kind == SAME and {one, other} & mine and not new:
-            add(other if one in mine else one, 2, f"changes the same places: {why}")
-    for id_, one in units.items():
-        # What is ready or only rests changes nothing any more that this piece could meet.
-        if one["ticket"] in tickets and one["state"] in (BUILDING, REPAIR, READING):
-            add(id_, 3, f"is on the same ticket, next: {one['next']}")
-    return [threads.one_line(text, 260) for _, text in sorted(found.values())[:4]]
-
-
 _BEFORE: Final = 40
 
 

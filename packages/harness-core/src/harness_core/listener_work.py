@@ -142,40 +142,6 @@ def _places(ask: Ask) -> str | Row:
     return answer
 
 
-def _begins_anew(ask: Ask) -> str | Row:
-    """Before a message to a helper: whether it begins a new conversation, with what in its hands. No answer leaves the call alone."""
-    from harness_core import packet, paths, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    name, call = waiting.asked(ask.payload)
-    if not me or name.rpartition("__")[2] != packet.SEND:
-        return ""
-    more = packet.before_send(paths.resolve(), call, me, time.time(), ask.deadline)
-    if not more:
-        return ""
-    whole = {**call, **more}
-    if ask.provider == "antigravity":
-        return {"decision": "allow", "overwrite": {"arguments": whole}}
-    if str(ask.payload.get("tool_name")).endswith(waiting.CALLS):
-        whole = {**waiting.given(ask.payload["tool_input"]), "arguments": whole}
-    # Codex only takes a changed call together with this word. Claude would ask nobody any more with it.
-    may = {"permissionDecision": "allow"} if ask.provider == "codex" else {}
-    return {"hookSpecificOutput": {"hookEventName": ask.event, "updatedInput": whole, **may}}  # fmt: skip
-
-
-def _brings(ask: Ask) -> str:
-    """At the end of a reader: its findings go to the writer in a new conversation, before T3 brings them into the old one."""
-    from harness_core import packet, paths, waiting
-
-    me = os.environ.get("T3CODE_THREAD_ID", "")
-    if me and not waiting._helper(ask.payload):  # pyright: ignore[reportPrivateUsage]
-        packet.at_end(paths.resolve(), ask.provider, ask.payload, me, time.time(), ask.deadline, ask.holds)  # fmt: skip
-    if ask.provider != "claude":
-        # There nobody else asks for time. Claude waits until the part that reads an end has said so.
-        ask.ready()
-    return ""
-
-
 def _lessons(ask: Ask) -> str:
     """What our notes say to whoever has just got an order from another agent, or something to read."""
     from harness_core import paths, waiting
@@ -580,14 +546,6 @@ def _began(ask: Ask) -> str:
     return ""
 
 
-def _counted(ask: Ask) -> str:
-    """Once an hour: what the pieces have cost that began with a packet, and those that didn't."""
-    from harness_core import packet
-
-    packet.count(ask.state, time.time())
-    return ""
-
-
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
@@ -623,13 +581,12 @@ _BEGIN: Final = (
     ("drawn", _drawn),
 )
 _END: Final = (("checks", _checks), ("turn ended", _ended))
-# T3 waits for this answer before it says that somebody has ended, so nothing stands before the packet. Claude may go on because of the
-# reader, and then its turn has not ended. For the others the reader writes a message afterwards.
-_STOP: Final = (("packet", _brings), _END[0], ("reader", _read), _END[1])
-_LAST: Final = (("packet", _brings), *_END, ("reader", _read))
+_STOP: Final = (_END[0], ("reader", _read), _END[1])
+"""Claude may go on because of the reader, and then its turn has not ended."""
+_LAST: Final = (*_END, ("reader", _read))
 PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
-        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
+        "PreToolUse": (("places", _places),),
         "PostToolBatch": (
             *_NEXT,
             ("commands", _commands),
@@ -668,7 +625,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         "UserPromptSubmit": (*_PROMPT, *_TURN),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
-        "PreToolUse": (("places", _places), ("packet", _begins_anew)),
+        "PreToolUse": (("places", _places),),
         "SessionEnd": (("released", _released),),
     },
     "antigravity": {
@@ -686,7 +643,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
         # It says nothing after a tool of T3, so what a call there is about comes with the next step.
         "PreToolUse": (
             ("places", _places),
-            ("packet", _begins_anew),
             ("leads", _leads),
         ),
     },
@@ -695,7 +651,6 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
             ("dear", _dear),
             ("unheard", _unheard),
             ("known", _known),
-            ("packet", _counted),
             ("unread", _unread),
             ("starts", _begun),
             ("drawn", _all_drawn),

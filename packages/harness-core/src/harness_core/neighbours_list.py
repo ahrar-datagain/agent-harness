@@ -27,10 +27,9 @@ SAME_S: Final = 60
 TALK_S: Final = 1800
 """Who has talked so shortly before a thing began can have settled it already."""
 THREADS: Final = "threads"
-_PIECES: Final = "what the pieces with a packet have cost"
 NEW: Final = (
     "how each machine counts its days, and since when it notes what the sorting takes",
-    _PIECES,
+    "what the pieces with a packet have cost",
     "the usage windows for each offered model, the review targets and the number of reader places",
     "why no reader is at a hand-in, and when one begins",
     "the T3 main thread reading, its time and the write log size",
@@ -61,8 +60,6 @@ DOOR: Final = 17 + len(NEW)
 A harness that does not know a field drops it, and passes the part on with the same number. So each part carries the oldest
 door that it went through, and one that has a gap is asked for again wherever somebody has it without. Without a door it is
 from a time when nobody counted."""
-IN_TIME: Final = 18 + NEW.index(_PIECES)
-"""The door of the first version that answers in time (`in_time`). An older one would wait for the end of the question."""
 HANDED: Final = "handed"
 """The same as `handed.PART`, which a hook need not load for this."""
 REPOSITORY: Final = "repo:"
@@ -74,7 +71,7 @@ NUMBERS: Final = "numbers"
 TEXTS: Final = "texts"
 """What each machine has said to its agents, and what of that is being tried (`improve`). Only that asks for it."""
 PACKETS: Final = "packets"
-"""What the pieces have cost that began with a packet, and those that didn't (`packet`). Only whoever asks for it reads it."""
+"""Until 29 December 2026 each machine said here what its emptied conversations had cost. An older one still does, and hears that it is over."""
 SMALL: Final = 1 / 10
 """What two threads share is only listed while it is less than this of what each of them changes. Of 297 real pairs within
 two hours that was so for 273."""
@@ -833,32 +830,6 @@ def _tried(said: Row) -> Row:
     }
 
 
-def _pieces(said: Row) -> Row:
-    """What a machine has counted of its pieces: numbers, and of each the name of its project."""
-
-    def piece(row: Any) -> list[Any]:
-        *counts, project = row
-        if len(counts) != 5:
-            raise ValueError("no piece")
-        return [*map(_number, counts), _texts(80)(project)]
-
-    def begun(row: Any) -> list[int]:
-        packet, before, words = row
-        return [_number(packet), _number(before), _number(words)]
-
-    if not said:
-        return {}
-    took, longest = said["took"]
-    return {
-        "pieces": _list(said["pieces"], piece),
-        "begins": _list(said.get("begins", []), begun),
-        "missed": _table(said["missed"], _texts(40), _number),
-        "took": [_number(took), _number(longest)],
-        "asked": _table(said["asked"], _texts(80), _number),
-        "late": _number(said["late"]),
-    }
-
-
 def plain(name: str, said: Row) -> Row:
     """The one door for all that is kept in the list, from here or from another machine: every ID is one, every time a
     number, and every text one line without quotes. Whatever does not have the right form is refused as a whole. So
@@ -883,7 +854,7 @@ def plain(name: str, said: Row) -> Row:
         if name == TEXTS:
             return _tried(said)
         if name == PACKETS:
-            return _pieces(said)
+            return {}
         if name == HANDED:
             return {
                 "jobs": plain_jobs(said.get("jobs", [])),
@@ -906,7 +877,6 @@ def plain(name: str, said: Row) -> Row:
                 "lines": _table(said["lines"], _id, _ids),
                 "unread": _list(said["unread"], _texts(120)),
                 "trouble": _texts(120)(said["trouble"]),
-                # The first harnesses with this list do not say these.
                 "whose": _whose(said.get("whose", [])),
                 "offer": _offer(said.get("offer", {})),
                 "pulls": _pulls(said.get("pulls", {})),

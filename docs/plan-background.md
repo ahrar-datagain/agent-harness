@@ -387,16 +387,12 @@ what the new conversation can't know. The place where orders pass is the one tha
 
 **How we see that it helps:** tokens for one finished piece fall, and not more pieces come back with a "no". Worked out from ten pieces,
 one conversation for each piece saves 25 % at most. That assumes that no step more is needed, and of two pieces that were done both
-ways one needed more. **Every piece begins like this** since 27 December 2026. `harness compact packets` holds what a piece begins with, and what a finished one
-took, against the pieces from before.
+ways one needed more.
 
-**Since 27 December 2026** it is built as [compact.md](compact.md#a-piece-begins-with-a-small-conversation) says. Three packets made by
-hand from real pieces had shown what was missing: the helper's own half of the exchange, open changes, the last checks word for word, and
-the folder in which it really worked. It also works if the two sit on two machines: of 801 messages in a week that gave a piece or findings to a
-helper that had handed in, 231 came from another one, into conversations of 328,000 tokens (a piece) and 487,000 (findings) in the middle.
-
-**When it goes:** if on 26 January 2027, after 30 days, a finished piece in the middle takes no fewer tokens than the ones before did, or comes back
-more often. Only five pieces are left from before, all from one project. So the tokens for a change that went out (`harness numbers`) have to say the same.
+**Taken out on 29 December 2026.** It was on for two days. Of the 16 times that could still be looked at, 15 were over by 27 December, 15:48. After that the
+readers' verdicts came another way, and it happened once in 39 hours. After findings it saved about a third of a round, and with a new piece a tenth, because Claude sums up a long
+conversation itself. What it cost was worse: the harness emptied a conversation although another agent had written there since the hand-in, and the packet
+didn't hold what they had asked for. A helper forgot what its first order wanted in every commit, and another one told nobody that its repair was done.
 
 ### 7. Finished means live
 

@@ -214,7 +214,7 @@ def _speaks(thread: threads.Thread, last: Row, orders: list[tuple[float, str]], 
     new: list[tuple[float, str]] = []
     for when, whole in orders[1:] if first else orders:
         text = _T3_OWN.sub("", whole)[:_BEGINS]
-        if packet.moment(text) == packet.NEW:
+        if packet.gives_piece(text):
             new.append((when, packet.new_ticket(text, keys) or given(text, keys)))
     if first:
         since = orders[0][0] if orders else thread.last or now

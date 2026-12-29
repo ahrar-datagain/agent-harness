@@ -159,12 +159,6 @@ The same graph goes to a page by itself, with the map of the program (`harness w
 What was sent and where the parts of each map lie is kept in `views/` in the state folder. Without `places.json` there a part lies somewhere else
 in the next drawing.
 
-## What an agent gets of it
-
-The page with which a piece begins ([small conversations](compact.md)) says in at most five lines who waits for this piece, what it waits for, who
-changes the same places and who is on the same ticket right now. It takes the graph that lies on this machine already, or works it out within a
-second and a half. If that isn't enough, the page comes without it and names the command.
-
 ## Where to look
 
 Run it where the lead of the project works. That machine has the commits of all pieces. Another one says on top which commits it doesn't
