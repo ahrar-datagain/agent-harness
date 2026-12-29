@@ -250,6 +250,15 @@ def _known(world: World) -> _Known:
     return found
 
 
+def _open(world: World, who: Address) -> bool:
+    return (
+        who in world.states
+        and who not in world.done
+        and who not in world.moves
+        and whose(world, who) == who
+    )
+
+
 def _current(world: World, who: Address) -> bool:
     machine = who[0]
     listed = world.listed.get(machine, 0)
@@ -261,11 +270,26 @@ def _current(world: World, who: Address) -> bool:
         and machine not in world.lost
         and not world.machines.get(machine, "unknown")
         and -ROOM_S <= world.at - listed <= neighbours.SILENT_S
-        and who not in world.moves
+        and _open(world, who)
         and who not in world.moving
-        and who not in world.done
-        and who in world.states
     )
+
+
+def _trailing_tickets(part: str) -> tuple[str, set[str]]:
+    name, opening, tail = part.rpartition("(")
+    if not opening or not tail.endswith(")"):
+        return part, set()
+    prefix = ""
+    keys: set[str] = set()
+    for item in tail[:-1].split(","):
+        key = item.strip()
+        if key.isdecimal():
+            key = f"{prefix}-{key}"
+        if not threads.TICKET.fullmatch(key):
+            return part, set()
+        keys.add(key)
+        prefix = key.partition("-")[0]
+    return name.rstrip(), keys
 
 
 def _tickets(world: World, who: Address, title: str) -> set[str]:
@@ -277,31 +301,27 @@ def _tickets(world: World, who: Address, title: str) -> set[str]:
         keys.add(row["ticket"])
     if match := threads.TICKET.match(title):
         keys.add(match[0])
-    for part in title.split(" · "):
-        if (
-            "(" in part
-            and part.endswith(")")
-            and (match := threads.TICKET.fullmatch(part.rpartition("(")[2][:-1]))
-        ):
-            keys.add(match[0])
+    if "(" in title:
+        for part in title.split(" · "):
+            keys.update(_trailing_tickets(part)[1])
     return keys
 
 
 def _subjects(world: World, known: _Known) -> None:
-    """Resolve direct desks once, before routing. Only explicit relationships can prove a ticket's team."""
     from harness_core import goes_on, readings
 
     names: dict[tuple[str, str], set[Address]] = defaultdict(set)
     projects: set[Address] = set()
+    captains: set[Address] = set()
     for who, (title, _) in world.titles.items():
         head, _, rest = title.partition(" · ")
-        if head.casefold() != "captain" or who in known.whole or who in world.moves:
+        if head.casefold() != "captain" or who in known.whole or not _open(world, who):
             continue
         lead = leads(world, who)
         if not lead or lead not in known.whole:
             continue
         repos = _place(world, who)[1]
-        subject = rest.partition(" · ")[0].strip()
+        subject, _ = _trailing_tickets(rest.partition(" · ")[0].strip())
         if not subject or subject.endswith("…") or not repos:
             continue
         if any(whose(world, (desk.PART, repo)) != lead for repo in repos):
@@ -312,17 +332,16 @@ def _subjects(world: World, known: _Known) -> None:
         ):
             continue
         projects.add(lead)
-        if (
-            not _current(world, lead)
-            or not _current(world, who)
-            or whose(world, who) != who
-        ):
-            continue
-        if who in world.queue_held or reach(world, who).how not in (STEP, WAKE):
-            continue
+        captains.add(who)
         for repo in repos:
             names[repo, subject.casefold()].add(who)
-        known.subjects[who] = subject
+        if (
+            _current(world, lead)
+            and _current(world, who)
+            and who not in world.queue_held
+            and reach(world, who).how in (STEP, WAKE)
+        ):
+            known.subjects[who] = subject
     if not projects:
         return
     for owners in names.values():
@@ -330,18 +349,19 @@ def _subjects(world: World, known: _Known) -> None:
             for who in owners:
                 known.subjects.pop(who, None)
     pending: dict[Address, tuple[Address, Collection[str], str, set[str]]] = {}
+    uncertain: set[tuple[str, str, Address]] = set()
     for who, (title, _) in world.titles.items():
-        if who in known.whole or not _current(world, who):
+        if who in known.whole or not _open(world, who):
             continue
         lead = leads(world, who)
-        if not lead or (lead not in projects and lead not in known.subjects):
+        if not lead or (lead not in projects and lead not in captains):
             continue
         if (
             who not in known.words
             and whose(world, known.began.get(who, NOBODY)) != lead
         ):
             continue
-        if who not in known.subjects and (
+        if who not in captains and (
             title.casefold().startswith("captain · ")
             or who[1].startswith(readings.OURS)
             or goes_on.reads(title)
@@ -349,23 +369,27 @@ def _subjects(world: World, known: _Known) -> None:
             continue
         repos = _place(world, who)[1]
         keys = _tickets(world, who, title)
-        captain = who if who in known.subjects else lead
-        if captain in known.subjects:
+        captain = who if who in captains else lead
+        if captain in captains:
+            certain = who == captain or (len(keys) == 1 and _current(world, who))
             for repo in set(repos).intersection(_place(world, captain)[1]):
                 for ticket in keys:
-                    known.tickets[repo, ticket].add(
-                        captain if len(keys) == 1 else NOBODY
-                    )
+                    if certain:
+                        known.tickets[repo, ticket].add(captain)
+                    else:
+                        uncertain.add((repo, ticket, captain))
         elif (
-            who not in known.words
-            and who not in known.reports
-            and whose(world, who) == who
+            who not in known.words and who not in known.reports and _current(world, who)
         ):
             pending[who] = lead, repos, title, keys
+    for repo, ticket, captain in uncertain:
+        owners = known.tickets[repo, ticket]
+        if captain not in owners:
+            owners.add(NOBODY)
     for who, (lead, repos, title, keys) in pending.items():
         head, _, rest = title.partition(" · ")
         tagged = head.casefold() == "writer"
-        subject = rest.partition(" · ")[0] if tagged else head
+        subject, _ = _trailing_tickets(rest.partition(" · ")[0] if tagged else head)
         matched = {
             owner
             for repo in repos
@@ -427,6 +451,10 @@ def subject_captain(world: World, writer: Address) -> Address | None:
     ).isdisjoint(_place(world, lead)[1]):
         return lead
     return None
+
+
+def started_by(world: World, writer: Address) -> Address | None:
+    return _known(world).began.get(_now(world, writer))
 
 
 def missing_subject(world: World, writer: Address) -> bool:

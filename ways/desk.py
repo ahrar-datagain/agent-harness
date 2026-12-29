@@ -20,10 +20,12 @@ t3(
     ("helper", "ORDERS · the list loads at once", "lead"),
     (
         "dispatch",
-        "CAPTAIN · Deliveries · send orders to the right shop (SHOP-8)",
+        "CAPTAIN · Deliveries · send orders to the right shop (SHOP-6, 8)",
         "lead",
     ),
     ("labels", "SHOP-8 · print delivery labels", "lead"),
+    ("stock", "CAPTAIN · Stock · count boxes (SHOP-6)", "lead"),
+    ("boxes", "SHOP-6 · choose boxes", "lead"),
 )
 lead, helper, dispatch = "mcp:lead", "mcp:helper", "mcp:dispatch"
 harness("1-empty", "desk", me=lead)
@@ -116,7 +118,12 @@ with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
 neighbours_look.look(paths.resolve(), asked=())
 harness("9-rests", "desk", me=lead)
 harness("9-rests", "desk", "graph", "--waits", me=lead)
+with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
+    db.execute(
+        f"UPDATE {table}runs SET status = 'failed' WHERE thread_id = 'mcp:stock'"
+    )
 harness("subject", "desk", "take-over", "project", me=lead)
+harness("subject", "desk", "say", "--word", "Who chooses the boxes?", "--until-then", "I count them", me="mcp:boxes")  # fmt: skip
 harness("subject", "desk", "say", "I have the order list.", "--word", "Print the shop name?", "--until-then", "I lay out the labels", me="mcp:labels")  # fmt: skip
 question = harness("subject", "desk", me=dispatch)
 harness("subject", "desk", me=lead)
