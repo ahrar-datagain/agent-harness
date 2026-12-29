@@ -340,9 +340,11 @@ class Look:
             if not self._works_here(who, one.lead, one.repo):
                 continue
             key = who, one.unit
-            self._hand(key, one.tip, one.when, first=True)
             if one.state == readings.FIX:
                 self.fixes[key].add(one.tip)
+            line = self.lines.get(key)
+            if not line or not line.ready or line.tip == one.tip:
+                self._hand(key, one.tip, one.when, first=True)
         for machine, (shift, said) in world.boards.items():
             for row in said.get("said", ()):
                 key = threads.follow(world.moves, (machine, row["thread"])), row["unit"]
@@ -357,7 +359,7 @@ class Look:
         Hand-ins come in the order in which they were said, so the last one counts, also if a late verdict has renewed an older one."""
         last = self.hands.get(key)
         if last and last.tip == tip:
-            self.hands[key] = _Hand(tip, last.when if first else when, min(last.began, when))  # fmt: skip
+            self.hands[key] = _Hand(tip, last.when if first else max(last.when, when), min(last.began, when))  # fmt: skip
         elif not first or not last or last.when < when:
             self.hands[key] = _Hand(tip, when, when)
 

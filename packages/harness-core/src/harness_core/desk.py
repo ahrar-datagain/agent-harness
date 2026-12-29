@@ -61,7 +61,7 @@ HARNESS: Final[Address] = (PART, "b5d46474bfecf005c02371c2482df0486f8a4d52")
 only name that every machine has for it."""
 LEADS: Final = "harness desk take-over project"
 """With this whoever leads a whole project says so, once."""
-_THREAD: Final = re.compile(r"(?:mcp|thread|node):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
+_THREAD: Final = re.compile(r"(?:mcp|thread|node|import):|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")  # fmt: skip
 """How T3 numbers a thread. What a part of the harness says itself has the name of that part there (`who_hears.matter`)."""
 OF_TICKETS: Final = ("ticket:", "start:")
 """How the sender of a matter about one ticket begins (`ticket_back`, `ticket_starts`). The program behind it reads the answer itself."""
@@ -474,6 +474,13 @@ class World:
         """Since when nobody has to do anything about a line: its lead has taken it, it is on the main line, or it was stopped by name."""
         mark = self.mark(line.key)
         return mark.first or mark.over if mark.over >= line.at else self.dropped(line)  # fmt: skip
+
+    def unfinished(self) -> dict[Address, Line | Ask]:
+        """The newest thing that each thread has left open on a desk, and so whose work it is. A question to one person says nothing of that."""
+        asks = [(ask.when, ask) for ask in self.asks if ask.kind in KINDS and ask.route != ONCE and self.open(ask)]  # fmt: skip
+        lines = [(line.said, line) for line in self.latest() if line.ready and line.route != ONCE and not self.dealt(line)]  # fmt: skip
+        both = sorted((*asks, *lines), key=lambda one: one[0])
+        return {self.now(one.sender): one for _, one in both if is_thread(one.sender)}
 
     def dropped(self, one: Line | Ask) -> float:
         """Since when its piece is stopped by name (`harness desk stop NAME`). What is said after that is new."""
@@ -1932,9 +1939,9 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
-    asks = {world_.now(ask.sender): ask for ask in world_.asks if ask.kind in KINDS and world_.open(ask)}  # fmt: skip
+    open_ = world_.unfinished()
     for who in selected:
-        line = world_.last_line.get(who) or asks.get(who)
+        line = open_.get(who) or world_.last_line.get(who)
         old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] else None)  # fmt: skip
         if old and old != lead:
             before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip

@@ -787,7 +787,7 @@ class _All:
     def _newest(self) -> list[desk.Line]:
         """Of each unit on this desk what was said last, also if the lead has dealt with it."""
         newest: dict[tuple[Address, str], desk.Line] = {}
-        for line in sorted(self.world.lines, key=lambda one: one.when):
+        for line in sorted(self.world.lines, key=lambda one: one.said):
             if line.note or line.sender[1].startswith(desk.NOTICED):
                 continue
             if line.sender[1] != SENDER and self.world.now(line.lead) == self.lead:

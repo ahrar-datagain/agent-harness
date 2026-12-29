@@ -29,13 +29,6 @@ class One(NamedTuple):
     last: float
 
 
-def _left(world: desk.World) -> dict[Address, desk.Line | desk.Ask]:
-    """What somebody has left open on a desk, one thing of each."""
-    lines = [line for line in world.latest() if line.ready and not world.dealt(line)]
-    asks = [ask for ask in world.asks if ask.kind in desk.KINDS and world.open(ask)]
-    return {world.now(one.sender): one for one in (*asks, *lines) if one.route != desk.ONCE and desk.is_thread(one.sender)}  # fmt: skip
-
-
 def _fits(
     world: desk.World, names: Collection[str], called: Mapping[Address, str]
 ) -> tuple[set[Address], Callable[[Address], bool]]:
@@ -83,7 +76,7 @@ def found(world: desk.World, me: Address, names: Collection[str], but: Collectio
         wrote[to] = many + before[0], max(last, before[1])
     if hinting and sum(many >= SURE for many, _ in wrote.values()) < HINT:
         return {}
-    left = _left(world) if names else {}
+    left = world.unfinished() if names else {}
     called = {who: one.unit for who, one in left.items()} | {who: title for who, (title, _) in world.titles.items()}  # fmt: skip
     lead = {
         who: who_hears.leads(world, who)
