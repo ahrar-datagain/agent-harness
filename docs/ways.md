@@ -117,3 +117,15 @@ became 999,999, and neither does 0 that became 5. What nobody can compare, such 
 shows them, and `harness ways last --json` gives them to a program: file, place, old, new, how often, what was said (`is`) and why. Of one way 40
 are kept, first those that nobody had asked for, and `left_out` counts the others. A run from before 29 December 2026 has only its sentences, and
 says so. A line that only one machine had, while the way counts as the same, isn't among them: the note below the way has the shortest one.
+
+## When something can't be read: the way `unread`
+
+`ways/unread.py` asks each everyday answer of the harness once more while something that it reads is broken. Each of its files is closed once. Once all
+of them have entries that lack something. And once all of it is as a newer version leaves it, with one more column, with words that nobody here
+knows yet, and with another machine that says something new. It finds the files by itself, so a new store needs no line there. A new command or a new
+hook does, in the lists at its end.
+
+Each line says what becomes of an answer then: it `breaks itself`, `loses all` or `loses something`, and that `without a word` if nothing in it says so.
+Some 90 lines stand there every time. Nearly all are closed files, which hardly ever happens, and nobody repairs those for their own sake. What
+counts is a line that wasn't there before or that ends in another way. And no line with `from a newer version` may stay, because that happens at
+every release, for as long as two versions run side by side.
