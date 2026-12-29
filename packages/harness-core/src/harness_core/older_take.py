@@ -175,7 +175,8 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
 
 
 def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
-    """Look up all the places together. The version that the reader names goes before the live one."""
+    """Look up all the places together. The version that the reader names goes before the live one. A path that neither has can be one of
+    another project, so nobody says then which repository it is in."""
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -205,7 +206,7 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                     found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base  # fmt: skip
     words_: list[Word] = []
     for n, (word, one, options) in enumerate(rows):
-        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 else "", word.path, "", word.base)  # fmt: skip
+        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 and not word.path else "", word.path, "", word.base)  # fmt: skip
         if one.piece is not None:
             id_ = older.number(word.project, word.piece, word.what)
         else:

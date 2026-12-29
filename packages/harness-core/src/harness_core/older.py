@@ -66,7 +66,7 @@ _READING: Final = re.compile(
     re.S,
 )
 """How a line that is due the same day began in the first version."""
-_LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "ids": "Also numbered: "}  # fmt: skip
+_LABELS: Final = {"day": "When: ", "came": "It came with ", "piece": "Due the same day, from a reading of ", "known": "Repair: ", "base": "Seen in version ", "ids": "Also numbered: "}  # fmt: skip
 _GRAVE: Final = "How grave: "
 _PAST: Final = re.compile(
     r"^(?:.+ has this one(?: until .+)?\.|Its place is no longer in the live version\..*)$"
@@ -90,6 +90,8 @@ class Fault(NamedTuple):
     piece: str = ""
     """The ticket of the piece in which a reader found it, if it is due with that."""
     known: str = ""
+    base: str = ""
+    """The version that its reader has read: that of the piece if it is due with one, else the one from which that began."""
     how: str = ""
     of: str = ""
     """The commit or the reason that belongs to `how`."""

@@ -312,7 +312,7 @@ class _Board:
 
         its = (word.what, word.path, word.place, word.also, word.day, word.came)
         what, path, place, also, day, came = map(clean, its)
-        return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), by=self.by(word))  # fmt: skip
+        return Fault(word.id, word.weight, what, self.label(word.repo, word.name), path, word.line, place, also, day, came, self.piece(word), clean(word.known), word.base[:12], by=self.by(word))  # fmt: skip
 
     def by(self, word: Word) -> str:
         """Who says it. A reader whose name may not go out is still one."""
