@@ -125,7 +125,7 @@ def _usage() -> str:
         f"  sensors     Fast architectural AST sensors with actionable fix hints\n"
         f"  gc          Workspace & state hygiene audit and safe cleanup (--fix)\n"
         f"  leak        Scan diffs, files, or ranges for secrets and private names\n"
-        f"  vault       What a person has given once: passwords, keys and facts, used by name on every machine and never shown\n"
+        f"  vault       Store passwords, keys and facts by name. Give a command a value or a temporary file where access is allowed.\n"
         f"  skills      Validate and sync skills across Claude, Codex, and Antigravity\n"
         f"  setup       Preview and install or update this Git checkout for your account (--dry-run, --yes)\n"
         f"  onboard     Sync validated skills (--pin-checkout, --workspace)\n"
