@@ -65,6 +65,7 @@ checkout, who hears of a thread, timers. Keep that first line true when you chan
 - Places a change may have forgotten, and who uses what it changed: [docs/reach.md](docs/reach.md)
 - Where the pieces of a version meet, and who has to read that: [docs/seams.md](docs/seams.md)
 - The main ways of a program, the old version beside the new one, and how a project names them: [docs/ways.md](docs/ways.md)
+- Rules that a program tries in every order of events, and what to do when `promises/compare.py` is red: [docs/promises.md](docs/promises.md)
 - Room for heavy work, and which machine has it: [docs/room.md](docs/room.md)
 - Moving a thread or a project to another machine: [docs/move.md](docs/move.md)
 - Models, their versions in use and task preferences: [docs/roster.md](docs/roster.md)
