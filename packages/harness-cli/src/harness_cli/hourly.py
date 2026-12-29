@@ -109,7 +109,7 @@ def _idle(config: paths.HarnessPaths, here: str, now: float, offered: dict[str, 
         known = {key: (name, heard) for key, name, heard in db.execute("SELECT id, name, heard FROM machines")}
         if here not in known or configured.keys() - {name for name, _ in known.values()}:
             return None
-        if (configured or len(known) > 1) and (not (keeper := machines.keeper(configured)) or keeper != known[here][0]):
+        if (keeper := machines.keeper(configured)) and keeper != known[here][0]:
             return None
         refused = migration_view.kept(db, "refused").get("refused", {})
         rows = neighbours_list.parts(db, neighbours_list.THREADS)
@@ -155,9 +155,11 @@ def propose(config: paths.HarnessPaths, now: float, previous: dict[str, Any]) ->
     new = {name for name, at in idle.items() if at > before.get(name, 0)}
     if not new and shown <= idle.keys():
         return previous
+    world = desk.world(config.state, here)
+    if not (lead := who_hears.leads_part(config.state, "", world=world)) or lead[0] != here:
+        return previous
     wanted = new
     if shown:
-        world = desk.world(config.state, here)
         if any(one.sender == (here, _REMOVAL) and world.open(one) for one in world.asks):
             wanted = new | (idle.keys() & shown)
         elif not new:
