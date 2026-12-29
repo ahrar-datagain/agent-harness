@@ -391,7 +391,7 @@ class _Board:
 
     def found(self, word: Word) -> set[str] | None:
         """One that stands open gets no second line, however often it is reported, and one that was no fault stays none. The number of a line
-        that is over is used up, so what is found again gets the next one, and so does the same number of another project."""
+        that is over is used up, so what is found again in another version gets the next one, and so does the same number of another project."""
         if not (project := self.project(word)):
             return None
         one = self.fault(word)
@@ -403,10 +403,10 @@ class _Board:
             old = ticket.now[id_]
             if ticket.project != project and (not old.repo or old.repo != one.repo):
                 continue
-            if old.how == NONE:
-                return set()
             if not old.done and not ticket.shut:
                 return self.again(ticket, old, one)
+            if old.how == NONE or one.base in ("", old.base):
+                return set()
         for ticket in self.there.values():
             if ticket.project == project and not ticket.shut and (old := next((old for old in ticket.open() if older.same(old, one)), None)):  # fmt: skip
                 return self.again(ticket, old, one)
@@ -454,9 +454,9 @@ class _Board:
         raise AssertionError
 
     def mends(self) -> None:
-        """A tick for each open line that a live commit names, whichever machine has seen it. If a person opens the line again, the same
-        commit doesn't tick it once more."""
-        live: Row = {id_: commit[:12] for part in self.parts.values() for id_, commit in part.get("live", {}).items()}  # fmt: skip
+        """A tick for each open line that a live commit names, whichever machine has seen it. If two name another one, the machine that writes
+        is right. If a person opens the line again, the same commit doesn't tick it once more."""
+        live: Row = {id_: commit[:12] for part in reversed(self.parts.values()) for id_, commit in part.get("live", {}).items()}  # fmt: skip
         for ticket in self.there.values():
             for one in () if ticket.shut else ticket.open():
                 commit = next((live[id_] for id_ in one.numbers if id_ in live), one.of)
