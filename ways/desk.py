@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from invented import HOME, SHOP, git, harness, note, put, shop, t3
 
-from harness_core import fresh_readers, move_t3, neighbours_look, paths, readings
+from harness_core import desk, fresh_readers, move_t3, neighbours_look, paths, readings, t3_list, threads
 
 ABOUT = "A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph."
 
@@ -289,6 +289,12 @@ harness("subject", "desk", me=lead)
 number = re.search(r"harness desk answer (\w+)", question)
 harness("subject", "desk", "answer", number[1] if number else "none", "Yes, on every label.", me=dispatch)
 harness("subject", "desk", me="mcp:labels")
+
+view = desk.glimpse(config.state, threads.machine())
+places, _ = t3_list.places(view, view.at, t3_list.activity(config.state))
+for thread, (group, key) in sorted(places.items(), key=lambda item: item[1][1]):
+    if group:
+        note("subject", f"{group['name']} · {view.titles[view.here, thread][0]}")
 
 (SHOP / "orders.html").write_text("<h1>Orders</h1><button>Export CSV</button>")
 git("add", "--", "orders.html")

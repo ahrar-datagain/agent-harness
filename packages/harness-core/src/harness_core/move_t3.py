@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, NamedTuple, cast
 from urllib.parse import quote, urlsplit
 
-from harness_core import paths
+from harness_core import files, paths
 from harness_core.move_there import No, t3_program
 
 START_S: Final = 900.0
@@ -31,10 +31,21 @@ _AGAIN: Final = "prepared-run.retry"
 _NO_LAUNCH: Final = "OrchestrationV2ThreadLaunchError"
 _BUSY: Final = "still running background agents or commands"
 
-type Ask = Literal["threadHandoff.start", "threadHandoff.cancel", "orchestration.dispatchCommand", "orchestration.launchThread", "server.refreshProviders"]
-type Order = Literal[
-    "run.interrupt", "thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"
+type Ask = Literal[
+    "threadHandoff.start",
+    "threadHandoff.cancel",
+    "orchestration.dispatchCommand",
+    "orchestration.launchThread",
+    "server.refreshProviders",
+    "server.updateSettings",
 ]
+type ListOrder = Literal["thread.group.set", "thread.pin", "thread.pin.reorder", "thread.unpin"]
+type Order = (
+    ListOrder
+    | Literal[
+        "run.interrupt", "thread.stop", "queue.resume", "queued-run.edit", "queued-run.cancel", "delegated_task.completion-delivery.dispose", "message.dispatch"
+    ]
+)
 type Give = Callable[[str, Mapping[str, object]], object]
 
 
@@ -222,9 +233,11 @@ def _value(end: Mapping[str, Any]) -> Any:
 
 
 @contextmanager
-def _signed_in() -> Generator[_Session]:
+def _signed_in(*, settings: bool = False) -> Generator[_Session]:
     host, port = _origin()
-    rights = ("--scope", "orchestration:read", "--scope", "orchestration:operate")
+    rights = ["--scope", "orchestration:read", "--scope", "orchestration:operate"]
+    if settings:
+        rights.extend(("--scope", "settings:write"))
     said = t3(
         *("auth", "session", "issue", *rights),
         *("--ttl", "10m", "--label", "harness move", "--json"),
@@ -322,6 +335,32 @@ def _known(asked: _Session, what: Order, more: Mapping[str, object]) -> Give:
         if no.args[0] == what:
             return give
     raise Changed("T3 does not understand the request as it did")
+
+
+def groups_enabled() -> bool | None:
+    settings = files.read_state(paths.t3_home() / "userdata/settings.json")
+    if not isinstance(settings, dict):
+        raise Changed("T3's settings cannot be read")
+    if "threadGroupsEnabled" not in settings:
+        return None
+    return settings["threadGroupsEnabled"] is True
+
+
+def enable_groups() -> None:
+    with _signed_in(settings=True) as asked:
+        if groups_enabled() is None:
+            what = {"patch": {"threadGroupsEnabled": True}, "sparseResult": True}
+            asked.ask("server.updateSettings", what, 15)
+
+
+@contextmanager
+def list_orders(kinds: Collection[ListOrder]) -> Generator[dict[ListOrder, Give]]:
+    probes: dict[ListOrder, Mapping[str, object]] = {
+        "thread.group.set": {"group": None},
+        "thread.unpin": {},
+    }
+    with _signed_in() as asked:
+        yield {kind: _known(asked, kind, probes.get(kind, {"orderKey": "m"})) for kind in kinds}
 
 
 def drop(thread: str, run: str, parent: str, task: str, may: Callable[[Literal["go", "hush"]], bool]) -> None:

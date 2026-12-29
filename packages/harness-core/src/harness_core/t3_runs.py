@@ -174,6 +174,7 @@ def table_reader(
     *,
     functions: Collection[str],
     queries: Collection[str] = (),
+    rowids: Collection[str] = (),
     wait: float = 0.25,
 ) -> Generator[sqlite3.Connection]:
     allowed = {**columns, "json_each": ("value",)}
@@ -188,7 +189,7 @@ def table_reader(
         if (origin is None or origin in queries) and schema in (None, "main"):
             if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE):
                 return sqlite3.SQLITE_OK
-            if action == sqlite3.SQLITE_READ and name in allowed and column in allowed[name]:
+            if action == sqlite3.SQLITE_READ and name in allowed and (column in allowed[name] or column == "ROWID" and name in rowids):
                 return sqlite3.SQLITE_OK
             if action == sqlite3.SQLITE_FUNCTION and column in functions:
                 return sqlite3.SQLITE_OK
