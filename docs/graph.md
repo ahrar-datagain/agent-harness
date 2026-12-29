@@ -144,9 +144,7 @@ The same graph goes to a page by itself, with the map of the program (`harness w
   map only what somebody has named belongs to a project: with `project = "KEY"` under `[work]` in the settings of the repository or of the folder
   around it (`.harness.toml`). That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
 - **Where to:** Colophon takes each body by itself (`colophon project view put KEY map|ways|work|live`), and the project's page there draws it.
-  As long as the program `colophon` on that machine doesn't know that call, all projects stand on one page of the workspace that is signed
-  in, `project-map`, and the machine that writes the tickets publishes it. It is private, always, and after each send it is opened once
-  signed out to see that it asks for the sign-in. The five newest versions stay.
+  If no project matches, or an earlier map matched the same project in this run, the harness names the map it skipped and sends nothing for it.
 - **What never goes out:** a word with a private name or a key in it. A machine without a list of private names sends nothing. On all but the one
   that sends, the last line of `harness desk graph` says which one that is.
 - **What Colophon doesn't know yet** (an older server answers 404 for a kind) is said once, tried again after six hours, and holds nothing else up.

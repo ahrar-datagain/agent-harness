@@ -383,11 +383,10 @@ class Live(NamedTuple):
 class Service:
     """The calls this command needs. Each is a GET, so none of them can change or delete anything."""
 
-    def __init__(self, config: paths.HarnessPaths, stopping: Stopping, *, signed_out: bool = False) -> None:  # fmt: skip
-        """Signed out it only sees what anybody sees, and needs no key."""
+    def __init__(self, config: paths.HarnessPaths, stopping: Stopping) -> None:
         self.stopping = stopping
         self._origin = colophon_tickets.service_address()
-        self.key = "" if signed_out else _key(config)
+        self.key = _key(config)
         self.workspace, self.date = "", ""
         self._over = threading.Event()
 
