@@ -104,7 +104,6 @@ _MARKS: Final = {
     "done": '<circle cx="6" cy="6" r="6" fill="currentColor"/>',
 }
 
-# The page tells by itself how old it is, and brings a newer board into its place without moving what somebody reads.
 _SCRIPT: Final = """
 (() => {
   const box = () => document.getElementById("harness-board");
@@ -138,6 +137,7 @@ _SCRIPT: Final = """
   age(); setInterval(age, 60e3); setInterval(renew, 5 * 60e3); document.addEventListener("visibilitychange", renew);
 })();
 """
+"""It tells the page's age, and puts a newer board into its place without moving what somebody reads."""
 
 _ALONE: Final = f"""<!DOCTYPE html>
 <html lang="en">

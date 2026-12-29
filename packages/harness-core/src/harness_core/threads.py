@@ -305,17 +305,16 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
 
 def _going() -> set[str]:
     """Which threads rest here only until they are gone, as `harness move` has written it down. T3 itself knows nothing of a
-    card before somebody has pressed it."""
-    # Hooks ask as well, and all of `move` would take them a fifth of their time.
+    card before somebody has pressed it. Hooks ask as well, and all of `move` would take them a fifth of their time. A file can
+    go meanwhile, or be damaged, and all others count. What was written longer ago is over, so of a thousand moves only the last
+    few are read."""
     from harness_core import move_there
 
     since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
     with suppress(OSError, HarnessError):
         files += (paths.resolve().state / "moves").glob("*.json")
     for file in files:
-        # One can go meanwhile, or be damaged, and all others count.
         with suppress(OSError):
-            # What was written longer ago is over, so of a thousand moves only the last few are read.
             its = move_there.read(file) if file.stat().st_mtime > since else {}
             leaves = its.get("stage") in ("sending", "sent", "leaving", "card")
             at = its.get("at")
@@ -708,10 +707,10 @@ def _bindings(
 
 
 def own_worktree(thread: str) -> tuple[Path, int] | None:
-    """The worktree bound to just this open thread, and the first second of its life. A project root never counts."""
+    """The worktree bound to just this open thread, and the first second of its life. A project root never counts. The owner and
+    all its neighbours are looked at together, also idle threads."""
     names = ("thread_id", "payload_json", "created_at", "archived_at", "deleted_at")
     columns: dict[str, Mapping[str, str]] = {_THREADS: dict.fromkeys(names, "TEXT")}
-    # Check the owner and all its neighbours together, including idle threads.
     query = f"""
         SELECT t.thread_id, {_json("t", "worktreePath")}, t.created_at
           FROM {_THREADS} t

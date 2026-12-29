@@ -87,8 +87,8 @@ MOST: Final = 20
 """How many parts of a machine are kept in mind that did not get through the door."""
 LARGEST: Final = 1 << 25
 """How much a part or an answer may be when it is unpacked. A thousand threads need about a third of it."""
-# In two parts, because the check before a push takes the whole one for the address of a real thread.
 _LINK: Final = "t3-thread:" + "//v2/"
+"""In two parts: the check before a push would take it whole for the address of a real thread."""
 ODD: Final = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
 """What comes of a part that has another form than anybody thought of."""
 AGAIN_S: Final = 3600
@@ -115,8 +115,8 @@ class Part(NamedTuple):
     machine: str
     name: str
     number: int
-    # The difference between its clock and ours.
     shift: float
+    """The difference between its clock and ours."""
     said: Row
 
 
@@ -182,10 +182,10 @@ def _id_or_none(said: object) -> str:
 
 
 def _time(said: object) -> float:
+    """Two of them can be added up and shown as a day. That leaves out what is no number as well."""
     if (
         isinstance(said, bool)
         or not isinstance(said, int | float)
-        # Two of them can be added up and shown as a day. That leaves out what is no number as well.
         or not -LATEST < said < LATEST
     ):
         raise ValueError("no time")
@@ -278,7 +278,8 @@ def _ref(said: object) -> str:
 
 
 def _offer(said: Any) -> Row:
-    """What a machine has for new work. In another form it says nothing: the threads there count all the same."""
+    """What a machine has for new work. In another form it says nothing: the threads there count all the same. An older harness
+    doesn't say `cores` and what follows. Then nobody is put there without having named it."""
     from harness_core import machine_share
 
     def project(one: Row) -> Row:
@@ -303,7 +304,6 @@ def _offer(said: Any) -> Row:
             **{key: _time(said[key]) for key in ("busy", "memory", "disk")},
             "projects": _list(said["projects"], project),
             **{key: _ids(said[key]) for key in ("providers", "links")},
-            # A machine with an older harness doesn't say these. Then nobody is put there without having named it.
             "cores": _number(said.get("cores", 0)),
             **{k: _time(said[k]) for k in ("t3_main", "t3_at") if k in said},
             **({"t3_wal": _number(said["t3_wal"])} if "t3_wal" in said else {}),
@@ -392,7 +392,7 @@ def _left(said: Any) -> Row:
 
 def _waits(said: Any) -> Row:
     """How many messages wait for a thread in T3's queue, since when, and whether they are held. And which threads are
-    shown them at every step."""
+    shown them at every step. An older harness doesn't say `left`."""
 
     def one(row: Any) -> tuple[str, list[Any]]:
         id_, (n, at, held) = row
@@ -403,7 +403,6 @@ def _waits(said: Any) -> Row:
             "of": dict(_those([*said["of"].items()], one)),
             "reads": _those(said["reads"], _id),
             "held": _those(said.get("held", []), _id),
-            # A machine with an older harness doesn't say it.
             "left": _those(said.get("left", []), _id),
         }
     return {}
@@ -687,13 +686,13 @@ def _words(said: Any) -> Row:
 
 
 def _board(said: Any) -> Row:
-    """What the pieces of work are for people, and how the checks stand. See `board`."""
+    """What the pieces of work are for people, and how the checks stand. See `board`. An older harness says nothing of it. What
+    nobody here understands is no reason to believe that there is nothing."""
     from harness_core import board
 
     form = board.Forms(_id, _time, _texts(160), _addresses, _those)
     with suppress(*ODD):
         return board.plain(said, form)
-    # An older harness says nothing of it. What nobody here understands is no reason to believe that there is nothing.
     return (
         {"unread": "it says its part in a form that isn't known here"} if said else {}
     )
@@ -721,7 +720,8 @@ def _linked(said: Any) -> Row:
 
 
 def which_versions(said: Any) -> Row:
-    """Which version each account of a machine has, and which are out (`versions`). In another form it says nothing."""
+    """Which version each account of a machine has, and which are out (`versions`). In another form it says nothing. One that
+    says nothing at all is from before this. That is another thing than one that has nothing to say."""
 
     def one(row: Row) -> Row:
         times = {key: _time(row[key]) for key in ("since", "seen", "back")}
@@ -731,7 +731,6 @@ def which_versions(said: Any) -> Row:
         version, at, gone = row
         return [_id(version), _time(at), bool(gone)]
 
-    # One that says nothing at all is from before this. That is another thing than one that has nothing to say.
     with suppress(*ODD):
         return {"of": _table(said["of"], _texts(60), one), "out": _list(said["out"], out)}  # fmt: skip
     return {}
@@ -951,7 +950,8 @@ def _older(said: Row) -> Row:
 
 
 def greeting(said: Row) -> Row:
-    """The same door for what a machine says when it comes: who it is, and which parts it has."""
+    """The same door for what a machine says when it comes: who it is, and which parts it has. `gaps` says which of them have
+    one. An older version doesn't say it."""
 
     def machine(one: Row) -> Row:
         heard = max(0.0, _time(one["heard"]))
@@ -963,7 +963,6 @@ def greeting(said: Row) -> Row:
             "id": _id_or_none(said["id"]),
             "name": _texts(60)(said["name"]),
             "machines": _table(said["machines"], _id, machine),
-            # Which of them have a gap. An older version does not say it.
             "gaps": _table(
                 said.get("gaps", {}), _id, partial(_table, key=_id, one=_number)
             ),
@@ -974,7 +973,8 @@ def greeting(said: Row) -> Row:
 
 def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
     """Keep the parts that somebody has brought and that are newer, or the same with fewer gaps. One that does not get
-    through the door is left out, and said of its machine. True if there was anything."""
+    through the door is left out, and said of its machine. True if there was anything. Nobody else writes in between: whoever
+    writes here has the only lock."""
     refused: dict[str, dict[str, str]] = migration_view.kept(db, "refused").get(
         "refused", {}
     )
@@ -1001,7 +1001,6 @@ def take_in(db: Any, rows: object, sender: str, here: str, now: float) -> bool:
             if len(bad) < MOST:
                 bad[threads.one_line(name, 80)] = why
     has = {(machine, name): (number, door) for machine, name, number, door in doors(db)}
-    # Nobody else writes in between: whoever writes here has the only lock.
     better = [
         row for row in new if (row[2], door_of(row[4])) > has.get(row[:2], (-1, 0))
     ]
@@ -1058,7 +1057,8 @@ def say(
     """Keep parts of what this machine says, each with a new number if it is not what it said last. Those are returned.
 
     The `first` number of a part comes from the clock, so that it counts more than what was said before a list was lost.
-    Whoever knows less than was known then gives 1."""
+    Whoever knows less than was known then gives 1. So a new list begins above all that an older one here has given, unless the
+    clock was set back. For that see `_goes_on` in `neighbours_meet`."""
     before = own(db, machine)
     rows: list[tuple[str, str, int, float, bytes]] = []
     for name, one in said.items():
@@ -1066,8 +1066,6 @@ def say(
         one = plain(name, one)
         if number and {**last, "made": 0} == {**json.loads(text(one)), "made": 0}:
             continue
-        # A new list begins above all that an older one here has given, unless the clock was set back. For that see
-        # `_goes_on` in `neighbours_meet`.
         number = number + 1 if number else first or int(now * 1000)
         rows.append((machine, name, number, now, packed(one, now)))
     db.executemany(
@@ -1115,52 +1113,55 @@ def parts(db: Any, *names: str) -> list[Part]:
 class World:
     """What all machines say, by our clock."""
 
-    # The name of each machine, since when it is known here, and when it was last heard.
     machines: dict[str, tuple[str, float, float]]
+    """The name of each machine, since when it is known here, and when it was last heard."""
     people: dict[Address, Row] = field(default_factory=dict[Address, Row])
     moved: dict[Address, Address] = field(default_factory=dict[Address, Address])
     heard: dict[tuple[Address, Address], float] = field(
         default_factory=dict[tuple[Address, Address], float]
     )
     names: dict[str, str] = field(default_factory=dict[str, str])
-    # By repository and file: who changes which place, and when last.
     changes: dict[tuple[str, str], dict[Address, dict[str, float]]] = field(
         default_factory=dict[tuple[str, str], dict[Address, dict[str, float]]]
     )
+    """By repository and file: who changes which place, and when last."""
     ranges: dict[tuple[str, str], list[tuple[Address, float, int, int]]] = field(
         default_factory=dict[tuple[str, str], list[tuple[Address, float, int, int]]]
     )
-    # By machine: what it has for new work.
     offers: dict[str, Row] = field(default_factory=dict[str, Row])
-    # Our forgotten pull requests by their address, as they were seen last. Who has linked each, and since when it is over.
+    """By machine: what it has for new work."""
     pulls: dict[str, Row] = field(default_factory=dict[str, Row])
+    """Our forgotten pull requests by their address, as they were seen last."""
     linked: dict[str, list[list[str]]] = field(
         default_factory=dict[str, list[list[str]]]
     )
+    """By address: who has linked each."""
     over: dict[str, float] = field(default_factory=dict[str, float])
+    """By address: since when it is over."""
     left: dict[str, tuple[float, float]] = field(
         default_factory=dict[str, tuple[float, float]]
     )
-    # By repository: how many are on hold, when it was asked for last, and why it cannot be.
     holds: dict[str, int] = field(default_factory=dict[str, int])
+    """By repository: how many are on hold."""
     covered: dict[str, float] = field(default_factory=dict[str, float])
+    """By repository: when it was asked for last."""
     lacks: dict[str, str] = field(default_factory=dict[str, str])
+    """By repository: why it can't be asked for."""
     more: int = 0
-    # By thread: how many messages wait in T3's queue, since when, whether they are held, and whether one of them would take the
-    # thread back to a provider that it has left.
     waits: dict[Address, tuple[int, float, bool, bool]] = field(
         default_factory=dict[Address, tuple[int, float, bool, bool]]
     )
-    # By machine: why its disk is too full now, or nothing.
+    """How many wait in T3's queue, since when, if held, and if one leads back to a provider it has left."""
     full: dict[str, str] = field(default_factory=dict[str, str])
-    # What a machine could not read, and why it knows no threads.
+    """By machine: why its disk is too full now, or nothing."""
     unread: dict[str, list[str]] = field(default_factory=dict[str, list[str]])
-    # By machine and line of these: the repositories, and an empty one if it is not known. Two can have one name.
+    """What a machine could not read, and why it knows no threads."""
     whose: dict[tuple[str, str], set[str]] = field(
         default_factory=dict[tuple[str, str], set[str]]
     )
-    # The parts that did not fit, if any were found just now: machine, name, number and the reason.
+    """By machine and line of `unread`: the repositories, an empty one if unknown. Two can have one name."""
     odd: list[list[Any]] = field(default_factory=list[list[Any]])
+    """The parts that did not fit, if any were found just now: machine, name, number and the reason."""
 
     def add(
         self, id_: str, path: str, who: Address, places: Mapping[str, float]
@@ -1170,15 +1171,15 @@ class World:
             at[place] = max(at.get(place, 0.0), when)
 
     def add_pulls(self, name: str, shift: float, all_: Row) -> None:
+        """Whatever was said last of an address counts, on whichever machine. A machine can see a pull request of which it has
+        no checkout, and another one that has it knows the repository."""
         said, linked = all_.get("pulls", {}), all_.get("linked", {})
         for url, (until, at) in all_.get("left", {}).items():
-            # Whoever has said something last, on whichever machine.
             new = at + shift, until
             self.left[url] = max(new, self.left.get(url, new))
         for row in said.get("of", ()):
             row = {**row, "since": row["since"] + shift, "asked": row["asked"] + shift}
             last = self.pulls.get(row["url"], row)
-            # A machine can see one of which it has no checkout. Another one that has it knows the repository.
             id_ = row["id"] or last["id"]
             newest = max(last, row, key=lambda one: one["asked"])
             self.pulls[row["url"]] = {**newest, "id": id_}
@@ -1243,7 +1244,8 @@ def world(db: Any, here: str) -> tuple[World, Found]:
     """What all machines say together, and what the threads of this one share with whom.
 
     A part that nobody can use is left out and named, and all others count. So whatever comes from another machine, and
-    whatever nobody has thought of in it, the rest goes on."""
+    whatever nobody has thought of in it, the rest goes on. Which part it is only trying can say: each on top of those that fit.
+    That is much, but once for each of them."""
     asked = "SELECT id, name, first, heard FROM machines"
     machines = {id_: (name, a, b) for id_, name, a, b in db.execute(asked).fetchall()}
     rows, bad = _read(db)
@@ -1267,7 +1269,6 @@ def world(db: Any, here: str) -> tuple[World, Found]:
     try:
         all_, found = used(rows)
     except ODD:
-        # Which one it is only trying can say: each on top of those that fit. That is much, but once for each of them.
         fits: list[Part] = []
         for row in sorted(rows, key=lambda r: (r.machine != here, r.name != THREADS)):
             try:
@@ -1382,7 +1383,8 @@ type Found = dict[tuple[str, str, str], Shared]
 
 
 def overlaps(all_: World, here: str) -> Found:
-    """What each thread of this machine shares with whom."""
+    """What each thread of this machine shares with whom. Two that name their functions share the file only through somebody
+    else. Even a crowd that edits one file has no second migration under its number."""
     found: Found = {}
 
     def add(
@@ -1420,11 +1422,9 @@ def overlaps(all_: World, here: str) -> Found:
         for place, people in _same(by, here):
             times = {who: by[who].get(place) or max(by[who].values()) for who in people}
             whole = {who for who in people if not any(by[who])}
-            # Two that name their functions share the file only through somebody else.
             meets = partial(_meets, whole) if not place else None
             add({**about, "place": place}, times, meets)
     for (id_, folder, number), rows in numbers.items():
-        # Even a crowd editing one file has no second migration under this number.
         if len({name for name, _ in rows.values()}) > 1:
             about = {
                 "id": id_,
@@ -1563,25 +1563,36 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     """Write down for each thread of this machine what it shares with others, and what it has not been told yet.
 
     Of two that both work here Git can say whether their lines clash. What is to be asked comes back, and until all of a
-    pair is answered nothing changes for it. `neighbours_clash.settle` asks and compares again."""
+    pair is answered nothing changes for it. `neighbours_clash.settle` asks and compares again. What is over is by far the most
+    after a few days, so it is only read if it begins again, and then under each address that the thread has had. A line that is
+    touched here is touched as a whole. The latest come first, because only the first few are named in one reading. For one
+    number for two migrations no line has to be known. Nobody could have said anything before both machines knew of each other.
+    Whoever was told something else hears it once more if their lines begin to clash or it is much only now, because so far
+    nobody was asked to write. Not if they have talked since. It begins when it is told, and until then it is only listed. Once
+    they have talked about it, it stays settled, because T3's messages are read only for a day, and nobody asks Git any more. If
+    they talked before this began, it may have been about something else: then it is said once they have not talked for a while
+    and one of them changes it again. Both machines have the same times of the talk and of the edits, whichever of them hears
+    what first. A time that has only travelled another way is no new one. What lies ready stays there, whatever becomes of it:
+    the other one may have been told. That no pull request is forgotten is an answer too. What is over stands under the new
+    address as well, and is remembered for a while, because it may only be gone for a moment. Of a full disk each machine knows
+    itself whether somebody there has heard it, and else says nothing (`disk_said.alarm`)."""
     all_, found = world(db, here)
     if all_.odd:
         keep(db, now, odd={"at": now, "of": all_.odd})
     since = {id_: first for id_, (_, first, _) in all_.machines.items()}
     ask = """SELECT told.me, told.peer, told.thing, since, latest, at, settled, coalesce(said ->> 'light', 0),
         coalesce(said ->> 'lines', ''), coalesce(said ->> 'warned', 0), said ->> 'asked', said FROM """
-    # What is over is by far the most after a few days. It is only read if it begins again.
     live = f"{ask} told WHERE settled < 2"
     back = f"""{ask} json_each(?) one JOIN told
         ON told.me = one.value ->> 0 AND told.peer = one.value ->> 1 AND told.thing = one.value ->> 2"""
-    # What lay ready for somebody and is gone was read.
     lying = neighbours.lying(state)
     under: dict[tuple[str, str, str], list[_Told]] = defaultdict(list)
-    # The lines that stand under an address that the thread no longer has, and what they say.
     left: dict[tuple[str, str, str], str] = {}
     known = set[tuple[str, str, str]]()
 
     def knows(rows_: Iterable[Any]) -> None:
+        """What lay ready for somebody and is gone was read. `left` has the lines that stand under an address that the thread no
+        longer has, and what they say."""
         for me, peer, thing, began, latest, at, *more, said in rows_:
             if at == READY and neighbours.slot(me) not in lying:
                 at = now
@@ -1592,7 +1603,6 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             under[me, to, thing].append(_Told(began, latest, at, *more))
 
     knows(db.execute(live).fetchall())
-    # Whatever is over, under each address that the thread has had. A line that is touched here is touched as a whole.
     earlier: dict[str, list[str]] = defaultdict(list)
     for was_ in all_.moved:
         earlier[join(threads.follow(all_.moved, was_))].append(join(was_))
@@ -1612,15 +1622,12 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
     rows: list[tuple[Any, ...]] = []
     ready: dict[str, list[Row]] = defaultdict(list)
     lines_, asks = _of_lines(db, all_, here, found, real, old, now)
-    # Nothing new is said to two of whom only a part is known.
     open_ = {ask.key[:2] for ask in asks}
-    # The latest first. Only the first few are named in one reading.
     in_turn = sorted(found.items(), key=lambda one: -max(one[1].mine, one[1].theirs))
     for (me, peer, thing), (mine, theirs, _, said) in in_turn:
         key = me, peer, thing
         was = old.get(key, _Told(now))
         began, last, at, settled, light, before, warned, _ = was
-        # For one number for two migrations no line has to be known.
         if (me, peer) in open_ and not neighbours.numbered(said):
             if at == READY:
                 who = _named(all_, here, me, peer, last_)
@@ -1628,7 +1635,6 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
             if key in old:
                 rows.append((*key, *was[:4], was.said(said)))
             continue
-        # Nobody could have said it before both machines knew of each other.
         base = max(
             since.get(here, now), since.get(address(peer)[0], 0.0) if peer else 0.0
         )
@@ -1638,47 +1644,35 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         both = (here, me), address(peer)
         talked = min(all_.heard.get(both, 0.0), all_.heard.get((both[1], both[0]), 0.0))
         new = at == 0 and again or bool(light and real.get(key))
-        # Whoever was told something else hears it once if their lines begin to clash. Not if they have talked since.
         if lines == CLASH and not warned and (light or before == APART):
             new = new or not (at and talked > began)
         if new:
-            # Also if it is much only now, or they clash only now. So far nobody was asked to write.
             at = None
         if at is None:
-            # It begins when it is told. Until then it is only listed.
             began, settled = now, 0
-        # Once they have talked about it, it stays settled. T3's messages are read only for a day.
         settled = int(settled == 1 or bool(peer) and talked > began - TALK_S)
-        # A time that has only travelled another way is not a new one.
         latest = latest if again or not last else last
-        # What lies ready stays there, whatever becomes of it: the other one may have been told.
         much = real.get(key)
         says = {CLASH: True, APART: bool(much)}.get(lines, much is not None)
         tells = at == READY or at is None and says
         if at is None:
             light = int(tells and not much and lines != CLASH)
         if tells and settled:
-            # The two are in touch, and nobody has to do anything. If that was before this began, it may have been about
-            # something else. Then it is said once they have not talked for a while and one of them changes it again.
-            # Both machines have the same times of the talk and of the edits, whichever of them hears what first.
             at = now if talked > min(began, latest) else 0
         elif tells and peer:
             who = _named(all_, here, me, peer, last_)
             ready[me].append({**who, **said, "light": light, "lines": lines})
             at, warned = READY, int(warned or lines == CLASH)
         if settled and at:
-            # They know it of each other, and nobody asks Git any more.
             lines = ""
         is_ = _Told(began, latest, at, settled, light, lines, warned, text(asked))
         rows.append((*key, *is_[:4], is_.said(said)))
     from harness_core import pulls
 
-    # Also if there is none: that is an answer, and not the same as no answer.
     for me, thing in pulls.tell(db, state, all_, here, lying, now):
         ready[me].append(thing)
     neighbours.lay(state, ready, lying)
     over = {key: was for key, was in old.items() if key not in found}
-    # What is over by now stands under the new address as well.
     for (me, peer, thing), said in left.items():
         key = me, join(threads.follow(all_.moved, address(peer))), thing
         if was := over.pop(key, None):
@@ -1688,7 +1682,6 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         "UPDATE told SET settled = 2, at = ? WHERE me = ? AND peer = ? AND thing = ?",
         [(was.at, *key) for key, was in over.items()],
     )
-    # What was told is remembered for a while: it may only be gone for a moment.
     db.execute(
         "DELETE FROM told WHERE settled = 2 AND coalesce(at, 0) < ?",
         (now - 7 * 86_400,),
@@ -1709,7 +1702,6 @@ def compare(db: Any, state: Path, here: str, now: float) -> Asked:
         }
         for who, (n, at, held, left) in all_.waits.items()
     ]
-    # Each machine knows itself whether somebody there has heard it, and else says nothing (`disk_said.alarm`).
     full = {id_: why for id_, why in all_.full.items() if why}
     keep(db, now, counts=counts, unread=all_.unread, waits=waits, full=full)
     return Asked(here, now, asks)
@@ -1725,7 +1717,9 @@ def _of_lines(
     now: float,
 ) -> tuple[dict[tuple[str, str, str], tuple[str, list[float]]], list[Ask]]:
     """What Git has said of the lines of two that work here, with the two times of their changes and its own. And what is
-    to be asked: each place once a minute, if somebody has changed it since."""
+    to be asked: each place once a minute, if somebody has changed it since. What is only listed is told if it clashes, to
+    whoever can still do something. So a talk settles only what was told, and not what began after it. The latest come first, as
+    they are told."""
     said = migration_view.kept(db, "clash").get("clash", {})
     lines: dict[tuple[str, str, str], tuple[str, list[float]]] = {}
     asks: list[Ask] = []
@@ -1734,8 +1728,6 @@ def _of_lines(
         if not peer or address(peer)[0] != here:
             continue
         was = old.get(key, _Told(now))
-        # What is only listed is told if it clashes, to whoever can still do something. So a talk settles only what was told,
-        # and not what began after it.
         if (
             was.settled == 1
             and was.at
@@ -1757,7 +1749,6 @@ def _of_lines(
         if one != other and both[0] in by and both[1] in by:
             last = asked[2] if asked else 0.0
             asks.append(Ask(key, [mine, theirs], last, (one, other), id_, path, place))
-    # The latest first, as they are told.
     return lines, sorted(asks, key=lambda ask: -max(ask.times))
 
 
@@ -1848,7 +1839,8 @@ def _migrations(changes: Mapping[str, Mapping[str, Any]]) -> set[str]:
 
 
 def holding(found: Row, ws: Path, path: str) -> list[Row]:
-    """The threads of a `listing` that change a file, named from the workspace, and where in it."""
+    """The threads of a `listing` that change a file, named from the workspace, and where in it. Of a repository in another one
+    the inner one has the file."""
     folder, name = os.path.split(os.path.normpath(ws.resolve() / path))
     at = os.path.join(os.path.realpath(folder), name)
     inside = [
@@ -1856,7 +1848,6 @@ def holding(found: Row, ws: Path, path: str) -> list[Row]:
         for checkout, _ in own_changes.around(ws)
     ]
     inside = [(name, inner) for name, inner in inside if not inner.startswith("..")]
-    # Of a repository in another one the inner one has the file.
     name, inner = min(inside, key=lambda one: len(one[1]), default=("", ""))
     return [
         {**row, "places": files_[inner]}

@@ -166,7 +166,8 @@ def _signs(world: desk.World) -> str:
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
-    """Once a minute, from the look that runs anyway. It reads what lies there already, and begins a run only where something is new."""
+    """Once a minute, from the look that runs anyway. It reads what lies there already, and begins a run only where something is
+    new. Whoever has lost the turn has one more run, which takes back what had failed here."""
     from harness_core import ticket_writer
 
     if not _drawn(state) or not _names(paths.resolve()):
@@ -179,7 +180,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
     signs = _signs(world)
     if before.get("signs") == signs and now - before.get("at", 0) < SLOW_S and not failed:  # fmt: skip
         return
-    # Whoever has lost the turn has one more run, which takes back what had failed here.
     if not (failed or ticket_writer.writes(state, world)):
         return
     files.ensure_private_dir(at.parent, base=state)
@@ -347,21 +347,22 @@ class _Run:
         self.data = files.ensure_private_dir(self.area / "data", base=config.state)
         self.sent = cast(Row, files.read_state(self.area / "sent.json", default={}))
         self.said: list[str] = []
-        # The projects that people see, if it's the turn of this machine, and those of which something didn't go out, with why.
         self.its: list[Project] = []
+        """The projects that people see, if it's the turn of this machine."""
         self.failed: dict[str, tuple[Project, str]] = {}
+        """Those of which something didn't go out, with why."""
 
     def keeps(self) -> None:
         files.atomic_write(self.area / "sent.json", json.dumps(self.sent).encode())
 
     def bodies(self, one: Project, world: desk.World) -> dict[str, Row]:
+        """The map, the ways, the work and what is live. Whoever speaks of parts there means the map that goes out with it."""
         at = _drawn_at(self.config.state, one)
         drawn: Row = {}
         with suppress(HarnessError, OSError, ValueError):
             drawn = _drawing(at)
         of = {(repo, path): id_ for repo, path, id_ in drawn.get("parts", ())}
         graph, _ = work_graph.whole(self.config.state, one.name, one.whole, of, world)
-        # Whoever speaks of parts means the map that goes out with it.
         commit = {"commit": drawn["map"]["commit"]} if drawn else {}
         found = {kind: body for kind in ("map", "ways") if (body := cast(Row, drawn.get(kind)))}  # fmt: skip
         found |= {"work": work_graph.work(graph) | commit, "live": work_graph.live(self.config.state, graph, one.repos)}  # fmt: skip
@@ -370,6 +371,7 @@ class _Run:
         return found
 
     def puts(self, one: Project, key: str, bodies: Mapping[str, Row]) -> None:
+        """Send what is new of one project. A kind that isn't taken stops none of the others."""
         before: Row = self.sent.setdefault("views", {}).setdefault(key, {})
         failed: HarnessError | None = None
         for kind, body in bodies.items():
@@ -383,7 +385,6 @@ class _Run:
             try:
                 colophon_tickets.call(["project", "view", "put", key, kind, "--file", str(at), "--json"], timeout=60)  # fmt: skip
             except colophon_tickets.TicketCallError as exc:
-                # One that isn't taken stops none of the others.
                 if not _UNKNOWN.search(exc.reason):
                     failed = failed or exc
                     continue
@@ -410,12 +411,13 @@ class _Run:
         self.keeps()
 
     def page(self, its: Mapping[str, tuple[Project, Mapping[str, Row]]]) -> None:
+        """The page of all projects that have no place in Colophon yet. The first one waits for the maps, unless they don't
+        come."""
         is_ = [_digest(all_) for all_ in zip(*(news(body) for _, bodies in its.values() for _, body in sorted(bodies.items())), strict=True)]  # fmt: skip
         before: Row = self.sent.setdefault("page", {})
         if not _due(before, is_, self.now):
             return
         if "at" not in before and not all("map" in bodies for _, bodies in its.values()):  # fmt: skip
-            # The first page isn't one without maps, unless they don't come.
             if self.now - before.setdefault("begun", self.now) < SLOW_S:
                 self.said.append(
                     "The maps come first, and the page with the next look."
@@ -459,6 +461,7 @@ class _Run:
         return url
 
     def all(self) -> None:
+        """What can't be read or sent of one project takes nothing from the others."""
         from harness_core import ticket_writer
 
         state = self.config.state
@@ -485,7 +488,6 @@ class _Run:
                 else:
                     on_page[one.name] = one, bodies
             except _BROKEN as exc:
-                # What can't be read or sent of one project takes nothing from the others.
                 self.failed[one.name] = one, _why(exc)
         if on_page:
             self.page(on_page)
@@ -572,13 +574,13 @@ def _why(exc: Exception) -> str:
 
 def _ended(run: _Run, why: str, *, held: bool = False) -> None:
     """Note how it went, for each project by itself, and with `why` for all of them together. Whoever leads the project hears of what has
-    failed for an hour, and whoever leads the harness of what is about all, at once if only somebody can say how it goes on."""
+    failed for an hour, and whoever leads the harness of what is about all, at once if only somebody can say how it goes on. A
+    run that got nowhere says nothing new of a single project."""
     state, before = run.config.state, cast(Row, run.sent.get("failed") or {})
     was: Row = before.get("of", {})
     its: list[tuple[str, str, Project | None]] = [(name, why_, one) for name, (one, why_) in run.failed.items()]  # fmt: skip
     if why:
         its.append(("", why, None))
-    # A run that got nowhere says nothing new of a single project.
     of: Row = {**was} if why else {}
     of |= {name: {"why": screen.line(why_, 300), "since": was.get(name, {}).get("since", run.now), "repos": [*one.whole] if one else []} for name, why_, one in its}  # fmt: skip
     for name in {"", *was} - of.keys() if before else ():
