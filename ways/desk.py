@@ -1,11 +1,16 @@
 """A helper hands in an order list, hears the answer and moves to the lead who handles deliveries, and all open pieces stand in one graph.
-At the end two parts of a ticket are live, and the graph says when. The look that otherwise runs once a minute finds the repository first."""
+At the end two parts of a ticket are live, and the graph says when. The look that otherwise runs once a minute finds the repository first.
+
+Three more helpers have rested for 20 minutes then, since the lead wrote to them. One has said nothing, one waits for a command of its own, and
+of the third T3 has told the lead itself. The lead hears of the first one, and only once."""
 
 import json
 import re
+import sqlite3
 import subprocess
+from datetime import UTC, datetime, timedelta
 
-from invented import HOME, SHOP, git, harness, shop, t3
+from invented import HOME, SHOP, git, harness, put, shop, t3
 
 from harness_core import neighbours_look, paths
 
@@ -77,3 +82,23 @@ for n, title in enumerate(("SHOP-7 Open the list at once", "SHOP-7 Show the shop
 neighbours_look.look(paths.resolve(), asked=())
 harness("9-wish", "desk", "graph", "SHOP-7", me=lead)
 harness("9-wish", "desk", "graph", "SHOP-7", "--json", me=lead)
+
+
+def ago(minutes: int) -> str:
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="milliseconds")[:23] + "Z"  # fmt: skip
+
+
+table = "orchestration_v2_projection_"
+with sqlite3.connect(HOME / ".t3/userdata/statev2.sqlite") as db:
+    for name, title in (("quiet", "INVOICES · one page each"), ("busy", "STOCK · counted every night"), ("told", "RETURNS · with a reason")):  # fmt: skip
+        id_ = f"mcp:{name}"
+        about = {"id": id_, "projectId": "p", "title": title, "worktreePath": str(SHOP)}
+        put(db, f"{table}threads", thread_id=id_, project_id="p", title=title, payload_json=json.dumps(about))  # fmt: skip
+        put(db, f"{table}runs", run_id=f"run-{name}", thread_id=id_, ordinal=1, status="completed", requested_at=ago(30), completed_at=ago(20), payload_json=json.dumps({"startedAt": ago(30)}))  # fmt: skip
+        put(db, f"{table}messages", message_id=f"order-{name}", thread_id=id_, role="user", created_at=ago(30), updated_at=ago(30), payload_json=json.dumps({"text": "Look into it", "createdBy": "agent", "senderThreadId": lead}))  # fmt: skip
+        put(db, f"{table}messages", message_id=f"end-{name}", thread_id=id_, role="assistant", created_at=ago(20), updated_at=ago(20), payload_json=json.dumps({"text": "I will look **once more** tomorrow."}))  # fmt: skip
+    put(db, f"{table}provider_threads", provider_thread_id="talk", thread_id="mcp:busy", updated_at=ago(20), payload_json=json.dumps({"pendingBackgroundTasks": [{"taskId": "1"}]}))  # fmt: skip
+    put(db, f"{table}subagents", subagent_id="child", thread_id=lead, child_thread_id="mcp:told", status="completed", started_at=ago(30), completed_at=ago(20), updated_at=ago(20), completion_delivery_state="delivered", payload_json="{}")  # fmt: skip
+neighbours_look.look(paths.resolve(), asked=())
+harness("9-rests", "desk", me=lead)
+harness("9-rests", "desk", "graph", "--waits", me=lead)

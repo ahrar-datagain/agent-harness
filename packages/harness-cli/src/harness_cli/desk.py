@@ -382,7 +382,7 @@ def _say(opts: argparse.Namespace, state: Path, mine: Address, now: float) -> Sa
         more, lines = tell(state, mine, unit, about, now)
         answer |= more
         if any("reader" in one for one in more.values()) and not asks:
-            out = ["It lies on the desk. Your lead hears of it with the verdict, so send them nothing now."]  # fmt: skip
+            out = ["It lies on the desk, and that tells your lead what they have to know. Send them nothing."]  # fmt: skip
         after += lines
     out += after
     if uncertain:

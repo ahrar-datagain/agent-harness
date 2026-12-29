@@ -142,15 +142,18 @@ of this holds:
 4. **The full check is green on the joined state** (`check` in `[live]`, and what takes seconds). So the line only moves to what was checked, and the
    release doesn't check the same tree again, unless the command of the check names `$LIVE`. The main ways decide after that whether it goes out.
 
-What is ready together goes as one. If that is red, they go one by one. A join is called "Join" and what the newest commit of the piece says of itself that is no merge.
+What is ready together goes as one. If that is red, they go one by one. A join is called "Join" and what the newest commit of the piece says of itself that is no merge. Each piece
+gets one, also if it has the main line in it already, so the first parent of what comes onto the line is always the line as it was.
 
 | What happens | Who hears it |
 | --- | --- |
-| It clashes, it is red, or it brings along what nobody has said yes to | Its writer, once, with the files or with what failed. If they rest they are woken. If they are gone, whoever is above them hears it |
+| It goes there | Nobody. Until then `harness desk` says where it is, and then it leaves the desk |
+| It clashes, it is red, or it brings along what nobody has said yes to | Its writer, once, with the files or with what failed, and again if it is something else by now. If they rest they are woken. If they are gone, whoever is above them hears it |
+| It isn't there an hour after its yes, whatever holds it up | Its lead, once, with the reason that `harness live` has. Half of the first 45 pieces took 4 minutes, and the slowest took 35 |
 | Somebody says no while it is checked | It stays where it is, and everything is looked at anew |
 | The line moves meanwhile, also by hand | It is joined with the new state and checked again |
 | Somebody has open changes to the same files in the main checkout | The lead. Nothing of theirs is touched |
-| The line itself is red | `harness live` says so, and no writer gets it back |
+| The line itself is red | `harness live` says so, and no writer gets it back. After an hour the leads of what waits hear it |
 
 `harness live` says under "Waits" what has its yes and isn't on the line yet, and why. **You hold a piece?** `harness desk stop UNIT`, or a
 *don't* about it. **It was read by somebody whom you have asked yourself?** `harness desk plan --nobody --unit UNIT`. What was handed in before a machine began with this

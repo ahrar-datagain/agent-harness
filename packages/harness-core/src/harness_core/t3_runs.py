@@ -912,21 +912,3 @@ def history(
         ):
             raise HarnessError("t3_run_locked") from None
         raise HarnessError("t3_run_schema") from None
-
-
-def latest_finished(key: str, salt: bytes) -> list[tuple[Any, ...]]:
-    """Check thread references against current host order, even between syncs."""
-    try:
-        with reader(ledger=True) as db:
-            _prepare(db, salt)
-            result = db.execute(
-                f"""SELECT run_id FROM {_RUNS} WHERE run_id=?1
-                UNION ALL SELECT run_id FROM (
-                  SELECT run_id FROM {_RUNS} INDEXED BY {_RUNS}_thread_ordinal_idx
-                  WHERE thread_id=?1 AND status IN (SELECT value FROM json_each(?2))
-                  ORDER BY ordinal DESC LIMIT 1) LIMIT 1""",
-                (key, json.dumps(FINISHED)),
-            ).fetchone()
-            return _collect(db, {result[0]})[0] if result else []
-    except OSError, sqlite3.Error, TypeError, ValueError, OverflowError:
-        raise HarnessError("t3_run_lookup_failed") from None

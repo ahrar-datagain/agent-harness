@@ -53,6 +53,15 @@ wait for it, and `seen` still says whether it has arrived.
    place is worse, only that place goes back. The version stays barred until a commit says `Mends: LIVE-ID` or takes it back. If it couldn't go back and is
    still live, nothing else goes out on top of it until then.
 
+**What a version that is live still leaves open,** each to whoever can say something about it, and never as something that is stuck:
+
+- **Something else comes out of a main way, and nobody had asked for it:** one message to each thread that has handed in something of this version, on
+  any machine, with the old and the new line. Did you mean that? Then there is nothing to do, because the next version is compared with this one. If not, it is
+  repaired the same day. The lead has it only if none of them can be reached.
+- **Only one machine has seen it, and the next one hasn't:** it stays in the record of the version (`harness live --json`) and wakes nobody.
+- **What a person or the lead still has to do,** such as a file that `look` names, or a place that didn't get it: one line on the lead's desk that can wait. The next
+  version takes its place, and if that leaves nothing open, the line goes.
+
 **The next version is looked at while the last one is watched.** Points 2 and 3 then compare it with the one that is watched, in a program of its own that never
 sends anything. If something is wrong with it, its writer hears that at once. It goes out as soon as the last one has ended well, and what goes back takes it along: it
 counts only as what follows that one. What gets ready after it is looked at too, while there is time, and otherwise while the next one is watched. So a version that is

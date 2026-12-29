@@ -423,13 +423,13 @@ def _summary(ask: Ask) -> str | Row:
 
 
 def _ended(ask: Ask) -> str:
-    """Whoever has begun this thread hears that its turn is over, and its last words. It never says anything here."""
-    from harness_core import handed_turns, neighbours, waiting
+    """The other machines hear that this turn is over. It never says anything here."""
+    from harness_core import handed, neighbours, waiting
 
     me = os.environ.get("T3CODE_THREAD_ID", "")
     inside = waiting._helper(ask.payload)  # pyright: ignore[reportPrivateUsage]
     if me and not inside and neighbours.switched_on():
-        handed_turns.at_end(ask.event, ask.payload, ask.state, me, time.time())
+        handed.turn_over(ask.state, time.time())
     return ""
 
 

@@ -59,7 +59,6 @@ _WHY = {
     "trial": "its trial is done",
     "worked_here": "it has worked here",
     "does_not_start": "it does not start here",
-    "breaks_rules": "it broke one of our rules in two threads",
     "corrected": "a run was corrected",
 }
 
