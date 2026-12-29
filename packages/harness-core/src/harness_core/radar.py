@@ -2998,13 +2998,11 @@ def _shadow_status(conn: sqlite3.Connection | None, actor: Actor) -> str:
 def _moved_here(folder: Path) -> str:
     """Completes the folder of a thread that has just come from another machine, and says where its work is now. Whatever goes
     wrong, a session starts without this line rather than not at all."""
-    from harness_core import move_there
+    from harness_core import move_there, unsaid
 
-    try:
+    with unsaid.noted("moved here"):
         return move_there.welcome(folder)
-    except Exception as exc:
-        print("warning moved thread " + type(exc).__name__, file=sys.stderr)
-        return ""
+    return ""
 
 
 def context(

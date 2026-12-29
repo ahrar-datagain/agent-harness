@@ -347,6 +347,13 @@ An hour over 20 ms per step alerts the lead once a day with the costliest part.
 
 ## When something is wrong
 
+What goes wrong in one part of a hook costs only that part, and the rest is said as ever. Its agent goes on and can't know that something is missing, so
+`unsaid.noted` keeps for each cause the part, since when, the kind of error and the place in the code. For a store it keeps SQLite's own words as
+well, which name the table and the reason. The words of any other error can be somebody's text and stay out. What still comes after ten minutes
+is a line in `harness doctor`, and the hourly look puts it on the desk of whoever leads the harness, once, until it has been away for a day. A store in which
+somebody else is just writing doesn't count, and T3's own is named by `harness radar`. In the night of 29 December 2026 no end of a turn was
+noted on nucleus for four hours, because an unfinished version had changed the table, and nobody heard of it.
+
 An empty queue needs one indexed query. Independent notices run after the urgent checks on the same 20-second schedule.
 Hourly `waits` groups elapsed time by event. The headline divides
 time across all events by completed steps. A busy CPU store leaves the baseline intact until the next sample.
