@@ -1,8 +1,7 @@
 # Hands-free decisions
 
-Project leads with captains forward the owner's words immediately, before
-investigation. The captain oversees the subject. Without captains the
-project lead fills that role.
+Before investigation, project leads follow the [role instructions](../SKILL.md)
+and forward the owner's words to the subject captain.
 
 ## Establish the scope first
 
