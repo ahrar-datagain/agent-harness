@@ -303,7 +303,7 @@ class Along(NamedTuple):
     """By the place below the home folder: the text, and the row that names it."""
     trouble: str
     """Why some of it doesn't go."""
-    stamps: dict[str, float]
+    stamps: dict[str, float | None]
     """When each was changed last, the rules and the settings too. The listener compares only this."""
 
 
@@ -313,7 +313,9 @@ def _along(config: paths.HarnessPaths) -> Along:
     The times come first. What is changed while this reads is newer than its time then, and goes the next time.
     One that is still too young gets the time 0, so the listener comes again."""
     of_ours = [rules_source.place(config), config.config / everywhere.NAME, config.host_toml]  # fmt: skip
-    stamps = {str(one): one.stat().st_mtime for one in of_ours if one.exists()}
+    stamps = {
+        str(one): one.stat().st_mtime if one.exists() else None for one in of_ours
+    }
     out, wrong = dict[str, tuple[str, everywhere.Row]](), list[str]()
     try:
         rows = (everywhere.rows(config) or ([],))[0]
@@ -323,11 +325,13 @@ def _along(config: paths.HarnessPaths) -> Along:
         if not row.get(everywhere.SAME):
             continue
         name = str(row["file"])
+        file = host.place(config, name)
         try:
-            file = host.place(config, name)
             at = file.stat().st_mtime
             text = file.read_text("utf-8")
         except (OSError, ValueError) as exc:
+            if isinstance(exc, FileNotFoundError):
+                stamps[str(file)] = None
             wrong.append(f"{name} can't be read ({type(exc).__name__})")
             continue
         stamps[str(file)] = at
