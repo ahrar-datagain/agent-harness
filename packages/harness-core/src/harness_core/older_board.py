@@ -604,11 +604,13 @@ class _Board:
             older_told.sends(self.state, self.run.world, who, f"{key} {' '.join(one.id for one in its)}", text, self.now)  # fmt: skip
 
     def nobody(self) -> None:
-        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. Each is news
-        once. If one goes, or comes back within a day, the line on their desk says so and nobody is told."""
+        """Whoever leads a project hears which tickets have a grave fault that nobody repairs. Each is news once. If one goes, or comes back
+        within a day, the line on their desk says so and nobody is told. Of several leads it is the one of whose repositories most of these
+        tickets are."""
         late = defaultdict[str, dict[str, str]](dict)
         open_ = (older.Open(id_, *said) for id_, said in self.row["open"].items())
-        for key, grave in older.alone(open_, self.row["who"].keys()).items():
+        graves = older.alone(open_, self.row["who"].keys())
+        for key, grave in graves.items():
             late[self.there[key].project][key] = older.many(grave)
         named: Row = self.row["named"]
         for project in {*late, *named}:
@@ -617,10 +619,14 @@ class _Board:
             why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
             if its and why == was["text"]:
                 continue
-            folder = next((self.run.repos[repo] for repo, name in self.row["names"].values() if name == project and repo in self.run.repos), None)  # fmt: skip
+            repos = sorted({repo for repo, name in self.row["names"].values() if name == project})  # fmt: skip
+            folder = next((self.run.repos[repo] for repo in repos if repo in self.run.repos), None)  # fmt: skip
+            led = {repo: lead for repo in repos if (lead := who_hears.whose(self.run.world, (desk.PART, repo)))[0] != desk.PART}  # fmt: skip
+            most = Counter(lead for key in its for lead in {led.get(one.repo) for one in graves[key]})  # fmt: skip
+            to = (desk.PART, max(led, key=lambda repo: most[led[repo]])) if led else None  # fmt: skip
             at = {key: self.now if key in its else when for key, when in was["at"].items() if key in its or self.now - when < _DAY}  # fmt: skip
             news = its.keys() - at.keys()
-            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, quiet=not news):  # fmt: skip
+            if who_hears.matter(self.state, f"faults:{project}", f"FAULTS {project}", why[: desk.LETTERS], folder=folder, to=to, quiet=not news):  # fmt: skip
                 named[project] = {"at": at | dict.fromkeys(news, self.now), "text": why}
             if not its:
                 del named[project]

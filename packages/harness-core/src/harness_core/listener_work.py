@@ -584,10 +584,12 @@ def _counted(ask: Ask) -> str:
 type Part = tuple[str, Callable[[Ask], str | Row]]
 # The clock goes first. A late clock is discarded.
 _NEXT: Final = (("clock", _clock), ("checks", _checks), ("waiting", _waiting))
+_SAME: Final = ("same file", _same)
+# It takes 1 ms and `_waiting` 30, and after 12 the agent goes on.
+_STEP: Final = (_NEXT[0], _SAME, *_NEXT[1:])
 # An agent begins with what it reads in its first step, so nothing dear stands before the lessons.
 _PROMPT: Final = (_NEXT[0], ("lessons", _lessons), *_NEXT[1:], ("leads", _leads))
 _CHANGES: Final = (
-    ("same file", _same),
     ("rules", _written),
     ("migrations", _migrations),
     ("others", _others),
@@ -624,7 +626,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "claude": {
         "PreToolUse": (("places", _places), ("packet", _begins_anew)),
         "PostToolBatch": (
-            *_NEXT,
+            *_STEP,
             ("commands", _commands),
             ("sent", _sent),
             ("kept", _kept),
@@ -651,7 +653,7 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     },
     "codex": {
         "PostToolUse": (
-            *_NEXT,
+            *_STEP,
             ("sent", _sent),
             ("leads", _leads),
             *_CHANGES,
@@ -667,13 +669,13 @@ PARTS: Final[Mapping[str, Mapping[str, tuple[Part, ...]]]] = {
     "antigravity": {
         "PreInvocation": (
             ("lessons", _lessons),
+            _SAME,
             ("checks", _checks),
             ("waiting", _waiting),
             ("leads", _leads),
-            ("same file", _same),
             *_TURN,
         ),
-        "PostToolUse": (("checks", _checks), *_CHANGES),
+        "PostToolUse": (("checks", _checks), _SAME, *_CHANGES),
         "SessionStart": _BEGIN,
         "Stop": _LAST,
         # It says nothing after a tool of T3, so what a call there is about comes with the next step.
