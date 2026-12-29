@@ -38,7 +38,13 @@ class Preference(NamedTuple):
 
 def read(config: paths.HarnessPaths, now: float) -> Preference:
     try:
-        raw = host.read(config.config / "starts.toml")
+        file = config.config / "starts.toml"
+        try:
+            raw = host.read(file)
+        except HarnessError as exc:
+            if exc.detail.get("reason") != "not_a_plain_file":
+                raise
+            raw = host.read(file)
         if raw is None:
             return Preference()
         from harness_core import limits_read
