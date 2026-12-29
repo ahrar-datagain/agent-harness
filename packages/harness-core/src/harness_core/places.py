@@ -85,6 +85,7 @@ class _Order(NamedTuple):
     here: str
     now: float
     end: float
+    pinned: bool = False
 
 
 def decide(
@@ -107,7 +108,7 @@ def decide(
     if tool == BULK:
         answer = _direct(config, wish, tool, call, thread, now)
     else:
-        answer = _decide(config, payload, tool, call, thread, now, deadline, wish)
+        answer = _decide(config, payload, tool, call, thread, now, deadline, wish, pinned=pinned)
     notice = wish.warning
     if wish.provider and answer:
         changed = answer["hookSpecificOutput"].get("updatedInput")
@@ -116,7 +117,11 @@ def decide(
             replacements = dict.fromkeys(line for before, after in pairs if (line := _replacement(before, after, tool != LAUNCH)))
             if replacements:
                 targets = screen.line(", ".join(replacements), HINT // 2)
-                notice = f"Harness changed {targets} (add a ‘Provider reason: …’ line to keep a named target)."
+                notice = (
+                    f"Harness changed {targets}."
+                    if wish.all_projects
+                    else f"Harness changed {targets} (add a ‘Provider reason: …’ line to keep a named target)."
+                )
     if notice:
         answer = answer or _context("")
         inside = answer["hookSpecificOutput"]
@@ -182,12 +187,14 @@ def writer(
     matched: Row = {}
     for target in said.get("fresh", {}).get("writer", ()):
         instance = target["providerInstanceId"]
+        if required and instance != provider:
+            continue
         if not account(said, instance, target["model"], now):
             eligible.setdefault(instance, target)
             if requested and instance == requested["providerInstanceId"] and requested["model"] == target["model"]:
                 matched = target
     named = requested["providerInstanceId"] if requested else ""
-    if requested and named and (requested["model"] or requested.get("options")):
+    if requested and named and (not required or named == provider) and (requested["model"] or requested.get("options")):
         if not requested["model"] and named in eligible:
             requested = requested | {"model": eligible[named]["model"]}
         if row := _writer_model(said, requested, now):
@@ -206,15 +213,23 @@ def writer(
     return eligible.get(provider) or eligible.get(named) or eligible.get(original) or next(iter(eligible.values()), dict[str, Any]())
 
 
+def _wait(provider: str) -> str:
+    return f"Wait for an eligible {provider} model. Harness could not confirm this start and cannot stop a direct T3 call. Check the original request before retrying."
+
+
 def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: str, call: Row, thread: str, now: float) -> Row | None:
     if not wish.provider:
         return None
     try:
-        with neighbours.opened(config.state) as db:
-            if not db:
-                raise _Unknown("no list of projects")
-            here = migration_view.kept(db, "here")["here"]["id"]
-            world = neighbours_list.placement(db)
+        helper = tool != LAUNCH
+        calls = call["threads"] if tool == BULK else [call]
+        here, world = "", World({})
+        if not wish.all_projects or any((one.get("target", {}) if helper else one).get("environmentId") for one in calls):
+            with neighbours.opened(config.state) as db:
+                if not db:
+                    raise _Unknown("no list of projects")
+                here = migration_view.kept(db, "here")["here"]["id"]
+                world = neighbours_list.placement(db)
         own, parent = threads.about(thread)
         instance = parent.get("instanceId", "")
         projects = {(m, p["id"]) for m, offer in world.offers.items() for p in offer.get("projects", ()) if wish.covers(p["repos"])}
@@ -241,18 +256,17 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
         def change(one: Row) -> Row:
             nonlocal warning
             choice = start_provider.for_call(wish, one, instance)
-            if not choice.provider or one.get("scratch"):
+            if not choice.provider or (one.get("scratch") and not choice.all_projects):
                 return one
-            helper = tool != LAUNCH
             dest = one.get("target", {}) if helper else one
             machine = dest.get("environmentId") or here
-            if (machine, dest.get("projectId") or own) not in projects:
+            if not choice.all_projects and (machine, dest.get("projectId") or own) not in projects:
                 return one
             if machine not in offers:
-                said = world.offers[machine]
+                said = world.offers.get(machine, {})
                 if machine == here:
-                    said = _local_limits(config, writers=True)
-                elif now - world.machines[machine][2] > neighbours_place.FRESH_S:
+                    said = local_limits(config, writers=True)
+                elif machine not in world.machines or not 0 <= now - world.machines[machine][2] <= neighbours_place.FRESH_S:
                     said = {}
                 offers[machine] = said
             target = writer(
@@ -264,6 +278,9 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
                 required=choice.required,
             )
             if target.get("providerInstanceId") != wish.provider:
+                if choice.all_projects:
+                    warning = _wait(wish.provider)
+                    return one
                 warning = warning or f"{wish.provider} is unavailable for new work here."
                 if choice.required and not (target := confirmed(machine)):
                     warning = f"Harness could not confirm a model for {wish.provider}. T3 may use the caller's provider. Specify a {wish.provider} model to keep this request on {wish.provider}."
@@ -272,15 +289,28 @@ def _direct(config: paths.HarnessPaths, wish: start_provider.Preference, tool: s
             return start_provider.apply(one, target, helper)
 
         updated = call | {"threads": [change(one) for one in call["threads"]]} if tool == BULK else change(call)
+        if warning and wish.all_projects:
+            return _context(warning)
         if updated != call:
             return _context(warning, updatedInput=updated)
         return _context(warning) if warning else None
     except (_Unknown, KeyError, TypeError, AttributeError, *neighbours.broken()):
+        if wish.all_projects:
+            return _context(_wait(wish.provider))
         return _context("Could not verify the project or providers for the preference in starts.toml.")
 
 
 def _decide(
-    config: paths.HarnessPaths, payload: Row, tool: str, call: Row, thread: str, now: float, deadline: float, wish: start_provider.Preference
+    config: paths.HarnessPaths,
+    payload: Row,
+    tool: str,
+    call: Row,
+    thread: str,
+    now: float,
+    deadline: float,
+    wish: start_provider.Preference,
+    *,
+    pinned: bool = False,
 ) -> Row | None:
     end = min(deadline, time.monotonic() + 14) - 1
     asked = str(call.get("clientRequestId") or "")
@@ -297,6 +327,20 @@ def _decide(
         return _direct(config, wish, tool, call, thread, now)
     request: Row = {"thread": thread, "tool": tool, "asked": asked, "auto": auto}
 
+    def answer(row: Row) -> Row | None:
+        if not wish.all_projects:
+            return _answer(call, row, auto)
+        change = row.get("change")
+        target = start_provider.requested(change, helper) if change else row.get("selected") or {}
+        if target.get("providerInstanceId") != wish.provider:
+            return _context(_wait(wish.provider))
+        result = _answer(call, row, auto)
+        if asked and row.get("reservation") != request.get("reservation"):
+            saved = result and result["hookSpecificOutput"].get("updatedInput")
+            if not saved or _direct(config, wish, tool, saved, thread, now):
+                return _context(_wait(wish.provider))
+        return result
+
     def staying(row: Row) -> Row:
         local = _local_call(call, row) if auto else call
         if fallback := _direct(config, wish, tool, local, thread, now):
@@ -304,10 +348,12 @@ def _decide(
             row["warning"] = inside["additionalContext"]
             if updated := inside.get("updatedInput"):
                 row["selected"] = start_provider.requested(updated, helper)
+        elif wish.all_projects:
+            row["selected"] = start_provider.requested(local, helper)
         return row
 
     def unchanged(why: str) -> Row | None:
-        return _answer(call, staying(request | {"unknown": why}), auto)
+        return answer(staying(request | {"unknown": why}))
 
     if not thread:
         return unchanged("the calling T3 thread is unknown")
@@ -327,6 +373,8 @@ def _decide(
     if reason and not auto:
         return _direct(config, wish, tool, call, thread, now)
     direct = _direct(config, wish, tool, call, thread, now) if named else None
+    if wish.all_projects and direct and "updatedInput" not in direct["hookSpecificOutput"]:
+        return direct
     row: Row
     here = ""
     try:
@@ -336,7 +384,7 @@ def _decide(
             kept = migration_view.kept(db, "here", "placed")
             placed: list[Row] = kept.get("placed", [])
             if not named and (one := _previous(placed, request)):
-                return _answer(call, one, auto)
+                return answer(one)
             here = kept.get("here", {}).get("id", "")
             if not here:
                 raise _Unknown("the caller's machine is unknown")
@@ -368,7 +416,7 @@ def _decide(
         placing = direct["hookSpecificOutput"].get("updatedInput", call) if direct else call
         if helper and named:
             strategy = placing.get("target", strategy)
-        order = _Order(placing, strategy, route, worktree, parent, here, now, end)
+        order = _Order(placing, strategy, route, worktree, parent, here, now, end, pinned)
         if not named:
             request["reservation"] = places_trip.key(now)
         row = _place(config, order, thread, all_, ways, missing, request, pending, wish)
@@ -404,14 +452,18 @@ def _decide(
         return direct
     empty: Row = {"at": now, **request, "change": {}, "line": ""}
     row = empty | row
-    if wish.provider and (row.get("unknown") or (not auto and not row.get("to"))):
+    if wish.provider and (row.get("unknown") or (not auto and not row.get("to") and not wish.all_projects)):
         staying(row)
+    if wish.all_projects and not row.get("selected") and not row.get("change"):
+        with suppress(*neighbours.broken()):
+            release(config, request.get("reservation", ""))
+        return _context(_wait(wish.provider))
     try:
         row = _note(config, row, now, deadline)
     except neighbours.broken():
         if auto and asked and not row.get("unknown"):
             row.update(to="", change={}, why="the decision could not be saved for a retry")
-    return _answer(call, row, auto)
+    return answer(row)
 
 
 def _context(line: str, **more: object) -> Row:
@@ -816,7 +868,7 @@ def _reserve(
         return best
 
 
-def _local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
+def local_limits(config: paths.HarnessPaths, *, writers: bool = False) -> Row:
     from harness_core import limits_read
 
     snapshot = Catalog()
@@ -842,7 +894,7 @@ def _local_sample(config: paths.HarnessPaths, all_: World, here: str) -> None:
 
 def current(config: paths.HarnessPaths, all_: World, here: str) -> None:
     if own := all_.offers.get(here):
-        updates = _local_limits(config) if not own.get("capacity") else {}
+        updates = local_limits(config) if not own.get("capacity") else {}
         if host.settings(config).get("listener", {}).get("light") is True:
             updates["last"] = True
         all_.offers[here] = own | updates
@@ -860,9 +912,13 @@ def admit(
     helper: bool = False,
     allow_busy: bool = False,
     allow_full: bool = False,
+    pinned: bool = False,
 ) -> None:
     if not reservation or len(reservation) > 80:
         raise Stays("it needs a placement reservation")
+    wish = start_provider.read(config, now)
+    if wish.all_projects and (reading or not pinned) and target.get("providerInstanceId") != wish.provider:
+        raise Stays(f"only {wish.provider} may start automatically here")
     with neighbours.opened(config.state) as db:
         if not db:
             raise Stays("no list of machines here")
@@ -883,7 +939,7 @@ def admit(
         raise Stays("the receiving machine cannot measure the backing volume")
     said = all_.offers[here] = (
         all_.offers[here]
-        | _local_limits(config, writers=not reading and "options" in target)
+        | local_limits(config, writers=not reading and "options" in target)
         | {
             "reader_slots": rules.reader_slots,
             "takes": rules.take,
@@ -943,7 +999,14 @@ def remote_project(
     model: Row,
     now: float,
     provider: str = "",
+    *,
+    pinned: bool = False,
 ) -> tuple[str, Row]:
+    wish = start_provider.read(config, now)
+    if pinned:
+        provider = ""
+    elif wish.all_projects:
+        provider = wish.provider
     with neighbours.opened(config.state) as db:
         if not db:
             raise Stays("no list of machines here")
@@ -966,7 +1029,7 @@ def remote_project(
         if any(not machines.permits(shut, stores.get(k)) for k in project["repos"]):
             continue
         if provider:
-            target = writer(offered, provider, now, model.get("instanceId", ""))
+            target = writer(offered, provider, now, model.get("instanceId", ""), required=wish.all_projects)
             if not target:
                 continue
         choices[machine] = _Choice(
@@ -989,6 +1052,7 @@ def remote_project(
             "allow_busy": True,
             "allow_full": best.allow_full,
             "target": best.target,
+            "pinned": pinned,
             "v": places_trip.ROOT,
             "branch": "",
             "start": {},
@@ -1037,6 +1101,7 @@ def reader(
     from harness_core import catalog
 
     wish = start_provider.read(config, now)
+    unavailable = Place(why=f"waiting for an eligible {wish.provider} reader") if wish.all_projects else Place()
     if not repo:
         return Place(why="the repository is unknown")
     try:
@@ -1057,7 +1122,7 @@ def reader(
         wanted = set(local[0]["repos"])
         all_.offers[here] = {
             **home,
-            **_local_limits(config, writers=True),
+            **local_limits(config, writers=True),
             "reader_slots": places_files.rules(config).reader_slots,
         }
         peers = machines.load(config)
@@ -1083,7 +1148,8 @@ def reader(
             for row in offered:
                 instance, model = row["providerInstanceId"], row["model"]
                 if (
-                    instance in barred
+                    (wish.all_projects and instance != wish.provider)
+                    or instance in barred
                     or ("", instance) in avoid
                     or (machine, "") in avoid
                     or ((machine, instance) in avoid and said.get("read", {}).get(instance, 0) <= avoid[machine, instance])
@@ -1127,12 +1193,12 @@ def reader(
                     )
                 )
         if not chosen:
-            return Place()
+            return unavailable
         key = places_trip.key(now)
         choice = _reserve(config, all_, here, chosen, now, key, reading=True, allow_busy=True)
         return Place(choice.machine, choice.project, choice.target, reservation=key)
     except Stays:
-        return Place()
+        return unavailable
     except (TypeError, KeyError, *neighbours.broken()):
         return Place(why="could not verify the project or the offered readers")
 
@@ -1178,7 +1244,7 @@ def _place(
     pending: Collection[Row] = (),
     wish: start_provider.Preference = start_provider.Preference(),
 ) -> Row:
-    call, strategy, route, worktree, parent, here, now, end = order
+    call, strategy, route, worktree, parent, here, now, end, _ = order
     rules = places_files.rules(config)
     own, model = threads.about(thread)
     wish = start_provider.for_call(wish, call, model.get("instanceId", ""))
@@ -1191,10 +1257,10 @@ def _place(
         _local_sample(config, all_, here)
     requested = route if named else here
     provider = ""
-    if not named and wish.provider and any(p["id"] == wanted and wish.covers(p["repos"]) for p in all_.offers[here]["projects"]):
+    if not named and wish.provider and (wish.all_projects or any(p["id"] == wanted and wish.covers(p["repos"]) for p in all_.offers[here]["projects"])):
         provider = wish.provider
     if provider:
-        all_.offers[here] = all_.offers[here] | _local_limits(config, writers=True)
+        all_.offers[here] = all_.offers[here] | local_limits(config, writers=True)
     elif parent:
         model = _helper_model(strategy, model)
     else:
@@ -1388,7 +1454,7 @@ def _place(
         if provider and not choice.owner:
             warning += f"{provider} is unavailable for this start. "
         if best == here:
-            latest = _local_limits(config, writers=bool(provider))
+            latest = local_limits(config, writers=bool(provider))
             if not provider and used(latest, instance, name, now) is None:
                 raise _Unknown(f"there is no current model-specific limit for {instance} {name}")
             if why := limit(latest, here):
@@ -1490,7 +1556,7 @@ def _send(
     allow_full: bool,
     selected: Row | None,
 ) -> tuple[Row, places_files.Parcel]:
-    call, strategy, _, worktree, parent, here, now, end = order
+    call, strategy, _, worktree, parent, here, now, end, pinned = order
     its = set(project["repos"])
     parcel = prepared.for_peer(repo for k, repo in repos.items() if k not in its)
     repos = {k: repo for k, repo in repos.items() if k in its}
@@ -1504,6 +1570,7 @@ def _send(
         "allow_busy": allow_busy,
         "allow_full": allow_full,
         "destination": best,
+        "pinned": pinned,
         "target": selected or {"providerInstanceId": model["instanceId"], "model": model["model"]},
     }
     if not worktree:
