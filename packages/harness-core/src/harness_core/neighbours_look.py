@@ -756,9 +756,10 @@ class _Look:
         more["rested_info"] = {one.id: [one.title, one.began] for one in rested}
         more["moving"] = [one.id for one in (*seen.threads, *rested) if one.moving]
         origins: Row = {}
+        named = set[str]()
         led.update(one.id for one in rested)
         try:
-            led = desk.above(state, seen.machine, led, origins=origins)
+            led = desk.above(state, seen.machine, led, origins=origins, named=named)
             if desk.remember(state, led, now):
                 led = desk.above(state, seen.machine, led)
         except OSError, sqlite3.Error, HarnessError:
@@ -776,7 +777,7 @@ class _Look:
         except (*neighbours.broken(), TypeError, LookupError):
             broken.add("could not see which hand-ins are live")
         try:
-            more["desk"] = desk.everywhere(state, now, led, seen.left, stops)
+            more["desk"] = desk.everywhere(state, now, led, seen.left, stops, named)
             more["desk"]["origins"] = [
                 [name, project, sorted(repos)]
                 for name, (project, repos) in sorted(origins.items())
