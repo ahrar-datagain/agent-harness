@@ -38,6 +38,7 @@ from harness_core.errors import HarnessError, render
 from harness_core.late import day
 from harness_core.processes import finish_group
 from harness_core.rules_source import LEADS, Source, Wrong
+from harness_core.rules_source import digest as _sha
 from harness_core.trip import Machine
 
 from .discovery import locations
@@ -66,17 +67,13 @@ def _note(config: paths.HarnessPaths, name: str, said: Row) -> None:
     files.atomic_write(_folder(config) / f"{name}.json", json.dumps(said, indent=1).encode())  # fmt: skip
 
 
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()[:16]
-
-
 def source(config: paths.HarnessPaths) -> tuple[Source, str] | None:
     """The rules for this machine, and what it is called in them. From the source itself or from the last copy that came. Where
     the source once was and is no more, a copy that nobody has sent counts for nothing: somebody has ended it."""
     if one := rules_source.load(config):
         return one, rules_source.me(config)
     here = rules_source.said(config, "here")
-    if here.get("from") and (raw := host.read(_folder(config) / rules_source.NAME)):
+    if (copy := rules_source.received(config, here)) and (raw := host.read(copy)):
         return rules_source.read(raw.decode()), here.get("name", "")
     return None
 
@@ -169,14 +166,17 @@ def _puts(config: paths.HarnessPaths, along: Mapping[Path, str], found: tuple[So
     for file, text in of_rules.items():
         put(file, text)
     rules = sorted(map(str, of_rules))
+    start_digest = _sha(start.encode())
     if (
         changed
         or was != of_these
         or here.get("rules") != rules
         or seen.differs(here)
-        or here.get("has_start") != bool(start)
+        or here.get("start_digest") != start_digest
     ):
-        _note(config, "here", {**rules_source.said(config, "here"), **seen.all(), "rules": rules, "wrong": of_these, "has_start": bool(start)})  # fmt: skip
+        here = rules_source.said(config, "here")
+        here.pop("has_start", None)
+        _note(config, "here", {**here, **seen.all(), "rules": rules, "wrong": of_these, "start_digest": start_digest})  # fmt: skip
     return changed
 
 
