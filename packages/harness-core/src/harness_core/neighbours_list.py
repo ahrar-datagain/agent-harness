@@ -643,11 +643,11 @@ def _words(said: Any) -> Row:
 
 
 def _board(said: Any) -> Row:
-    """What the pieces of work are for people, and how the checks stand. See `board`. An older harness says nothing of it. What
+    """The descriptions and examples for people. See `board`. An older harness says nothing of it. What
     nobody here understands is no reason to believe that there is nothing."""
     from harness_core import board
 
-    form = board.Forms(_id, _time, _texts(160), _addresses, _those)
+    form = board.Forms(_id, _time, _texts(160), _those)
     with suppress(*ODD):
         return board.plain(said, form)
     return (

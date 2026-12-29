@@ -41,7 +41,7 @@ harness desk                                                      # what your le
   [`harness ui attach --before`](walks.md). If you can't show the change, give the reason for its page with
   `--before "nothing: WHY"` without `--now`, with the hand-in or afterwards.
 - **The sentence for people and both outputs belong to the commit** and not to the line, so the next hand-in of the unit takes nothing away.
-  They are kept for 14 days, reach every machine with [the commits handed in](board.md#the-list-of-each-version), and stand below the
+  They are kept for 14 days, reach every machine with [the commits handed in](board.md), and stand below the
   hand-in in `harness desk`. An older harness doesn't show them, and a hand-in from one has none.
 - **If you hand in with your last message,** end it with `Asked:`, `Seen:`, `Not done:`, `Different from the order:` and
   `For people:`.
@@ -57,7 +57,7 @@ harness desk                                                      # what your le
 - Only a question, being stuck or a don't calls for a message to your lead. Send the call the desk prints. Its ID tells the
   desk that the message arrived. A report stays on the desk. When you hand in, say `--ready` once and leave delivery to the
   desk. [Its reader begins by itself](readings.md#as-a-writer), and you go on with what is next.
-- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the board that people see](board.md).
+- `--people "..."` also works before you hand in: what the piece is good for, in plain words, for [the project page](board.md).
 - 300 letters at most (`--help` has the limit of each part, and a refusal names all that is too long at once, with its count). What needs
   more goes into a file, `--file PATH`. A line goes to all your machines, so one that looks
   like a password is refused.
@@ -194,7 +194,7 @@ at five suggestions.
   did not distinguish an explicit question to the then-lead from an ordinary question. Those follow the work.
 - Notices last 14 days. The list keeps the current assignment while the writer or its work is active. At publication,
   choices for closed writers without work expire after 42 days. Older choices for active writers last up to 90 days,
-  as long as a question can remain open. The board needs a writer's current lead for up to 84 days after either
+  as long as a question can remain open. The desk keeps a writer's current lead for up to 84 days after either
   a description or a hand-in, even if nobody reviewed the commit. A missing machine is no evidence of closure.
 
 **What the harness itself knows to be broken lies there too.** Once an hour each machine asks its own `harness doctor`. Each

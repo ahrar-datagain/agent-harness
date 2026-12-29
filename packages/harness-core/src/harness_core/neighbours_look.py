@@ -837,9 +837,9 @@ class _Look:
         except OSError, sqlite3.Error, HarnessError:
             broken.add("could not read what became of the owner's words")
         try:
-            more["board"] = board.everywhere(self.config, now)
+            more["board"] = board.everywhere(self.config)
         except ValueError, OSError, sqlite3.Error, HarnessError:
-            broken.add("could not read what the board shows (see `harness desk board`)")
+            broken.add("could not read the sentences and examples for people")
         try:
             more["tickets"] = ticket_of.everywhere(
                 self.config, seen.threads, projects_, now
