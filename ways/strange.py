@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from invented import HOME, git, harness
 
 TESTED = '{"scripts": {"test": "vitest", "lint": "eslint ."}}'
+# What lies there, and the file that is changed.
 KINDS = {
-    # What lies there, and the file that is changed. The first ones are in Git.
     "go": ({"go.mod": "module shop\n", "main.go": "package main\n"}, "main.go"),
     "parts": ({f"packages/{one}/package.json": TESTED for one in ("cart", "list", "mail", "tax")} | {"packages/tax/src/tax.ts": "export const tax = 1;\n"}, "packages/tax/src/tax.ts"),
     "rails": ({"db/migrate/20260101000000_orders.rb": "class Orders\nend\n", "app/order.rb": "class Order\nend\n", ".github/workflows/ci.yml": "jobs:\n  t:\n    steps:\n      - run: bundle exec rspec\n"}, "app/order.rb"),
@@ -19,8 +19,8 @@ STEPS = ("brief", "where the price of an order", "verify-changed FILE", "land-ch
 
 
 def go(kind: str) -> None:
+    """Each has a folder of its own: side by side they would be one project of several repositories."""
     files, changed = KINDS[kind]
-    # Side by side they would be one project of several repositories.
     at = HOME / "code" / kind / "shop"
     for name, text in files.items():
         (at / name).parent.mkdir(parents=True, exist_ok=True)
@@ -43,6 +43,5 @@ def go(kind: str) -> None:
         harness(kind, *step.replace("FILE", changed).split(), at=at)
 
 
-# Each is a project of its own, and nobody in one knows of the others.
 with ThreadPoolExecutor() as beside:
     list(beside.map(go, KINDS))

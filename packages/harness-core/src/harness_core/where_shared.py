@@ -246,7 +246,7 @@ def _content(row: Row) -> Row:
 
 
 def _pack(row: Row) -> bytes:
-    # Keep the order of repositories. It is also the order of the commits as they are printed.
+    """The repositories keep their order. It is also the order of the commits as they are printed."""
     return zlib.compress(json.dumps(row, separators=(",", ":")).encode())
 
 

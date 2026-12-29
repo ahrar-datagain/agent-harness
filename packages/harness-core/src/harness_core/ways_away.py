@@ -37,11 +37,11 @@ sys.exit(ways_go.there(int(sys.argv[1]), sys.argv[2] == "keep"))
 
 
 class Away(NamedTuple):
-    # Which machine did it. Empty if none did.
     on: str = ""
+    """Which machine did it. Empty: none."""
     ways: list[Way] = []
-    # Why no other machine did it, where there are some.
     why: str = ""
+    """Why no other machine did it, where there are some."""
 
 
 def go(

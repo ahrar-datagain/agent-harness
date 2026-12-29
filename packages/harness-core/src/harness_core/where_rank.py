@@ -22,9 +22,9 @@ from harness_core.where_map import apart
 WEIGHTS: Final = {
     **{"text": 2.2, "name": 1.1, "path": 1.1, "has": 1.7},
     **{"past": 0.2, "fresh": 3.0, "near": 1.9, "long": 0.5},
-    # What the wish names letter by letter. This one was not found but set: hardly one of the wishes did that.
     "exact": 3.0,
 }
+"""exact: what the wish names letter by letter. Set and not found, because hardly a wish did that."""
 _LOOKED: Final = 400
 """So many places are looked at for each sign of the words."""
 _BEGIN: Final = 60
@@ -96,8 +96,8 @@ class _Map:
             "past": self._past(),
         }
         self.exact = self._exact(named(wish))
-        # How many commits ago a file was changed: 1 for the last one, a half after ten.
         self.fresh = {f: 10 / (9 + n) for f, n in db.execute("SELECT f.id, min(t.commit_) FROM touched t JOIN files f USING(path) GROUP BY f.id")}  # fmt: skip
+        """How many commits ago a file was changed: 1 for the last one, a half after ten."""
 
     def _has(self, asked: Sequence[str]) -> tuple[dict[int, float], list[str]]:
         """How much of what the wish says each place has: a rare word counts more. And the most telling words."""
@@ -242,14 +242,14 @@ def signs(
 def together(maps: Sequence[sqlite3.Connection], wishes: Sequence[str], most: int) -> list[Hit]:  # fmt: skip
     """The places that fit one wish in several wordings, such as the title of an order and its first part. Each wording puts the files
     in an order of its own, and what stands high in more than one of them comes first. In one long text the title would be lost. And
-    a file with two places that fit is more often the right one than a file with one (docs/where.md)."""
+    a file with two places that fit is more often the right one than a file with one (docs/where.md). `order` gives the best
+    place of each file first, and then the second one."""
     worth = defaultdict[tuple[int, int], float](float)
     places = defaultdict[tuple[int, int], dict[int, Hit]](dict)
     for wish in wishes:
         fits = defaultdict[tuple[int, int], list[Hit]](list)
         for hit in order(maps, wish, _LOOKED):
             fits[hit.map, hit.file].append(hit)
-        # The best place of each file stands first in its list, and then the second one.
         much = {at: some[0].worth + _SECOND * sum(hit.worth for hit in some[1:2]) for at, some in fits.items()}  # fmt: skip
         for n, at in enumerate(sorted(much, key=lambda at: (-much[at], at))[:_EACH]):
             worth[at] += 1 / (_HIGH + n)

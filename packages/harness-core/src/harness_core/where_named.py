@@ -48,7 +48,8 @@ def _names(name: str, path: str) -> bool:
 
 
 def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
-    """What has one of these names, as they come in the message, if it is few enough to say which one is meant."""
+    """What has one of these names, as they come in the message, if it is few enough to say which one is meant. If the message
+    names a file that has it too, that one is meant. Whoever names a file and something in it means that place."""
     ends = {name.rpartition("/")[2] for name in names if _FILE.search(name)}
     lasts = json.dumps([name.rpartition(".")[2] for name in names if "/" not in name])
     files, places = defaultdict[str, list[tuple[str, _Found]]](list), defaultdict[str, list[tuple[str, str, _Found]]](list)  # fmt: skip
@@ -67,18 +68,16 @@ def _rows(maps: Sequence[where.Map], names: Sequence[str]) -> list[_Found]:
     for name, some in named.items():
         if "/" not in name:
             its = [one for place, path, one in places[name.rpartition(".")[2]] if _is(name, place, path)]  # fmt: skip
-            # If the message names a file that has it too, that one is meant.
             some = some + ([one for one in its if (one.map, one.file) in near] or its)
         if len(some) <= where_rank.OWNERS:
             found |= dict.fromkeys(some)
-    # Whoever names a file and something in it means that place.
     inside = {(one.map, one.file) for one in found if one.place}
     return [one for one in found if one.place or (one.map, one.file) not in inside][:MOST]  # fmt: skip
 
 
 def said(root: Path, message: str, wait_s: float) -> str:
-    """Empty if it names nothing that is in the map. Whoever calls it says what may go wrong."""
-    # What stands in quotation marks is what the program holds or shows: "display_name": "Internal".
+    """Empty if it names nothing that is in the map. Whoever calls it says what may go wrong. What stands in quotation marks is
+    what the program holds or shows, so it counts as no name."""
     names = [name for name in where_rank.named(message) if _NAME.search(name) and f'"{name}"' not in message]  # fmt: skip
     if not names:
         return ""

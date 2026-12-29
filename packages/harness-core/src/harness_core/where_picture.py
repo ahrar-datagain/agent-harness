@@ -213,6 +213,7 @@ def _again(kept: Row, repos: Mapping[str, tuple[Path, str]], near: where_parts.A
 
 
 def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: float, *, busy: bool = False) -> Row:  # fmt: skip
+    """A number is never given twice, also if its part is gone (`next`)."""
     size, says, links = _graph(maps)
     if not size:
         raise where.NoAnswer("where_no_code", others="")
@@ -260,7 +261,6 @@ def _make(project: str, kept: Row, maps: Sequence[tuple[str, where.Map]], made: 
     uses = sorted(between.items(), key=lambda row: (-row[1], row[0]))
     return {
         **{"form": FORM, "rule": RULE, "project": project, "made": int(made), "commits": {prefix: commit for prefix, (_, commit) in repos.items()}},
-        # A number is never given twice, also if its part is gone.
         "next": max([kept.get("next", 0), *(n + 1 for n in found)]),
         **{"files": len(size), "lines": sum(size.values()), "alone": len(size) - len(of)},
         **{"parts": parts, "named": named},
@@ -395,7 +395,8 @@ def parts(root: Path, wait_s: float = WAIT_S) -> Row:
 
 
 def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
-    """Who is at work here now, and in which parts, the one with most files first. It's the list of `harness radar threads`."""
+    """Who is at work here now, and in which parts, the one with most files first. It's the list of `harness radar threads`. A
+    repository goes by its name in that list, and here by its folder."""
     kept, repos = _picture(root, wait_s)
     of = {file: part["id"] for part in kept["parts"] for file in part["files"]}
     now = time.time()
@@ -403,7 +404,6 @@ def working(root: Path, wait_s: float = WAIT_S) -> list[Row]:
     for row in neighbours_list.listing(paths.resolve().state, root, now)["threads"]:
         if row["state"] not in AT_WORK and now - row["last"] > STILL_S:
             continue
-        # A repository goes by its name in that list, and here by its folder.
         all_ = [(prefix if row["changes"].keys() - {""} and len(repos) > 1 else "", path) for name, some in row["changes"].items() for prefix, (repo, _) in repos.items() if len(repos) == 1 or repo.name == name for path in some]  # fmt: skip
         at = Counter(of[prefix + path] for prefix, path in all_ if prefix + path in of)
         found.append(
