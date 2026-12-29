@@ -96,7 +96,11 @@ The same graph goes to a page by itself, with the map of the program (`harness w
 - **When:** the look that runs once a minute anyway sees whether anything has happened, and only then begins a run. It goes out if it says
   something else than before. Who was at work when goes along, and alone only every ten minutes. The map and the ways go with each new commit
   on the main line, as soon as somebody has made them for it, and after ten minutes they are begun from here. No run waits for them, and what
-  takes a minute is asked less often. `work` has the numbers of the parts of the map that was sent last, and its commit.
+  takes a minute is asked less often. `work` has the numbers of the parts of the map that goes out with it, and its commit. If something
+  lands while the map is asked for, the one before stays, and all of it is asked again with the next look.
+- **Whose work:** that of every repository of the project, also of one without code, such as its documentation. That one is in no map. Outside the
+  map only what somebody has named belongs to a project: in the settings of the repository or of the folder around it (`.harness.toml`), or once
+  with `harness work config --project`. That it lies beside one, or that a ticket of the project was once worked on there, isn't enough.
 - **Where to:** Colophon takes each body by itself (`colophon project view put KEY map|ways|work|live`), and the project's page there draws it.
   As long as the program `colophon` on that machine doesn't know that call, all projects stand on one page of the workspace that is signed
   in, `project-map`, and the machine that writes the tickets publishes it. It is private, always, and after each send it is opened once
@@ -108,9 +112,10 @@ The same graph goes to a page by itself, with the map of the program (`harness w
   it, with why. What is about all pages at once goes to the lead of the harness. `harness desk graph` says in its last line when it went out
   last, or since when it doesn't and why.
 - **If a page stands still:** once an hour the machine that sends asks Colophon what is on each page, and compares it with the project itself.
-  Its map is old if something landed more than an hour ago that the map lacks, by the log that Git keeps of the main line. Its work is old if an
-  open piece moved more than an hour ago and the page doesn't know it. Then it lies on the desk of whoever leads that project, once, until the
-  page moves again. A quiet project is no fault, and of a page that can't be read it says nothing.
+  Its map is old if the main line has something that the map lacks. Its work is old if other pieces are open than on the page, or one has moved
+  since. What a page lacked is kept for the next look. If the same page still lacks something an hour later, it lies on the desk of whoever leads
+  that project, once, until the page moves again. A quiet project is no fault. While nobody can read a page, what its lead has heard stays, and
+  nothing new is said.
 
 What was sent and where the parts of each map lie is kept in `views/` in the state folder. Without `places.json` there a part lies somewhere else
 in the next drawing.

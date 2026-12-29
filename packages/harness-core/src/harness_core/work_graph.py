@@ -394,7 +394,7 @@ class Look:
                 full = dict(zip(names, who_has.commits_of(runs.repo, names), strict=True))  # fmt: skip
                 there = {one for one in full.values() if one}
                 self.missing -= {name for name, one in full.items() if one}
-                was = tips_since(runs.repo, runs.ref)
+                was = _tips(runs.repo, runs.ref)
                 self.bare |= {hand.tip for hand in hands.values() if was.get(full[hand.tip], hand.when) < hand.when}  # fmt: skip
                 above = parity.outside(runs.repo, there, [runs.line]) if there else {}
                 self.above |= above
@@ -964,7 +964,7 @@ class Look:
         return one
 
 
-def tips_since(repo: Path, ref: str) -> dict[str, float]:
+def _tips(repo: Path, ref: str) -> dict[str, float]:
     """Since when each commit was the tip of the line, as far back as Git's own log of it goes here."""
     log = parity.read(repo, "log", "-g", "-n", "200", "--date=unix", "--format=%H%x00%gd", ref, "--")  # fmt: skip
     rows = [row.split("\0") for row in log.decode(errors="replace").splitlines() if "@{" in row]  # fmt: skip
@@ -1630,7 +1630,7 @@ def _held(held: Held, say: Callable[[str, str], str]) -> Row:
 
 def work(graph: Graph, *, inside: bool = False) -> Row:
     """The body `work` of the views of a project. No private name goes into it, unless it stays `inside`, with an agent here."""
-    texts = ([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits] + [text for unit in graph.units if unit.held for text in (unit.held.says, unit.held.acts, unit.held.does)])  # fmt: skip
+    texts = ([text for unit in graph.units for text in (unit.name, unit.says, unit.next, unit.by, unit.why, unit.who.title, unit.who.machine)] + [link.why for link in graph.links] + [wait.asks for wait in graph.waits] + [text for unit in graph.units if unit.held for text in (unit.held.says, unit.held.acts, unit.held.does)])  # fmt: skip
     fine = {text: text for text in texts if text} if inside else public(texts)
 
     def say(text: str, other: str = "") -> str:
@@ -1655,7 +1655,7 @@ def work(graph: Graph, *, inside: bool = False) -> Row:
                 "who": None if unit.closed else {
                     "title": say(unit.who.title, unit.ticket),
                     "link": unit.who.link,
-                    "machine": unit.who.machine,
+                    "machine": say(unit.who.machine),
                     "state": unit.who.state,
                     "last": round(unit.who.last),
                     **({"now": unit.who.now} if unit.who.now else {}),
@@ -1716,12 +1716,12 @@ def beside(body: Row, thread: Address, ticket: str = "", *, new: bool = False) -
 _BEFORE: Final = 40
 
 
-def live(state: Path, graph: Graph) -> Row:
+def live(state: Path, graph: Graph, first: Collection[str] = ()) -> Row:
     """The body `live`: what runs, on how many places, what comes next, and what came before. Which version runs only stands there where this
-    machine has seen it."""
+    machine has seen it. It is that of one of the repositories that are named `first`, if one of them has any."""
     found: Row = {"format": FORMAT, "made": round(graph.at)}
     every = running.All(state)
-    for repo in sorted(graph.repos):
+    for repo in sorted(graph.repos, key=lambda repo: (repo not in first, repo)):
         with suppress(HarnessError, OSError, ValueError):
             if not (runs := every.of(repo)) or not runs.tip:
                 continue
