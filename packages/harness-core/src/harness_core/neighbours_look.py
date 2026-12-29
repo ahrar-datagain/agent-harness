@@ -1216,7 +1216,7 @@ def _say_all(
     here, now = work.seen.machine, work.now
     _this_machine(db, here, now)
     names = {git: f"{REPOSITORY}{digest(git)}" for git in short}
-    db.execute("DELETE FROM parts WHERE name = ?", (PACKETS,))
+    db.execute("DELETE FROM parts WHERE name = ?1 AND EXISTS (SELECT 1 FROM parts WHERE name = ?1 AND machine = ?2)", (PACKETS, here))  # fmt: skip
     before = own(db, here)
     had = before.get(THREADS, (0, {}))[1]
     if more.get("tickets"):

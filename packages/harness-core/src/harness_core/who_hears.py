@@ -924,13 +924,13 @@ def wake(state: Path, world: World, whom: Address, lines: Mapping[str, str], now
         return False
     if not (new := _new(state, world, whom, lines)):
         return True
+    more = anew() if anew else ""
     if not fresh(world) or _stands(world, whom, returning=returning)[0] != WAKE:
         return False
     from harness_core import move_t3, move_there
 
     if not (new := claim(state, whom[1], "woke", new, now)):
         return False
-    more = anew() if anew else ""
     asks = True
     with suppress(move_there.No):
         asks = move_there.asks(whom[1])

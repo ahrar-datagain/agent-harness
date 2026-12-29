@@ -3,12 +3,12 @@ along when a conversation that is too long begins anew with a verdict or the nex
 
 Until 29 December 2026 the harness put a packet around such a message. It still lies in T3 like that, and `order_of` takes the order out."""
 
+import itertools
 import os
 import re
 import sqlite3
 from collections import Counter
 from collections.abc import Collection, Mapping
-from pathlib import Path
 from typing import Final
 
 from harness_core import readings, t3_runs, ticket_of, who_hears
@@ -139,8 +139,11 @@ _SHAPE: Final[Mapping[str, Mapping[str, str]]] = {
     _T3 + "provider_threads": dict.fromkeys(("thread_id", "updated_at", "payload_json"), "TEXT"),
     _T3 + "provider_turns": dict.fromkeys(("thread_id", "started_at", "payload_json"), "TEXT"),
     _T3 + "subagents": dict.fromkeys(("thread_id", "status"), "TEXT"),
-    _T3 + "turn_items": dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"),
+    _T3 + "turn_items": {**dict.fromkeys(("thread_id", "type", "payload_json"), "TEXT"), "ordinal": "INTEGER"},
 }  # fmt: skip
+_BY: Final = {
+    _T3 + "turn_items_thread_ordinal_idx": ("thread_id", "ordinal", "turn_item_id")
+}
 _WORKS: Final = "('pending', 'queued', 'preparing', 'starting', 'running', 'waiting')"
 _STANDS: Final = f"""
     SELECT coalesce(json_extract(t.payload_json, '$.worktreePath'), (SELECT workspace_root FROM projection_projects p WHERE p.project_id = t.project_id), '/'),
@@ -159,9 +162,11 @@ _CAME: Final = f"""
       FROM {_T3}messages m WHERE m.thread_id = ? AND m.role = 'user' ORDER BY m.created_at
 """
 _OPENED: Final = f"""
-    SELECT coalesce(json_extract(i.payload_json, '$.input'), json_extract(i.payload_json, '$.fileName'), '') FROM {_T3}turn_items i
-     WHERE i.thread_id = ? AND i.type IN ('command_execution', 'file_change', 'dynamic_tool')
+    SELECT substr(coalesce(json_extract(payload_json, '$.input'), json_extract(payload_json, '$.fileName'), ''), 1, 4000)
+      FROM (SELECT type, payload_json FROM {_T3}turn_items INDEXED BY {_T3}turn_items_thread_ordinal_idx WHERE thread_id = ? ORDER BY ordinal DESC LIMIT 1000)
+     WHERE type IN ('command_execution', 'file_change', 'dynamic_tool')
 """
+"""Its last steps. All 13,000 of a long thread took eight seconds, and the first of them are about something else by now."""
 _FILE: Final = re.compile(r"(?<![\w/.-])(?:~?/)?(?:[\w.@+-]+/)*[\w.@+-]+\.[A-Za-z]\w{0,7}\b")  # fmt: skip
 _GOES: Final = re.compile(r"\bcd\s+[\"']?([^\s\"';&]+)")
 
@@ -170,7 +175,7 @@ def along(thread: str, handed: float = 0, record: str = "") -> str:
     """What goes along if the conversation of this thread is too long to go on with. Empty if it goes on, also if nobody can say how long
     it is. A writer has `handed` something in: then nobody may have written since, and nothing else may have been begun."""
     try:
-        with t3_runs.table_reader(_SHAPE, {}, functions=("coalesce", "json_array_length", "json_extract", "max")) as db:  # fmt: skip
+        with t3_runs.table_reader(_SHAPE, _BY, functions=("coalesce", "json_array_length", "json_extract", "max", "substr")) as db:  # fmt: skip
             folder, tokens, busy, ended, last = db.execute(_STANDS, (thread,)).fetchone() or ("", 0, 0, "", "")  # fmt: skip
             came = db.execute(_CAME, (thread,)).fetchall() if tokens > LONG and not busy else []  # fmt: skip
             opened = db.execute(_OPENED, (thread,)).fetchall() if came else []
@@ -182,24 +187,28 @@ def along(thread: str, handed: float = 0, record: str = "") -> str:
     since = [at for at, text, _, _ in came if not text.startswith(who_hears.OURS) and readings.seconds(at) > handed]  # fmt: skip
     if handed and (since or readings.seconds(ended) > handed + _ENDS_S):
         return ""
-    often = Counter(name for (text,) in opened for name in _names(str(text), Path(folder)))  # fmt: skip
+    often = Counter(name for (text,) in opened for name in _names(str(text), folder))
+    there = itertools.islice((name for name, _ in often.most_common() if os.path.isfile(name)), _FILES)  # fmt: skip
     parts = {
         "Your first order": _cut(came[0][1], _ORDER),
         "What others have written to you since, the last of it": "\n\n".join(f"{at[11:16]} UTC: {_cut(text, _WORDS)}" for at, text in others[-5:]) if handed else "",
-        "Your last answer": _cut(last or "", _ORDER),
-        "The files that you had open most": "\n".join(f"- {name}" for name, _ in often.most_common(_FILES)),
+        "Your last answer": _cut(last or "", -_ORDER),
+        "The files that you had open most": "\n".join(f"- {name.removeprefix(f'{folder}/')}" for name in there),
         "Your record": record,
     }  # fmt: skip
     head = f'You begin anew with this: your conversation had {tokens:,} tokens. It is still this same thread, so read there what is missing here: `t3_thread_read(threadId="{thread}")`.'
-    return "\n\n".join([head, *(f"## {name}\n\n{text}" for name, text in parts.items() if text)])  # fmt: skip
+    return readings.told_of("\n\n".join([head, *(f"## {name}\n\n{text}" for name, text in parts.items() if text)]))  # fmt: skip
 
 
 def _cut(text: str, letters: int) -> str:
-    return text if len(text) <= letters else f"{text[:letters]} … ({len(text) - letters:,} more letters in the thread)"  # fmt: skip
+    """Its beginning, or with a number below 0 its end: a reader's verdict stands there."""
+    if len(text) <= abs(letters):
+        return text
+    more = f"({len(text) - abs(letters):,} more letters in the thread)"
+    return f"{text[:letters]} … {more}" if letters > 0 else f"{more} … {text[letters:]}"
 
 
-def _names(text: str, folder: Path) -> set[str]:
-    """The files of a command that are really there, as they are called from this folder."""
-    places = [folder, *(folder / os.path.expanduser(one) for one in _GOES.findall(text))]  # fmt: skip
-    there = {at for one in {*_FILE.findall(text)} for place in places if (at := place / os.path.expanduser(one)).is_file()}  # fmt: skip
-    return {str(at.relative_to(folder) if at.is_relative_to(folder) else at) for at in there}  # fmt: skip
+def _names(text: str, folder: str) -> set[str]:
+    """The files that a command may mean, seen from each folder that it goes to. Nobody has looked yet whether they are there."""
+    places = [folder, *(os.path.join(folder, os.path.expanduser(one)) for one in _GOES.findall(text))]  # fmt: skip
+    return {os.path.normpath(os.path.join(at, os.path.expanduser(one))) for one in {*_FILE.findall(text)} for at in places}  # fmt: skip
