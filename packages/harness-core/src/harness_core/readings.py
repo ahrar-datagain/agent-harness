@@ -147,10 +147,6 @@ _HELPED: Final = f"""
                 '$.executedModel', '$.childThreadId', '$.remoteChild.threadId') END
       FROM {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx WHERE c.thread_id = ? AND c.origin = 'app_owned'
 """
-_MENDS: Final = re.compile(
-    r"\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?)\b", re.IGNORECASE
-)
-"""In the first part of a title it says that this one writes, also if it is called a review."""
 _MARK: Final = re.compile(r"\[reading ([0-9a-f]{8})\]")
 
 
@@ -1192,7 +1188,7 @@ def helped(mine: Address) -> dict[str, str] | None:
     here: dict[str, str] = {}
     for title, by, ran, thread, there in rows:
         name = str(title or "")
-        if goes_on.reads(name) and not _MENDS.search(name.partition("·")[0]):
+        if goes_on.reads(name):
             continue
         if there:
             helpers.append((name, [(str(by), str(ran or ""))]))

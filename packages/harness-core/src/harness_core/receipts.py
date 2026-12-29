@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from urllib.parse import unquote
 
 from harness_core import (
-    files,
     fs,
     paths,
     radar,
@@ -181,20 +180,8 @@ def put_rules_in(conn: sqlite3.Connection, rules: Mapping[str, str]) -> None:
 @contextmanager
 def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False) -> Any:
     path = db_path(config, workspace)
-    if not write and not path.is_file():
-        yield None
-        return
-    if write:
-        files.ensure_private_dir(path.parent, base=config.state)
-    conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
+    with radar.workspace_store(config.state, path, _DDL, write=write) as conn:
         if write:
-            files.share_sqlite(conn)
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_DDL)
-            conn.execute("BEGIN IMMEDIATE")
             has = {r["name"] for r in conn.execute("PRAGMA table_info(receipts)")}
             for column, kind in (
                 ("unselected_importers", "INTEGER"),
@@ -204,22 +191,7 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 if column not in has:
                     conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} {kind}")
             put_rules_in(conn, RULES)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
         yield conn
-        if write:
-            conn.execute("COMMIT")
-    except BaseException:
-        if write:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-        raise
-    finally:
-        conn.close()
 
 
 def _sha256_bytes(data: bytes) -> str:

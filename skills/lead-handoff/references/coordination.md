@@ -1,17 +1,21 @@
 # Work with several agents
 
-T3 knows who gave a thread its work, and the machines tell each other. So a
-line that an agent puts on the desk reaches its lead on any machine, and
-nobody passes it on.
+The active project lead forwards owner requests, corrections and stops to
+the responsible captain immediately, before analysis or dispatch. Escalate
+to the lead only for the owner, a cross-subject decision, a problem the
+captain cannot settle or release authority.
 
-## On a new request
+## Inside a subject
+
+The captain directs this work. In a project without captains the lead does.
+Desk reports reach the agent's immediate lead across machines.
 
 - Answer a question from the relevant facts. Do not turn it into a new job.
 - A clarification, correction or pause changes the existing work. Send it to
   the thread that has the work. Do not open another one for it.
 - For a distinct outcome, run `harness work place "OUTCOME" --files PATH` first.
   If somebody already has it, write to them. A real collision is settled with
-  whoever holds the file, with a copy to the lead only if something was decided.
+  whoever holds the file. Tell whoever directs the subject what was decided.
 - Work belongs to one ticket. `harness work add FILE` says for each thing that was
   found into which ticket it belongs, and files nothing yet. The same with
   `--to TICKET` puts it there as lines. `colophon work list TICKET` shows them.
@@ -43,7 +47,7 @@ the [host rules](hosts/t3-code.md).
 | I can't go on | `harness desk say --stuck "WHY"` |
 | Something the others rely on is wrong | `harness desk say --dont "WHAT"`, for a piece with `--unit` and `--to` |
 
-| As a lead | Command |
+| As the captain or a lead without captains | Command |
 | --- | --- |
 | Answer a question or lift a don't | `harness desk answer ID "..."` |
 | A line is dealt with | `harness desk take UNIT` |
@@ -66,9 +70,8 @@ the [host rules](hosts/t3-code.md).
 
 ## At handover
 
-A due or preparing lead stops taking new commitments. Existing workers keep
-their own assignments. The successor reads the page that the old lead has
-written, runs `harness desk take-over THREAD` once, checks each open item and
-running job against what is there now, and says in a message what is missing. Keep observing the same job IDs. Take
-over cleanup duties and open disagreements by name. Never transfer a personal
-approval or silently redirect a private reply.
+The outgoing lead stops taking new commitments. The successor reads the
+page, runs `harness desk take-over THREAD` once and reports gaps in the
+transferred desk. Writers keep their assignments. Each captain tracks the
+same job IDs, cleanup duties and disagreements within the subject. Never
+transfer a personal approval or silently redirect a private reply.

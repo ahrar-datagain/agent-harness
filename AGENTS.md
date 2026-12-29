@@ -26,7 +26,8 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 
 ## Which Command When
 
-`harness --help` has one line for every command, and `harness COMMAND --help` says how to call it. What they don't say is when:
+**Project lead with captains** — Forward the owner's words to the responsible captain immediately. Keep owner contact, decisions across subjects, genuine escalations and authorized releases.
+The captain owns analysis, code, writers, provider choices and checks. In a project without captains the lead keeps those duties.
 
 - **Before new work:** `harness work place` says [who already holds it and which machine has room](docs/neighbours.md#before-a-thread-is-opened-harness-work-place).
 - **Who does what, what waits for what and what comes next:** `harness desk graph`, [one screen for the whole project](docs/graph.md). With the name
@@ -42,7 +43,7 @@ its [five questions](docs/plan.md#five-questions-for-every-part), and nothing is
 - **"Is it getting better?":** `harness numbers`, [this week against the week before](docs/numbers.md) for each project. `harness numbers why` when one got worse.
 - **Before you hand in:** `harness reach` shows [where your rule may be missing](docs/reach.md). **To read a repair:** `harness reach --users BASE..TIP` names all that uses what it changed.
 - **You have mended a mistake that a program could see:** `harness older rule RULE.yml` tries [your rule on your repair](docs/code-rules.md#a-rule-out-of-a-repair).
-- **Ready, stuck, or the owner's word is needed:** `harness desk say`. [Your lead reads it](docs/desk.md), and "ready" [brings the reader](docs/readings.md).
+- **Ready, stuck, or a decision is needed:** `harness desk say` reaches [your captain or direct lead](docs/desk.md). "Ready" [brings the reader](docs/readings.md).
 - **The owner asks "what is open?":** `harness desk open`, [in any thread](docs/owner-words.md).
 
 ## Where Code Lives

@@ -24,6 +24,11 @@ minutes since then instead of 12, so it should be about 8 minutes now. That is a
    and changes [the number in `colophon.program`](everywhere.md) for the other machines. If somebody moves the link back by hand,
    it stays there until a release brings a new program.
 
+After a version is live the script hands the [main ways](ways.md) their own ten-minute job with `harness handed run`. It compares the
+two most recent entries marked `is live`, including pictures from the browser ways with invented data. A machine with `small-db`
+does the work. The release never waits for this job. An unexpected change or a newly failing way gives the captain one line on
+the desk. `harness ways last COMMIT --json` shows the run, including any missing pictures.
+
 At the end the lead has one line [on the desk](desk.md). Visitors wait a few seconds while a part starts again. When 0.56.5 went live, none of 1,500
 requests failed, and the slowest took seven seconds. New settings can cost the requests of one or two seconds.
 

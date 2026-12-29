@@ -617,7 +617,7 @@ class _Board:
         for project in {*late, *named}:
             its, was = late.get(project, {}), named.get(project, {"at": {}, "text": ""})
             first = sorted(its, key=lambda key: ("CRITICAL" not in its[key], key))
-            why = f"Nobody works on {len(its)} ticket{'s' * (len(its) > 1)} with grave known faults (`harness older`). One agent for each, and what has one cause is repaired once: {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
+            why = f"Grave faults on {len(its)} idle ticket{'s' * (len(its) > 1)} (`harness older`). Send each to its captain. Without captains, one writer per ticket. Fix each cause once. {'; '.join(f'{key} ({its[key]})' for key in first[:8])}{f' and {len(first) - 8} more' * (len(first) > 8)}" if its else ""  # fmt: skip
             if its and why == was["text"]:
                 continue
             repos = sorted({repo for repo, name in self.row["names"].values() if name == project})  # fmt: skip

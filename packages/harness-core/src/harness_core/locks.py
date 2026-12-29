@@ -19,7 +19,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Final
 
-from harness_core import files, inbox, needs, parity, paths, radar, sensors
+from harness_core import inbox, needs, parity, paths, radar, sensors
 from harness_core.errors import HarnessError
 from harness_core.leak.git import object_batch
 
@@ -100,24 +100,8 @@ def open_db(
 def _open_store(
     config: paths.HarnessPaths, path: Path, *, write: bool = False
 ) -> Generator[Any]:
-    if not write and not path.is_file():
-        yield None
-        return
-    if write:
-        files.ensure_private_dir(path.parent, base=config.state)
-    conn = files.open_sqlite(path, write=write, timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("PRAGMA busy_timeout=5000")
+    with radar.workspace_store(config.state, path, _DDL, write=write) as conn:
         if write:
-            files.share_sqlite(conn)
-            conn.execute("PRAGMA synchronous=NORMAL")
-            conn.executescript(_DDL)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-            conn.execute("BEGIN IMMEDIATE")
             columns = conn.execute("PRAGMA table_info(migration_slots)").fetchall()
             new = {"folder", "given_by", "asked"}
             for name in new - {column["name"] for column in columns}:
@@ -125,17 +109,6 @@ def _open_store(
                     f"ALTER TABLE migration_slots ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
         yield conn
-        if write:
-            conn.execute("COMMIT")
-    except BaseException:
-        if write:
-            try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-        raise
-    finally:
-        conn.close()
 
 
 def parse_ttl_seconds(raw: str | int) -> int:

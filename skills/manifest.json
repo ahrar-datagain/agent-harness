@@ -4,9 +4,9 @@
   "skills": {
     "centaur": [
       {
-        "bytes": 7396,
+        "bytes": 7909,
         "path": "SKILL.md",
-        "sha256": "0ee4cdf216f5e6fa92ea015c2b53820844dd947532b969a5870bb3c06eb68f0f"
+        "sha256": "32f4265d8656be21afd1f61710495b0e74180e6479ef306fffcfb1c81c43109f"
       },
       {
         "bytes": 6212,
@@ -19,14 +19,14 @@
         "sha256": "7e7890e50a644c71257064394ac6edcbebd7b87f151302a39eeca173bcaef9be"
       },
       {
-        "bytes": 9795,
+        "bytes": 9947,
         "path": "references/hands-free.md",
-        "sha256": "2c938409d8310a415fbf8297b918035c708d0610270ee040a3725e66469184db"
+        "sha256": "744766fa21634ecc01a232c2ca5f29244514fa86975e6f277d252cd962235664"
       },
       {
-        "bytes": 9750,
+        "bytes": 8284,
         "path": "references/lead-playbook.md",
-        "sha256": "fa1e1e71e84e06af5cd7a26c28f4b85f2b8632144b5da42ef6b1c9fcf92f1600"
+        "sha256": "b4cb7515e93a39b797bf09b3585f8777ba650f09c404e54d94a3bbc426a6635f"
       },
       {
         "bytes": 4537,
@@ -97,24 +97,24 @@
     ],
     "lead-handoff": [
       {
-        "bytes": 6481,
+        "bytes": 5778,
         "path": "SKILL.md",
-        "sha256": "aba08ddf65576f5f2969fc48d3ef2856f537c76c1e3e5a0256044878db027a84"
+        "sha256": "9907fd232e6aec1a1d5e0d3774e335d4d8572418bfcc49c1008cb9a123c07cbc"
       },
       {
-        "bytes": 3974,
+        "bytes": 4126,
         "path": "references/coordination.md",
-        "sha256": "27ec2c5f4a28a98003e68b51df8cd57d556dd5b2ac24b26586a14c7bb818b3c2"
+        "sha256": "0302956ab231aeeb584226f838999ab0b1b8b2948c5d8a78f9e58ed23e785b16"
       },
       {
-        "bytes": 3926,
+        "bytes": 4201,
         "path": "references/hosts/t3-code.md",
-        "sha256": "98d42ddd574792dd70d685c45fc7e6621df718f0e7d2752b32d2db71fa09a40d"
+        "sha256": "eeb33ed20aaa2c8fe7f8283216af3e79e70d481ae45eda1f6c5ab0d40dd77c8a"
       },
       {
-        "bytes": 2644,
+        "bytes": 2859,
         "path": "references/record.md",
-        "sha256": "24752b778d89f4a9a8f527d53720997342a8fa51afe945db86eb9a989e7a97d4"
+        "sha256": "a790373f453b57874cd002cdae6f0147da4535aefbc012a656ffbc0c330e4a8e"
       }
     ],
     "move-thread": [

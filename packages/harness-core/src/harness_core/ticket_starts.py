@@ -31,6 +31,7 @@ from harness_core import (
     paths,
     places,
     places_files,
+    start_provider,
     threads,
     ticket_back,
     ticket_of,
@@ -87,7 +88,7 @@ class Rules(NamedTuple):
     minutes: int = 30
     """After that a silence of so many minutes counts as one."""
     model: str = ""
-    """As `provider/model`. Empty: the one with which the lead works."""
+    """An explicit provider/model takes precedence over the owner’s temporary default."""
 
 
 def rules(place: Row, project: str) -> Rules | None:
@@ -683,7 +684,7 @@ class Starts:
         title = f"{key} · {threads.one_line(ticket['summary'], 100)}"
         text = first_words(key, row, ticket, found, self.world.titles.get(lead, ("", 0.0))[0] if lead else "")  # fmt: skip
         try:
-            call, why = self._place(lead, repos, model, number, title, text)
+            call, why = self._place(lead, repos, model, number, title, text, pinned=bool(its.model))  # fmt: skip
         except handed.No as no:
             self.cannot(key, no.said.rstrip("."))
             return
@@ -710,7 +711,7 @@ class Starts:
         self._launches(key, self.rows[key])
 
     def _model(self, its: Rules, lead: Address | None) -> Row:
-        """The model that the project has named, or else the one with which its lead works, or whoever worked here last."""
+        """The project pin or the fallback to use if no temporary preference applies."""
         if its.model:
             instance, _, name = its.model.partition("/")
             return {"instanceId": instance, "model": name}
@@ -721,24 +722,24 @@ class Starts:
         found = [model for who in near[:5] if (model := threads.about(who[1])[1])]
         return found[0] if found else {}
 
-    def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str) -> tuple[Row, str]:  # fmt: skip
+    def _place(self, lead: Address | None, repos: Sequence[str], model: Row, number: str, title: str, text: str, *, pinned: bool = False) -> tuple[Row, str]:  # fmt: skip
         """On which machine it begins and from which commit. Where this machine has the project as well, it is the same choice as for a lead
         that opens a thread with `auto`. Otherwise confirm a place on the machine with room before handing it out. The complete
         replacement leaves out `environmentId` on purpose for a confirmed start on this machine."""
         all_, here = self.offers(), self.world.here
         on = [here, *([lead[0]] if lead else ()), *sorted(all_.offers)]
         found = {m: one for m in dict.fromkeys(on) if (one := self.project(m, repos)[0])}  # fmt: skip
-        if not found or not model:
+        wish = start_provider.read(self.config, self.now)
+        provider = wish.provider if not pinned and wish.covers(repos) else ""
+        if provider:
+            found = {m: p for m, p in found.items() if wish.covers(p["repos"])}
+        if not found or not (model or provider):
             why = "nobody knows with which model" if found else "no machine has a project in T3 with exactly its repositories"  # fmt: skip
             raise handed.No("starts_nowhere", why)
         try:
-            machine = (
-                here
-                if here in found
-                else places.remote_project(
-                    self.config, all_, here, found, model, self.now
-                )
-            )
+            machine = here
+            if here not in found:
+                machine, model = places.remote_project(self.config, all_, here, found, model, self.now, provider)  # fmt: skip
         except (places_files.Stays, *neighbours.broken()) as exc:
             return {}, f"No confirmed place for its agent. {_reason(exc)}"
         project = found[machine]
@@ -751,7 +752,11 @@ class Starts:
         if machine == here:
             payload: Row = {"tool_name": places.LAUNCH, "tool_input": call}
             said = places.decide(
-                self.config, payload, lead[1] if lead else MADE, self.now
+                self.config,
+                payload,
+                lead[1] if lead else MADE,
+                self.now,
+                pinned=not provider,
             )
             inside = _table(_table(said).get("hookSpecificOutput"))
             call = _table(inside.get("updatedInput"))
@@ -760,6 +765,11 @@ class Starts:
                     "additionalContext"
                 ) or "No confirmed place for its agent. It will try again."
             call.setdefault("environmentId", here)
+        if not call.get("modelSelection"):
+            return {}, "No eligible writer is available for this ticket."
+        chosen = call["modelSelection"]
+        if isinstance(chosen.get("options"), dict):
+            call["modelSelection"] = chosen | {"options": [{"id": k, "value": v} for k, v in chosen["options"].items()]}  # fmt: skip
         return call, ""
 
     def _launches(self, key: str, row: Row) -> None:
