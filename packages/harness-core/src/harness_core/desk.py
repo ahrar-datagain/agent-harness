@@ -516,7 +516,7 @@ class World:
         if ask.over or self.mark(ask.id).over >= ask.at or self.dropped(ask):
             return False
         if ask.kind == RESTS:
-            return True
+            return self.rests(ask.sender)
         if ask.kind in _STILL:
             return self._wanted(ask)
         line = self.newest.get((self.now(ask.sender), ask.unit))
@@ -527,6 +527,11 @@ class World:
         if self.mark(line.key).said not in (LIVE, LANDED):
             return True
         return ask.at > line.at and (ask.kind == DONT or ask.when > end)
+
+    def rests(self, who: Address) -> bool:
+        """Whether its last turn has ended by itself and it isn't on its way to another machine. Before somebody is woken T3 is asked again
+        (`who_hears.fresh`), and by then it can have gone on, been stopped or been settled."""
+        return self.states.get(who, self.rested.get(who)) in ENDED and who not in self.moving  # fmt: skip
 
     def _wanted(self, ask: Ask) -> bool:
         """Whether a thread that stands still has anything left to do. Whoever has handed in has nothing, unless its reader has said no or
@@ -929,7 +934,7 @@ def _rests(world: World) -> None:
     owes: dict[Address, Ask] = {}
     for who, (_, words) in world.still.items():
         lead = who_hears.leads(world, who)
-        if not lead or states.get(who) not in ENDED or who in world.moving:
+        if not lead or not world.rests(who):
             continue
         wrote, at = last[lead, who]
         if wrote > last[who, lead][0]:

@@ -191,7 +191,7 @@ _REPORTED: Final = f"""
      WHERE c.thread_id = k.value AND c.completed_at >= ?2 AND c.completion_delivery_state IN ('delivered', 'acknowledged') AND child IS NOT NULL
      GROUP BY 1, 2, 3
     UNION ALL
-    SELECT m.thread_id, {_json("m", "notification.threads[0].environmentId")}, {_json("m", "notification.source.launchedThreadId")} launched,
+    SELECT m.thread_id, coalesce({_json("m", "notification.threads[0].environmentId")}, ?3), {_json("m", "notification.source.launchedThreadId")} launched,
            max(m.updated_at)
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.role = 'user' AND m.updated_at >= ?2 AND launched IS NOT NULL
@@ -429,7 +429,8 @@ class Ends(NamedTuple):
     heard: dict[tuple[str, Address], float]
     """Who has written to them."""
     told: dict[tuple[str, Address], float]
-    """When T3 itself has told a thread of the end of a helper, or of the first turn of one that it had launched."""
+    """When T3 itself has told a thread of the end of a helper, or of the first turn of one that it had launched. T3 often names no machine
+    for one that is on the same."""
 
 
 def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
