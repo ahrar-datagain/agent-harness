@@ -340,9 +340,18 @@ def answers(state: Path, repo: Path, commits: Sequence[str], below: Sequence[str
             under[x] |= under.get(parent, 0)
             ends_at[x] |= ends_at.get(parent, {parent})
 
+    deep = defaultdict[str, set[str]](set)
+    for low, dots, tip in (one.partition("..") for w in words if w.yes for one in w.ids):  # fmt: skip
+        if dots and tip in above and low in have and low not in above and low not in ends_at[tip]:  # fmt: skip
+            deep[tip].add(low)
+    # harness: allow-loop-io the pieces of which a part is on the line already, 8 in 30 days
+    for tip, lows in deep.items():
+        ends_at[tip] |= lows - parity.outside(repo, lows, [tip]).keys()
+
     def named(w: Word) -> tuple[int, int]:
         """What a word names, and the end of each range that a yes can't count for. Two forms of a piece, `OLD..NEW`, aren't one below
-        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader."""
+        the other: between them lies what others have made meanwhile. And what was merged into a range has its own reader. If a part of a piece
+        is `below` already, its range begins deeper there."""
         its = unclear = 0
         for one in w.ids:
             low, dots, high = one.partition("..")
