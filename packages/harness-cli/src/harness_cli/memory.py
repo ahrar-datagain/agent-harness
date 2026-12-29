@@ -66,7 +66,7 @@ _HINTS: Final = {
     "memory_note_has_credential": ("The note holds a token-shaped value at the place given. Take the value out and say where it is kept instead."),
     "memory_private_list_required": (
         "A machine-wide note must pass the leak scan with the private list, and there is no list to scan with "
-        "({where}). On other machines than the one that keeps the notes of all, that one has to be set: docs/memory.md."
+        "({where}). If another machine keeps shared notes, set commits = true under [machines.NAME] for that machine in host.toml."
     ),
     "memory_note_stays": (
         "A line of the note looks like a credential, so the note would go to no other machine. It was not sent. Take the "
@@ -78,7 +78,7 @@ _HINTS: Final = {
     ),
     "memory_note_elsewhere": (
         "This is a copy of a note that another machine has kept for all, and none is set here for that any more. So nothing "
-        "was retired or taken back. docs/memory.md says how one is set."
+        "was retired or taken back. Set commits = true under [machines.NAME] for that machine in host.toml."
     ),
     "memory_note_not_shareable": (
         "The note does not pass the leak scan with the private list at the place given, so it cannot be machine-wide. Record it in the project, or take the finding out."
