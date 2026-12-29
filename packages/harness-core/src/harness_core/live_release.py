@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from harness_core import calm_git, desk, files, landing, live, live_setup, own_changes, ways, who_read, workspace_policy
+from harness_core import calm_git, desk, files, landing, live, live_pair, live_setup, own_changes, ways, who_read, workspace_policy
 from harness_core.promotion import Release, Version
 
 type Row = dict[str, Any]
@@ -88,9 +88,14 @@ class Project:
             lands = landing.Lands(self.config, root)
             lands.kept["watch"] = own_changes.identity(root)
             direct = set(calm_git.look(root, "rev-list", "--first-parent", pin, "--").decode().split())
+            squashes = live_pair.squashes(root, lands.kept.get("came_as", {}), direct)
             words = its.verdicts(direct)
             prior = {x.ids[0] for x in words if not x.yes and x.ids[0] in direct} - since.keys() - {base}
-            answers = who_read.answers(state, root, [*since, base, *prior], [], words, now, lets_in=True, answered=its.reads.answered())
+            targets = [*dict.fromkeys([*since, base, *prior, *squashes])]
+            answers = who_read.answers(state, root, targets, [], words, now, lets_in=True, answered=its.reads.answered())
+            for source, commit in squashes.items():
+                if commit in since and answers[commit].state == who_read.NOBODY and answers[source].state == who_read.YES:
+                    answers[commit] = answers[source]
             live.joined(lands, its, pin, since, answers)
             refused |= any(x.state in (who_read.NO, who_read.LOOK) for x in answers.values())
             approved &= all(answers[x].state == who_read.YES or len(one.parents) == 2 and not one.files for x, one in since.items())
