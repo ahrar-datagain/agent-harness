@@ -249,10 +249,14 @@ def carried(repo: Path, live: str, commits: Collection[str]) -> set[str]:
     return {oid for (oid, _), (has, many) in stands.items() if many >= _ENOUGH and has >= _MOST * many}  # fmt: skip
 
 
+COUNTS: Final = 2
+"""One more whenever `stands_there` counts in another way."""
+
+
 def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Collection[str] = ()) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
     """Of each commit and a later one: of the lines that the first has added, how many stand in the second in the same file, and how many
-    they are. One that stood in the file before says nothing of whether the commit has come. `without` are files that count for nothing. Git is
-    asked twice, however many they are."""
+    they are. Each counts once, however often the commit has it, and one that stood in the file before says nothing of whether the commit has
+    come. `without` are files that count for nothing. Git is asked twice, however many they are. Whoever keeps the answer keeps `COUNTS` too."""
     if not pairs:
         return {}
     added = defaultdict[str, dict[str, list[bytes]]](lambda: defaultdict(list))
@@ -268,7 +272,7 @@ def stands_there(repo: Path, pairs: Collection[tuple[str, str]], *, without: Col
     there = {at: {*map(bytes.strip, body.splitlines())} for at, body in blobs(repo, wanted)}  # fmt: skip
     found: dict[tuple[str, str], tuple[int, int]] = {}
     for oid, live in pairs:
-        new = [(path, row) for path, rows in added.get(oid, {}).items() for row in rows if row not in there.get((f"{oid}^", path), ())]  # fmt: skip
+        new = {(path, row) for path, rows in added.get(oid, {}).items() for row in rows if row not in there.get((f"{oid}^", path), ())}  # fmt: skip
         if new:
             found[oid, live] = sum(row in there.get((live, path), ()) for path, row in new), len(new)  # fmt: skip
     return found

@@ -1817,9 +1817,11 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
             continue
         itself = {*parity.read(repo, "rev-list", "--first-parent", live).decode().split()}  # fmt: skip
         said_new = {x for x in full if found.mark(_itself(x)).said}
-        full = {x: came.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}  # fmt: skip
+        squashed = [oid for oid in full.values() if came.get(oid)]
+        here = dict(zip(squashed, who_has.commits_of(repo, [came[oid] for oid in squashed]), strict=True)) if squashed else {}  # fmt: skip
+        full = {x: here.get(oid) or oid for x, oid in full.items() if x in said_new or oid not in itself}  # fmt: skip
         tips = {*full.values()} - {""}
-        known_ = {oid for x, oid in full.items() if x.when >= begins}
+        known_ = {oid for x, oid in full.items() if x.said >= begins}
         sees, version = bool(runs.tip) or not runs.sees, runs.tip or live
         on = _on(repo, tips, live, now, known_)
         there = on if version == live else _on(repo, on, version, now, known_)

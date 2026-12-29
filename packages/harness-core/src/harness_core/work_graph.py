@@ -470,10 +470,11 @@ class Look:
 
     def _asks_git(self, repo: Path, line: str, pairs: Collection[tuple[str, str]]) -> dict[tuple[str, str], tuple[int, int]]:  # fmt: skip
         """What `stands_there` says of two commits holds as long as there are commits, so Git is asked for the new ones only. A look that
-        comes every minute would compare thousands of lines each time otherwise."""
-        file = self.state / "graph" / "stands.json"
+        comes every minute would compare thousands of lines each time otherwise. If nothing can be kept, the graph is right all the same, only
+        later."""
+        file, name = self.state / "graph" / "stands.json", f"{line} {older_git.COUNTS}"
         try:
-            known: Row = cast(Row, files.read_state(file)).get(line, {})
+            known: Row = cast(Row, files.read_state(file)).get(name, {})
         except HarnessError, AttributeError:
             known = {}
         new = [(one, other) for one, other in pairs if f"{one} {other}" not in known]
@@ -483,12 +484,11 @@ class Look:
             known |= {f"{one} {other}": [*has.get((one, other), (0, 0))] for one, other in new}  # fmt: skip
 
             def keep(before: Any) -> Any:
-                # One line for each repository. An older one is asked for by nobody any more.
+                """One line for each repository. An older one is asked for by nobody any more."""
                 kept = cast(dict[str, Row], before or {})
-                last = {name: row for name, row in kept.items() if row.get("repo") != str(repo)}  # fmt: skip
-                return {**last, line: {**known, "repo": str(repo)}}
+                last = {one: row for one, row in kept.items() if row.get("repo") != str(repo)}  # fmt: skip
+                return {**last, name: {**known, "repo": str(repo)}}
 
-            # The graph is right without it, only later.
             with suppress(HarnessError, OSError):
                 files.ensure_private_dir(file.parent, base=self.state)
                 files.update_state(file, keep)
