@@ -93,7 +93,8 @@ def _joined(texts: Iterable[str]) -> str:
 
 
 def _places(ask: Ask) -> str | Row:
-    """Only before a launch or delegation: where it starts. No answer leaves the call alone."""
+    """Only before a launch or delegation: where it starts. No answer leaves the call alone. Gemini's engine may merge what it
+    gets back into the call, so what stood there as `auto` has to be replaced by this machine."""
     from harness_core import paths, places, waiting
 
     thread = os.environ.get("T3CODE_THREAD_ID", "")
@@ -105,7 +106,7 @@ def _places(ask: Ask) -> str | Row:
         name, args = waiting.asked(payload)
         if acp and name == f"mcp_t3-code_{places.DELEGATE}":
             name, direct = places.DELEGATE, True
-        if name not in (places.LAUNCH, places.DELEGATE):
+        if name not in (places.LAUNCH, places.DELEGATE, places.BULK):
             return ""
         payload = {**payload, "tool_name": name, "tool_input": args}
     answer = places.decide(paths.resolve(), payload, thread, time.time(), ask.deadline)
@@ -116,8 +117,6 @@ def _places(ask: Ask) -> str | Row:
         if acp:
             updated = inside.pop("updatedInput")
             if direct:
-                # Even an engine merging overwrite into the input must replace
-                # target.environmentId = auto. T3 treats its own id as local.
                 from harness_core import threads
 
                 target = updated.get("target", {})
