@@ -1444,7 +1444,7 @@ def _next(its: Known, one: Reading) -> str:
         return f"{said} Send it now as well: {wakes}"
     if one.state == GO:
         return f"{one.unit} is read: GO by {by} on {commit}. A later commit needs a reading of its own. Your lead has it on the desk.{'' if one.why else ' There is nothing to send.'}"
-    again = "`harness desk say --ready` with its five sentences once more"
+    again = f"`harness desk say --ready --unit {shlex.quote(one.unit)}` with its five sentences once more"
     if one.state == VOID and one.why.startswith(TAKEN):
         return f"{one.unit}, {commit}: {one.why}. Its verdict comes to you by itself, and there is nothing for you to do."
     if one.state == VOID and one.why == NEEDLESS:
