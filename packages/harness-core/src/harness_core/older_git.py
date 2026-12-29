@@ -90,7 +90,6 @@ def blobs(repo: Path, wanted: Iterable[At]) -> Generator[tuple[At, bytes]]:
     """A single request per batch, including names which need not be in that version."""
     for batch in batched(dict.fromkeys(wanted), 128):
         data = os.fsencode("".join(f"{rev}:{path}\0" for rev, path in batch))
-        # harness: allow-loop-io one batch of files, not one request per fault
         raw = parity.read(repo, "cat-file", "--batch", "-Z", data=data)
         start = 0
         for key in batch:
@@ -159,7 +158,6 @@ def reverts(text: str) -> set[str]:
 def _brought(repo: Path, names: Collection[str]) -> set[str]:
     """These commits, and of a merge everything that came in with it."""
     full = {*who_has.commits_of(repo, sorted(names))} - {""} if names else set[str]()
-    # harness: allow-loop-io once for each commit that was taken back, two in the largest repository in 60 days
     return full.union(*(parity.read(repo, "rev-list", one, f"^{one}^1", "--", missing=True).decode().split() for one in full))  # fmt: skip
 
 
@@ -200,7 +198,6 @@ def undone(repo: Path, base: str, commit: str, by: Collection[str]) -> bool:
     came = lines_(base, commit)[b"+"]
     if len(came) < _ENOUGH:
         return False
-    # harness: allow-loop-io once for each commit that took something back, two in the largest repository in 60 days
     return any(len(came & (went[b"-"] - went[b"+"])) >= _MOST * len(came) for went in (lines_(f"{one}^1", one) for one in by))  # fmt: skip
 
 

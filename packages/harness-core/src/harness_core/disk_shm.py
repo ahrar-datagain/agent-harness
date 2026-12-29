@@ -44,7 +44,6 @@ def _births(folders: Mapping[str, Row], until: float) -> dict[str, float]:
         left = until - time.monotonic()
         if left <= 0:
             raise TimeoutError
-        # harness: allow-loop-io one stat per batch of top-level names, never per file
         done = subprocess.run(
             ["stat", "-c", "%d %i %.9W", "--", *group],
             capture_output=True,

@@ -247,7 +247,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 "evaluator_identity_source",
             ):
                 if name not in disp_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                     )
@@ -271,22 +270,18 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("visual_receipts", vis_cols),
             ):
                 if "author_model" not in columns:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN author_model TEXT")
                 if "author_ids_json" not in columns:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN author_ids_json TEXT NOT NULL DEFAULT '[]'"
                     )
             for column, kind in (("host_model", "TEXT"), ("host_model_at", "INTEGER")):
                 if column not in vis_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE visual_receipts ADD COLUMN {column} {kind}"
                     )
             for column in ("issuer_ids_json", "reviewer_ids_json"):
                 if column not in disp_cols:
-                    # harness: allow-loop-io bounded one-time DDL migration
                     conn.execute(
                         f"ALTER TABLE review_dispatches ADD COLUMN {column} TEXT NOT NULL DEFAULT '[]'"
                     )
@@ -299,7 +294,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("dispatch_id", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in vis_cols:
-                    # harness: allow-loop-io bounded one-time DDL schema migration
                     conn.execute(
                         f"ALTER TABLE visual_receipts ADD COLUMN {col_name} {col_ddl}"
                     )
@@ -616,7 +610,6 @@ def _expand_target_paths(
         else:
             expanded.add(clean)
     for repo, under in folders.items():
-        # harness: allow-loop-io one command per repository, however many folders
         prefix = "" if repo == ws else repo.relative_to(ws).as_posix() + "/"
         expanded.update(f"{prefix}{name}" for name in _tracked_under(repo, under))
     return sorted(expanded)

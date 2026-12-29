@@ -216,7 +216,6 @@ def _tickets(root: Path, text: str) -> str:
         if not colophon_tickets.read_workspace_config(root):
             return ""
         for key in list(dict.fromkeys(_TICKET.findall(text)))[:5]:
-            # harness: allow-loop-io at most five, and only what a commit names
             issue = colophon_tickets.view_issue(key) or {}
             said = [str(issue.get(part) or "") for part in ("title", "description")]
             out.append(f"{key}: {' '.join(said)[:1500]}")

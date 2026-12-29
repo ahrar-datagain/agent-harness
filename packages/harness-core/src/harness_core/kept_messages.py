@@ -301,7 +301,6 @@ def _find(state: Path, here: str, names: Collection[str], now: float, back: floa
     if new:
         known = places(state)
         with _writing(state, wait) as db:
-            # harness: allow-loop-io what could not be sent since the last look, mostly one
             for call in new:
                 _keep(db, call, known, now)
     if looks and not 0 <= now - row[1] < LOOKS_BACK_S / 2:
@@ -460,13 +459,11 @@ def _tells(state: Path, here: str, rows: Collection[Kept], now: float) -> None:
     for row in rows:
         mine = here, row.thread
         of[who_hears.whose(world, mine, row.wrote) if row.how else threads.follow(world.moves, mine)].append(row)  # fmt: skip
-    # harness: allow-loop-io whoever has something that is an hour old, a few at most
     for whom, its in of.items():
         lines = {f"kept:{own[0].id}:{_level(own[0], now)}": line for line, own in _lines(its, world, now)}  # fmt: skip
         if whom[0] != here:
             # Only their own machine can tell them, and there is one way to it already.
             text = "\n".join(lines.values())
-            # harness: allow-loop-io the same few
             with _writing(state) as db:
                 _insert(db, Kept(token_hex(3), "", *whom, _digest(text), text, now, now, 0, OPEN, "", LATE))  # fmt: skip
         elif who_hears.reach(world, whom).how == who_hears.WAKE:
@@ -516,7 +513,6 @@ def _goes(config: paths.HarnessPaths, now: float) -> None:
         of[row.machine].append(row)
         first.setdefault((row.thread, row.dest), row.wrote)
     mine = neighbours.name_here(state) or here
-    # harness: allow-loop-io one visit to each machine that something waits for, a handful at most
     for machine, rows in of.items():
         said: Row = {}
         why = "this machine has no way of its own to that one"
@@ -660,7 +656,6 @@ def _give(state: Path, rows: Sequence[_One], now: float, said: dict[str, list[st
     for row in sorted(rows, key=lambda one: one.wrote):
         if row.id not in said:
             of[row.thread].append(row)
-    # harness: allow-loop-io at most AT_ONCE threads get something, each by a command of T3
     for thread, its in of.items():
         one, full = there.get(thread), recent >= AT_ONCE or time.time() - now > GIVES_S
         if thread in look.moved:

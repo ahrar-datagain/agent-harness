@@ -590,7 +590,6 @@ def _from_message(said: Row, all_: list[Row]) -> str:
         more: Row = {"at": said["at"], "thread": said["thread"]}
         more |= {"what": f"{kind} that a person typed into a message"}
         try:
-            # harness: allow-loop-io at most five, and nearly always one
             done = vault.take(conf, f"chat {kind}", fields=fields, **more)
             all_.append(done)
         except HarnessError as exc:

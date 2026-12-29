@@ -436,7 +436,6 @@ def _tells(state: Path, world: World, now: float) -> str:
         if not line.tip or line.key in notes:
             handins[to].append(line)
     reached, tried, known = set[Address](), set[Address](), set[str]()
-    # harness: allow-loop-io a few leads at most, one message for each, and no more after LONG_S
     for lead in dict.fromkeys([*of, *handins]):
         if time.monotonic() - began > LONG_S:
             break

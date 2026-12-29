@@ -1253,7 +1253,6 @@ def unread(state: Path, now: float) -> None:
             of.setdefault(root, []).append(row)
     file = state / "waiting/unread.json"
     told = cast(list[str], files.read_state(file, default=[]))
-    # harness: allow-loop-io the projects of this machine in which a message has waited for an hour, a few at most
     for root in sorted({*of, *told}):
         why = ""
         if rows := of.get(root):

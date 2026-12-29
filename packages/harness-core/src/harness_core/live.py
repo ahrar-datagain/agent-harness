@@ -380,7 +380,6 @@ def between(root: Path, old: str, new: str) -> dict[str, _Commit]:
         head, _, its = part.partition("\2")
         id_, parents, title, text = head.split("\0", 3)
         found[id_] = _Commit(parents.split(), title, text, [*filter(None, its.splitlines())])  # fmt: skip
-    # harness: allow-loop-io hardly anybody ever joins more than two at once
     for id_, one in found.items():
         if len(one.parents) > 2:
             its = calm_git.look(root, "diff-tree", "-r", "-m", "--name-only", "--no-commit-id", id_)  # fmt: skip
@@ -579,7 +578,6 @@ def _tools(root: Path, how: Plan, commit: str) -> dict[str, str]:
 
 def _says_no(root: Path, commit: str, tools: Mapping[str, str], env: Mapping[str, str], log: Path) -> dict[str, str]:  # fmt: skip
     with _files_of(root, commit) as at:
-        # harness: allow-loop-io four commands at most
         all_ = {name: call(command, at, env, QUICK_S, log) for name, command in tools.items()}  # fmt: skip
     return {name: _first_said(said) for name, said in all_.items() if _ended(name, said) != 0}  # fmt: skip
 
@@ -1079,7 +1077,6 @@ class Go:
             return False
         for place in sorted(where):
             its = [x for x in worse.values() if _of_place(x, one.places) == place]
-            # harness: allow-loop-io once for each place that is worse
             said = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
             now = self._now_live(one)
             back = now and now.places.get(place) == one.old
@@ -1123,7 +1120,6 @@ class Go:
             self._says(one, f"WORSE, and `back` would also take what somebody has sent by hand: {_where(hand)}. Decide now. {bars} Seen: {one.why}")  # fmt: skip
             return
         began, said = self.clock(), Said(0, "", "")
-        # harness: allow-loop-io once, or once for each place where it runs
         for place in its if hand else [""]:
             last = call(self.how.back, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
             said = last if said.code == 0 else said
@@ -1156,7 +1152,6 @@ class Go:
             by_hand = bool(others) and want not in others
             if forward and not by_hand and now.places[place] != want or not forward and now.places[place] == one.new:  # fmt: skip
                 before = _looks(self.root, self.how, one, self._log(one))
-                # harness: allow-loop-io once for each place that was away
                 said = call(command, self.root, self._env(one, place), self.how.limit_s, self._log(one), leaves=True)  # fmt: skip
                 there = self._now_live(one)
                 if not there or place in there.away:
@@ -1182,7 +1177,6 @@ class Go:
         who_hears.matter(state, self._part(one), "", "")
         if one.told:
             with suppress(*neighbours.broken()), desk.writing(state) as db:
-                # harness: allow-loop-io one line for each writer of this version
                 for thread in one.told:
                     desk.reports(db, f"{self._part(one)}.{thread}", None, {})
             one.told = []
@@ -1202,7 +1196,6 @@ class Go:
             who = {*who_made.threads_of(self.root, its[-50:], 5).values()} - {""}
             at = time.time()
             with desk.writing(state) as db:
-                # harness: allow-loop-io one line for each writer of this version
                 for thread in who:
                     to: Address = (here, thread)
                     desk.reports(db, f"{self._part(one)}.{thread}", to, {"LIVE": (said, at)})  # fmt: skip
@@ -1232,7 +1225,6 @@ def look(state: Path, world: desk.World, now: float) -> None:
             if how := _goes_live(root):
                 landing.begins(config, root, now)
                 if mine(config, how):
-                    # harness: allow-loop-io a small file for each repository, and more only where it has the table
                     due(config, root, how, world, now)
                     landing.due(config, root, now)
 
@@ -1250,7 +1242,6 @@ def due(config: paths.HarnessPaths, root: Path, how: Plan, world: desk.World, no
     """Begin where something has changed. While somebody is at work this look doesn't count, because they may end without taking what is new."""
     last = store(config, root).with_name(_LOOKED)
     before = cast(Row, files.read_state(last, default={}))
-    # harness: allow-loop-io one question is open at a time
     for one in runs(config, root):
         if one.state == ASKS and not one.yes:
             _hears(config, root, world, one)

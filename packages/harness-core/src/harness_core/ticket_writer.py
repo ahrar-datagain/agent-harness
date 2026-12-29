@@ -228,7 +228,6 @@ class Run:
                 # Before the change is known as heard, because what comes of it is noted here.
                 self.starts.hears(change)
                 if change.get("via") == ticket_back.SCREEN and name not in words:
-                    # harness: allow-loop-io a person writes a few of these in a day
                     if said := ticket_back.heard(change, self.projects(), self.place.get("user", "")):  # fmt: skip
                         words[name] = said
             self.kept[_FEED] = {"next": page["next"]}
@@ -303,7 +302,6 @@ class Run:
             why = away
             if not away:
                 try:
-                    # harness: allow-loop-io only the tickets on which something has happened, a few in an hour
                     self.ticket(key, mine, its, wanted.get(key))
                     mine |= {"soon": want.soon, "all": want.all_, "at": self.now}
                     for name in ("tries", "next", "failed", "why", "again"):
@@ -355,7 +353,6 @@ class Run:
             if keys == told.get(project, []):
                 continue
             place = next((self.repos[repo] for key in keys for repo in kept[key].get("repos", ()) if repo in self.repos), None)  # fmt: skip
-            # harness: allow-loop-io once for each project in which something has changed about that
             if who_hears.matter(self.state, f"{PART}:{project}", f"TICKETS {project}", why[: desk.LETTERS], folder=place):  # fmt: skip
                 told[project] = keys
             if not told.get(project):
@@ -670,7 +667,6 @@ class Run:
                     known[link] = {"at": when, "there": False}
                     continue
             else:
-                # harness: allow-loop-io only legacy links or hand-ins without a walk receipt
                 page = _page(key, link)
             known[link] = {"at": when, "there": bool(page), "id": id_}
             here = stands.get(id_)

@@ -195,7 +195,6 @@ def _safe(folder: str) -> dict[str, Path]:
 def _repositories(folder: str) -> dict[str, Path]:
     found: dict[str, Path] = {}
     for repo, _ in own_changes.checkouts(Path(folder)):
-        # harness: allow-loop-io the few repositories of one project
         if name := own_changes.identity(repo):
             found.setdefault(name, repo)
     return found
@@ -298,7 +297,6 @@ class _Night:
             if not (days := sorted({*used_, *said[id_]})):
                 continue
             try:
-                # harness: allow-loop-io the projects of this machine in which somebody works
                 its = {**_repositories(folder)}
             except (HarnessError, OSError) as exc:
                 self.trouble.append(f"{title}: {_why(exc)}")
@@ -313,7 +311,6 @@ class _Night:
         for name, repo in places.items():
             before = part(last, name) if self.same else {}
             try:
-                # harness: allow-loop-io each repository once, and after the first night only its last days
                 days, examples = _went_out(repo, self.first if before else self.oldest, self.end)  # fmt: skip
             except (HarnessError, OSError) as exc:
                 self.trouble.append(f"{repo.name}: {_why(exc)}")

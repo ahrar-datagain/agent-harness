@@ -805,7 +805,6 @@ def workspace_checks(workspace: Path, config: paths.HarnessPaths) -> list[Check]
 
     for repo in repos:
         with contextlib.suppress(HarnessError):
-            # harness: allow-loop-io one question for each repository
             if gone := git_packs.lost(repo):
                 code = "workspace.lost_commits"
                 checks.append(Check("workspace", code, "you", str(gone), gone.way))

@@ -79,7 +79,6 @@ def _ahead(state: Path, its: Sequence[Open]) -> list[Open]:
     roots, of = older.repositories(state), dict[str, str]()
     for repo in {one.repo for one in its} & roots.keys():
         with suppress(HarnessError, OSError, ValueError):
-            # harness: allow-loop-io once for each repository of these faults, mostly one
             of |= older_git.ahead(roots[repo], running.of(state, roots[repo]).tip, time.time())  # fmt: skip
     return [one._replace(commit=next((of[id_] for id_ in one.numbers if id_ in of), "")) for one in its]  # fmt: skip
 

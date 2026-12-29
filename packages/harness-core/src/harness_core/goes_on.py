@@ -1133,7 +1133,6 @@ def _lets_go(state: Path, but: Collection[str]) -> None:
     with t3_runs.table_reader(_COLUMNS, _INDEXES, functions=_FUNCTIONS) as db:
         rows = [(run, held) for run, goes, held in db.execute(_HELD, (json.dumps([*pressed]),)) if goes or pressed[run]["how"] == SENT]  # fmt: skip
     done: list[tuple[str]] = []
-    # harness: allow-loop-io as many as were started since the last look, five in a minute at most
     for run, held in rows:
         with suppress(move_t3.Changed, move_t3.Refused, move_t3.Lost):
             if held:
@@ -1224,7 +1223,6 @@ def look(state: Path, world: World, now: float) -> float:
             what = what._replace(why=kept_[0])
         todo.append((stop, what))
     news |= _note(state, of, todo, now)
-    # harness: allow-loop-io five in a minute at most, and none after LONG_S
     for stop, what in todo:
         if what.way and time.monotonic() - began < LONG_S:
             news |= _starts(state, stop, what.way, now, ours, what.why)
@@ -1288,7 +1286,6 @@ def closes(state: Path, world: World, now: float) -> None:
     orders = {id_: order for (machine, id_), order in readings.known(state, world, now).taken_over().items() if machine == world.here}  # fmt: skip
     if not orders:
         return
-    # harness: allow-loop-io a few readers at most, and each of them once
     for stop in stops(orders).values():
         if stop.alone or stop.begins or orders[stop.thread] not in _order(stop):
             continue

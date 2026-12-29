@@ -180,7 +180,6 @@ def lines(around: Sequence[tuple[Path, Path]]) -> dict[Path, str]:
     for repo, _ in around:
         with asks_git(repo):
             try:
-                # harness: allow-loop-io one question to each repository
                 ends[repo] = tip(repo)
             except NoAnswer as exc:
                 if exc.code != "where_no_commit" or len(around) == 1:
@@ -297,7 +296,6 @@ def _nearest(repo: Path, own: str) -> tuple[str, list[str]]:
     if len(changed) > FAR and own and own != line:
         left = calm_git.look(repo, "merge-base", own, line, missing=True)
         for one in dict.fromkeys((left.decode().strip(), own)):
-            # harness: allow-loop-io these two
             if len(changed) > FAR and one and one != line and len(some := _changed(repo, one)) < len(changed):  # fmt: skip
                 commit, changed = one, some
     if len(changed) > TOO_MANY:
@@ -317,7 +315,6 @@ def _map(repo: Path, git: Path, own: str, wait_s: float) -> tuple[Path, str, lis
             one = other.name.partition(".")[0]
             # After a branch was written anew its commit can be gone. Nobody can say then what is otherwise here, so it isn't taken.
             with suppress(HarnessError):
-                # harness: allow-loop-io the two maps that are kept
                 if len(some := _changed(repo, one)) <= FAR:
                     _begin(repo, folder, commit)
                     return other, one, some
@@ -455,7 +452,6 @@ def readable(around: Iterable[tuple[Path, Path]], share: float = 0.0, line: bool
     all_: list[Program] = []
     counts: dict[tuple[Path, Path, str], Program] = {}
     for repo, git in around:
-        # harness: allow-loop-io the few repositories of one project
         with asks_git(repo):
             commit = tips[repo] if tips else ""
             if line or not commit:
@@ -506,7 +502,6 @@ def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[
     around = repositories(root)
     heads: dict[Path, str] = {}
     for repo, _ in around:
-        # harness: allow-loop-io once per repository, never trust yesterday's branch
         with asks_git(repo):
             heads[repo] = _own(repo)
             if not heads[repo] and parity.stands_on_damaged(repo):
@@ -515,7 +510,6 @@ def opened(root: Path, wait_s: float = WAIT_S, share: float = 0.0) -> Generator[
     found: list[Map] = []
     try:
         for (repo, git), of in zip(around, all_, strict=True):
-            # harness: allow-loop-io the few repositories of one project
             with asks_git(repo):
                 try:
                     found.append(_one(repo, git, heads[repo], of, wait_s))
@@ -609,7 +603,6 @@ def of_the_line(root: Path, wait_s: float, idle: bool = False, *, pinned: Sequen
                     tips.get(repo) or tip(repo),
                 )
             _ready(folder)
-            # harness: allow-loop-io the few repositories of one project
             found.append(Map(repo, _reader(_wait(repo, folder, commit, until, idle)), commit, {}, 0, of))  # fmt: skip
         yield found
     finally:
@@ -662,7 +655,6 @@ def _places(maps: Sequence[Map], hits: Sequence[tuple[int, int]], code: int, nea
             continue
         repo = one.repo.name if len(maps) > 1 else ""
         around = _around(one.db, ids, near)
-        # harness: allow-loop-io the few repositories of one project
         rows = one.db.execute(f"SELECT p.id, f.path, p.name, p.a, p.b, p.doc FROM places p JOIN files f ON f.id = p.file WHERE p.id IN ({','.join('?' * len(ids))})", ids).fetchall()  # fmt: skip
         shown = [(path, a, b) for i, path, _, a, b, _ in rows if (n, i) in first]
         lines = dict(zip(shown, _code(one, shown), strict=True))
@@ -676,7 +668,6 @@ def look(maps: Sequence[Map], *wishes: str) -> tuple[list[Place], list[str]]:
     """The places that fit, and further files in which one could lie. Several texts are one wish in several wordings."""
     if not (wishes := tuple(filter(where_rank.words, wishes))):
         raise NoAnswer("where_no_words")
-    # harness: allow-loop-io the few repositories of one project
     if not any(one.db.execute("SELECT 1 FROM places LIMIT 1").fetchone() for one in maps):  # fmt: skip
         raise NoAnswer("where_no_code", others=not_read([one.of for one in maps]))
     hits = where_rank.together([one.db for one in maps], wishes, SHOWN + 200)
@@ -829,7 +820,6 @@ def show(maps: Sequence[Map], said: str) -> list[Place]:
     hits: list[tuple[int, int]] = []
     for n, one in enumerate(maps):
         at = path.removeprefix(f"{one.repo.name}/") if len(maps) > 1 else path
-        # harness: allow-loop-io the few repositories of one project
         rows = one.db.execute(
             "SELECT p.id FROM names n JOIN places p ON p.last = n.id JOIN files f ON f.id = p.file"
             " WHERE n.name = ?1 AND (p.name = ?2 OR ?1 = ?2) AND (?3 = '' OR f.path = ?3 OR f.path LIKE '%/' || ?3)"

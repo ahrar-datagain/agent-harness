@@ -1218,7 +1218,6 @@ def settle(state: Path, mine: Address, now: float, wait: float = 5) -> list[tupl
     for child in children(mine):
         if child.id not in waits:
             continue
-        # harness: allow-loop-io the open readings of one thread, mostly one
         tip, own, began, at, was = waits[child.id]
         author, _, model = own.partition("/")
         by_ = _worked(child, mine[0], at) if child.status == "completed" else []
@@ -1386,7 +1385,6 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
         ask = "UPDATE readings SET told = 1 WHERE told = 0 AND id IN (SELECT value FROM json_each(?)) RETURNING id"
         ended = {row[0] for row in db.execute(ask, (json.dumps(ends),)).fetchall()}
         for one in [one for one in its.readings if one.id in ended]:
-            # harness: allow-loop-io the readers of one thread that ended since its last step, mostly one
             desk.renew(state, mine[1], one.unit, one.tip, one.lead, now, wait)
             # It may lie there from a look that got no further than this, and be answered by now.
             there = (
@@ -1394,10 +1392,8 @@ def look(state: Path, mine: Address, now: float, spreads: bool = True, wait: flo
             )
             if (said := given_up(its, one)) and said not in {x.text for x in there}:
                 lead = its.world.now(one.lead)
-                # harness: allow-loop-io as above
                 desk.say(state, mine, lead, one.unit, now, directed=False, asks={desk.STUCK: (said, "")}, wait=wait)  # fmt: skip
             elif not said and (cut := _cut(state, one)):
-                # harness: allow-loop-io as above
                 desk.say(state, mine, its.world.now(one.lead), one.unit, now, directed=False, asks={desk.WORD: (cut, "the writer repairs all of it")}, wait=wait)  # fmt: skip
     if spreads:
         desk.spread(state, now)
@@ -1412,7 +1408,6 @@ def look_all(state: Path, now: float) -> None:
         ask = f"SELECT DISTINCT thread FROM readings WHERE told = 0 OR {STILL}"
         waits = [row[0] for row in db.execute(ask)] if db else []
     for thread in waits:
-        # harness: allow-loop-io the threads that wait for a reader right now, of which there is a handful
         look(state, (here, thread), now, spreads=False)
 
 

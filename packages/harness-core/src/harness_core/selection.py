@@ -189,7 +189,6 @@ def store(
                     raise HarnessError("selection_missing")
                 # executescript would commit the writer lock before initializing.
                 for statement in _SCHEMA.strip().rstrip(";").split(";"):
-                    # harness: allow-loop-io fixed first-use schema only
                     db.execute(statement)
             elif version != 1:
                 raise HarnessError("selection_schema")
@@ -227,7 +226,6 @@ def _add_columns(db: sqlite3.Connection) -> None:
     known = {row[1] for row in db.execute("PRAGMA table_info(runs)")}
     for name in _ADDED:
         if name not in known:
-            # harness: allow-loop-io six fixed columns, once in the life of a ledger
             db.execute(f"ALTER TABLE runs ADD COLUMN {name} TEXT")
 
 
@@ -756,7 +754,6 @@ def _sync(size: int, now: float, until: int) -> dict[str, Any]:
         if _has(db, "sync_failure"):
             db.execute("DELETE FROM sync_failure")
         for name, columns, where in INDEXES:
-            # harness: allow-loop-io fixed indexes, independent of the number of runs
             db.execute(f"CREATE INDEX IF NOT EXISTS {name} ON runs({columns}){where}")
         recheck = mark != _mark(rules, state["synced"])
         resumed = mark == _mark(rules, state["synced"], pending=True)

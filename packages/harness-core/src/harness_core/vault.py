@@ -98,7 +98,6 @@ def _here(conf: paths.HarnessPaths) -> Generator[sqlite3.Connection]:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN IMMEDIATE")
         for one in _HERE:
-            # harness: allow-loop-io two tables
             db.execute(one)
         yield db
         db.execute("COMMIT")

@@ -228,7 +228,6 @@ def _answered(state: Path, its: readings.Known, lead: Address, units: Collection
     for ask in its.world.of(lead)[1] if lead[1] else ():
         about = ask.kind == desk.STUCK and ask.text.startswith(readings.STOOD)
         if about and (ask.unit in units or not units):
-            # harness: allow-loop-io the pieces of one lead that got no further, a handful at most
             desk.answer(state, its.world, lead, ask.id, said, now)
             to = its.world.now(ask.sender)
             if held := desk.held(its.world, to):

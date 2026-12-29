@@ -1487,7 +1487,6 @@ def _read(config: paths.HarnessPaths, ws: Path, repo: Path, also: str) -> list[R
         with suppress(*_ERRORS):
             nobody = radar.Actor("", "", False)
             for status, numbers in over.items():
-                # harness: allow-loop-io two ways in which a number is over, whatever the size of the list
                 locks.close_migration_slots(
                     config, ws, nobody, numbers, repo_rel=key, status=status, force=True
                 )
@@ -1617,7 +1616,6 @@ def _keep(
             size = db.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // 3
             for group in batched(facts_, size):
                 values = ",".join(["(?,?,?)"] * len(group))
-                # harness: allow-loop-io each batch uses up to the connection's limit of bound values
                 db.execute(
                     f"""INSERT INTO facts(reader, oid, said) VALUES {values}
                        ON CONFLICT(reader,oid) DO UPDATE SET said=excluded.said WHERE facts.said!=excluded.said""",
@@ -1628,7 +1626,6 @@ def _keep(
                 db.execute("DELETE FROM kept WHERE name = 'giver'")
             for batch in batched(fresh, size):
                 values = ",".join(["(?,?,?)"] * len(batch))
-                # harness: allow-loop-io one statement for each batch of worktrees
                 db.execute(
                     f"""INSERT INTO kept(name, at, said) VALUES {values}
                        ON CONFLICT(name) DO UPDATE SET at=excluded.at, said=excluded.said WHERE kept.said!=excluded.said""",

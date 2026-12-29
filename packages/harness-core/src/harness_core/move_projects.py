@@ -50,7 +50,6 @@ def _choose(project: Path, repos: Iterable[Path]) -> tuple[list[Path], list[str]
     tracked = {
         f"{repo}/{name}"
         for repo in repos
-        # harness: allow-loop-io one entry per repository of the project
         for name in run_git(repo, "ls-files", "-z").split("\0")
         if secret_files.by_path(name)
     }

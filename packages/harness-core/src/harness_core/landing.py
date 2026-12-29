@@ -148,7 +148,6 @@ class Lands:
     def judged(self, its: Said, line: str, some: Collection[Piece]) -> list[Piece]:
         """Each of these that has its yes or needs none, and why it can't go all the same."""
         found, answered = list[Piece](), its.reads.answered()
-        # harness: allow-loop-io the hand-ins that wait right now, a handful
         for one in some:
             new, read = live.between(self.root, line, one.tip), its.reads.of(one.tip)
             state = read.state if read else readings.VOID
@@ -170,7 +169,6 @@ class Lands:
         """Put on the line what may go there, and then what got its yes meanwhile. Another one at work does it as well."""
         try:
             with files.exclusive_lock(self.folder / _LOCK, timeout_s=0):
-                # harness: allow-loop-io each round has fewer that wait, or something was said
                 while self.one():
                     pass
         except HarnessError as exc:
@@ -184,7 +182,6 @@ class Lands:
             return False
         its = said(self.state, time.time())
         handed, back = self.handed(its, line), cast(Row, self.kept.get("back", {}))
-        # harness: allow-loop-io what was handed in anew, or is on the line, has nothing in its way any more
         for tip in back.keys() - {x.tip for x in handed}:
             who_hears.matter(self.state, f"{desk.LANDS}{tip}", "", "")
         self.keeps(back={x.tip: back[x.tip] for x in handed if x.tip in back})
@@ -224,7 +221,6 @@ class Lands:
         """One state with all that join, what is in it, and what clashes with the line itself. What only clashes with another one that is
         in it waits until that one is on the line."""
         at, picked, clashes = line, list[Piece](), list[Piece]()
-        # harness: allow-loop-io each is laid upon the one before
         for one in pieces:
             if not (before := self._git("merge-base", at, one.tip)):
                 clashes.append(one._replace(kind=_CLASH, why="it has no commit in common with today's main line"))  # fmt: skip
@@ -292,7 +288,6 @@ class Lands:
         has changed and has to be looked at anew. Else why it stays. Where something has changed, or people never stop saying something,
         the look of the next minute begins once more in any case."""
         tips, state = {x.tip for x in picked}, self.state
-        # harness: allow-loop-io five times at most, and mostly once
         for _ in range(_TRIES):
             readings.look_all(state, now := time.time())
             try:

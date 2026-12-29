@@ -1317,7 +1317,6 @@ def _unread_around(
         if (path := there.store(config, kind)).is_file():
             try:
                 with closing(files.open_sqlite(path, timeout=1.0)) as db:
-                    # harness: allow-loop-io two stores, whatever is in them
                     db.execute(f"SELECT rowid FROM {table} LIMIT 1").fetchone()
             except _UNREAD:
                 unread.append((what, path))
@@ -1985,7 +1984,6 @@ def troubles(config: paths.HarnessPaths, workspace: Path) -> dict[str, str]:
             found["around"] = (
                 f"What is kept for the folder around can't be read: {', '.join(unread)}."
             )
-    # harness: allow-loop-io one question for each repository of the folder
     for repo in discover_repos(workspace):
         found[f"clashes.{repo.name}"] = " ".join(clash_left.memories([repo]))
     return {about: text for about, text in found.items() if text}
@@ -2619,7 +2617,6 @@ def build_review_packet(
     }
     # The room is for what is critical first, in whichever repository that is.
     for repo, rpaths in sorted(by_repo.items(), key=lambda kv: (not first[kv[0]], str(kv[0]))):  # fmt: skip
-        # harness: allow-loop-io the repositories of one change, mostly one, each with the same few questions
         change = change_shown.shown(
             repo,
             rpaths,
