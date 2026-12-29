@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -9,7 +11,7 @@ from ipaddress import ip_address
 from typing import Final, NamedTuple, cast
 from urllib.parse import urlsplit
 
-from harness_core import t3_runs
+from harness_core import host, paths, t3_runs
 from harness_core.errors import HarnessError
 
 _TABLE: Final = "peer_environment_links"
@@ -66,12 +68,24 @@ def _short_name(dns: str, suffix: object) -> str:
     return short
 
 
+def _tailscale_program() -> str | None:
+    if "microsoft" not in os.uname().release.lower() or shutil.which("tailscale", mode=os.F_OK):
+        return "tailscale"
+    volume, _ = host.machine_volume(host.settings(paths.resolve()))
+    if volume and volume.is_mount():
+        return shutil.which(volume / "Program Files/Tailscale/tailscale.exe")
+    return None
+
+
 def _tailscale() -> _Peers:
     found = _Peers({}, {})
     try:
-        result = subprocess.run(["tailscale", "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
+        program = _tailscale_program()
+        if not program:
+            return found
+        result = subprocess.run([program, "status", "--json"], stdin=subprocess.DEVNULL, capture_output=True, timeout=2, check=True)
         status = _mapping(json.loads(result.stdout))
-    except OSError, subprocess.SubprocessError, ValueError, RecursionError:
+    except OSError, subprocess.SubprocessError, ValueError, RecursionError, HarnessError:
         return found
     if status.get("BackendState") != "Running":
         return found
