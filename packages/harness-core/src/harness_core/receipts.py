@@ -202,7 +202,6 @@ def open_db(config: paths.HarnessPaths, workspace: Path, *, write: bool = False)
                 ("trees_json", "TEXT"),
             ):
                 if column not in has:
-                    # harness: allow-loop-io a fixed, short list of schema statements
                     conn.execute(f"ALTER TABLE receipts ADD COLUMN {column} {kind}")
             put_rules_in(conn, RULES)
             try:
