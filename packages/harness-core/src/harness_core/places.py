@@ -941,11 +941,8 @@ def reader(
         stores = {id_: Path(path) for path, id_ in kept["offer"]["ids"].items()}
         _local_sample(config, all_, here)
         home = all_.offers.get(here, {})
-        local = [
-            p
-            for p in home.get("projects", ())
-            if repo in p["repos"] and (not project or p["id"] == project)
-        ]
+        local = [p for p in home.get("projects", ()) if repo in p["repos"]]
+        local = [p for p in local if p["id"] == project] or local
         if len(local) != 1:
             return Place(why="the repository does not identify one project here")
         wanted = set(local[0]["repos"])

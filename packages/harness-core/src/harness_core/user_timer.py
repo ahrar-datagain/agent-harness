@@ -141,22 +141,22 @@ class Stays(NamedTuple):
 
     def apply(self) -> None:
         """Write the service and switch it on. Again changes nothing but to bring it up to date. Without a manager for this user
-        nothing is written: the program alone can be there without one. It starts anew even if it runs, because what is new in
-        the file holds only from then. The import stands in here because this file goes along with a command to another machine,
-        and that end has only the few files that it needs (`trip.CODE`)."""
+        nothing is written: the program alone can be there without one. If it runs and only its file is new, it starts anew. A new harness it
+        sees by itself (`stays.exchanged`), and to start twice takes twice what it has to find out. The import stands in here because this
+        file goes along with a command to another machine, and that end has only the few files that it needs (`trip.CODE`)."""
         from harness_core.installation import runs_from_installed
 
         if not runs_from_installed(paths.resolve(), Path(__file__)):
             raise HarnessError(self.not_installed)
-        before = self.there()
+        same = self.there() == self.text()
         systemctl("daemon-reload")
         at = folder()
         at.mkdir(parents=True, exist_ok=True)
-        if before != self.text():
+        if not same:
             atomic_write(at / self.unit, self.text().encode(), mode=0o644)
         systemctl("daemon-reload")
         systemctl("enable", self.unit)
-        systemctl("restart", self.unit)
+        systemctl("start" if same else "restart", self.unit)
 
     def remove(self) -> bool:
         """Switch it off and remove it. Returns whether there was one. The file stays until systemd says that nothing runs."""
