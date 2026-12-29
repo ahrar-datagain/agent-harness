@@ -1,4 +1,4 @@
-"""What this machine has to say of known faults: what its readers have said, looked up once in Git, and which repairs its Git has.
+"""What this machine has to say of known faults: what its readers have said, looked up once in Git, and which of them a live commit names.
 
 What a reader names is never dropped. If nobody finds the place, the fault still gets its line, with the place as the reader wrote it."""
 
@@ -32,13 +32,11 @@ from harness_core import (
 from harness_core.errors import HarnessError
 from harness_core.leak import repository
 from harness_core.neighbours_list import digest
-from harness_core.older import FOUND, GONE, Row, Word
+from harness_core.older import FOUND, Row, Word
 from harness_core.older_read import Finding, Said
 
 MARKS: Final = (f"## {readings.OLDER}", f"## {readings.SAME_DAY}", "READY ", ".md")
 KEPT_S: Final = 30 * 86_400
-_READY_S: Final = 300
-"""So often the branches are asked for new repairs. A new live version is asked at once."""
 _ANSWERS: Final = re.compile(
     r"(?m)^(?:.{0,40}\bIS IT THAT\W+(?:yes|no|nobody|part)\b|\W*VERDICT \w+ (?:GO|FIX) [0-9a-f]{40,64}\b)"
 )
@@ -47,42 +45,34 @@ _VERDICT: Final = re.compile(r"(?m)^\W*VERDICT (\w+) (?:GO|FIX) [0-9a-f]{40,64}\
 
 
 def look(state: Path, world: desk.World, now: float) -> None:
+    """Take in what is new since the last look. A page can lie anywhere, so it belongs to the project of whoever wrote it. A finished report is
+    named once and never changed again, and an old one is only named to be read."""
     files.ensure_private_dir(older.store(state).parent, base=state)
     at = older.store(state).with_suffix(".lock")
     with files.exclusive_lock(at, timeout_s=0), repository.within(30):
         read: Row = older.kept(state, "read")["read"]
         new: list[Word] = []
-        if read.pop("from", None):
-            # The lists of the version before are on the tickets by now, on all machines.
-            for one in ("older/older", "older/board", "same-day/points"):
-                for end in ("", "-wal", "-shm"):
-                    (state / f"{one}.sqlite3{end}").unlink(missing_ok=True)
         said, read["cursor"] = older_read.messages(world.here, read.get("cursor", {}), now, MARKS)  # fmt: skip
         texts = [one for one in said if not one.first]
         pages, _ = older_read.pages(read.setdefault("pages", {}), said, world.here, now)
-        # A page can lie anywhere, so it belongs to the project of whoever wrote it.
         roots = {one.reader: one.root for one in said if one.root}
-        # A finished report is named once, in the last message, and never changed again. An old one is only named to be read.
         texts += [Said(one.who, one.at, "", one.text, roots.get(one.who) or str(Path(one.path).parent), one.path, thread=one.who[1]) for one in pages if now - one.at < older_read.WATCHED_S and _ANSWERS.search(one.text)]  # fmt: skip
         found, odd = take(state, world, texts, now)
         new += _fresh(read, found, now)
         _odd(state, world, read, odd, now)
-        mends = repairs(state, world, now)
-        had = older.over(state, world, mends, now)
+        live = named(state, world, now)
+        had = older.over(state, world, live["of"], now)
         with migration_view.writing(state, older.store(state), 1) as db:
             out: Row = migration_view.kept(db, "out").get("out", {})
             out |= {digest(older.short(word)): older.short(word) for word in new}
             out = {key: word for key, word in out.items() if key not in had}
-            neighbours_list.keep(db, now, out=out, read=read, mends=mends)
+            neighbours_list.keep(db, now, out=out, read=read, live=live)
     older_told.places(state, world)
 
 
 def _odd(state: Path, world: desk.World, read: Row, odd: Sequence[tuple[Said, str]], now: float) -> None:  # fmt: skip
     """What nobody can take goes back to its reader. If that one has ended, it lies for a week with whoever leads the project in which
     they have read, and says whose it is, where it stands and what."""
-    if read.pop("late", None):
-        # Until 27 December 2026 all of them were one line, with whoever leads the harness.
-        who_hears.matter(state, "faults:reports", "", "")
     told: Row = read.setdefault("wrong", {})
     for key in [key for key, row in told.items() if now - row[0] > 7 * 86_400]:
         who_hears.matter(state, f"faults:report:{key}", "", "")
@@ -117,7 +107,9 @@ def _fresh(read: Row, found: Collection[Word], now: float) -> list[Word]:
 
 
 def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> tuple[list[Word], list[tuple[Said, str]]]:  # fmt: skip
-    """The words of these texts, each fault with its place in Git, and what can't be taken."""
+    """The words of these texts, each fault with its place in Git, and what can't be taken. That is only said of who has written it, and not
+    of who orders a report or passes it on. What is due the same day was seen in the piece itself, and the rest in the version from which
+    that began."""
     if not texts:
         return [], []
     repos = older.repositories(state)
@@ -134,7 +126,6 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         reader, answers = world.now(said.reader), bool(_ANSWERS.search(said.text))
         report = older_read.parse(said.text, bool(said.file) and not answers, own)
         if said.file or answers or reader in readers:
-            # Whoever orders a report or passes it on has not written it.
             wrong += [(said, why) for why in report.wrong]
         if own and answers and (lines := read_words.odd(said.text)):
             row = threads.one_line(said.text.split("\n")[lines[0] - 1], 90)
@@ -157,10 +148,9 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
         ends = [word.ids[-1].rpartition("..")[2] for word in read_words.said(said.text, own) if word.ids]  # fmt: skip
         for one in report.faults:
             work = reading if reading and reading.base.startswith(one.base) else None
-            # What is due the same day was seen in the piece itself, and the rest in the version from which that began.
             seen = (work.tip if work else [*ends, ""][0]) if one.piece is not None else work.base if work else ""  # fmt: skip
             word = Word(
-                GONE if one.weight == older_read.GONE else FOUND,
+                FOUND,
                 said.at,
                 weight=one.weight if one.weight in older.WEIGHTS else "MEDIUM",
                 what=one.what[:3000],
@@ -171,7 +161,6 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
                 came=one.came,
                 piece="" if one.piece is None else one.piece or (reading.unit if reading else "") or older.NAMELESS,
                 known=one.known[:600],
-                commit=one.mended,
                 base=one.base or seen,
                 by=f"{name} ({one.source})" if one.source else name,
                 who=[*said.reader],
@@ -186,7 +175,8 @@ def take(state: Path, world: desk.World, texts: Sequence[Said], now: float) -> t
 
 
 def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str, Path]) -> list[Word]:  # fmt: skip
-    """Look up all the places together. The version that the reader names goes before the live one."""
+    """Look up all the places together. The version that the reader names goes before the live one. A path that neither has can be one of
+    another project, so nobody says then which repository it is in."""
     by = defaultdict[str, list[int]](list)
     for n, (word, _, options) in enumerate(rows):
         for repo in options if word.path else ():
@@ -216,7 +206,7 @@ def _placed(rows: Sequence[tuple[Word, Finding, list[str]]], repos: Mapping[str,
                     found[n] = exact, repo, path, place, full.get(rows[n][0].base) or rows[n][0].base  # fmt: skip
     words_: list[Word] = []
     for n, (word, one, options) in enumerate(rows):
-        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 else "", word.path, "", word.base)  # fmt: skip
+        _, repo, path, place, base = found.get(n) or (False, options[0] if len(options) == 1 and not word.path else "", word.path, "", word.base)  # fmt: skip
         if one.piece is not None:
             id_ = older.number(word.project, word.piece, word.what)
         else:
@@ -236,37 +226,16 @@ def clock(at: float) -> str:
 # ---- Out of Git ----------------------------------------------------------------------------------------------------------
 
 
-def repairs(state: Path, world: desk.World, now: float) -> Row:
-    """For each open fault whose repository is here: its repair, and whether that runs. Nothing is asked twice of one version."""
-    before: Row = older.kept(state, "mends")["mends"]
-    known: Row = before.get("repos", {})
-    by = defaultdict[str, dict[str, str]](dict)
-    for one in older.open_(state, world):
-        by[one.repo or one.ticket.rpartition("-")[0]] |= {one.id: one.commit, **dict.fromkeys(one.ids.split(", ") if one.ids else (), "")}  # fmt: skip
-    of: Row = {}
-    asked: Row = {}
+def named(state: Path, world: desk.World, now: float) -> Row:
+    """Which open faults a commit on a live line names, in each repository here. Git is asked once for each new version."""
+    before: Row = older.kept(state, "live")["live"].get("at", {})
+    at: Row = {}
     for repo, root in older.repositories(state).items():
-        last: Row = known.get(repo, {})
-        # Nobody knows of some in which repository they are. Whoever repairs one names it there, or the commit is there.
-        faults = by.get(repo, {}) | (by.get(name, {}) if (name := older.project(root)) else {})  # fmt: skip
-        if not faults and not last:
-            continue
-        try:
-            runs = running.of(state, root, older_git.Version("", {}))
-            sign, asks = older_git.sign(root), digest([runs.tip, *runs.back, *sorted(faults.items())])  # fmt: skip
-            if last.get("sign") != [*sign] or last.get("asks") != asks:
-                version = older_git.version(root)
-                tips = [runs._replace(line=version.tip).tip, version.tip]
-                if last.get("tips") != tips or last.get("asks") != asks or now - last.get("at", 0) >= _READY_S:  # fmt: skip
-                    same: dict[str, str] = last.get("checked", {}) if (last.get("tips") or [""])[0] == tips[0] else {}  # fmt: skip
-                    # harness: allow-loop-io a few questions for each repository with an open fault, and only if it has changed
-                    its = older_git.repairs(root, version, tips[0], runs.back, faults, same, now)  # fmt: skip
-                    last = {"sign": None if its.more else [*sign], "asks": None if its.more else asks, "tips": tips, "at": now, "checked": its.checked, "of": {id_: [commit, int(there)] for id_, (commit, there) in its.of.items()}, "back": its.back, "away": its.away}  # fmt: skip
-        except HarnessError, OSError, ValueError:
-            # What is broken here takes nothing from the others, and is asked again.
-            last = {**last, "sign": None}
-        asked[repo] = last
-        for id_, one in last.get("of", {}).items():
-            if id_ in faults and (id_ not in of or one[1] > of[id_][1]):
-                of[id_] = one
-    return {"of": of, "repos": asked} | {kind: sorted({one for last in asked.values() for one in last.get(kind, ())}) for kind in ("back", "away")}  # fmt: skip
+        at[repo] = before.get(repo) or ["", {}]
+        with suppress(HarnessError, OSError, ValueError):
+            if (tip := running.of(state, root).tip) and tip != at[repo][0]:
+                # harness: allow-loop-io one question for each repository whose live version is new
+                at[repo] = [tip, older_git.repairs(root, tip, now)]
+    its = {id_: commit for _, found in at.values() for id_, commit in found.items()}
+    open_ = {number for one in older.open_(state, world) for number in one.numbers}
+    return {"at": at, "of": {id_: its[id_] for id_ in its.keys() & open_}}

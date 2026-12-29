@@ -100,7 +100,7 @@ def _lines(row: dict[str, Any], *, as_json: bool) -> int:
         print(json.dumps(row, ensure_ascii=False, indent=1))
         return 0
     when = words.told_at(row["at"])
-    print(f"Old {row['old'][:9]}, new {row['new'][:9]}. {when}, {row['seconds']:.0f} s" + (f", on {row['on']}." if row["on"] else "."))  # fmt: skip
+    print(f"Old {row['old'][:9]}, new {row['new'][:9]}. {when}, {row['seconds']:.0f} s" + (f", on {row['on']}." if row.get("on") else "."))  # fmt: skip
     if row["why"]:
         print(row["why"])
     for name, way in row["ways"].items():
