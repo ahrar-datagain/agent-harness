@@ -1,6 +1,5 @@
 import argparse
 import ast
-import json
 import os
 import re
 import shutil
@@ -11,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Collection
 from html import unescape
 from pathlib import Path
+from typing import cast
 
 from harness_core import (
     board,
@@ -30,6 +30,7 @@ from harness_core import (
     ticket_of,
     walks,
     ways,
+    who_has,
     wish_to_live,
 )
 from harness_core import files as state_files
@@ -74,13 +75,32 @@ def _changes(
     return {tip: sorted(pairs, key=lambda p: any(s.startswith("…") for s in p))[: board.ROWS] for tip, pairs in found.items()}
 
 
+def histories(config: paths.HarnessPaths, root: Path, repo: str) -> tuple[Path, Path]:
+    return config.state / "live" / repo[:16] / "runs.json", config.home / ".local/share" / f"{root.name}-live" / "state.json"
+
+
 def released(root: Path, releases: Path | None) -> list[live.Run]:
     if releases:
-        return [
-            live.Run(x["name"], x["old"], x["new"], x["at"], seen_at=x["at"])
-            for x in reversed(json.loads(releases.read_text())["last"])
-            if x["how"] == "is live" and x.get("old")
-        ]
+        try:
+            rows = cast(Row, state_files.read_state(releases))["last"]
+            if not isinstance(rows, list):
+                raise ValueError
+            found = [x for x in reversed(cast(list[Row], rows)) if x["how"] == "is live"]
+            if found and not found[0].get("old"):
+                found.pop(0)
+            names = [x[k] for x in found for k in ("old", "new")]
+            if not all(older_git.COMMIT.fullmatch(word) for word in names):
+                raise ValueError
+            full = who_has.commits_of(root, names) if names else []
+            if not all(full) or not all(isinstance(x["name"], str) and x["name"].strip() for x in found):
+                raise ValueError
+            if not all(type(x["at"]) in (float, int) and 0 < x["at"] < neighbours_list.LATEST for x in found):
+                raise ValueError
+            if any(a["at"] > b["at"] for a, b in zip(found, found[1:], strict=False)):
+                raise ValueError
+            return [live.Run(x["name"], old, new, x["at"], state=live.LIVE, seen_at=x["at"]) for x, old, new in zip(found, full[::2], full[1::2], strict=True)]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise live.Unseen("live_release", "Cannot read the project's release history.") from exc
     return sorted(
         (x for x in live.runs(paths.resolve(), root) if x.seen_at and x.state == live.LIVE),
         key=lambda x: x.seen_at,

@@ -1574,7 +1574,7 @@ def went_live(state: Path, repos: Mapping[str, Row], seen: Row, now: float) -> R
         mine, part = waits.get(about["id"], {}), f"live.{about['id'][:16]}."
         said_ = [x for x in found.asks if x.sender[0] == found.here and x.sender[1].startswith(part) and not x.over]
         repo = Path(git).parent if Path(git).name == ".git" else Path(git)
-        runs = running.of(state, repo, older_git.Version("")) if mine or said_ else None
+        runs = running.of(state, repo, older_git.Version(""), identity=about["id"]) if mine or said_ else None
         gone = [x.id for x in said_ if runs and runs.versions and x.when < runs.versions[-1][1]]
         came = cast(dict[str, str], lands.get(about["id"], {}).get("came_as", {}))
         begins = lands.get(about["id"], {}).get("since", math.inf)

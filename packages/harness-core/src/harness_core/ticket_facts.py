@@ -157,7 +157,7 @@ def gather(state: Path, world: desk.World, of: Row, kept: Row, now: float) -> di
     changes = kept.get(change_follow.KEY, {})
     comparisons = change_follow.comparisons(state, world, changes)
     found: dict[str, Facts] = {}
-    runs, asked = running.All(state), dict[str, Row]()
+    runs, asked = running.All(state, kept.get(RUNS)), dict[str, Row]()
     for key, its in on.items():
         pause = pauses.get(key.rpartition("-")[0])
         who: list[Who] = []
@@ -270,9 +270,13 @@ def _live(runs: running.All, world: desk.World, handed: desk.Line, memory: Row, 
     no = said in (desk.LANDED, desk.BACK)
     for repo in repos if handed.tip else ():
         with suppress(HarnessError, OSError, ValueError):
-            if not (one := runs.of(repo)) or (said and mark.seen != mark.over and mark.seen > running.looked(one)):
+            if not (one := runs.of(repo)):
                 continue
             place = f"{repo} {handed.tip}"
+            history = one.history_only or known.get(place, {}).get("history_only", False)
+            no = no or history
+            if said and not (history and said == desk.LIVE) and mark.seen != mark.over and mark.seen > running.looked(one):
+                continue
             seen, asked[place] = running.asked(one, handed.tip, before, known.get(place, {}))
             if seen and seen[0]:
                 return seen[0], seen[1][:9]
