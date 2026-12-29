@@ -53,14 +53,11 @@ class _Trial(sqlite3.Connection):
 
     def executescript(self, sql_script: str, /) -> sqlite3.Cursor:
         first, _, rest = sql_script.partition(";")
-        if first.strip().upper() in ("BEGIN", "BEGIN IMMEDIATE", "BEGIN EXCLUSIVE", "BEGIN DEFERRED"):
+        if first.strip().upper() == "BEGIN IMMEDIATE":
             self.autocommit = True
             try:
                 self.execute(first)
                 return super().executescript(rest)
             finally:
                 self.autocommit = sqlite3.LEGACY_TRANSACTION_CONTROL
-        if self._first(sql_script):
-            with self:
-                return self.executescript("BEGIN IMMEDIATE;" + sql_script)
         return super().executescript(sql_script)
