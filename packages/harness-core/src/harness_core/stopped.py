@@ -573,8 +573,8 @@ def _next(state: Path, world: World, now: float) -> float:
     """When the next thing is due that no hook tells of. 0 if there is none. What is due already and still not done is tried
     again after `EACH_S`, so nobody ever sleeps for good over something. If T3 can't be read here, or who has stopped, nobody
     knows what is due. After an hour whoever is above hears it, on whichever machine. Another machine may be switched off before
-    it has read something, so a look asks it again before anybody calls it silent. A report can wait, but a writer who stopped
-    on it may need help."""
+    it has read something, so a look asks it again before anybody calls it silent. Whoever rests can owe
+    their lead an answer after `REST_S`."""
     at, told = _asked_for(state, now), _told(state)
     here = [how for who, how in world.states.items() if who[0] == world.here]
     if (
@@ -612,16 +612,9 @@ def _next(state: Path, world: World, now: float) -> float:
             at.append(when + who_hears.AGAIN_S)
     for line, _ in _ready(world):
         at.append(until(line.when + desk.GRACE_S))
-    for line in world.latest():
-        sender = world.now(line.sender)
-        if (
-            not line.ready
-            and world.mark(line.key).over < line.at
-            and world.states.get(sender) in desk.ENDED
-            and (hears := world.hears(line)).how == who_hears.WAKE
-            and _acts_for(world, sender, hears)
-        ):
-            at.append(max(line.when, world.last.get(sender, 0)) + desk.REST_S)
+    for who in world.still:
+        if (lead := who_hears.leads(world, who)) and lead[0] == world.here:
+            at.append(world.last.get(who, 0) + desk.REST_S)
     return min((one for one in at if one > now), default=0)
 
 

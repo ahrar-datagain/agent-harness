@@ -30,6 +30,8 @@ _RUNS: Final = "orchestration_v2_projection_runs"
 _REQUESTS: Final = "orchestration_v2_projection_runtime_requests"
 _ITEMS: Final = "orchestration_v2_projection_turn_items"
 _PROJECTS: Final = "projection_projects"
+_TALKS: Final = "orchestration_v2_projection_provider_threads"
+_CHILDREN: Final = "orchestration_v2_projection_subagents"
 _LINKS: Final = "peer_environment_links"
 _RECEIPTS: Final = "orchestration_command_receipts"
 _COLUMNS: Final[dict[str, Mapping[str, str]]] = {
@@ -62,6 +64,29 @@ _INDEXES: Final = {
     _REQUESTS + "_thread_status_idx": ("thread_id", "status"),
 }
 """The first leaves out the many answers. Without the last each thread costs a look at all questions."""
+
+
+_END_COLUMNS: Final[dict[str, Mapping[str, str]]] = {
+    _THREADS: _COLUMNS[_THREADS],
+    _MESSAGES: {**_COLUMNS[_MESSAGES], "created_at": "TEXT"},
+    _TALKS: dict.fromkeys(("thread_id", "updated_at", "payload_json"), "TEXT"),
+    _CHILDREN: dict.fromkeys(
+        (
+            "thread_id",
+            "child_thread_id",
+            "completed_at",
+            "completion_delivery_state",
+            "payload_json",
+        ),
+        "TEXT",  # fmt: skip
+    ),
+}
+_END_INDEXES: Final = {
+    _MESSAGES + "_latest_user_idx": ("thread_id", "updated_at", "message_id"),
+    _MESSAGES + "_thread_created_idx": ("thread_id", "created_at", "message_id"),
+    _TALKS + "_thread_idx": ("thread_id",),
+    _CHILDREN + "_thread_idx": ("thread_id", "started_at", "subagent_id"),
+}
 
 
 def _json(row: str, *names: str) -> str:
@@ -158,6 +183,27 @@ _HEARD: Final = f"""
       FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
      WHERE m.thread_id = k.value AND m.updated_at >= ?2 AND m.role = 'user' AND coalesce(here, there) IS NOT NULL
      GROUP BY 1, 2, 3, 4
+"""
+_REPORTED: Final = f"""
+    SELECT c.thread_id, coalesce({_json("c", "remoteChild.environmentId")}, ?3), coalesce(c.child_thread_id, {_json("c", "remoteChild.threadId")}) child,
+           max(c.completed_at)
+      FROM json_each(?1) k CROSS JOIN {_CHILDREN} c INDEXED BY {_CHILDREN}_thread_idx
+     WHERE c.thread_id = k.value AND c.completed_at >= ?2 AND c.completion_delivery_state IN ('delivered', 'acknowledged') AND child IS NOT NULL
+     GROUP BY 1, 2, 3
+    UNION ALL
+    SELECT m.thread_id, {_json("m", "notification.threads[0].environmentId")}, {_json("m", "notification.source.launchedThreadId")} launched,
+           max(m.updated_at)
+      FROM json_each(?1) k CROSS JOIN {_MESSAGES} m INDEXED BY {_MESSAGES}_latest_user_idx
+     WHERE m.thread_id = k.value AND m.role = 'user' AND m.updated_at >= ?2 AND launched IS NOT NULL
+     GROUP BY 1, 2, 3
+"""
+_LEFT: Final = f"""
+    SELECT t.thread_id, coalesce({_json("t", "snoozedUntil")}, '') > ?2
+                        OR EXISTS (SELECT 1 FROM {_TALKS} b INDEXED BY {_TALKS}_thread_idx
+                                    WHERE b.thread_id = t.thread_id AND json_array_length(coalesce({_json("b", "pendingBackgroundTasks")}, '[]')) > 0),
+           (SELECT {_json("m", "text")} FROM {_MESSAGES} m INDEXED BY {_MESSAGES}_thread_created_idx
+             WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT 1)
+      FROM json_each(?1) k CROSS JOIN {_THREADS} t ON t.thread_id = k.value
 """
 _RESTS: Final = f"""
     SELECT t.thread_id, {_json("t", "snoozedUntil")},
@@ -365,11 +411,54 @@ def look(since: float) -> Look | None:
         found.append(one)
     last = sorted(moved, key=lambda one: -left[one])[:_MOVED]
     moved, left = {one: moved[one] for one in last}, {one: left[one] for one in last}
+    return Look(here, found, moved, _wrote(here, wrote), left=left)
+
+
+def _wrote(here: str, rows: Collection[tuple[Any, ...]]) -> dict[tuple[str, Address], float]:  # fmt: skip
     heard: dict[tuple[str, Address], float] = {}
-    for to, local, linked, machine_, when in wrote:
+    for to, local, linked, machine_, when in rows:
         sender = (str(machine_ or here), str(linked)) if linked else (here, str(local))
         heard[to, sender] = max(heard.get((to, sender), 0.0), _seconds(when))
-    return Look(here, found, moved, heard, left=left)
+    return heard
+
+
+class Ends(NamedTuple):
+    rests: dict[str, tuple[bool, str]]
+    """Of each thread that rests, whether something of its own wakes it: it has left something in the background, or somebody has put it away
+    until a certain time. And its last words, as far as they fit into a line."""
+    heard: dict[tuple[str, Address], float]
+    """Who has written to them."""
+    told: dict[tuple[str, Address], float]
+    """When T3 itself has told a thread of the end of a helper, or of the first turn of one that it had launched."""
+
+
+def ends(here: str, rests: Collection[str], open_: Collection[str], now: float) -> Ends:
+    """What says whether a thread that rests owes its lead anything. The last words go to other machines, so one that looks like a password
+    stays here. They are cut before they are looked at, because an answer can be as long as a book."""
+    from harness_core import credential_text
+
+    since, at = (datetime.fromtimestamp(x, UTC).isoformat()[:19] for x in (now - HEARD_S, now))  # fmt: skip
+    names = json.dumps([*rests])
+    with t3_runs.table_reader(
+        *(_END_COLUMNS, _END_INDEXES),
+        functions=(
+            "coalesce",
+            "json_array_length",
+            "json_extract",
+            "json_valid",
+            "max",
+        ),  # fmt: skip
+    ) as db:
+        left = db.execute(_LEFT, (names, at)).fetchall()
+        wrote = db.execute(_HEARD, (names, since)).fetchall()
+        reported = db.execute(_REPORTED, (json.dumps([*open_]), since, here)).fetchall()
+    words: dict[str, tuple[bool, str]] = {}
+    for name, wakes, text in left:
+        said = str(text or "")[:2000]
+        plain = re.sub(r"[*#`|]+|\[([^\]]*)\]\([^)]*\)", r"\1", said)
+        words[name] = bool(wakes), "" if credential_text.find(said) else one_line(plain, 240)  # fmt: skip
+    told = {(to, (str(where), str(who))): _seconds(when) for to, where, who, when in reported}  # fmt: skip
+    return Ends(words, _wrote(here, wrote), told)
 
 
 REST_UNKNOWN: Final = "T3 cannot say right now which threads it put to rest"

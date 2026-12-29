@@ -684,7 +684,7 @@ def _readings(state: Path, me: str, now: float, begins: bool, room: int) -> str:
 def _handed(state: Path, me: str, now: float, begins: bool, room: int) -> str:
     from harness_core import handed
 
-    return handed.between(state, me, now, begins, room)
+    return handed.between(state, me, now, room)
 
 
 def _not_sent(state: Path, me: str, now: float, begins: bool, room: int) -> str:
