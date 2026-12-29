@@ -19,6 +19,7 @@ from harness_core import (
     goes_on,
     handed,
     kept_messages,
+    landing,
     migration_view,
     move_t3,
     neighbours,
@@ -109,7 +110,7 @@ def _hands(state: Path, where: str, *more: object) -> list[Hand]:
 
 
 def _notes(state: Path, hand: Hand, **new: object) -> Hand:
-    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes") else value for key, value in new.items()}
+    raw = {key: json.dumps(value) if key in ("next", "avoid", "ends", "causes", "about") else value for key, value in new.items()}
     if new.get("next") == {}:
         raw["next"] = ""
     with readings.writing(state) as db:
@@ -129,9 +130,11 @@ def keeps(
     models: Sequence[Sequence[object]],
     now: float,
     ticket: str = "",
+    merged: Collection[str] = (),
 ) -> None:
     about = {
         "said": now,
+        "merged": sorted(merged),
         "piece": {**piece._asdict(), "folder": str(piece.folder), "older": sorted(piece.older)},
         "provider": readings.thread_provider(mine[1], now),
         "models": models,
@@ -146,7 +149,8 @@ def keeps(
         )
         db.execute(
             """INSERT INTO reading_hands(thread, tip, unit, lead, at, about) VALUES(?, ?, ?, ?, ?, ?)
-               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead, about = excluded.about, over = 0, due = 0""",
+               ON CONFLICT(thread, tip) DO UPDATE SET unit = excluded.unit, lead = excluded.lead,
+                 about = json_set(excluded.about, '$.order', reading_hands.about -> '$.order'), over = 0, due = 0""",
             (mine[1], piece.tip, unit, "\t".join(lead), now, json.dumps(about)),
         )
         db.execute("DELETE FROM reading_hands WHERE at < ?", (now - KEPT_S,))
@@ -510,6 +514,16 @@ class _Go:
     def own(self, hand: Hand) -> Reading | None:
         return self.its.of(hand.tip, (self.here, hand.thread))
 
+    def covered(self, hand: Hand) -> bool:
+        about = hand.about
+        later = sorted(r.id for tip in about["piece"]["older"] if (r := self.its.of(tip)) and r.state == GO and r.ended >= about.get("said", hand.at))
+        if not later or later == about.get("checked") or not (piece := _piece(hand)).folder.is_dir():
+            return False
+        if not landing.to_read(self.state, self.its, piece)[0]:
+            return True
+        _notes(self.state, hand, about={**about, "checked": later})
+        return False
+
     def one(self, hand: Hand) -> None:
         lead = who_hears.brought(
             self.its.world,
@@ -539,7 +553,7 @@ class _Go:
         if theirs and theirs.state in (GO, FIX) and not self.shares(hand, theirs):
             self.rests(hand, "", self.now + 30)
             return
-        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand):
+        if (one and one.state in (GO, FIX)) or hand.over or not self.still(hand) or not one and self.covered(hand):
             self.over(hand, own)
             return
         if hand.next and (why := self.unwanted(hand)) is not None:
@@ -794,6 +808,10 @@ class _Go:
             from harness_core import older
 
             piece = piece._replace(folder=older.repositories(self.state).get(piece.repo, piece.folder))
+        separate = self.its.separate()
+        also = tuple(x for x in hand.about.get("merged", ()) if x not in separate)
+        if also:
+            piece = piece._replace(around=(("Read these merged commits in full", also), *piece.around))
         text = order_.task(id_, hand.unit, piece, step, called)
         model = {
             "instanceId": place.target["providerInstanceId"],
@@ -802,6 +820,7 @@ class _Go:
         }
         new = move_t3.New(order, number, place.project, readings.title(id_, hand.unit, step), text, model, "", False, "")
         about: Row = {
+            "also": also,
             **{"id": id_, "at": self.now, "begun": 0, "code": code, "old": old.id if old else ""},
             **{"round": step.round, "attempt": step.attempt, "place": asdict(place), "new": new._asdict(), "goes_on": bool(step.before)},
         }
@@ -945,8 +964,16 @@ class _Go:
             )
             db.execute("DELETE FROM readings WHERE at < ?", (self.now - KEPT_S,))
             db.execute(
-                "UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ? WHERE thread = ? AND tip = ?",
-                (json.dumps(ends_), began, self.now + SHORT_S, hand.thread, hand.tip),
+                """UPDATE reading_hands SET next = '', ends = ?, began = ?, why = '', due = ?,
+                   about = json_set(about, '$.order', json(?)) WHERE thread = ? AND tip = ?""",
+                (
+                    json.dumps(ends_),
+                    began,
+                    self.now + SHORT_S,
+                    json.dumps({its["id"]: its.get("also", [])}),
+                    hand.thread,
+                    hand.tip,
+                ),
             )
         return True
 
