@@ -353,7 +353,7 @@ def interrupted(*_: Any) -> None:
 
 
 def worker() -> None:
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
 
     args = options()
     if not os.environ.get("XAUTHORITY") or not os.environ.get("DISPLAY", "").startswith(

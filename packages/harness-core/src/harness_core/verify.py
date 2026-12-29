@@ -6,6 +6,7 @@ unrelated dirty files in a shared checkout and never triggers repo-wide test sui
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ from harness_core import (
     verify_policy,
 )
 from harness_core.errors import HarnessError
+from harness_core.leak.repository import git
 from harness_core.leak.review import WorkspaceScan
 from harness_core.leak.rules import Ruleset
 from harness_core.mapped_runner import StepResult, run_tool
@@ -196,13 +198,18 @@ def _run_step(
     cmd: list[str],
     *,
     timeout: int = 60,
+    only: str = "",
 ) -> StepResult:
+    """With `only`, a tool that got to its end has found nothing but the lines that fit."""
     t0 = time.monotonic()
     repo_label = (
         repo.name if repo == workspace else repo.relative_to(workspace).as_posix()
     )
     try:
         passed, stdout, stderr = run_tool(cmd, repo, timeout)
+        if only and re.search(r"^\d+ errors?, ", stdout, re.M):
+            rows = [row for row in stdout.splitlines() if re.search(only, row)]
+            passed, stdout, stderr = not rows, "\n".join(rows), ""
         dt = round((time.monotonic() - t0) * 1000.0, 1)
         combined = (stdout + "\n" + stderr).strip()
         # Keep failure output concise and actionable.
@@ -313,6 +320,25 @@ def compare_paths(
         ruleset=ruleset,
         local_rules=owner.ruleset,
     )
+
+
+def _still_imported(ws: Path, targets: Sequence[str]) -> list[StepResult]:
+    """Who still imports a Python file that is gone. Whatever else is wrong with those files isn't of this change."""
+    lost = [t for t in targets if t.endswith(".py") and not (ws / t).exists()]
+    steps: list[StepResult] = []
+    for repo, files in group_by_repo(ws, lost, include_missing=True).items():
+        pyright = _find_tool(repo, "pyright")
+        if not pyright or not needs.fits("pyright", repo):
+            continue
+        paths_ = map(Path, files)
+        stems = {p.parent.name if p.stem == "__init__" else p.stem for p in paths_}
+        names = f"({'|'.join(map(re.escape, sorted(stems)))})"
+        lines = f"^[[:space:]]*(from|import)[[:space:]].*{names}", f"^[[:space:]]+{names}( as [[:alnum:]_]+)?,?$"  # fmt: skip
+        asked = "grep", "--untracked", "-lzwE", "-e", lines[0], "-e", lines[1], "--", "*.py"  # fmt: skip
+        if found := [*filter(None, git(repo, *asked, missing=True).decode().split("\0"))]:
+            only = rf'"([\w.]+\.)?{names}" (could not be resolved|is unknown import symbol)'  # fmt: skip
+            steps.append(_run_step("still-imported", repo, ws, [*pyright, *found], timeout=90, only=only))  # fmt: skip
+    return steps
 
 
 def verify_changed(
@@ -512,6 +538,7 @@ def verify_changed(
             return retry_res
         return res
 
+    steps += _still_imported(ws, targets)
     for repo, repo_paths in sorted(grouped.items()):
         py_files = [p for p in repo_paths if p.endswith(".py")]
         ts_js_files = [

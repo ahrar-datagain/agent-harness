@@ -108,7 +108,8 @@ def inspect_python(source: str) -> list[Hit]:
                     visit(cond, scope, depth)
             if isinstance(node, ast.DictComp):
                 visit(node.key, scope, depth)
-                visit(node.value, scope, depth)
+                if node.value:
+                    visit(node.value, scope, depth)
             else:
                 visit(node.elt, scope, depth)
             return

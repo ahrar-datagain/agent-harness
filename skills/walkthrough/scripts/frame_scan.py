@@ -53,7 +53,7 @@ def interval_summary(histogram: Counter[Fraction], max_gap_ms: float) -> dict[st
 
 
 def decode(video: Path, meta: dict[str, Any]) -> Iterator[tuple[int, Fraction, Any]]:
-    import av
+    import av  # pyright: ignore[reportMissingImports]
 
     # Limit supported formats to local self-contained recordings. No network playlists.
     with av.open(
@@ -104,8 +104,8 @@ def scan(
     gap_ms: float | None = None,
     calibration: bool = False,
 ) -> dict[str, Any]:
-    import cv2
-    import numpy as np
+    import cv2  # pyright: ignore[reportMissingImports]
+    import numpy as np  # pyright: ignore[reportMissingImports]
 
     if gap_ms is None:
         gap_ms = 1500 / fps if fps > 0 else 0
@@ -120,7 +120,9 @@ def scan(
     hist: Counter[Fraction] = Counter()
     recent: dict[int, Fraction] = {}
     first_in_window = 0
-    prior = None
+    prior: Any = None
+    original: Any = None
+    began: Any = None
     last = Fraction()
     repeats = 0
     longest_repeat = 0
@@ -270,7 +272,7 @@ def scan(
 
 
 def extract(video: Path, folder: Path, indices: list[int], digest: str) -> None:
-    import cv2
+    import cv2  # pyright: ignore[reportMissingImports]
 
     if not indices or min(indices) < 0 or fingerprint(video)["sha256"] != digest:
         raise ValueError("invalid selection or changed video")
