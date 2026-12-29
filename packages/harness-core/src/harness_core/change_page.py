@@ -19,6 +19,7 @@ from harness_core import (
     leak,
     live,
     machines,
+    neighbours_list,
     older_git,
     paths,
     stopping,
@@ -26,6 +27,7 @@ from harness_core import (
     ticket_of,
     walks,
     ways,
+    ways_pictures,
     wish_to_live,
 )
 from harness_core.change_template import STYLE, Pair, date, draw
@@ -86,7 +88,12 @@ def _changes(
 
 
 def records(
-    root: Path, project: str, releases: Path | None = None
+    root: Path,
+    project: str,
+    releases: Path | None = None,
+    *,
+    since: float = 0,
+    previous: Row | None = None,
 ) -> tuple[dict[str, Row], set[str]]:
     config = paths.resolve()
     world = desk.world(config.state, threads.machine())
@@ -101,8 +108,11 @@ def records(
             (x for x in live.runs(config, root) if x.seen_at and x.state == live.LIVE),
             key=lambda x: x.seen_at,
         )
+    if since and (not runs or runs[-1].seen_at < since):
+        return {}, set()
     if not runs:
         raise Stop("There is no record here of a version that went live.")
+    runs = [run for run in runs if run.seen_at >= since]
     commits = live.between(root, runs[0].old, runs[-1].new)
     versions = wish_to_live.first_live([(x.new, x.seen_at) for x in runs], commits)
     full = {c[: board.SHORT]: c for c in versions}
@@ -111,11 +121,17 @@ def records(
         for (who, u, t), s in board.for_people(config.state, world).items()
         if t in full
     }
+    last = previous or {}
     shown = {
         c: entry
         for c, entry in hands.items()
-        if entry[2].people and not desk.NOTHING.fullmatch(entry[2].people)
+        if not board.unnoticed(entry[2].people)
+        and (
+            not last or neighbours_list.digest(entry[2]) != last.get(c, {}).get("shown")
+        )
     }
+    if not shown:
+        return {}, set()
     keys = {
         line.tip[: board.SHORT]: line.ticket
         for line in world.lines
@@ -151,10 +167,9 @@ def records(
     pictures: Row = {}
     for version, trial in trials.items():
         if trial.get("pictures", {}).get("items"):
-            from importlib import import_module
-
-            helper = import_module("harness_core.ways_pictures")
-            pictures.update(helper.pairs(root, trial, files[version], record=False))
+            pictures.update(
+                ways_pictures.pairs(root, trial, files[version], record=False)
+            )
     names = {name for name, _ in world.told.values() if name} | set(
         machines.load(config)
     )
@@ -210,6 +225,18 @@ def _safe(
     return not names.search(text) and not leak.scan_text(rules, text).hits
 
 
+def machine_names(names: set[str]) -> re.Pattern[str]:
+    aliases = (names | {n.split("-", 1)[1] for n in names if n.count("-") > 1}) - {""}
+    return re.compile(
+        r"(?<![\w-])(?:"
+        + "|".join(map(re.escape, sorted(aliases, key=len, reverse=True)))
+        + r")(?![\w-])"
+        if aliases
+        else r"(?!)",
+        re.I,
+    )
+
+
 def make(
     project: str, pages: dict[str, Row], names: set[str], pictures: dict[str, bytes]
 ) -> dict[str, dict[str, bytes]]:
@@ -218,18 +245,10 @@ def make(
     rules = leak.Ruleset.local(
         leak.Denylist.load_optional(paths.resolve().leak_denylist)
     )
-    aliases = (names | {n.split("-", 1)[1] for n in names if n.count("-") > 1}) - {""}
-    pattern = re.compile(
-        r"(?<![\w-])(?:"
-        + "|".join(map(re.escape, sorted(aliases, key=len, reverse=True)))
-        + r")(?![\w-])"
-        if aliases
-        else r"(?!)",
-        re.I,
-    )
+    pattern = machine_names(names)
     sites: dict[str, dict[str, bytes]] = {}
     for c, row in pages.items():
-        if not row.get("shots") and row.get("pairs"):
+        if row.get("pairs"):
             change_pictures.from_way(row, pictures)
         if shots := row.get("shots"):
             if not _safe(shots, pictures, pattern, rules):
@@ -285,6 +304,12 @@ def publish(folder: Path, site: str, changes: dict[str, bytes]) -> list[str]:
         shutil.rmtree(stage)
 
 
+def _evidence(html: bytes) -> int:
+    if b'class="shots"' in html:
+        return 2
+    return int(b"<table>" in html or b'class="lines"' in html)
+
+
 def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
     site = saved.name
 
@@ -307,6 +332,27 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
         for k, v in changes.items()
     }
     pages = [k for k in updates if k.endswith(".html")]
+    for name in pages:
+        path = saved / name
+        if path.is_file():
+            before = path.read_bytes()
+            images = re.search(
+                rb'<section class="shots-section">.*?</section>', before, re.S
+            )
+            if images and _evidence(updates[name]) < 2:
+                updates[name] = re.sub(
+                    rb"<section>.*?</section>",
+                    lambda _, section=images[0]: section,
+                    updates[name],
+                    count=1,
+                    flags=re.S,
+                )
+            if _evidence(before) > _evidence(updates[name]):
+                print(
+                    f"{name}: the new page loses its example. Keeping the earlier page.",
+                    file=sys.stderr,
+                )
+                updates[name] = before
     if not (saved / "index.html").exists():
         updates["index.html"] = (
             f'<!doctype html><meta http-equiv="refresh" content="0; url={pages[0]}">'.encode()
@@ -337,6 +383,9 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
             )
             if done.returncode:
                 raise Stop(colophon_tickets.ticket_reason(done.stderr or done.stdout))
+            saved.mkdir(mode=0o700, exist_ok=True)
+            for k in updates:
+                (stage / k).replace(saved / k)
             latest = there()
             if (
                 latest.get("visibility") != "private"
@@ -347,19 +396,14 @@ def _send(saved: Path, stage: Path, changes: dict[str, bytes]) -> list[str]:
                     "Check the private site in Colophon before sending anything else."
                 )
             old = latest
-            walks.Service(paths.resolve(), stop, signed_out=True).door(
-                old["url"].rstrip("/") + "/" + pages[0],
-                pages[0],
-                (0, ""),
-                "",
-                everyone=False,
-            )
-            saved.mkdir(mode=0o700, exist_ok=True)
-            for k in updates:
-                (stage / k).replace(saved / k)
     else:
         print("Nothing changed. Nothing sent.", file=sys.stderr)
-    return [old["url"].rstrip("/") + "/" + name for name in pages]
+    links = [old["url"].rstrip("/") + "/" + name for name in pages]
+    with stopping.listening() as stop:
+        walks.Service(paths.resolve(), stop, signed_out=True).door(
+            links[0], pages[0], (0, ""), "", everyone=False
+        )
+    return links
 
 
 def main() -> None:

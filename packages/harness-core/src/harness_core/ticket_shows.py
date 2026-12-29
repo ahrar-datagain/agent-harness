@@ -156,6 +156,8 @@ class Facts(NamedTuple):
     pause: Said | None = None
     unseen: bool = False
     declarations: Sequence[tuple[str, str, float]] = ()
+    change: str = ""
+    comparison: str = ""
 
 
 class Point(NamedTuple):
@@ -183,7 +185,11 @@ class Want(NamedTuple):
     @property
     def soon(self) -> str:
         blocks: list[object] = [self.fields["blockers"], self.worker, sorted(one.key for one in self.points if one.key[0] == "f")]  # fmt: skip
-        if self.stage in (WANTED, MARKED):
+        if (
+            self.stage in (WANTED, MARKED)
+            or self.stage == LIVE
+            and "/changes-" in self.fields["update"]
+        ):
             blocks.append(self.fields["update"])
         if self.declarations:
             blocks.append(self.declarations)
@@ -322,6 +328,8 @@ def shows(facts: Facts, now: float) -> Want:
         first = f"{first} {words_(handed.text)}".strip()
     elif said_ and (text := words_(said_.text)):
         first += f"\n{_name(facts, said_.sender)} said on {clock(said_.when)}: {text}"
+    if how == LIVE and facts.change:
+        first += f" {facts.change}"
     came = [
         f"{label}: {text}"
         for label, text in (
@@ -330,6 +338,8 @@ def shows(facts: Facts, now: float) -> Want:
         )
         if text
     ] if handed else []  # fmt: skip
+    if how == LIVE and facts.change and facts.comparison:
+        came.append(facts.comparison)
     if handed:
         came += [f"Built by {_called(one)}.{_where(one)}" for one in facts.who]
     open_ = [text for text, ticked in facts.steps if not ticked]

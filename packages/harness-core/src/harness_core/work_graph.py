@@ -226,6 +226,7 @@ class Graph:
     trouble: list[str] = field(default_factory=list[str])
     """Of whom nothing new is known right now."""
     titles: dict[str, str] = field(default_factory=dict[str, str])
+    live_tips: dict[str, str] = field(default_factory=dict[str, str])
 
 
 class _Hand(NamedTuple):
@@ -1223,6 +1224,7 @@ def look(state: Path, project: str = "", repos: Collection[str] = (), of: Mappin
             if when >= told.get(key[1], 0.0):
                 told[key[1]] = when
                 graph.titles[key[1]] = its.sentence(key)
+                graph.live_tips[key[1]] = its.hands[key].tip
         elif how and world.at - when < OLD_S * 4:
             (graph.unseen if how == _UNSEEN else graph.back).append((key[1], when))
     graph.before = sorted(told.items(), key=lambda one: -one[1])
@@ -1718,9 +1720,22 @@ def live(state: Path, graph: Graph, first: Collection[str] = ()) -> Row:
     fine = public([*(unit.people for unit in ahead), *graph.titles.values(), *(name for name, _ in (*graph.before, *graph.unseen, *graph.back))])  # fmt: skip
     found["next"] = [{"name": fine[unit.people], "state": unit.state, "since": round(unit.since)} | ({"unsure": graph.unsure} if graph.unsure and unit.state == READY else {}) for unit in ahead if unit.people in fine]  # fmt: skip
     found |= {what: [{"name": fine[name], "at": round(at)} for name, at in its if name in fine] for what, its in (("unseen", graph.unseen), ("back", graph.back)) if its}  # fmt: skip
+    from harness_core import change_follow, ticket_writer
+
+    changes: Row = (
+        ticket_writer.kept(state, change_follow.KEY).get(change_follow.KEY, {})
+        if graph.live_tips
+        else {}
+    )
     found["before"] = [
         {"name": fine[name], "at": round(at)}
         | ({"says": says} if (says := fine.get(graph.titles.get(name, ""))) else {})
+        | (
+            {"url": url}
+            if says
+            and (url := change_follow.link(changes, graph.live_tips.get(name, "")))
+            else {}
+        )
         for name, at in graph.before
         if name in fine
     ][:_BEFORE]

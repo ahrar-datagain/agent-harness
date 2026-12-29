@@ -194,4 +194,17 @@ send with the same files creates no version. A new send checks the sign-in gate.
 For the comparison a picture pair takes precedence. Otherwise the reviewer
 supplies up to four rows about the title, each with a label and the two results.
 In their absence a writer's two texts count only if neither exceeds four lines.
-The rest stays on the ticket. A missing example says so on the page.
+The page distinguishes a long comparison from a missing one. On a live ticket
+the full comparison is under what was done.
+
+Once the desk can carry reviewer rows, the machine writing the tickets checks
+new releases before its regular ticket update. The first check sets the start
+time. Earlier releases can still be shown by hand. Only changes with a sentence
+for people get a page. A release never waits for this work. An unsuccessful
+publication is tried again, as is a visit to a machine that was away.
+
+A page that passed the sign-in check has one address. It goes on the ticket’s
+“Live since” line for that hand-in and in `live.before[].url` beside `says`.
+Without a confirmed address the sentence stays on its own. A late title
+correction keeps the address, and an expired picture leaves the published cut
+in place.

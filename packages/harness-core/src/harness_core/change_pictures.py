@@ -16,8 +16,8 @@ import base64, json, sys
 from pathlib import Path
 from harness_core import older, paths, receipts
 config = paths.resolve()
-repo, trees = json.load(sys.stdin)
-root = older.repositories(config.state).get(repo)
+repo, trees, local = json.load(sys.stdin)
+root = Path(local) if local else older.repositories(config.state).get(repo)
 if root is None: sys.exit("Repository unknown")
 with receipts.open_db(config, root) as db:
     if db is None or not db.execute("SELECT 1 FROM sqlite_schema WHERE name='visual_receipts'").fetchone():
@@ -63,6 +63,8 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
     assets: dict[str, bytes] = {}
     for name, trees in batches.items():
         if name and name not in hosts:
+            for tip in trees.values():
+                pages[tip]["retry"] = True
             print(
                 "No route to the machine with the pictures. Try again later.",
                 file=sys.stderr,
@@ -80,13 +82,15 @@ def pictures(root: Path, pages: dict[str, Row]) -> dict[str, bytes]:
         try:
             got = subprocess.run(
                 command,
-                input=json.dumps([repo, list(trees)]),
+                input=json.dumps([repo, list(trees), "" if name else str(root)]),
                 capture_output=True,
                 text=True,
                 timeout=25,
                 check=True,
             )
         except (OSError, subprocess.SubprocessError) as exc:
+            for tip in trees.values():
+                pages[tip]["retry"] = True
             print(
                 f"Could not fetch pictures ({type(exc).__name__}). Run again later.",
                 file=sys.stderr,
