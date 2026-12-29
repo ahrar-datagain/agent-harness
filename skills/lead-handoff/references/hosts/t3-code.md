@@ -1,10 +1,7 @@
 # Lead transitions in T3 Code
 
-The active project lead with captains sends owner wishes and corrections
-straight to the responsible captain. For a subject nobody owns, assign a
-captain and send the owner's words immediately. Only the captain manages
-that subject's workers and providers. Without captains the project lead
-keeps those duties.
+Follow the [role instructions](../../SKILL.md) in every project. On
+resuming a conversation, confirm the current assignment before acting.
 
 - Check `t3_thread_list` for the named project, including relevant running
   work and settled predecessors. Follow the returned cursor. Use
@@ -34,30 +31,27 @@ keeps those duties.
   Keep a pending transfer pending until both acceptance and ownership are
   confirmed. Delivery alone establishes neither.
 
-## Assigning a new subject in a project with captains
+## Starting visible work
 
-The project lead can give the subject to an existing captain or start a
-new captain when authorized. Honor the owner's project choice of provider
-and include the original request in the first message. Leave the analysis
-and writer assignments to that captain.
+Send questions, corrections and continuations to the thread that owns the
+work. Check for an existing assignment or automatic review before launching.
+Use visible threads for captains, writers, independent reviewers and any
+conversation the user will join. Reserve hidden helpers for short read-only
+questions.
 
-## Children and new threads within a subject
-
-A piece of your own work goes to a child with `delegate_task`. A separate
-outcome, or anything the user will talk to, is a thread of its own with
-`t3_thread_launch`, several at once with `create_threads`, and only when the
-user has asked for threads. A question, correction or continuation goes to the
-thread that has the work. Do not start workers from raw messages, a count or
-a timer.
+Use `t3_thread_launch` only when the user has requested threads and T3
+permits the launch. Name the role, subject and work item in the title. Set
+`notifyOnCompletion: true`. If a required launch is unavailable, report
+the gap. Do not start workers from raw messages, a count or a timer.
 
 1. Run `harness work place "WHAT IT IS ABOUT" --files PATHS`. It says who
    already has it, which machine has room, and prints the call. Reuse owners
    who are actually active.
-2. Check the provider, model, effort, budget and project rules before the
-   start. Never silently substitute a model. A model preference holds for
-   future starts. A project default, the choice saved on a thread and the
-   model executing a run are separate facts. Leave settled threads alone
-   unless the user explicitly asks for a change to them.
+2. Honor the owner's project choice of provider. Check the model, effort,
+   budget and project rules. Never silently substitute a model. A model
+   preference holds for future starts. A project default, the choice saved
+   on a thread and the model executing a run are separate facts. Leave
+   settled threads alone unless the user explicitly asks for a change to them.
 3. Put into the first message what the thread can't know: the outcome, the
    user's own words, the files, who else works there, and what it may not do.
    Give writers files that nobody else changes.

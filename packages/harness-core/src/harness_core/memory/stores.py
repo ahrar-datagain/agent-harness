@@ -393,3 +393,12 @@ def may_read(store: Store, provider: str) -> bool:
         return True
     allowed = readers(store)
     return "any" in allowed or provider in allowed
+
+
+def given(config: paths.HarnessPaths, workspace: Path, provider: str) -> list[Store]:
+    found = [
+        *project_stores(config, workspace),
+        machine_store(config),
+        copy_store(config),
+    ]
+    return [s for s in found if s.present and may_read(s, provider)]

@@ -7,6 +7,7 @@ nothing() {
 }
 case $event in
     SessionStart | PreToolUse) wait=15 ;;
+    UserPromptSubmit | PreInvocation) ;;
     # The bash of a Mac waits for nothing if this is no whole number. Fractions came with 4.0: https://tiswww.case.edu/php/chet/bash/NEWS
     Stop) [ "$provider" = antigravity ] && wait=13 || wait=5 ;;
     PreCompact) wait=3 ;;

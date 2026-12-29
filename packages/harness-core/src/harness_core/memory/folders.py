@@ -174,3 +174,26 @@ def read(top: int, rel: str, *, most: int, head: int = 0) -> File | None:
     if left or signature(before) != signature(after):
         return None
     return File(b"".join(parts), before, whole, digest.hexdigest())
+
+
+WARN_SHARE: Final = 0.8
+
+
+@dataclass(frozen=True)
+class IndexFile:
+    bytes: int
+    lines: int
+
+    @property
+    def share(self) -> float:
+        return max(self.bytes / notes.INDEX_BUDGET_BYTES, self.lines / notes.INDEX_BUDGET_LINES)
+
+
+def index_file(store: Store) -> IndexFile | None:
+    with opened(store) as top:
+        try:
+            most = store.rules.max_note_bytes
+            file = read(top, notes.INDEX_NAME, most=most)
+        except OSError:
+            return None
+    return IndexFile(file.info.st_size, file.data.count(b"\n")) if file else None

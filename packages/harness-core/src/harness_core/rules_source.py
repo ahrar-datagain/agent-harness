@@ -558,10 +558,44 @@ def _behind(config: paths.HarnessPaths) -> bool:
 
 
 CLAUDE_FILES: Final = ("CLAUDE.md", "CLAUDE.local.md")
-INSTRUCTIONS: Final = (*CLAUDE_FILES, "AGENTS.md", "GEMINI.md")
+GUIDE, DOCS = "AGENTS.md", "docs/*.md"
+INSTRUCTIONS: Final = (*CLAUDE_FILES, GUIDE, "GEMINI.md")
 ANTIGRAVITY_READS: Final = 24_000
 AGENTS_BYTES: Final = 28 * 1024
 CONTINUATION: Final = ".agents/rules/agents-md-continued.md"
+
+
+def _over(path: str, count: int, unit: str, limit: int, fix: str) -> dict[str, Any]:
+    return {
+        "path": path,
+        unit: count,
+        f"recommended_max_{unit}": limit,
+        "message": f"`{path}` has {count:,} {unit}, over the limit of {limit:,} {unit}.",
+        "next": fix,
+    }
+
+
+def budget(path: str) -> str:
+    if path == GUIDE:
+        return GUIDE
+    return DOCS if path.startswith("docs/") and path.endswith(".md") and path.count("/") == 1 else ""
+
+
+def _sizes(root: Path, tree: str) -> dict[str, int]:
+    from harness_core.leak.repository import git
+
+    sizes = {GUIDE: 0, DOCS: 0}
+    for row in git(root, "ls-tree", "-lz", tree, "--", GUIDE, "docs/").split(b"\0"):
+        header, _, path = row.partition(b"\t")
+        if header.startswith(b"100") and (group := budget(os.fsdecode(path))):
+            sizes[group] += int(header.split()[-1])
+    return sizes
+
+
+def growth(root: Path, base: str, tree: str) -> list[dict[str, Any]]:
+    before, after = _sizes(root, base), _sizes(root, tree)
+    fix = "Remove at least as many bytes as you add in the same change."
+    return [_over(path, size, "bytes", before[path], fix) for path, size in after.items() if size > before[path]]
 
 
 def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
@@ -574,7 +608,7 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
         size = info.st_size
         counts = {"bytes": size}
         unit, limit = "bytes", ANTIGRAVITY_READS
-        fix = "Move reference material out of the instructions."
+        fix = "Shorten it."
         if file.name in CLAUDE_FILES:
             unit, limit = "lines", 200
             with file.open("rb") as lines:
@@ -587,13 +621,7 @@ def too_long(file: Path, root: Path | None = None) -> dict[str, Any] | None:
         if (count := counts[unit]) <= limit:
             return None
         path = file.relative_to(root) if root else file
-        return {
-            "path": str(path),
-            **counts,
-            f"recommended_max_{unit}": limit,
-            "message": f"`{path}` has {count:,} {unit}, over the limit of {limit:,} {unit}.",
-            "next": fix,
-        }
+        return _over(str(path), count, unit, limit, fix) | counts
     except OSError, ValueError:
         return None
 

@@ -285,9 +285,10 @@ def read_limits(instances: Iterable[str]) -> None:
                 asked.ask("server.refreshProviders", {"instanceId": one, "limitsOnly": True, "fresh": True}, _READS_S)
 
 
-def order(thread: str, what: Order) -> None:
+def order(thread: str, what: Order, may: Callable[[], bool] | None = None) -> None:
     with _orders(what, {"stopDelegatedTasks": False} if what == "thread.stop" else {}) as give:
-        give(thread, {})
+        if may is None or may():
+            give(thread, {})
 
 
 def stop(thread: str, why: str) -> None:
@@ -384,6 +385,16 @@ def _stuck(page: Mapping[str, Any]) -> str:
     if any(one["type"] == "run_interrupt_request" for one in items):
         return ""
     return str(runs[0]["id"])
+
+
+def resume(thread: str, run: str, model: Mapping[str, object], notice: str, may: Callable[[], bool]) -> bool:
+    key = f"harness:limit:{run}"
+    source = {"text": notice} if notice else {"manualContinuationOfRunId": run}
+    with _orders("message.dispatch", _MESSAGE) as give:
+        if not may():
+            return False
+        give(thread, {"commandId": key, "messageId": f"{key}:message", "modelSelection": model, "dispatchMode": {"type": "start_immediately"}, **source})
+    return True
 
 
 class Queued(NamedTuple):

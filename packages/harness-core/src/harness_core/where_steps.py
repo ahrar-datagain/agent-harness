@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from harness_core import reach, routes, where, where_facts, where_map
+from harness_core import reach, routes, where, where_facts, where_map, where_says
 from harness_core.where_facts import CHANGES, MAKES, READS, REMOVES
 
 PAGE, ROUTE, COMMAND, JOB, EVENT, CALL = "page", "route", "command", "job", "event", "call"
@@ -36,7 +36,7 @@ class Step(NamedTuple):
     by: dict[tuple[str, str], tuple[str, int]]
     outside: tuple[str, ...]
     reached: dict[str, float]
-    says: str
+    says: str | None
 
 
 class Link(NamedTuple):
@@ -58,9 +58,11 @@ class Program(NamedTuple):
 
 
 def load(db: sqlite3.Connection) -> Program:
-    files = {-i: (path, lines, says) for i, path, lines, says in db.execute("SELECT id, path, lines, says FROM files") if not where.COPIED.search(path)}
+    files = {-i: (path, lines, names) for i, path, lines, names in db.execute("SELECT id, path, lines, exports FROM files") if not where.COPIED.search(path)}
     places = {
-        i: (files[-file][0], name, a, b, doc) for i, file, name, a, b, doc in db.execute("SELECT id, file, name, a, b, doc FROM places") if -file in files
+        i: (files[-file][0], name, a, b, source)
+        for i, file, name, a, b, source in db.execute("SELECT id, file, name, a, b, source FROM places")
+        if -file in files
     }
     to: dict[int, list[int]] = defaultdict(list)
     users = Counter[int]()
@@ -188,7 +190,9 @@ def _goes(program: Program, i: int, said: str) -> int | None:
 def _web(program: Program, repo: Path, commit: str) -> list[_Door]:
     around = _at(program)
     doors: list[_Door] = []
-    for one in routes.scan_routes(repo, ref=commit)["routes"]:
+    sources = routes.load_repo_sources_at_ref(repo, commit)
+    clean = [{path: reach.uncommented(path, text) for path, text in some.items()} for some in sources]
+    for one in routes.scan_routes(repo, preloaded_sources={repo.name: (clean[0], clean[1])})["routes"]:
         some = around.get(one["file"], ())
         page = one["method"] == "PAGE"
         hits = [i for i in some if program.places[i][1] == one["handler"]]
@@ -236,7 +240,7 @@ def _given(program: Program, i: int) -> list[tuple[int, str]]:
     return [(j, mine[j]) for j in sorted(others) if mine[j][:1].islower()]
 
 
-def _doors(program: Program, repo: Path, commit: str) -> list[_Door]:
+def doors_of(program: Program, repo: Path, commit: str) -> list[_Door]:
     doors = _web(program, repo, commit)
     installed = _programs(program, repo, commit)
     rows: list[_Door] = []
@@ -340,6 +344,7 @@ class Repo(NamedTuple):
     db: sqlite3.Connection
     at: Path
     commit: str
+    sentences: Path
     prefix: str = ""
 
 
@@ -366,7 +371,7 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
     for repo in repos:
         program = load(repo.db)
         doors: dict[int, _Door] = {}
-        for door in _doors(program, repo.at, repo.commit):
+        for door in doors_of(program, repo.at, repo.commit):
             doors.setdefault(door.place, door)
         keys[repo] = _keys(program, doors, repo.prefix)
         some.append((repo, program, doors))
@@ -390,15 +395,18 @@ def steps(repos: Sequence[Repo]) -> tuple[list[Step], list[Link]]:
             if door.kind in (JOB, EVENT, CALL):
                 waits.setdefault(door.label, key(repo, door))
     for repo, program, doors in some:
-        mine, its = _does(program, doors, keys[repo], addresses, waits, repo.prefix)
+        mine, its = _does(program, doors, keys[repo], addresses, waits, repo)
         found += mine
         links += its
     return found, list(dict.fromkeys(links))
 
 
 def _does(
-    program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], prefix: str
+    program: Program, doors: Mapping[int, _Door], keys: Mapping[int, str], addresses: routes.Addresses, waits: Mapping[str, str], repo: Repo
 ) -> tuple[list[Step], list[Link]]:
+    prefix = repo.prefix
+    wanted = {(path, name): source for i in doors for path, name, _, _, source in [program.places[i]]}
+    descriptions = where_says.for_naming(repo.sentences, wanted)
     data = _data(program)
     ends = frozenset(doors)
     reached = {i: _reached(program, i, ends, DEEP) for i in doors}
@@ -411,7 +419,7 @@ def _does(
     found: list[Step] = []
     links: list[Link] = []
     for i, door in doors.items():
-        path, name, _, _, says = program.places[i]
+        path, name, _, _, _ = program.places[i]
         does: dict[str, dict[str, float]] = {what: {} for what in (READS, MAKES, CHANGES, REMOVES)}
         by: dict[tuple[str, str], tuple[str, int]] = {}
         outside = Counter[str]()
@@ -437,7 +445,7 @@ def _does(
                 by,
                 tuple(one for one, _ in outside.most_common(6)),
                 {f"{prefix}{program.places[j][0]}:{program.places[j][1]}": much(j) * 0.93**far for j, far in reached[i].items() if j == i or j not in ends},
-                says,
+                descriptions.get((path, name)),
             )
         )
     return found, links

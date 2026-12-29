@@ -30,8 +30,9 @@ _EXAMPLES = """\
   harness bench check-the-judge --answers FILE           how often the two agree
   harness bench halves NAME --since 2026-12-27           threads with a part against threads without it
 
-A part is a function that takes a moment (docs/bench.md) and returns {"points": [{"do": "..."}], "tokens": 0, "seconds": 0.0}.
-No point: it says nothing at that moment. It never sees what the person wrote next.
+A part takes a recorded moment and returns {"points": [{"do": "..."}], "tokens": 0, "seconds": 0.0}.
+An empty list means silence. The part never sees what the person wrote next.
+Keep trials private because the judge receives proposed points and the owner's subsequent messages.
 """
 
 

@@ -376,7 +376,7 @@ def _look(config: paths.HarnessPaths, *, as_json: bool) -> None:
         return
     views = cast(dict[str, dict[str, Any]], found["machines"])
     if len(views) == 1:
-        print("host.toml here names no other machine. docs/move.md shows the lines it needs.\n")
+        print("To add a destination, set ssh, folder, python, uv and checkouts under [machines.NAME] in host.toml.\n")
     names = [name for name, view in views.items() if "why" not in view]
     rows = [["project", *names]]
     rows += [[one, *(_CELL[move_projects.stands(views[name], one)] for name in names)] for one in found["projects"]]

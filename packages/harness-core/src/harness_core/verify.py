@@ -264,6 +264,7 @@ def compare_paths(
     config: paths.HarnessPaths,
     ws: Path,
     grouped: dict[Path, list[str]],
+    targets: Sequence[str],
     *,
     include_sensors: bool = True,
     ruleset: Ruleset | None = None,
@@ -275,6 +276,7 @@ def compare_paths(
         grouped,
         _find_tool,
         owner.review,
+        targets=targets,
         include_sensors=include_sensors,
         ruleset=ruleset,
         local_rules=owner.ruleset,
@@ -350,7 +352,7 @@ def verify_changed(
             py = [f for f in files if f.endswith(".py")]
             if py and needs.fits("ruff", repo) and (tool := _find_tool(repo, "ruff")):
                 steps.append(_run_step("ruff-format", repo, ws, [*tool, "format", *py]))
-    comparison = changed_findings.Comparison() if whole_tree else compare_paths(config, ws, grouped)
+    comparison = changed_findings.Comparison() if whole_tree else compare_paths(config, ws, grouped, targets)
     from harness_core import unmapped
 
     if strict_check:
@@ -362,7 +364,7 @@ def verify_changed(
     from harness_core import proof_plan
 
     expected = [plan for batch in plans.values() for plan in batch]
-    fingerprint = receipts.compute_tree_fingerprint(ws, targets)
+    fingerprint = comparison.candidate or receipts.compute_tree_fingerprint(ws, targets)
     if not whole_tree:
         fingerprint = comparison.fingerprint(fingerprint)
     if use_cache and not fix_format and not comparison.errors and not comparison.new:

@@ -287,7 +287,7 @@ def _from_card(said: Row, done: list[Row]) -> str:
         except HarnessError as exc:
             out.append(_failed(exc.code, card=not said["gone"]))
         if remember and not trusts:
-            out.append("Its site may not remember the browser, because the reason on the card lacks the line for it (docs/vault.md).")
+            out.append(f"The card did not grant permission to remember the browser. Include this exact line in the card's reason.\n{TRUST}")
     if yes is not None:
         out.append(_allowed(words[0] if words else "", yes, said["agent"]))
     return " ".join(one for one in out if one)

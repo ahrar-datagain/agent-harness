@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from urllib.parse import urlunsplit
 
 from invented import ENV, HOME, SHOP, git, harness, migration, note, put, shop, t3
 
@@ -198,6 +199,26 @@ try:
     first = "Fix the SQL queries in src/prices.py."
     quoted = f"{header}\n\n{report}\n\n{order}"
     notice = "The background command has finished."
+    diagram = {"id": "diagram", "type": "image", "name": "diagram.png"}
+    url = urlunsplit(("t3-citation", "v1", "here/notes/m1", "text=Draft&start=0&end=5&prefix=&suffix=", ""))
+    reply_to = f"[Assistant quote]({url})"
+    follow_up = "Does this diagram match the note?"
+    citation = {
+        "version": 1,
+        "environmentId": "here",
+        "threadId": "notes",
+        "messageId": "m1",
+        "text": "Draft",
+        "start": 0,
+        "end": 5,
+        "prefix": "",
+        "suffix": "",
+    }
+    citations = json.dumps([{"id": "assistant-quote-1", "citation": citation}])
+    expanded = (
+        f"[assistant-quote-1] {follow_up}\n\n<assistant_citations>\n{citations}\n</assistant_citations>"
+        f'\n\n[Attached image "diagram.png" is saved at: {HOME}/diagram.png]'
+    )
     with sqlite3.connect(store) as db:
         db.execute("UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json, '$.userMessageId', 'first-lead') WHERE run_id='run-lead'")
         db.execute(
@@ -205,7 +226,14 @@ try:
             (json.dumps({**owner, "text": first}),),
         )
         lead = {"thread_id": "mcp:lead", "run_id": "run-lead"}
-        for n, (who, text) in enumerate(((linked, report), (owner, quoted)), 2):
+        for n, (who, text) in enumerate(
+            (
+                (linked, report),
+                (owner, quoted),
+                ({**owner, "attachments": [diagram]}, f"{reply_to} {follow_up}"),
+            ),
+            2,
+        ):
             message = f"steer-{n}"
             data = json.dumps({**who, "text": text, "messageId": message})
             put(
@@ -231,14 +259,14 @@ try:
             "orchestration_v2_projection_turn_items",
             **lead,
             turn_item_id="notice",
-            ordinal=4,
+            ordinal=5,
             type="notification",
             status="pending",
             payload_json=json.dumps({"text": notice}),
         )
     for provider in ("claude", "codex", "antigravity"):
         shows(provider, "the project lead starts", asks(provider, "SessionStart", "lead", source="startup"))
-        for prompt in (first, f"{header}\n\n{report}", quoted, notice):
+        for prompt in (first, f"{header}\n\n{report}", quoted, expanded, notice):
             if provider == "antigravity":
                 reply = asks(
                     provider,
@@ -249,7 +277,7 @@ try:
                 )
             else:
                 reply = asks(provider, "UserPromptSubmit", "lead", prompt=prompt)
-            shows(provider, prompt, reply)
+            shows(provider, follow_up if prompt == expanded else prompt, reply)
     page = HOME / "page"
     page.mkdir()
     (HOME / ".local/bin").mkdir(parents=True, exist_ok=True)

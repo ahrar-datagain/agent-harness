@@ -1,0 +1,19 @@
+promise    = "What somebody hands out comes back to whoever waits for it, exactly once, without them having to look."
+harm       = "Somebody waits for hours for what has long been done, or gets the same news twice."
+describes  = [
+  "packages/harness-core/src/harness_core/handed.py:World.news",
+  "packages/harness-core/src/harness_core/handed.py:seen",
+  "packages/harness-core/src/harness_core/handed.py:between",
+  "packages/harness-core/src/harness_core/handed.py:_settles",
+  "packages/harness-core/src/harness_core/handed.py:tells",
+  "packages/harness-core/src/harness_core/handed.py:_wake",
+  "packages/harness-core/src/harness_core/who_hears.py:wake",
+  "packages/harness-core/src/harness_core/listener.py:Front.work",
+  "packages/harness-core/src/harness_core/listener.py:Front.answer",
+  "packages/harness-core/src/harness_core/listener.py:Front.reply",
+  "packages/harness-core/src/harness_core/listener_work.py:_notices",
+  "packages/harness-core/src/harness_core/migration_view.py:whole",
+]
+leaves_out = """
+The clock that lets somebody look again, and the answers of a lead, which the inbox settles in desk.py:unread_answers. Both were tried on the running program.
+The same can still come twice, and is never lost: if the listener is ended in the milliseconds between a step's answer and its note (WithoutTimeToNote), if a look still runs when the turn after its own begins, if T3 records a message more than ten minutes after it was asked, and if a whole turn lies between reading the lists and the mark."""

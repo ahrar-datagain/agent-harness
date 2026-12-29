@@ -290,7 +290,7 @@ def _thread(row: tuple[Any, ...], about: list[Any]) -> Thread:
     )
 
 
-def _going() -> set[str]:
+def moving() -> set[str]:
     from harness_core import move_there
 
     since, going, files = time.time() - CLICK_S, set[str](), list[Path]()
@@ -327,7 +327,7 @@ def look(since: float) -> Look | None:
     found: list[Thread] = []
     moved: dict[str, tuple[Address, str]] = {}
     left: dict[str, float] = {}
-    going = _going() if rows else set[str]()
+    going = moving() if rows else set[str]()
     for row in rows:
         about: list[Any] = json.loads(row[4] or "[null, null, null, null]")
         state, machine_, thread = json.loads(row[5] or "[null, null, null]")
@@ -424,7 +424,7 @@ def _automatic(names: Collection[str], begin: str | None) -> list[Thread]:
         if begin is not None:
             its.update(name for (name,) in db.execute(_LATELY, (begin,)))
         rows = db.execute(_PUT_TO_REST, (json.dumps(sorted(its)),)).fetchall()
-        stops, going = (rests([row[0] for row in rows]), _going()) if rows else ({}, set[str]())
+        stops, going = (rests([row[0] for row in rows]), moving()) if rows else ({}, set[str]())
         found: list[Thread] = []
         for row in rows:
             one = _thread(row, json.loads(row[4] or "[null, null, null, null]"))

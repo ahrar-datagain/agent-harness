@@ -36,7 +36,7 @@ from harness_core.rules_source import (
 
 from . import rules_bring
 
-_NONE: Final = "Nobody keeps general rules here. docs/shared-rules.md says how one begins."
+_NONE: Final = "No general rules here. Keep one private rules.md in the harness configuration folder on the machine that distributes rules."
 _AT_THE_SOURCE: Final = ("say", "back", "night", "bring")
 _SORTS: Final = """A person has said how agents should work from now on. You sort that into their standing rules. You decide nothing yourself and add nothing.
 

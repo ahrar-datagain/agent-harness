@@ -27,23 +27,38 @@ def plain(unit: str) -> str:
     return threads.one_line(_KEYED.sub("", name) or name, _NAME)
 
 
+def leads(title: str) -> bool:
+    return re.match(r"(?:CAPTAIN|LEAD)\b", title, re.I) is not None
+
+
 def does(title: str) -> str:
     heading, *parts = title.split("·")
-    if threads.TICKET.fullmatch(desk.unit_of(heading)):
+    role = heading.strip().casefold()
+    if role in desk.ROLES and parts:
+        heading = desk.heading(title)
+        first = parts[0].strip()
+        parts = [part for part in parts if part.strip() != heading]
+        if role in ("writer", "reviewer") and not heading.isupper() and first == heading:
+            parts.insert(0, heading)
+    if not heading.isupper() and threads.TICKET.fullmatch(desk.unit_of(heading)):
         parts.insert(0, _KEYED.sub("", heading))
     for part in parts:
         text = _BRACKET.sub("", _ADDRESS.sub("", part).strip())
-        if text and not _MODEL.match(text) and not threads.TICKET.fullmatch(text):
+        if re.fullmatch(r"round \d+", text):
+            break
+        if text and not text.isupper() and not _MODEL.match(text):
             return threads.one_line(text)
     return ""
 
 
 def names(world: desk.World, addresses: Iterable[Address]) -> dict[Address, str]:
     titles = {who: world.titles.get(who, ("", 0.0))[0] for who in addresses}
-    found = {who: plain(desk.unit_of(_ADDRESS.sub("", title).partition("·")[0])) for who, title in titles.items()}
+    found = {who: plain(desk.unit_of(_ADDRESS.sub("", title))) for who, title in titles.items()}
     heads = found.copy()
     first = Counter(name.casefold() for name in found.values())
     for who, name in found.items():
+        if name and leads(titles[who]):
+            continue
         if _MODEL.match(name):
             name = ""
         if not name or first[name.casefold()] > 1 or threads.TICKET.fullmatch(name):

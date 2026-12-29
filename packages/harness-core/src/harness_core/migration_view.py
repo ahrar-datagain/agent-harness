@@ -53,8 +53,47 @@ def store(state: Path, git: Path) -> Path:
     return state / "migrations" / f"{name}.sqlite3"
 
 
+type Reads = list[tuple[str, str]]
+later: Reads | None = None
+
+
 @contextmanager
-def writing(state: Path, at: Path, wait: float = 5, also: str = "") -> Generator[sqlite3.Connection]:
+def reads_later() -> Generator[Reads]:
+    global later
+    later = []
+    try:
+        yield later
+    finally:
+        later = None
+
+
+def note_read(what: Reads) -> None:
+    for at, statements in what:
+        with files.connection(Path(at), 5, write=True) as db:
+            db.executescript(statements)
+
+
+@contextmanager
+def whole(db: sqlite3.Connection, at: Path, begins: str, reads: bool = False) -> Generator[None]:
+    ran, waits = list[str](), later if reads else None
+    if waits is not None:
+        db.set_trace_callback(ran.append)
+    db.executescript(f"BEGIN IMMEDIATE;{begins}")
+    try:
+        yield
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+    if waits is None:
+        db.execute("COMMIT")
+        return
+    db.execute("ROLLBACK")
+    db.set_trace_callback(None)
+    waits.append((str(at), "\n;\n".join([*ran[:-1], "COMMIT"])))
+
+
+@contextmanager
+def writing(state: Path, at: Path, wait: float = 5, also: str = "", reads: bool = False) -> Generator[sqlite3.Connection]:
     files.ensure_private_dir(at.parent, base=state)
     with files.connection(at, wait, write=True) as db:
         files.share_sqlite(db)
@@ -64,13 +103,8 @@ def writing(state: Path, at: Path, wait: float = 5, also: str = "") -> Generator
         names = json.dumps(re.findall(r"IF NOT EXISTS (\w+)", tables := _DDL + also))
         lacks = "SELECT value FROM json_each(?) WHERE value NOT IN (SELECT name FROM sqlite_schema)"
         missing = db.execute(lacks, (names,)).fetchall()
-        db.executescript(f"BEGIN IMMEDIATE;{tables if missing else ''}")
-        try:
+        with whole(db, at, tables if missing else "", reads):
             yield db
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
-        db.execute("COMMIT")
 
 
 @contextmanager
@@ -681,7 +715,7 @@ def checkouts(folder: Path) -> list[tuple[Path, Path]]:
 def away(code: str, *args: str, idle: bool = False) -> subprocess.Popen[bytes]:
     from harness_core import processes
 
-    load = f"import sys; sys.path.append(sys.argv[1]); {code}"
+    load = f"import sys, sysconfig; sys.path.extend((sys.argv[1], sysconfig.get_path('platlib'))); {code}"
     python = [sys.executable, "-I", "-S", "-B", "-c", load]
     return processes.apart([*python, str(Path(__file__).parents[1]), *args], idle=idle)
 
