@@ -641,7 +641,12 @@ class Look:
         its = self.tickets.get(address)
         own, titled = (next((one for one in threads.TICKET.findall(text) if one.rpartition("-")[0] in self.keys), "") for text in (unit, title))  # fmt: skip
         name = self.names.get(address, "")
-        if name != unit and not threads.TICKET.fullmatch(unit) and not _COMMIT.fullmatch(unit):  # fmt: skip
+        if (
+            name != unit
+            and unit.casefold() not in desk.ROLES
+            and not threads.TICKET.fullmatch(unit)
+            and not _COMMIT.fullmatch(unit)
+        ):
             name = ""
         return name or task_names.plain(unit), own or (its["ticket"] if its else "") or titled  # fmt: skip
 

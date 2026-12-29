@@ -1561,13 +1561,13 @@ def held(world_: World, who: Address) -> str:
     return f"{when}, and reads it once they go on. So send nothing."
 
 
-_ROLES: Final = {"writer", "reviewer", "captain", "lead"}
+ROLES: Final = {"writer", "reviewer", "captain", "lead"}
 
 
 def heading(title: str) -> str:
     head, _, rest = title.partition(" · ")
     role = head.casefold()
-    if role not in _ROLES or not rest.strip():
+    if role not in ROLES or not rest.strip():
         return head
     parts = rest.split(" · ")
     if role in ("writer", "reviewer"):
@@ -2785,7 +2785,7 @@ def builds_on(state: Path, thread: str, now: float, begins: bool, room: int) -> 
     known = {who: unit_of(title) for who, (title, _) in found.titles.items()}
     whose = dict[str, set[Address]]()
     for x in asks:
-        if x.unit.casefold() in _ROLES:
+        if x.unit.casefold() in ROLES:
             whose[x.id] = {found.now(x.sender)}
             continue
         near = {*found.repos.get(found.now(x.sender), ()), *found.repos.get(found.now(x.lead), ())}  # fmt: skip
