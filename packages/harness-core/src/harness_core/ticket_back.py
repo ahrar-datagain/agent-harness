@@ -249,9 +249,13 @@ def to_lead(state: Path, one: Row, why: str, folder: Path | None) -> bool:
         head = older.cut(head, desk.LETTERS - len(actions) - 2)
         text = f"{head}. {actions} {why}"
     else:
+        available = desk.LETTERS - len(head) - 8
         if one.get("user"):
             why = f"{forward} {why}"
-        room = max(0, desk.LETTERS - len(head) - len(why) - 8)
+            summary = f"{forward} Delivery unconfirmed."
+            if len(said) + len(why) > available and len(summary) < len(why):
+                why = summary
+        room = max(0, available - len(why))
         text = f'{head}: "{said[:room]}{"…" * (len(said) > room)}" {why}'
     return who_hears.matter(state, part(one), one["key"], text[: desk.LETTERS], kind=desk.WORD, folder=folder)  # fmt: skip
 
