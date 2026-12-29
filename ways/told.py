@@ -167,33 +167,25 @@ try:
     first = "Fix the SQL queries in src/prices.py."
     quoted = f"{header}\n\n{report}\n\n{order}"
     notice = "The background command has finished."
-    receipt = {"id": "receipt", "type": "image", "name": "order.png"}
-    url = urlunsplit(
-        (
-            "t3-citation",
-            "v1",
-            "here/orders/m1",
-            "text=Sent&start=0&end=4&prefix=&suffix=",
-            "",
-        )
-    )
+    diagram = {"id": "diagram", "type": "image", "name": "diagram.png"}
+    url = urlunsplit(("t3-citation", "v1", "here/notes/m1", "text=Draft&start=0&end=5&prefix=&suffix=", ""))
     reply_to = f"[Assistant quote]({url})"
-    follow_up = "Does the date on this receipt match?"
+    follow_up = "Does this diagram match the note?"
     citation = {
         "version": 1,
         "environmentId": "here",
-        "threadId": "orders",
+        "threadId": "notes",
         "messageId": "m1",
-        "text": "Sent",
+        "text": "Draft",
         "start": 0,
-        "end": 4,
+        "end": 5,
         "prefix": "",
         "suffix": "",
     }
     citations = json.dumps([{"id": "assistant-quote-1", "citation": citation}])
     expanded = (
         f"[assistant-quote-1] {follow_up}\n\n<assistant_citations>\n{citations}\n</assistant_citations>"
-        f'\n\n[Attached image "order.png" is saved at: {HOME}/order.png]'
+        f'\n\n[Attached image "diagram.png" is saved at: {HOME}/diagram.png]'
     )
     with sqlite3.connect(store) as db:
         db.execute("UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json, '$.userMessageId', 'first-lead') WHERE run_id='run-lead'")
@@ -206,7 +198,7 @@ try:
             (
                 (linked, report),
                 (owner, quoted),
-                ({**owner, "attachments": [receipt]}, f"{reply_to} {follow_up}"),
+                ({**owner, "attachments": [diagram]}, f"{reply_to} {follow_up}"),
             ),
             2,
         ):
