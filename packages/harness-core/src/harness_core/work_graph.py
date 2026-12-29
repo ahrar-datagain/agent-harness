@@ -330,13 +330,12 @@ class Look:
     def _collect(self) -> None:
         """Of each piece the last line, the last hand-in and its last reading, by who has it now."""
         world = self.world
-        for line in world.lines:
+        for line in sorted(world.lines, key=lambda one: one.said):
             who = threads.follow(world.moves, line.sender)
             if line.note or line.sender[1].startswith(desk.NOTICED) or not self._works_here(who, line.lead):  # fmt: skip
                 continue
             key = who, line.unit
-            if key not in self.lines or self.lines[key].said < line.said:
-                self.lines[key] = line
+            self.lines[key] = line
             if line.ready and line.tip:
                 self._hand(key, line.tip, line.when)
         for one in self.reads.readings:
@@ -357,11 +356,12 @@ class Look:
                 self.asks[threads.follow(world.moves, ask.sender)].append(ask)
 
     def _hand(self, key: tuple[Address, str], tip: str, when: float, *, first: bool = False) -> None:  # fmt: skip
-        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts."""
+        """`first` is for a reading, which begins after the hand-in: of the same commit the time of the hand-in counts.
+        Hand-ins come in the order in which they were said, so the last one counts, also if a late verdict has renewed an older one."""
         last = self.hands.get(key)
         if last and last.tip == tip:
             self.hands[key] = _Hand(tip, last.when if first else when, min(last.began, when))  # fmt: skip
-        elif not last or last.when < when:
+        elif not first or not last or last.when < when:
             self.hands[key] = _Hand(tip, when, when)
 
     def _works_here(self, who: Address, lead: Address, repo: str = "") -> bool:

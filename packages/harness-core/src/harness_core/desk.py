@@ -1307,7 +1307,7 @@ def _expired(state: Path, found: World, names: Collection[str]) -> None:
 def above(state: Path, here: str, names: Collection[str], *, origins: Row | None = None, named: set[str] | None = None) -> set[str]:  # fmt: skip
     """These threads of this machine, and all others of it that are above somebody, also if they are settled by now."""
     found = world(state, here)
-    if named is not None and not found.trouble and not found.unread:
+    if named is not None and not (found.trouble or found.unread or found.lost):
         named.update((line.key for line in found.lines), (ask.id for ask in found.asks))
     _expired(state, found, names)
     if origins is not None:
@@ -1653,7 +1653,12 @@ def _in_message(world_: World, lead: Address, id_: str) -> Ask | None:
 
 def ours(ask: Ask) -> bool:
     """Whether the harness has said it itself. Then no thread stands behind it that could read an answer."""
-    return not _THREAD.match(ask.sender[1])
+    return not is_thread(ask.sender)
+
+
+def is_thread(who: Address) -> bool:
+    """Whether this is a thread, and not a part of the harness that speaks in its own name."""
+    return bool(_THREAD.match(who[1]))
 
 
 _OWN: Final = "own:"
@@ -1927,8 +1932,9 @@ def leads_now(db: sqlite3.Connection, world_: World, lead: Address, which: Colle
     before: defaultdict[Address, list[str]] = defaultdict(list)
     prefix, to = LED + key(*lead) + "\t", LED + "\t".join(lead)
     rows: list[tuple[str, str]] = []
+    asks = {world_.now(ask.sender): ask for ask in world_.asks if ask.kind in KINDS and world_.open(ask)}  # fmt: skip
     for who in selected:
-        line = world_.last_line.get(who)
+        line = world_.last_line.get(who) or asks.get(who)
         old = who_hears.leads(world_, who) or (world_.now(line.lead) if line and line.lead[1] else None)  # fmt: skip
         if old and old != lead:
             before[old].append(unit_of(world_.titles.get(who, ("", 0))[0]) or (line.unit if line else who[1]))  # fmt: skip

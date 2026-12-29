@@ -33,7 +33,7 @@ def _left(world: desk.World) -> dict[Address, desk.Line | desk.Ask]:
     """What somebody has left open on a desk, one thing of each."""
     lines = [line for line in world.latest() if line.ready and not world.dealt(line)]
     asks = [ask for ask in world.asks if ask.kind in desk.KINDS and world.open(ask)]
-    return {world.now(one.sender): one for one in (*asks, *lines) if one.route != desk.ONCE and not one.sender[1].startswith(desk.NOTICED)}  # fmt: skip
+    return {world.now(one.sender): one for one in (*asks, *lines) if one.route != desk.ONCE and desk.is_thread(one.sender)}  # fmt: skip
 
 
 def _fits(
