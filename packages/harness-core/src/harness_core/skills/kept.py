@@ -209,8 +209,6 @@ class Begun:
 class Kept:
     """All that is kept, asked of the list and of the places themselves."""
 
-    entries: list[Entry] = field(default_factory=list[Entry])
-    """Named in the list, and really there."""
     unfinished: list[Begun] = field(default_factory=list[Begun])
     """Installations that no run has ended yet."""
     damaged: list[Path] = field(default_factory=list[Path])
@@ -219,10 +217,6 @@ class Kept:
     """In a place for kept objects, but no entry fits it, or nobody meant to put it aside."""
     unread: list[Path] = field(default_factory=list[Path])
     """Folders that can't be looked into, so nobody can say what they hold."""
-
-    @property
-    def clear(self) -> bool:
-        return not (self.damaged or self.unresolved or self.unread)
 
 
 def _begun(
@@ -310,8 +304,6 @@ def look(state: Path, homes: Collection[Path], older: Collection[Path] = ()) -> 
                 if name == "quarantine" or (key, name) in busy:
                     continue
                 entry = fitting(known.get(place, ()), place)
-                if entry is not None:
-                    result.entries.append(entry)
                 if entry is None or entry.why == "unexpected":
                     result.unresolved.append(place)
         except OSError, HarnessError:
