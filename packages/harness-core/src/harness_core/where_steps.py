@@ -57,6 +57,13 @@ class Program(NamedTuple):
     named: dict[str, list[int]]
 
 
+def _named(places: Mapping[int, tuple[str, str, int, int, str]]) -> dict[str, list[int]]:
+    named: dict[str, list[int]] = defaultdict(list)
+    for i, (_, name, *_) in places.items():
+        named[name.rpartition(".")[2]].append(i)
+    return named
+
+
 def load(db: sqlite3.Connection) -> Program:
     files = {-i: (path, lines, names) for i, path, lines, names in db.execute("SELECT id, path, lines, exports FROM files") if not where.COPIED.search(path)}
     places = {
@@ -85,9 +92,7 @@ def load(db: sqlite3.Connection) -> Program:
     for place, what, name, more in db.execute("SELECT place, what, name, more FROM does"):
         if place in places or place in files:
             facts[place].append((what, name, more))
-    named: dict[str, list[int]] = defaultdict(list)
-    for i, (_, name, *_) in places.items():
-        named[name.rpartition(".")[2]].append(i)
+    named = _named(places)
     _started(db, files, places, to, facts, named)
     return Program(db, places, to, users, facts, named)
 
@@ -102,7 +107,11 @@ def _started(
 ) -> None:
     mine = [i for i in facts if i < 0]
     brings: dict[int, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-    for file, name, of in db.execute("SELECT b.file, n.name, m.name FROM brings b JOIN names n ON n.id = b.name JOIN names m ON m.id = b.of"):
+    for file, name, of in db.execute(
+        "SELECT b.file, n.name, m.name FROM brings b JOIN names n ON n.id = b.name JOIN names m ON m.id = b.of"
+        " WHERE b.file IN (SELECT value FROM json_each(?))",
+        (json.dumps([-i for i in mine]),),
+    ):
         brings[-file][name].add(of)
     for i in mine:
         path, lines, says = files[i]
@@ -111,6 +120,20 @@ def _started(
             word = name if what == where_facts.STARTS else more.partition(">")[2]
             of = brings[i].get(word, ())
             to[i] += [j for j in named.get(word, ()) if places[j][0] == path or reach.module(places[j][0]) in of]
+
+
+def file_uses(db: sqlite3.Connection, file: int, info: tuple[str, int, str]) -> list[tuple[str, str, int]]:
+    i = -file
+    facts = db.execute("SELECT what, name, more FROM does WHERE place = ?", (i,)).fetchall()
+    rows = db.execute(
+        "SELECT p.id, f.path, p.name, p.a, p.b, p.source FROM places p JOIN files f ON f.id = p.file"
+        " WHERE p.file = ?1 OR p.file IN (SELECT id FROM files WHERE module IN (SELECT of FROM brings WHERE file = ?1))",
+        (file,),
+    )
+    places = {j: (path, name, a, b, source) for j, path, name, a, b, source in rows if not where.COPIED.search(path)}
+    to: dict[int, list[int]] = defaultdict(list)
+    _started(db, {i: info}, places, to, {i: facts}, _named(places))
+    return sorted({places[j][:3] for j in to[i]})
 
 
 def _data(program: Program) -> dict[int, list[tuple[str, str]]]:

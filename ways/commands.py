@@ -29,6 +29,7 @@ STEPS = {
         "where --parts",
         "where --ways",
         "where --show src/prices.py:price",
+        "where --show src/app.py:",
         "reach HEAD~1..HEAD",
         "ui routes src/prices.py",
     ),
@@ -45,6 +46,11 @@ app = FastAPI()
 @app.get("/prices")
 def prices() -> list[int]:
     return [1]
+
+
+if __name__ == "__main__":
+    from uvicorn import run
+    run(app)
 """
 
 shop()
