@@ -28,6 +28,7 @@ STEPS = {
         "where --files",
         "where --parts",
         "where --ways",
+        "where --ways --ticket SHOP-7",
         "where --show src/prices.py:price",
         "where --show src/app.py:",
         "reach HEAD~1..HEAD",

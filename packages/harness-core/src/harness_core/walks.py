@@ -172,10 +172,12 @@ def _builds(call: Call, walk: Walk, repos: list[Path]) -> list[tuple[str, str]]:
     return sorted(builds)
 
 
-def _ticket_rows(key: str, workspace: str, version: int = 0) -> tuple[Row, dict[str, Row]]:
+def ticket_rows(key: str, workspace: str, version: int = 0, *, check: Callable[[Row], None] | None = None) -> tuple[Row, dict[str, Row]]:
     pins = bool(version)
     what = "outputs" if pins else "outcomes"
     args = ["context", "view", key, "--limit", "200"] if pins else ["work", "list", key, "--kind", "criterion"]
+    if check and not pins:
+        args += ["--limit", "200"]
     args += ["--workspace-id", workspace, "--json"]
     items: dict[str, Row] = {}
     seen, more = set[str](), list[str]()
@@ -185,6 +187,8 @@ def _ticket_rows(key: str, workspace: str, version: int = 0) -> tuple[Row, dict[
             page = colophon_tickets.call([*args, *more, *at])
         except colophon_tickets.TicketCallError as exc:
             raise Stop(f"Could not read the {what} of {key}. {exc.reason}") from exc
+        if check:
+            check(page)
         version = version or page["issue_version"]
         if type(version) is not int or version <= 0 or (page["key"], page["issue_version"]) != (key, version):
             raise Stop(f"Colophon did not give one version of {key}. Try again.")
@@ -220,7 +224,7 @@ def _reuse_pins(
         keep = [first for first, (same, _) in known.items() if same]
         if not keep:
             if links is None:
-                page, links = _ticket_rows(key, workspace, one["version"])
+                page, links = ticket_rows(key, workspace, one["version"])
                 history = page["history"]
                 removed = next((h["issue_version"] for h in history if h["removed"]), 0)
                 if not removed and page.get("history_next"):
@@ -240,6 +244,25 @@ class _Requested(NamedTuple):
     workspaces: set[str]
 
 
+def ticket_scope(config: paths.HarnessPaths, root: Path, repos: list[Path], *, strict: bool = False) -> tuple[set[str], set[str]]:
+    projects: dict[Path, str] = {}
+    workspaces: set[str] = set()
+    for p in {root, *repos}:
+        with work.open_db(config, p) as db:
+            query = "SELECT key, value FROM meta WHERE key IN ('project_key','colophon_workspace_id')"
+            settings: dict[str, str] = dict(db.execute(query)) if db else {}
+        if bound := settings.get("colophon_workspace_id"):
+            workspaces.add(bound)
+        saved = settings.get("project_key", "")
+        projects[p] = colophon_tickets.discover_project(p, saved=saved)[0]
+        if strict and saved and projects[p] != saved:
+            return set(), set()
+    configured = {projects[p] or projects[root] for p in repos}
+    if projects[root]:
+        configured.add(projects[root])
+    return configured, workspaces
+
+
 def _local_proof(call: Call, walk: Walk) -> _Requested:
     if not call.shows and not call.ran:
         return _Requested({}, [], set())
@@ -248,20 +271,10 @@ def _local_proof(call: Call, walk: Walk) -> _Requested:
     asked: dict[str, set[str]] = {}
     workspaces: set[str] = set()
     if call.shows:
-        projects: dict[Path, str] = {}
-        for p in {call.workspace, *repos}:
-            with work.open_db(call.config, p) as db:
-                query = "SELECT key, value FROM meta WHERE key IN ('project_key','colophon_workspace_id')"
-                settings: dict[str, str] = dict(db.execute(query)) if db else {}
-            if bound := settings.get("colophon_workspace_id"):
-                workspaces.add(bound)
-            projects[p] = colophon_tickets.discover_project(p, saved=settings.get("project_key", ""))[0]
+        configured, workspaces = ticket_scope(call.config, call.workspace, repos)
         for value in call.shows:
             key, _, prefix = value.partition(":")
             asked.setdefault(key, set()).add(prefix.lower())
-        configured = {projects[p] or projects[call.workspace] for p in repos}
-        if projects[call.workspace]:
-            configured.add(projects[call.workspace])
         if len(configured) != 1 or any(key.partition("-")[0] not in configured for key in asked):
             raise Stop('Name a ticket of the project of this folder, or write `[work] project = "KEY"` into its .harness.toml.')
     return _Requested(asked, ran, workspaces)
@@ -278,7 +291,7 @@ def _proof(call: Call, request: _Requested, workspace: str, say: Callable[[str],
             say(f"This thread works on {own}. Only the named tickets get the walk.")
         prior = receipts.walk_pins(call.config, call.workspace, call.subject, workspace, site, unchanged) if site else {}
         for key, prefixes in asked.items():
-            page, items = _ticket_rows(key, workspace)
+            page, items = ticket_rows(key, workspace)
             version = page["issue_version"]
             ids = sorted(items)
             chosen: set[str] = set()
