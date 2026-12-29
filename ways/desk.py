@@ -32,6 +32,7 @@ t3(
     ("boxes", "SHOP-6 · choose boxes", "lead"),
 )
 lead, helper, dispatch = "mcp:lead", "mcp:helper", "mcp:dispatch"
+neighbours_look.look(paths.resolve(), asked=())
 harness("1-empty", "desk", me=lead)
 harness("2-word", "desk", "say", "Which list comes first?", "--word", "Orders or prices?", "--until-then", "I do the orders", me=helper)  # fmt: skip
 asked = harness("3-asked", "desk", me=lead)
